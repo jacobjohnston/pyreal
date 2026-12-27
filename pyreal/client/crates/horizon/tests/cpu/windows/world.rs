@@ -524,6 +524,58 @@ fn a_player_in_no_fellowship_commands_the_ai_player_following_them() {
     );
 }
 
+/// A fellowship is full at its server's limit: retail's nine, and twenty on DreamWeave.
+#[test]
+fn a_fellowship_of_nine_recruits_on_dreamweave_and_is_full_on_another_server() {
+    use pyreal_client_contract::view::{FellowEntry, FellowshipView};
+    use pyreal_horizon::ui::game::{Relation, Target};
+    let me = ObjectId(0x5000_0001);
+    let stranger = ObjectId(0x5000_0900);
+    let ((w, height), (x, y)) = WindowId::Social.geometry();
+    let bw = (w - 24.0 - 30.0) / 6.0;
+    let foot = y + height - 10.0 - 30.0;
+    let recruits = |server: Option<&str>, count: u32| {
+        let mut state = without(|_| {});
+        state.era = Some(EraFeatures::ALL);
+        state.server_id = server.map(Into::into);
+        state.player_id = Some(me);
+        state.fellowship_view = Some(FellowshipView {
+            leader: me,
+            members: (0..count)
+                .map(|i| FellowEntry {
+                    id: ObjectId(me.0 + i),
+                    name: format!("Fellow {i}"),
+                    ..FellowEntry::default()
+                })
+                .collect(),
+            ..FellowshipView::default()
+        });
+        state.target = Some(Target {
+            id: stranger,
+            name: "Stranger".into(),
+            label: String::new(),
+            relation: Relation::Player,
+            health: None,
+            level: None,
+            icon: None,
+            look: None,
+            loot: None,
+        });
+        let mut h = Harness::new(Default::default());
+        h.frame(&state);
+        h.ui.windows.open(WindowId::Social, 0.0);
+        h.frame(&state);
+        click(&mut h, x + 12.0 + bw / 2.0, foot + 14.0, &state)
+            .requests
+            .contains(&UiRequest::FellowshipRecruit { target: stranger })
+    };
+    assert!(recruits(None, 8), "retail's ninth");
+    assert!(!recruits(None, 9), "retail's nine is full");
+    assert!(recruits(Some("dreamweave"), 9));
+    assert!(recruits(Some("dreamweave"), 19));
+    assert!(!recruits(Some("dreamweave"), 20), "the server's twenty");
+}
+
 /// A full fellowship's rows keep to the list above the options: Quit, the options and the ground
 /// under the window take their own presses, never a member's.
 #[test]

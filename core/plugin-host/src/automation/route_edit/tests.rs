@@ -612,6 +612,7 @@ fn a_planned_route_opens_unsaved_with_each_step_in_order() {
             PlannedStep::Portal {
                 name: "Portal to Yaraq".into(),
                 exit: spot(-21.5, 1.8),
+                sender: false,
             },
             spot(north(30.0), 33.0),
         ),
@@ -781,6 +782,7 @@ fn a_new_plan_to_the_waypoint_starts_at_its_first_step_not_where_the_last_one_wa
     let portal = |name: &str, exit: Spot| PlannedStep::Portal {
         name: name.into(),
         exit,
+        sender: false,
     };
     let (drop, rim, waypoint) = (land(5.53, -87.51), land(5.5, -87.52), land(-46.2, -71.8));
     let obsidian_rim = || portal("Obsidian Rim Portal", land(-48.0, -65.0));
@@ -865,7 +867,7 @@ fn the_route_words_turn_the_route_round_and_begin_it_again() {
     n.hunt.set_next(Some(1));
     assert_eq!(
         n.reverse_route(None).as_deref(),
-        Ok("The route is walked the other way round.")
+        Ok("Route direction reversed.")
     );
     assert_eq!(n.hunt.next_point(), Some(1), "still the same step");
     assert!(n.hunt.reversed());
@@ -874,7 +876,7 @@ fn the_route_words_turn_the_route_round_and_begin_it_again() {
     assert_eq!(n.route_edit.points(), open, "the route open stays");
     assert_eq!(
         n.reverse_route(Some(false)).as_deref(),
-        Ok("The route is walked its own way round again.")
+        Ok("Original route direction restored.")
     );
     n.where_to_hunt.patrol = true;
     assert!(n.reverse_route(None).is_err(), "the patrol's");
@@ -912,6 +914,7 @@ fn the_route_to_the_waypoint_keeps_the_dungeon_cell_of_a_step_inside_one() {
                 PlannedStep::Portal {
                     name: "Portal to Town Network".into(),
                     exit: land(north(0.0), 33.0),
+                    sender: false,
                 },
                 land(north(0.0), 33.0),
             ),
@@ -920,6 +923,7 @@ fn the_route_to_the_waypoint_keeps_the_dungeon_cell_of_a_step_inside_one() {
                 PlannedStep::Portal {
                     name: "Plateau Portal".into(),
                     exit: land(45.3, -42.6),
+                    sender: false,
                 },
                 plateau,
             ),

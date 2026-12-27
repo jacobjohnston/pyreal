@@ -229,7 +229,8 @@ fn waypoint_ring(px: vec2<i32>, p: vec2<f32>) -> vec3<f32> {
 // in its own colour, the highlight's turning ring at the point walked to next, a picture inside for
 // what the point does, and a dashed trail on the ground between points that follow each other,
 // flowing the way the route runs.
-const NAV_MARKS: u32 = 64u;
+const NAV_MARKS: u32 = 128u;
+const NAV_GROUP: u32 = 8u;
 const NAV_NEXT: u32 = 0x100u;
 const NAV_JOINED: u32 = 0x200u;
 // The trail lies on the land under it (a long guide line outdoors), not along the line between
@@ -417,7 +418,8 @@ fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
     // Over grass and low plants each mark is looked for on its own ground behind them, so it
     // shows through them; walls, trunks and the land itself still hide it.
     let grown = growth(px);
-    let terrain = (u32(textureLoad(t_surface, px, 0).a * 255.0 + 0.5) & G_TERRAIN) != 0u;
+    let surface = u32(textureLoad(t_surface, px, 0).a * 255.0 + 0.5);
+    let laid = (surface & (G_TERRAIN | G_WATER)) != 0u;
     let dir = normalize(w - frame.camera.xyz);
     // The nearest mark within its reach, in its radii, and the nearest trail, in metres; the
     // heights checked loosely here, and by the ground under them below. Each with the point it
@@ -435,64 +437,73 @@ fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
     let near = NAV_GROWTH_DEPTH + 0.5;
     var rise = vec2<f32>(0.0);
     var risen = false;
-    for (var i = 0u; i < n; i++) {
-        let m = frame.nav[i];
-        var at = vec4<f32>(w, 1.0);
-        if (grown) {
-            at = vec4<f32>(0.0);
-            if (m.w > 0.0 && length(w.xy - m.xy) < m.w * NAV_REACH + near) {
-                if (!risen) {
-                    rise = land_rise(w.xy);
-                    risen = true;
-                }
-                at = under_growth(w, dir, m.xyz, ring_up(rise));
-            }
+    for (var g = 0u; g * NAV_GROUP < n; g++) {
+        let group = frame.nav_groups[g];
+        if (length(w.xy - group.xy) > group.z + group.w * NAV_REACH + max(near, 1.0)) {
+            continue;
         }
-        let q = (at.xy - m.xy) / max(m.w, 0.05);
-        let r2 = dot(q, q);
-        if (m.w > 0.0 && at.w > 0.0 && r2 < ring_d && abs(at.z - m.z) < 3.0 + m.w) {
-            ring_d = r2;
-            ring = i32(i);
-            ring_w = at;
-        }
-        if (i > 0u && (frame.nav_style[i].y & NAV_JOINED) != 0u) {
-            let a = frame.nav[i - 1u];
-            let draped = (frame.nav_style[i].y & NAV_DRAPED) != 0u;
-            let ab = m.xy - a.xy;
-            let len = length(ab);
-            var on = vec4<f32>(w, 1.0);
+        for (var i = g * NAV_GROUP; i < min(n, (g + 1u) * NAV_GROUP); i++) {
+            let m = frame.nav[i];
+            var at = vec4<f32>(w, 1.0);
             if (grown) {
-                on = vec4<f32>(0.0);
-                let u = clamp(dot(w.xy - a.xy, ab) / max(len * len, 1e-6), 0.0, 1.0);
-                let by = a.xy + ab * u;
-                if (length(w.xy - by) < near) {
+                at = vec4<f32>(0.0);
+                if (m.w > 0.0 && length(w.xy - m.xy) < m.w * NAV_REACH + near) {
                     if (!risen) {
                         rise = land_rise(w.xy);
                         risen = true;
                     }
-                    if (draped) {
-                        let ground = vec3<f32>(by, nav_land(by, mix(a.z, m.z, u)));
-                        on = under_growth(w, dir, ground, ring_up(rise));
-                    } else {
-                        on = under_growth(w, dir, mix(a.xyz, m.xyz, u), trail_up(a.xyz, m.xyz, rise));
-                    }
+                    at = under_growth(w, dir, m.xyz, ring_up(rise));
                 }
             }
-            let t = clamp(dot(on.xy - a.xy, ab) / max(len * len, 1e-6), 0.0, 1.0);
-            var c = mix(a.xyz, m.xyz, t);
-            // A draped trail lies on the drawn ground itself, and over growth on the land.
-            if (draped && terrain && !grown) {
-                c.z = on.z;
-            } else if (draped) {
-                c.z = nav_land(c.xy, c.z);
+            let q = (at.xy - m.xy) / max(m.w, 0.05);
+            let r2 = dot(q, q);
+            if (m.w > 0.0 && at.w > 0.0 && r2 < ring_d && abs(at.z - m.z) < 3.0 + m.w) {
+                ring_d = r2;
+                ring = i32(i);
+                ring_w = at;
             }
-            let off = length(on.xy - c.xy);
-            if (on.w > 0.0 && off < trail_d && abs(on.z - c.z) < 3.0) {
-                trail_d = off;
-                trail = i32(i);
-                trail_c = c;
-                trail_s = t * len;
-                trail_w = on;
+            if (i > 0u && (frame.nav_style[i].y & NAV_JOINED) != 0u) {
+                let a = frame.nav[i - 1u];
+                let draped = (frame.nav_style[i].y & NAV_DRAPED) != 0u;
+                let ab = m.xy - a.xy;
+                let len = length(ab);
+                var on = vec4<f32>(w, 1.0);
+                if (grown) {
+                    on = vec4<f32>(0.0);
+                    let u = clamp(dot(w.xy - a.xy, ab) / max(len * len, 1e-6), 0.0, 1.0);
+                    let by = a.xy + ab * u;
+                    if (length(w.xy - by) < near) {
+                        if (!risen) {
+                            rise = land_rise(w.xy);
+                            risen = true;
+                        }
+                        if (draped) {
+                            let ground = vec3<f32>(by, nav_land(by, mix(a.z, m.z, u)));
+                            on = under_growth(w, dir, ground, ring_up(rise));
+                        } else {
+                            on = under_growth(w, dir, mix(a.xyz, m.xyz, u), trail_up(a.xyz, m.xyz, rise));
+                        }
+                    }
+                }
+                let t = clamp(dot(on.xy - a.xy, ab) / max(len * len, 1e-6), 0.0, 1.0);
+                var c = mix(a.xyz, m.xyz, t);
+                let off = length(on.xy - c.xy);
+                if (on.w <= 0.0 || off >= trail_d) {
+                    continue;
+                }
+                // A draped trail lies on the drawn ground or water itself, and over growth on the land.
+                if (draped && laid && !grown) {
+                    c.z = on.z;
+                } else if (draped) {
+                    c.z = nav_land(c.xy, c.z);
+                }
+                if (abs(on.z - c.z) < 3.0) {
+                    trail_d = off;
+                    trail = i32(i);
+                    trail_c = c;
+                    trail_s = t * len;
+                    trail_w = on;
+                }
             }
         }
     }
@@ -556,7 +567,8 @@ fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
             let px_m = clamp(length(vec2<f32>(dot(across, sx.xy), dot(across, sy.xy))), 0.001, 2.0);
             let half = max(NAV_TRAIL, 0.75 * px_m) * nav_weight(frame.nav_style[trail].w >> 16u);
             let core = 1.0 - smoothstep(half, half + px_m, trail_d);
-            let phase = fract((trail_s - clock * NAV_FLOW) / NAV_DASH);
+            let started = f32((frame.nav_style[trail].y >> 16u) & 0xFFu) / 256.0;
+            let phase = fract((trail_s - clock * NAV_FLOW) / NAV_DASH + started);
             let dash = smoothstep(0.0, 0.08, phase) * (1.0 - smoothstep(0.55, 0.63, phase));
             let light = vec3<f32>(core * dash, exp(-trail_d / (half * 3.0 + px_m)) * 0.35,
                                   (1.0 - smoothstep(half, half * 4.0 + px_m, trail_d)) * 0.15)
@@ -865,6 +877,82 @@ fn tele_pillar(px: vec2<i32>, p: vec2<f32>) -> f32 {
     return core * core * pow(1.0 - up, 1.6);
 }
 
+// The waypoint's beacon (waypoint_beacon.rs): soft gold light standing there, its core as the screen
+// shows it and the gold of its glow and of its light on the ground (linear), how far that reaches,
+// metres, and how strong its core and glow are.
+const BEACON_CORE: vec3<f32> = vec3<f32>(1.0, 0.86, 0.5);
+const BEACON_GOLD: vec3<f32> = vec3<f32>(1.0, 0.48, 0.1);
+const BEACON_POOL: f32 = 4.0;
+const BEACON_GAIN: vec2<f32> = vec2<f32>(0.8, 0.6);
+
+// `m` with the waypoint's beacon over it: hidden where something drawn stands before it, fading up
+// its height into the sky, its light climbing slowly, and a soft light on the ground at its foot.
+fn waypoint_beacon(m: vec3<f32>, px: vec2<i32>, p: vec2<f32>, dark: f32) -> vec3<f32> {
+    let c = frame.beacon;
+    if (c.w <= 0.0) {
+        return m;
+    }
+    let look = frame.beacon_look;
+    let eye = frame.camera.xyz;
+    let v = normalize(world_at(p, 1e-4) - eye);
+    // The ray's closest pass to the pillar's upright line, along the ray and across.
+    let to = c.xy - eye.xy;
+    let t = dot(to, v.xy) / max(dot(v.xy, v.xy), 1e-8);
+    let near = eye + v * t;
+    let across = length(near.xy - c.xy);
+    if (t <= 0.0 || across >= max(c.w, BEACON_POOL)) {
+        return m;
+    }
+    let d = textureLoad(t_depth, px, 0);
+    var wall = 1e9;
+    var out = m;
+    if (d > 0.0) {
+        let w = world_at(p, d);
+        wall = dot(w - eye, v);
+        let off = w - c.xyz;
+        let pool = max(1.0 - dot(off.xy, off.xy) / (BEACON_POOL * BEACON_POOL), 0.0)
+            * (1.0 - smoothstep(0.5, 2.5, abs(off.z)));
+        out += (m + vec3<f32>(0.01)) * BEACON_GOLD * pool * pool * look.z * mix(0.5, 1.6, dark);
+    }
+    let a = across / c.w;
+    let up = near.z - c.z;
+    let h = up / look.x;
+    if (a >= 1.0 || h >= 1.0) {
+        return out;
+    }
+    let time = frame.sun_light.w;
+    let tau = 6.2831853;
+    // Thick air spreads its light: the core softens into the glow.
+    let fog = fog_amount(t);
+    let k = mix(5.0, 2.5, fog);
+    let glow = (exp(-a * a * k) - exp(-k)) / (1.0 - exp(-k));
+    var core = exp(-a * a * 24.0);
+    // Slow swells of light climbing it.
+    let climb = 1.0 + 0.16 * sin(tau * (h * 9.0 - fract(time / 12.0))) + 0.1 * sin(tau * (h * 23.0 - fract(time / 7.5)) + 1.3);
+    if (look.w > 0.5) {
+        // The spiral: two strands winding round each other, the nearer the brighter.
+        let side = dot(near.xy - c.xy, normalize(vec2<f32>(-to.y, to.x))) / c.w;
+        let turn = tau * (up / (c.w * 7.0) - fract(time / 16.0));
+        let s = vec2<f32>(sin(turn), -sin(turn)) * 0.5;
+        let z = vec2<f32>(cos(turn), -cos(turn)) * 0.35 + 0.65;
+        let e = (vec2<f32>(side) - s) / 0.13;
+        core = core * 0.25 + dot(exp(-e * e), z);
+    }
+    core = min(core, 1.0) * mix(1.0, 0.35, fog);
+    let rest = max(1.0 - max(h, 0.0), 0.0);
+    // Its foot runs a little under the land, which hides it, whatever the far land's shape.
+    let share = look.y * climb * pow(rest, 1.6) * smoothstep(-0.3 - t * 0.02, 0.0, up)
+        * smoothstep(t - c.w * 1.5, t, wall) * mix(1.0, 0.75, dark);
+    if (share <= 0.0) {
+        return out;
+    }
+    var shown = pow(max(out, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    let gold = pow(BEACON_GOLD, vec3<f32>(1.0 / 2.2));
+    shown += gold * glow * share * BEACON_GAIN.y * (vec3<f32>(1.0) - min(shown, vec3<f32>(1.0)));
+    shown = mix(shown, max(BEACON_CORE, shown * vec3<f32>(1.0, 0.95, 0.55)), min(core * share * BEACON_GAIN.x, 1.0));
+    return pow(shown, vec3<f32>(2.2));
+}
+
 fn aces(x: vec3<f32>) -> vec3<f32> {
     // The ACES filmic curve fitted with its input and output transforms (Hill).
     let m1 = mat3x3<f32>(
@@ -998,6 +1086,8 @@ fn fs_tonemap(in: FsIn) -> @location(0) vec4<f32> {
         m = clamp(neutral_to(shoulder(c / top) * top, top, TOE * (1.0 - dark)), vec3<f32>(0.0),
                   vec3<f32>(top));
     }
+    // The waypoint's beacon, under every mark.
+    m = waypoint_beacon(m, px, in.pos.xy, dark);
     // The land's passability, under the navigation marks, in the colours asked for as the
     // screen shows them.
     let land = land_shade(px, in.pos.xy);

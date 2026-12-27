@@ -398,7 +398,7 @@ impl State {
         let Some(mut m) = found else {
             self.waiting = Some(match &self.settings.leader {
                 Some(n) => format!(
-                    "Searching for {n}. No match was found nearby, among fellowship members or among your characters on other local clients."
+                    "Searching for {n}. No match was found among nearby players, fellowship members or your characters on other local clients."
                 ),
                 None => "Waiting for a fellowship leader or one of your characters designated as leader on another local client.".to_owned(),
             });
@@ -849,8 +849,8 @@ impl<C: From<Command>> Activity<C> for Follow {
         let range = s.settings.range;
         if let Some((to, d)) = s.last_sight(view) {
             let name = s.leader.as_ref().map_or("the leader", |m| m.name.as_str());
-            let doing = format!("Walking to where {name} was last seen.");
-            let what = format!("walking to where {name} was last seen");
+            let doing = format!("Moving to the last known location of {name}.");
+            let what = format!("moving to the last known location of {name}");
             s.doing = Some(doing);
             s.walk = Some(Walk::LastSeen);
             return Step::Act(

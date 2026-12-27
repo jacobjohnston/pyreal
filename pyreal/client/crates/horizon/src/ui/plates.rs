@@ -7,7 +7,8 @@
 //! "118 / 190". The player's own debuffs on it come from the game's "You cast ... on ..." lines,
 //! timed by the spell's duration in the data. A line names the creature only, so a debuff goes on
 //! the one the spell was last cast at under that name, else the selection of that name. The
-//! effects the player's Dirty Fighting sets off go on the body they landed on.
+//! effects the player's Dirty Fighting sets off go on the body they landed on. DreamWeave sends
+//! everyone's debuffs on the creatures about, which show in place of the player's own.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,6 +23,8 @@ use crate::ui::game::{BlipKind, GameState, Nameplate, Relation};
 pub const ATTACKER_SECONDS: f64 = 20.0;
 /// The spell bit for a beneficial spell, which never shows as a debuff.
 const BENEFICIAL: u32 = 0x4;
+/// The most debuffs over a name; a count stands for the rest.
+pub const MOST_OVER_NAME: usize = 6;
 /// How long a spell cast at a creature waits for the game's line saying it landed, in seconds.
 const CAST_SECONDS: f64 = 20.0;
 
@@ -64,18 +67,19 @@ pub struct Bar {
     /// Its health and maximum, once an assess has given the maximum.
     pub numbers: Option<(u32, u32)>,
     pub level: Option<u32>,
-    /// The player's own debuffs on it.
+    /// The debuffs on it, the first [`MOST_OVER_NAME`], and how many more there are.
     pub debuffs: Vec<Shown>,
+    pub more: usize,
 }
 
-/// One of the player's own debuffs as a bar shows it.
+/// A debuff as a bar shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shown {
     pub spell: String,
     pub icon: u32,
-    /// The share of its time left, and its seconds left.
+    /// The share of its time left, and its seconds left; `None` for one with no end.
     pub left: f32,
-    pub seconds: f64,
+    pub seconds: Option<f64>,
 }
 
 /// What the health bars remember across frames.
@@ -91,7 +95,15 @@ pub struct Plates {
     /// The count of casts last taken from the game state.
     cast_count: u64,
     spells: Option<Arc<HashMap<String, SpellFacts>>>,
+    /// The same facts and each spell's name by its id, for the debuffs a world sends.
+    by_id: Option<Arc<HashMap<u32, (String, SpellFacts)>>>,
 }
+
+/// Spells DreamWeave sends for its own class abilities, by the ability's name.
+const DREAMWEAVE_NAMES: [(u32, &str); 2] = [
+    (6324, "Hunter's Mark"),
+    (5947, "Pocket Sand or Dirty Fighting"),
+];
 
 impl Plates {
     /// The character left the world: what it cast and what hit it are not the next one's.
@@ -116,7 +128,9 @@ impl Plates {
             };
             (name.to_owned(), f)
         });
+        // By id they are numbered from 1, as listed.
         Self {
+            by_id: Some(Arc::new((1..).zip(facts.clone()).collect())),
             spells: Some(Arc::new(facts.collect())),
             ..Self::default()
         }
@@ -124,6 +138,9 @@ impl Plates {
 
     /// Keep up with this frame: who hit the player and the player's casts.
     pub fn follow(&mut self, state: &GameState, time: f64, art: &crate::art::Art) {
+        if state.debuff_feed.is_some() && self.by_id.is_none() {
+            self.by_id = Some(Arc::new(spell_facts(art, |id, _| id).unwrap_or_default()));
+        }
         self.hits.retain(|(_, at)| time - *at < ATTACKER_SECONDS);
         self.hit_by.retain(|(_, at)| time - *at < ATTACKER_SECONDS);
         for h in &state.damage_hits {
@@ -215,7 +232,8 @@ impl Plates {
     /// The facts of the spell named `name`, from the data's spell table, read once.
     fn spell(&mut self, name: &str, art: &crate::art::Art) -> Option<SpellFacts> {
         if self.spells.is_none() {
-            self.spells = Some(Arc::new(spell_facts(art).unwrap_or_default()));
+            let facts = spell_facts(art, |_, name| name.to_owned()).unwrap_or_default();
+            self.spells = Some(Arc::new(facts.into_values().collect()));
         }
         self.spells.as_ref()?.get(name).copied()
     }
@@ -232,9 +250,10 @@ impl Plates {
         self.hit_by.iter().any(|(id, _)| *id == plate.id) || self.attacked_by(&plate.name)
     }
 
-    /// The player's own debuffs on `on`, oldest first, where the settings and the world show them:
-    /// with Health Bars on and Creature Debuff Bars ticked. The nameplates and the target bar both
-    /// show these, the casts' and Dirty Fighting's alike.
+    /// The debuffs on `on`, oldest first, where the settings and the world show them: with Health
+    /// Bars on and Creature Debuff Bars ticked. The nameplates and the target bar both show these:
+    /// everyone's from a world that sends them with Show Debuffs on All Monsters ticked, else the
+    /// player's own, the casts' and Dirty Fighting's alike.
     #[must_use]
     pub fn debuffs_on(
         &self,
@@ -249,6 +268,9 @@ impl Plates {
         {
             return Vec::new();
         }
+        if let Some(feed) = settings.sent_debuffs(state) {
+            return self.sent_on(feed.get(&on).map_or(&[], Vec::as_slice));
+        }
         self.debuffs
             .iter()
             .filter(|d| d.on == on && d.ends > time)
@@ -259,10 +281,47 @@ impl Plates {
                     spell: d.spell.clone(),
                     icon: d.icon,
                     left,
-                    seconds: d.ends - time,
+                    seconds: Some(d.ends - time),
                 }
             })
             .collect()
+    }
+
+    /// The debuffs a world sent as they show; a spell the data does not have is left out.
+    fn sent_on(&self, sent: &[(u32, Option<f64>)]) -> Vec<Shown> {
+        let Some(by_id) = &self.by_id else {
+            return Vec::new();
+        };
+        sent.iter()
+            .filter_map(|(id, seconds)| {
+                let (name, facts) = by_id.get(id)?;
+                let named = DREAMWEAVE_NAMES.iter().find(|(i, _)| i == id);
+                #[allow(clippy::cast_possible_truncation)] // LINT-OK: a share.
+                let left = seconds.map_or(1.0, |s| {
+                    (s / facts.duration.max(1.0)).clamp(0.0, 1.0) as f32
+                });
+                Some(Shown {
+                    spell: named.map_or_else(|| name.clone(), |(_, n)| (*n).to_owned()),
+                    icon: facts.icon,
+                    left,
+                    seconds: *seconds,
+                })
+            })
+            .collect()
+    }
+
+    /// The debuffs over the name of `on`, the first [`MOST_OVER_NAME`], and how many more.
+    fn over_name(
+        &self,
+        on: ObjectId,
+        state: &GameState,
+        settings: Settings,
+        time: f64,
+    ) -> (Vec<Shown>, usize) {
+        let mut debuffs = self.debuffs_on(on, state, settings, time);
+        let more = debuffs.len().saturating_sub(MOST_OVER_NAME);
+        debuffs.truncate(MOST_OVER_NAME);
+        (debuffs, more)
     }
 
     /// The bar over `plate`, where the settings and the world have one there.
@@ -300,7 +359,20 @@ impl Plates {
             HealthBars::All => true,
         };
         if !shown {
-            return None;
+            // A world that sends everyone's debuffs has them over the creatures with no bar too,
+            // unless the player asked for the target's alone.
+            if settings.sent_debuffs(state).is_none() || settings.health_bars == HealthBars::Target
+            {
+                return None;
+            }
+            let (debuffs, more) = self.over_name(plate.id, state, settings, time);
+            return (!debuffs.is_empty()).then_some(Bar {
+                share: None,
+                numbers: None,
+                level: None,
+                debuffs,
+                more,
+            });
         }
         let assessed = state.assessed.get(&plate.id).copied().unwrap_or_default();
         // Only a share the world sends now: the target's, or any from a world with the feed.
@@ -312,12 +384,13 @@ impl Plates {
             let now = (s.clamp(0.0, 1.0) * max as f32).round() as u32;
             (now, max)
         });
-        let debuffs = self.debuffs_on(plate.id, state, settings, time);
+        let (debuffs, more) = self.over_name(plate.id, state, settings, time);
         Some(Bar {
             share,
             numbers,
             level: assessed.level.or_else(|| target.and_then(|t| t.level)),
             debuffs,
+            more,
         })
     }
 }
@@ -333,8 +406,12 @@ pub fn cast_on(text: &str) -> Option<(&str, &str)> {
     (on != "yourself" && !on.is_empty() && !spell.is_empty()).then_some((spell, on))
 }
 
-/// Each spell's facts by name, from the spell table of the data the art holds.
-fn spell_facts(art: &crate::art::Art) -> Option<HashMap<String, SpellFacts>> {
+/// Each spell's name and facts by `key` of its id and name, from the spell table of the data the
+/// art holds.
+fn spell_facts<K: Eq + std::hash::Hash>(
+    art: &crate::art::Art,
+    key: impl Fn(u32, &str) -> K,
+) -> Option<HashMap<K, (String, SpellFacts)>> {
     use pyreal_assets::Decode as _;
     use pyreal_primitives::AssetSource as _;
     let store = art.ac_data()?;
@@ -344,17 +421,15 @@ fn spell_facts(art: &crate::art::Art) -> Option<HashMap<String, SpellFacts>> {
     Some(
         table
             .spells
-            .values()
-            .map(|s| {
-                (
-                    s.name.clone(),
-                    SpellFacts {
-                        icon: s.icon,
-                        category: s.category,
-                        duration: s.duration.map_or(0.0, |d| d.0),
-                        beneficial: s.bitfield & BENEFICIAL != 0,
-                    },
-                )
+            .iter()
+            .map(|(id, s)| {
+                let facts = SpellFacts {
+                    icon: s.icon,
+                    category: s.category,
+                    duration: s.duration.map_or(0.0, |d| d.0),
+                    beneficial: s.bitfield & BENEFICIAL != 0,
+                };
+                (key(*id, &s.name), (s.name.clone(), facts))
             })
             .collect(),
     )

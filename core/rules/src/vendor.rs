@@ -59,6 +59,26 @@ pub fn sell_price(unit_value: i32, obj_type: u32, mut rate: f32, count: i32) -> 
     p
 }
 
+/// What **you pay a vendor** that rounds each one up before counting them, as DreamWeave's do:
+/// 100 of an item worth 3 at a rate of 1.2 cost 400, where [`sell_price`] says 360.
+///
+/// The server's product of rate and value is an `f32`, and one costs at least 1. A rate of 0 or
+/// less is priced by [`sell_price`]: a vendor that sends one charges by its own rule.
+#[must_use]
+pub fn sell_price_per_unit(unit_value: i32, obj_type: u32, mut rate: f32, count: i32) -> i32 {
+    if rate <= 0.0 {
+        return sell_price(unit_value, obj_type, rate, count);
+    }
+    if obj_type == item_type::PROMISSORY_NOTE {
+        rate = 1.15;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    // LINT-OK: the server multiplies in f32 too.
+    let product = f64::from(rate * unit_value as f32);
+    let unit = to_i32_f64((product - 0.1).ceil()).max(1);
+    unit.saturating_mul(count.max(1))
+}
+
 /// What a trade note sells for, over its value, on a world whose notes know their issuer.
 pub const EARLY_NOTE_SELL_RATE: f32 = 1.1;
 /// What a vendor pays for a trade note it issued, over its value, on such a world.
@@ -83,6 +103,29 @@ pub fn early_note_buy_price(unit_value: i32, count: i32, issued_here: bool) -> i
         EARLY_NOTE_FOREIGN_BUY_RATE
     };
     buy_price(unit_value, 0, rate, count)
+}
+
+/// A row of a player's own storage says how many it holds in its name: `Eggnog (12 in vault)` is
+/// `Eggnog` and 12. `None` for any other name.
+#[must_use]
+pub fn split_vault_count(name: &str) -> Option<(&str, i64)> {
+    let (base, count) = name.strip_suffix(" in vault)")?.rsplit_once(" (")?;
+    let count = count.replace(',', "").parse().ok()?;
+    Some((base, count))
+}
+
+/// `base` named as a row that holds `count`, in the server's own words.
+#[must_use]
+pub fn with_vault_count(base: &str, count: i64) -> String {
+    let digits = count.max(0).to_string();
+    let mut grouped = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(d);
+    }
+    format!("{base} ({grouped} in vault)")
 }
 
 /// [`buy_price`] on a world whose trade notes do or do not cash anywhere. Without it only the
@@ -117,9 +160,58 @@ pub fn sell_price_on_world(
     sell_price(unit_value, obj_type, rate, count)
 }
 
+/// [`sell_price_on_world`], with each one rounded up before counting where `per_unit` says the
+/// vendor does ([`sell_price_per_unit`]).
+#[must_use]
+pub fn sell_price_rounded(
+    per_unit: bool,
+    notes_cash_anywhere: bool,
+    unit_value: i32,
+    obj_type: u32,
+    rate: f32,
+    count: i32,
+) -> i32 {
+    if per_unit && (notes_cash_anywhere || obj_type != item_type::PROMISSORY_NOTE) {
+        return sell_price_per_unit(unit_value, obj_type, rate, count);
+    }
+    sell_price_on_world(notes_cash_anywhere, unit_value, obj_type, rate, count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A vendor that rounds each one up charges more for a stack whose unit price has a fraction,
+    /// and the same where it has none. The stack rule is unchanged.
+    #[test]
+    fn a_stack_priced_per_unit_rounds_each_one_up_before_counting() {
+        let note = item_type::PROMISSORY_NOTE;
+        // 1.2 x 3 = 3.6: one costs 4, so 100 cost 400 and not ceil(360 - 0.1).
+        assert_eq!(sell_price(3, 0, 1.2, 100), 360);
+        assert_eq!(sell_price_per_unit(3, 0, 1.2, 100), 400);
+        assert_eq!(sell_price_per_unit(3, 0, 1.2, 1), 4);
+        // 1.25 x 1 = 1.25: one costs 2.
+        assert_eq!(sell_price_per_unit(1, 0, 1.25, 1000), 2000);
+        // A whole unit price is the same by either rule.
+        assert_eq!(
+            sell_price_per_unit(100, 0, 1.5, 7),
+            sell_price(100, 0, 1.5, 7)
+        );
+        // An item with no value costs 1 each, and a note is 1.15 times its value each.
+        assert_eq!(sell_price_per_unit(0, 0, 1.4, 25), 25);
+        assert_eq!(sell_price_per_unit(1000, note, 9.0, 3), 3450);
+        assert_eq!(sell_price_per_unit(5, note, 9.0, 10), 60);
+        // A rate of 0 keeps the stack rule, and a huge stack stops at the top.
+        assert_eq!(
+            sell_price_per_unit(50, 0, 0.0, 10),
+            sell_price(50, 0, 0.0, 10)
+        );
+        assert_eq!(sell_price_per_unit(i32::MAX, 0, 2.0, i32::MAX), i32::MAX);
+        // The caller chooses the rule; a world whose notes know their issuer keeps its own.
+        assert_eq!(sell_price_rounded(true, true, 3, 0, 1.2, 100), 400);
+        assert_eq!(sell_price_rounded(false, true, 3, 0, 1.2, 100), 360);
+        assert_eq!(sell_price_rounded(true, false, 1000, note, 1.5, 1), 1100);
+    }
 
     /// A world whose notes know their issuer sells one at 1.1 times its value and pays 0.8 for it;
     /// a later world's notes are 1.15 and face value, whatever the vendor's rates.
@@ -191,6 +283,25 @@ mod tests {
         // A negative rate: buy floors below zero and clamps to -1.
         assert_eq!(buy_price(100, item_type::MISC, -1.0, 1), -1);
         assert_eq!(sell_price(100, item_type::MISC, -1.0, 1), -1);
+    }
+
+    #[test]
+    fn a_vault_row_s_count_is_read_from_its_name_and_written_back() {
+        for (name, base, count) in [
+            ("Eggnog (1 in vault)", "Eggnog", 1),
+            ("Prismatic Taper (8,993 in vault)", "Prismatic Taper", 8_993),
+            (
+                "Salvage (73) (1,000,000 in vault)",
+                "Salvage (73)",
+                1_000_000,
+            ),
+        ] {
+            assert_eq!(split_vault_count(name), Some((base, count)));
+            assert_eq!(with_vault_count(base, count), name);
+        }
+        for name in ["Eggnog", "Salvage (73)", "Eggnog (many in vault)"] {
+            assert_eq!(split_vault_count(name), None);
+        }
     }
 
     /// Trade notes ignore the vendor's rate entirely.

@@ -36,6 +36,8 @@ pub use pyreal_art_pack as art_pack;
 /// The world handed to the engine.
 #[cfg(gpu)]
 pub mod bands;
+#[cfg(gpu)]
+pub mod beacon;
 pub mod bridge;
 /// The first-pixel picture.
 #[cfg(gpu)]

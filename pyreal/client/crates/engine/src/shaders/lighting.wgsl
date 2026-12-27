@@ -292,7 +292,7 @@ fn snow_glint(p: vec2<f32>, v: vec3<f32>, foot: f32) -> f32 {
 }
 
 // How much of the sun reaches `world` past the clouds: their shadow map read where the sun's line
-// from it meets their base, none past the map's reach.
+// from it meets their base, none past the map's reach; under a closed sky the same everywhere.
 fn cloud_shadow(world: vec3<f32>) -> f32 {
     let m = air.cloud_shadow;
     let sun = frame.sun_dir.xyz;
@@ -303,7 +303,8 @@ fn cloud_shadow(world: vec3<f32>) -> f32 {
     let uv = (q - m.xy) / (2.0 * m.z) + 0.5;
     let edge = 1.0 - smoothstep(0.4, 0.5, max(abs(uv.x - 0.5), abs(uv.y - 0.5)));
     let through = textureSampleLevel(cloud_shadows, air_sampler, vec2<f32>(uv.x, 1.0 - uv.y), 0.0).r;
-    return 1.0 - m.w * edge * (1.0 - through);
+    let closed = bitcast<f32>(air.deck_info.y);
+    return 1.0 - m.w * mix(edge * (1.0 - through), 1.0, closed);
 }
 
 // The volumetric clouds over pixel `p`, enlarged from their half-size picture and softened over
@@ -477,9 +478,9 @@ fn fs_mirrors(in: FsIn) -> MirrorOut {
     } else if (has(F_ATMOSPHERE) && seen.trust > 0.0) {
         // Outdoors: what stands near in place of the sky behind it.
         let up = smoothstep(-0.3, 0.5, r.z);
-        let flat = frame.sky_light.rgb * mix(0.35, 1.0, up);
+        let flat = calm_sky() * mix(0.35, 1.0, up);
         let sky_seen = sky_radiance(normalize(vec3<f32>(r.xy, max(r.z, 0.02))));
-        let around = mix(flat, bounce.rgb, bounce.a);
+        let around = mix(frame.sky_light.rgb * mix(0.35, 1.0, up), bounce.rgb, bounce.a);
         let sky = around + (mix(flat, sky_seen, up) - flat) * (1.0 - bounce.a * 0.5);
         add = k * (seen.colour - sky) * seen.trust;
     }
@@ -491,6 +492,15 @@ fn fs_mirrors(in: FsIn) -> MirrorOut {
     return out;
 }
 
+// How far before the eye retail's far plane cut the land off, metres.
+const RETAIL_FAR_PLANE: f32 = 4000.0;
+
+// Whether depth `d` at `pos` lies past retail's far plane, its own sky drawn behind the land.
+fn past_retail(pos: vec2<f32>, d: f32) -> bool {
+    return bitcast<u32>(frame.rain_ground.z) != 0u && d > 0.0
+        && (frame.view * vec4<f32>(unproject(pos, d), 1.0)).z < -RETAIL_FAR_PLANE;
+}
+
 // Whether the ground can be wet: the pipeline for a dry day is made without the rain's work
 // (`source::lighting_dry`).
 const RAINS: bool = true;
@@ -499,7 +509,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     let px = vec2<i32>(in.pos.xy);
     let d = textureLoad(g_depth, px, 0);
     let dir = view_line(pixel_ndc(in.pos.xy));
-    if (d <= 0.0) {
+    if (d <= 0.0 || past_retail(in.pos.xy, d)) {
         // Nothing drawn: the sky when the outside is seen, the dark of a dungeon when not.
         if (frame.switches.x == 0u) {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -511,11 +521,16 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
             if (air.cloud.x > 0.0) {
                 let cl = cloud_cover(in.pos.xy);
                 sky = ambience_sky(dir, heavens_behind(dir, pixel)) * (1.0 - clamp(cl.a, 0.0, 1.0))
-                    + cl.rgb * frame.ambience_clouds.rgb;
+                    + cl.rgb;
             } else {
                 sky = ambience_sky(dir, heavens(dir, pixel));
             }
             return vec4<f32>(min(sky * pre_exposure(), vec3<f32>(HDR_MOST)), 1.0);
+        }
+        let backdrop = bitcast<u32>(frame.rain_ground.z);
+        if (backdrop != 0u) {
+            let c = textureSampleLevel(textures[backdrop - 1u], samp_clamp, in.pos.xy / frame.params.zw, 0.0);
+            return vec4<f32>(c.rgb * pre_exposure(), 1.0);
         }
         return vec4<f32>(ambience_sky(dir, sky_colour(dir)) * pre_exposure(), 1.0);
     }
@@ -551,8 +566,11 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     // map's glow keeps its picture lit as it is.
     var molten = vec3<f32>(0.0);
     if ((bits & G_GLOWS) != 0u) {
-        if (glow_mapped(materials[textureLoad(g_ids, px, 0).r & ID_MATERIAL])) {
+        let glowing = materials[textureLoad(g_ids, px, 0).r & ID_MATERIAL];
+        if (glow_mapped(glowing)) {
             molten = glow_map_light(albedo, m.b * GLOW_MAP_MOST);
+        } else if (eyes_lit(glowing)) {
+            molten = eye_light(glowing, m.b, skin);
         } else {
             molten = molten_light(albedo, m.b);
             albedo *= MOLTEN_CRUST;
@@ -775,7 +793,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     if ((m.g > 0.5 || m.r < 0.1) && has(F_ATMOSPHERE) && (bits & (G_INDOOR | G_NO_MIRROR | G_WATER | G_TERRAIN)) == 0u) {
         let r = reflect(dir, n);
         let up = smoothstep(-0.3, 0.5, r.z);
-        let flat = frame.sky_light.rgb * mix(0.35, 1.0, up);
+        let flat = calm_sky() * mix(0.35, 1.0, up);
         let seen = sky_radiance(normalize(vec3<f32>(r.xy, max(r.z, 0.02))));
         let f0 = mix(vec3<f32>(0.04), albedo, m.g);
         let k = env_brdf(f0, m.r, max(dot(n, v), 0.0)) * ao;
@@ -816,7 +834,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
             c += k * (room * ROOM_SHEEN - ambient);
         } else if (((bits & G_TERRAIN) != 0u || filmed > 0.0) && has(F_ATMOSPHERE)) {
             let up = smoothstep(-0.3, 0.5, r.z);
-            let flat = frame.sky_light.rgb * mix(0.35, 1.0, up);
+            let flat = calm_sky() * mix(0.35, 1.0, up);
             let seen = sky_radiance(normalize(vec3<f32>(r.xy, max(r.z, 0.05))));
             c += k * (seen - flat) * (1.0 - bounce.a * 0.5);
         }
@@ -861,7 +879,10 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
         if (has(F_ATMOSPHERE)) {
             c = aerial(c, world, dir);
         } else {
-            c = mix(c, sky_colour(dir), fog_amount(distance(world.xy, frame.camera.xy)));
+            // Retail fogged by the whole distance.
+            let whole = bitcast<u32>(frame.rain_ground.z) != 0u;
+            let far = select(distance(world.xy, frame.camera.xy), distance(world, frame.camera.xyz), whole);
+            c = mix(c, sky_colour(dir), fog_amount(far));
         }
     }
     drop_mark = unpack4x8unorm(rain_held).z;

@@ -8,6 +8,7 @@
 //! |---|---|
 //! | `closed` | admits no character |
 //! | `quest <name>` | admits a character holding the quest flag `<name>` |
+//! | `test <name>` | admits a character that passes the server's test `<name>` (a rank, a skill) |
 //! | `no-pk`, `no-pklite`, `no-npk` | turns away player killers, lite player killers, non-player killers |
 //! | `olthoi-only`, `no-olthoi` | admits only Olthoi characters, or none |
 //! | `no-vitae` | turns away a character weakened by vitae |
@@ -42,6 +43,8 @@ pub enum Requirement {
     Closed,
     /// The character must hold this quest flag.
     Quest(String),
+    /// The character must pass this test of the server's: a society rank, a skill trained.
+    Test(String),
     /// Player killers may not use it.
     NoPk,
     /// Lite player killers may not use it.
@@ -97,7 +100,7 @@ impl Requirement {
     }
 
     /// Whether a journey keeps off a portal that asks it unless nothing else leads on: a quest
-    /// flag, or a rule the character may well not meet (Olthoi only, no vitae, an account's age
+    /// flag, a test of the server's, or a rule the character may well not meet (Olthoi only, no vitae, an account's age
     /// or subscription, an Advocate, and non-player killers turned away while the character's
     /// status `pk` is not known). A status known that the portal turns away keeps it out of
     /// routes altogether ([`Self::refuses`]).
@@ -105,6 +108,7 @@ impl Requirement {
     pub const fn avoided(&self, pk: Option<PkStatus>) -> bool {
         match self {
             Self::Quest(_)
+            | Self::Test(_)
             | Self::OlthoiOnly
             | Self::NoVitae
             | Self::AccountAge
@@ -122,6 +126,7 @@ impl Requirement {
         match (word, rest) {
             ("closed", "") => Self::Closed,
             ("quest", name) if !name.is_empty() => Self::Quest(unescape(name)),
+            ("test", name) if !name.is_empty() => Self::Test(unescape(name)),
             ("no-pk", "") => Self::NoPk,
             ("no-pklite", "") => Self::NoPkLite,
             ("no-npk", "") => Self::NoNpk,
@@ -156,6 +161,7 @@ impl fmt::Display for Requirement {
         match self {
             Self::Closed => f.write_str("closed"),
             Self::Quest(name) => write!(f, "quest {}", escape(name)),
+            Self::Test(name) => write!(f, "test {}", escape(name)),
             Self::NoPk => f.write_str("no-pk"),
             Self::NoPkLite => f.write_str("no-pklite"),
             Self::NoNpk => f.write_str("no-npk"),
@@ -257,6 +263,7 @@ mod tests {
         let all = vec![
             Requirement::Closed,
             Requirement::Quest("Gharu'n; \\Temple".into()),
+            Requirement::Test("SocietyRank".into()),
             Requirement::NoPk,
             Requirement::NoPkLite,
             Requirement::NoNpk,
@@ -291,6 +298,7 @@ mod tests {
         );
         assert!(Requirement::Night.of_the_world() && !Requirement::NoPk.of_the_world());
         assert!(Requirement::Quest("x".into()).avoided(Some(PkStatus::Pk)));
+        assert!(Requirement::Test("x".into()).avoided(Some(PkStatus::Npk)));
         assert!(
             Requirement::NoNpk.avoided(None) && !Requirement::NoNpk.avoided(Some(PkStatus::Pk))
         );

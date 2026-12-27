@@ -13,6 +13,10 @@
 //! things going first, then the least recently seen. The reading and writing of the file is the
 //! runtime's; this module owns its bytes.
 
+mod saving;
+
+pub use saving::{Owner, Save, Saving, SAVED_A_FRAME};
+
 use std::collections::BTreeMap;
 
 use pyreal_primitives::ObjectId;
@@ -71,8 +75,9 @@ impl Place {
 /// The most answers one character's file keeps.
 pub const MAX_ENTRIES: usize = 2000;
 
-/// How long a change rests before the file is written, in seconds.
-pub const SAVE_AFTER: f64 = 5.0;
+/// How long a change rests before its file's save begins, in seconds. Copying the answers for it
+/// takes up to about a second more, so the file is written some five seconds after the change.
+pub const SAVE_AFTER: f64 = 4.0;
 
 /// How old a kept answer may be before the first look this session asks again: a week.
 pub const TRUSTED_FOR_SECONDS: u64 = 7 * 24 * 3600;
@@ -281,8 +286,12 @@ pub struct AppraisalStore {
     pub unsaved_since: Option<f64>,
     /// The client's clock, as the runtime last gave it.
     pub now: f64,
-    /// A file to write and its bytes, left by a character leaving the world.
-    pub pending: Option<(std::path::PathBuf, Vec<u8>)>,
+    /// The save under way ([`World::save_appraisals`]).
+    ///
+    /// [`World::save_appraisals`]: crate::world::World::save_appraisals
+    pub saving: Option<Saving>,
+    /// A save to write, whole.
+    pub pending: Option<Save>,
 }
 
 /// The file, in the settings folder, a character's kept answers are in: by its world's address
@@ -362,39 +371,11 @@ impl AppraisalStore {
                 .iter()
                 .map(|(id, k)| (k.place, k.seen, *id))
                 .collect();
-            by_seen.sort_unstable();
-            let extra = self.entries.len() - MAX_ENTRIES;
-            for (_, _, id) in by_seen.into_iter().take(extra) {
-                self.entries.remove(&id);
+            for (_, _, id) in saving::too_many(&mut by_seen) {
+                self.entries.remove(id);
             }
         }
         self.entries.len() != before
-    }
-
-    /// The file's bytes.
-    #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut w = Writer::new();
-        w.bytes(&MAGIC);
-        w.u32(VERSION);
-        let mut kept = Vec::new();
-        for (id, k) in &self.entries {
-            let mut entry = Writer::new();
-            if k.stamp.write(&mut entry).is_err() || k.profile.write(&mut entry).is_err() {
-                continue;
-            }
-            kept.push((*id, k, entry.into_inner()));
-        }
-        w.u32(u32::try_from(kept.len()).unwrap_or(u32::MAX));
-        for (id, k, entry) in kept {
-            w.u32(id.0);
-            w.u64(k.assessed);
-            w.u64(k.seen);
-            w.u8(k.place.byte());
-            w.u32(u32::try_from(entry.len()).unwrap_or(u32::MAX));
-            w.bytes(&entry);
-        }
-        w.into_inner()
     }
 
     /// The answers in a file's bytes. A file this build cannot read is empty, and an entry it
@@ -450,6 +431,32 @@ impl AppraisalStore {
     }
 }
 
+/// A file's bytes, holding `entries`.
+#[must_use]
+pub fn to_bytes(entries: &BTreeMap<ObjectId, Kept>) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.bytes(&MAGIC);
+    w.u32(VERSION);
+    let mut kept = Vec::new();
+    for (id, k) in entries {
+        let mut entry = Writer::new();
+        if k.stamp.write(&mut entry).is_err() || k.profile.write(&mut entry).is_err() {
+            continue;
+        }
+        kept.push((*id, k, entry.into_inner()));
+    }
+    w.u32(u32::try_from(kept.len()).unwrap_or(u32::MAX));
+    for (id, k, entry) in kept {
+        w.u32(id.0);
+        w.u64(k.assessed);
+        w.u64(k.seen);
+        w.u8(k.place.byte());
+        w.u32(u32::try_from(entry.len()).unwrap_or(u32::MAX));
+        w.bytes(&entry);
+    }
+    w.into_inner()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,6 +466,7 @@ mod tests {
     use pyreal_protocol::archive::PackedHash;
 
     mod edge_cases;
+    mod saving;
     use pyreal_protocol::types::{
         appraisal::flags, ArmorProfile, HookAppraisalProfile, PropertyTables, WeaponProfile,
     };
@@ -613,8 +621,13 @@ mod tests {
         let mut w = world_at(1000 * DAY, None);
         add(&mut w, SWORD, sword_desc(PLAYER));
         answer(&mut w, SWORD, full_answer());
-        w.close_kept_appraisals();
-        w.appraisal.kept.pending.take().expect("owed a write").1
+        w.close_appraisals(Owner::Character);
+        w.appraisal
+            .kept
+            .pending
+            .take()
+            .expect("owed a write")
+            .to_bytes()
     }
 
     const VAULT: ObjectId = ObjectId(0x800D_A672);
@@ -661,8 +674,14 @@ mod tests {
         add(&mut w, GEM, gem);
         w.appraised_object_moved(GEM, PLAYER);
         open_storage(&mut w, &[SWORD, GEM]);
-        w.close_account_appraisals();
-        let bytes = w.appraisal.account.pending.take().expect("owed a write").1;
+        w.close_appraisals(Owner::Account);
+        let bytes = w
+            .appraisal
+            .account
+            .pending
+            .take()
+            .expect("owed a write")
+            .to_bytes();
         let kept = AppraisalStore::parse(&bytes);
         assert!(kept.contains_key(&SWORD) && kept.contains_key(&GEM));
 
@@ -1030,7 +1049,7 @@ mod tests {
                 },
             );
         }
-        let bytes = s.to_bytes();
+        let bytes = to_bytes(&s.entries);
         assert!(bytes.len() < 1_500_000, "{} bytes", bytes.len());
         assert_eq!(AppraisalStore::parse(&bytes).len(), MAX_ENTRIES);
     }

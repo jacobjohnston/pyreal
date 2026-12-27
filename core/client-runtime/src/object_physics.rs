@@ -241,6 +241,8 @@ pub struct ObjectPhysics {
     /// re-reads the same message costs no `calc_cross_cells`. A newer message naming the same
     /// position is handled again, as retail handles every one: the body may not be there.
     placed: BTreeMap<ObjectId, (Position, u16)>,
+    /// The position, as [`Self::placed`] keeps it, that each object with no cell was last refused.
+    refused: BTreeMap<ObjectId, (Position, u16)>,
     /// The `PhysicsState` word last written onto each body.
     ///
     /// The diff is kept here rather than read back off the body because `PhysicsObj::new` sets
@@ -290,6 +292,7 @@ impl Default for ObjectPhysics {
             retired: Vec::new(),
             posed: BTreeMap::new(),
             placed: BTreeMap::new(),
+            refused: BTreeMap::new(),
             stated: BTreeMap::new(),
             restricted: BTreeMap::new(),
             reported: None,
@@ -318,6 +321,7 @@ impl ObjectPhysics {
         }
         // A later loaded cell must re-enter even when the saved wire position is unchanged.
         self.placed.remove(&id);
+        self.refused.remove(&id);
         // **Latch, do NOT raise an edge.** The caller has already run the model half
         // of visibility departure, whose fourth line
         // queues this object for destruction in object maintenance
@@ -370,6 +374,7 @@ impl ObjectPhysics {
                 body.transient_state.set_active_bit(false);
             }
             self.placed.remove(&id);
+            self.refused.remove(&id);
             self.stats.unplaced += 1;
             if self.lost.insert(id) {
                 self.verdicts.push((id, true));
@@ -395,6 +400,7 @@ impl ObjectPhysics {
         body.update_time = now;
         body.set_active(true, now); // Existing method retains the native STATIC_PS guard.
         self.placed.remove(&id);
+        self.refused.remove(&id);
         true
     }
 
@@ -447,6 +453,7 @@ impl ObjectPhysics {
             self.retired.push(handle);
         }
         self.placed.remove(&id);
+        self.refused.remove(&id);
         self.posed.remove(&id);
         self.stated.remove(&id);
         self.restricted.remove(&id);
@@ -464,6 +471,7 @@ impl ObjectPhysics {
         self.retired.clear();
         self.posed.clear();
         self.placed.clear();
+        self.refused.clear();
         self.stated.clear();
         self.restricted.clear();
         self.lost.clear();
@@ -513,6 +521,21 @@ impl ObjectPhysics {
         game: &pyreal_client_model::World,
         exclude: Option<ObjectId>,
     ) {
+        self.sync_retrying(store, world, presences, game, exclude, true);
+    }
+
+    /// [`Self::sync`], trying an object refused where it stands again only with `retry`. A frame
+    /// syncs after each message and once more before its physics, and one try a frame is enough: a
+    /// refused placement searches metres round the spot, and a crowd's messages are many.
+    pub(crate) fn sync_retrying(
+        &mut self,
+        store: &RetailDatStore,
+        world: &mut PhysicsWorld,
+        presences: &BTreeMap<ObjectId, Presence>,
+        game: &pyreal_client_model::World,
+        exclude: Option<ObjectId>,
+        retry: bool,
+    ) {
         for handle in self.retired.drain(..) {
             world.destroy(handle);
             self.stats.destroyed += 1;
@@ -533,15 +556,14 @@ impl ObjectPhysics {
                 // about itself. The fact wanted here is the received-position handler's and the
                 // pickup event's: the server took the position away.
                 Some(*id) == exclude
-                    || presences
-                        .get(id)
-                        .is_none_or(|p| p.server_position.is_none() || p.parent.is_some())
-                    // The hull was built at one placement and the object is now drawn
-                    // at another, so it is rebuilt. Nothing on screen shows a stale hull, which is
-                    // exactly why it is checked rather than assumed constant.
-                    || presences
-                        .get(id)
-                        .is_some_and(|p| self.posed.get(id) != Some(&p.placement))
+                    || presences.get(id).is_none_or(|p| {
+                        p.server_position.is_none()
+                            || p.parent.is_some()
+                            // The hull was built at one placement and the object is now drawn
+                            // at another, so it is rebuilt. Nothing on screen shows a stale hull,
+                            // which is exactly why it is checked rather than assumed constant.
+                            || self.posed.get(id) != Some(&p.placement)
+                    })
             })
             .collect();
         for id in dead {
@@ -549,6 +571,7 @@ impl ObjectPhysics {
                 // `leave_cell` and `remove_shadows_from_cells`.
                 world.destroy(h);
                 self.placed.remove(&id);
+                self.refused.remove(&id);
                 self.posed.remove(&id);
                 self.stated.remove(&id);
                 self.restricted.remove(&id);
@@ -650,7 +673,9 @@ impl ObjectPhysics {
                 self.restricted.insert(id, w);
                 self.stats.weenies_pushed += 1;
             }
-            if self.placed.get(&id) == Some(&(pos, p.position_ts)) {
+            if self.placed.get(&id) == Some(&(pos, p.position_ts))
+                || !retry && self.refused.get(&id) == Some(&(pos, p.position_ts))
+            {
                 continue;
             }
             // **The create and an ordinary position update are different calls.**
@@ -716,6 +741,7 @@ impl ObjectPhysics {
             };
             if outcome {
                 self.placed.insert(id, (pos, p.position_ts));
+                self.refused.remove(&id);
                 self.stats.moved += 1;
                 // Cancel the scheduled destruction — the object has a cell again, so it
                 // comes back off the queue. Only for an id **this** latch doomed: retail's
@@ -764,6 +790,7 @@ impl ObjectPhysics {
                     body.transient_state.set_active_bit(false);
                 }
                 self.placed.remove(&id);
+                self.refused.insert(id, (pos, p.position_ts));
                 self.stats.unplaced += 1;
                 // The retry is only half of what retail does here; without the other half an
                 // object the client can never place would stay on the screen for the life of the

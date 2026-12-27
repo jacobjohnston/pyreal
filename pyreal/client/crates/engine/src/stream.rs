@@ -66,6 +66,9 @@ const KEEP_SLACK: i32 = 2;
 /// How much nearer than the square's edge the trees reach their cards, metres: the eye stands a
 /// little off the body the square follows.
 const CARD_SLACK: f32 = 16.0;
+/// Blocks the land for the picture from above is made past what the picture shows, so a walk goes
+/// on a while before it is made again.
+const ABOVE_SLACK: i32 = 4;
 /// Scenery objects placed in one step.
 const SCENERY_RUN: usize = 48;
 /// A step of statics, scenery or far trees stops once it has taken this long, ms: one heavy
@@ -158,6 +161,8 @@ enum Job {
     /// The far field round a block, out so far, its landmarks under the rule standing on their
     /// ground with the finest level drawn to the range given.
     Far(u64, Area, Block, i32, Rule, f32),
+    /// The ground round a block, out so far, for the picture from above.
+    Above(u64, Area, Block, i32),
     Land(u64, Vec<crate::land::BlockLand>, Block, usize, Vec2, Block),
 }
 
@@ -167,6 +172,8 @@ enum Done {
     Marks(u64, Block, Vec<Landmark>),
     /// A far field round a block, planned in render space round the origin block given.
     Far(u64, Block, u16, Box<FarField>),
+    /// The same for the picture from above, with how far out it was asked for.
+    Above(u64, (Block, i32), u16, Box<FarField>),
     Land(u64, Block, Box<LandField>),
 }
 
@@ -354,6 +361,12 @@ fn work(
                 field.prepare();
                 Done::Far(g, centre, area.center, Box::new(field))
             }
+            Job::Above(g, area, centre, radius) => {
+                let mut field = world::far_field_round(store, region, area, centre, radius);
+                field.smooth = smoothing > 0;
+                field.prepare();
+                Done::Above(g, (centre, radius), area.center, Box::new(field))
+            }
             Job::Land(g, lands, first, blocks, origin, centre) => {
                 let refs: Vec<&crate::land::BlockLand> = lands.iter().collect();
                 Done::Land(
@@ -471,6 +484,10 @@ pub struct Stream {
     far_field: Option<(Block, FarField)>,
     far_asked: Option<Block>,
     far_centre: Option<Block>,
+    /// The same for the picture from above ([`Self::land_above`]), each with how far out it goes.
+    above_field: Option<((Block, i32), FarField)>,
+    above_asked: Option<(Block, i32)>,
+    above_made: Option<(Block, i32)>,
     /// The eye's velocity over the ground, metres a second, and where it was last, metres from
     /// the world's corner, and when.
     velocity: Vec2,
@@ -523,6 +540,13 @@ fn in_world((x, y): Block) -> bool {
     (0..=0xFE).contains(&x) && (0..=0xFE).contains(&y)
 }
 
+/// Moves a field not yet drawn by `d`, as render space moves.
+fn move_field(f: &mut FarField, d: Vec2) {
+    f.origin += d;
+    f.near_min += d;
+    f.near_max += d;
+}
+
 fn chebyshev(a: Block, b: Block) -> i32 {
     (a.0 - b.0).abs().max((a.1 - b.1).abs())
 }
@@ -568,6 +592,9 @@ impl Stream {
             far_field: None,
             far_asked: None,
             far_centre: None,
+            above_field: None,
+            above_asked: None,
+            above_made: None,
             velocity: Vec2::ZERO,
             eye_was: None,
             fast_updates: 0,
@@ -728,6 +755,9 @@ impl Stream {
         self.far_field = None;
         self.far_asked = None;
         self.far_centre = None;
+        self.above_field = None;
+        self.above_asked = None;
+        self.above_made = None;
         self.land = None;
         self.land_asked = None;
         self.tree_run = None;
@@ -918,17 +948,16 @@ impl Stream {
                     if g == self.generation && self.far_asked == Some(c) =>
                 {
                     // Planned before render space moved on: moved with it.
-                    let from = (i32::from(from >> 8), i32::from(from & 0xFF));
-                    #[allow(clippy::cast_precision_loss)]
-                    let d = Vec2::new(
-                        ((from.0 - self.origin.0) * 192) as f32,
-                        ((from.1 - self.origin.1) * 192) as f32,
-                    );
-                    f.origin += d;
-                    f.near_min += d;
-                    f.near_max += d;
+                    move_field(&mut f, self.since(from));
                     self.far_asked = None;
                     self.far_field = Some((c, *f));
+                }
+                Done::Above(g, of, from, mut f)
+                    if g == self.generation && self.above_asked == Some(of) =>
+                {
+                    move_field(&mut f, self.since(from));
+                    self.above_asked = None;
+                    self.above_field = Some((of, *f));
                 }
                 Done::Land(g, c, l) if g == self.generation && self.land_asked == Some(c) => {
                     self.land = Some((c, *l));
@@ -936,6 +965,17 @@ impl Stream {
                 _ => {}
             }
         }
+    }
+
+    /// How far render space's origin has moved since it was block `from` (as an id).
+    fn since(&self, from: u16) -> Vec2 {
+        let from = (i32::from(from >> 8), i32::from(from & 0xFF));
+        #[allow(clippy::cast_precision_loss)]
+        let d = Vec2::new(
+            ((from.0 - self.origin.0) * 192) as f32,
+            ((from.1 - self.origin.1) * 192) as f32,
+        );
+        d
     }
 
     /// The far terrain's first range for this reach.
@@ -1134,6 +1174,52 @@ impl Stream {
                 if let Some(far) = engine.far.as_mut() {
                     far.set_near(&engine.gpu, min, max);
                 }
+            }
+        }
+    }
+
+    /// The ground past the exact cells ([`Engine::above_land`]) for a picture from above reaching
+    /// `half` metres round a place in block `at`: asked for when what is made falls short, and put
+    /// beside the drawn square. Whether it is there to draw.
+    pub fn land_above(
+        &mut self,
+        engine: &mut Engine,
+        loader: &mut AssetLoader,
+        at: Block,
+        half: f32,
+    ) -> bool {
+        let Some(centre) = self.centre else {
+            return false;
+        };
+        let reach = pyreal_primitives::num::to_i32((half / 192.0).ceil()) + 1;
+        let holds = |(c, r): (Block, i32)| chebyshev(c, at) + reach <= r;
+        if let Some((of, f)) = self.above_field.take() {
+            let first = self.first_range();
+            engine.above_land = Some(world::far_terrain(
+                engine,
+                loader,
+                &self.store,
+                &self.region,
+                f,
+                first,
+            ));
+            self.above_made = Some(of);
+        }
+        let there = self.above_made.is_some_and(holds);
+        let (min, max) = self.near_rect(centre);
+        match engine.above_land.as_mut() {
+            Some(land) if there => {
+                land.set_near(&engine.gpu, min, max);
+                true
+            }
+            _ => {
+                if self.above_asked.is_none() {
+                    let of = (at, reach + ABOVE_SLACK);
+                    self.above_asked = Some(of);
+                    let job = Job::Above(self.generation, self.area(), of.0, of.1);
+                    self.workers.ask(job, true);
+                }
+                false
             }
         }
     }
@@ -1980,10 +2066,10 @@ impl Stream {
         // A far field waiting moves with the rest (one being made is moved when it comes back); a
         // land field asked for in the old space is asked for again.
         if let Some((_, f)) = self.far_field.as_mut() {
-            let d = delta.truncate();
-            f.origin += d;
-            f.near_min += d;
-            f.near_max += d;
+            move_field(f, delta.truncate());
+        }
+        if let Some((_, f)) = self.above_field.as_mut() {
+            move_field(f, delta.truncate());
         }
         self.land = None;
         self.land_asked = None;

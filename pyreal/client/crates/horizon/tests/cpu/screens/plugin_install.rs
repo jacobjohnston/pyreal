@@ -103,11 +103,11 @@ fn the_question_names_the_websites_and_the_account_in_plain_words() {
     let t = question(2, true, false).text();
     assert!(t.contains("\"Trade Helper\" 1.2.0 can connect to"), "{t}");
     assert!(t.contains("site1.example.org\nsite2.example.org"), "{t}");
-    assert!(t.contains("It can see your account name."), "{t}");
+    assert!(t.contains("This plugin can read your account name."), "{t}");
     let t = question(0, true, true).text();
     assert_eq!(
         t,
-        "\"Trade Helper\" 1.2.0 can now also see your account name."
+        "\"Trade Helper\" 1.2.0 can now also read your account name."
     );
     let many = question(13, false, false).text();
     assert!(many.ends_with("and 3 more websites"), "{many}");

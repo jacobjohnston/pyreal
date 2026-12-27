@@ -221,6 +221,28 @@ fn a_character_being_deleted_is_restored_with_the_same_button() {
     assert!(log_ons(&actions).is_empty(), "{actions:?}");
 }
 
+/// A click on the selected character's card asks to log in only once the server has finished with
+/// the data files, as Enter does.
+#[test]
+fn a_click_on_the_selected_card_waits_for_the_data_files_to_be_updated() {
+    let mut state = account();
+    state.connect_phase = pyreal_horizon::ui::game::ConnectPhase::Updating;
+    let list = layout().list;
+    let card = (list.x + (list.w - 8.0) / 2.0, list.y + 30.0);
+    let mut h = Harness::new(HorizonOptions::default());
+    h.frame(&state);
+    let mut actions = click(&mut h, &state, card).character_actions;
+    h.input.keys.push(vk::ENTER);
+    actions.extend(h.frame(&state).character_actions);
+    assert!(log_ons(&actions).is_empty(), "{actions:?}");
+    state.connect_phase = pyreal_horizon::ui::game::ConnectPhase::Ready;
+    let mut actions = click(&mut h, &state, card).character_actions;
+    assert!(log_ons(&actions).is_empty(), "nothing before the yes");
+    h.input.keys.push(vk::ENTER);
+    actions.extend(h.frame(&state).character_actions);
+    assert_eq!(log_ons(&actions), vec![ObjectId(0x5000_0001)]);
+}
+
 #[test]
 fn exit_on_character_select_quits() {
     let state = account();

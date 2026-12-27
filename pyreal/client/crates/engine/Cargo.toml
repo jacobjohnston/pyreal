@@ -23,6 +23,8 @@ pyreal-dat.workspace = true
 pyreal-assets.workspace = true
 # The landscape's meshes, split direction, terrain merge plans and scenery placement.
 pyreal-terrain.workspace = true
+# Retail's detail rings.
+pyreal-landscape.workspace = true
 # The landblock ids, the region loader and the static shapes scenery placement tests.
 pyreal-world-data.workspace = true
 # The sky's time-of-day lighting and fog.

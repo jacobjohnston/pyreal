@@ -99,7 +99,10 @@ fn is_deed(request: &UiRequest) -> bool {
         UiRequest::Select(id) => id.0 != 0,
         UiRequest::DragDrop { target, .. } => matches!(
             target,
-            DropTarget::World | DropTarget::EquipCanvas | DropTarget::EquipLocation { .. }
+            DropTarget::World
+                | DropTarget::Object(_)
+                | DropTarget::EquipCanvas
+                | DropTarget::EquipLocation { .. }
         ),
         UiRequest::Inventory(i) => matches!(
             i,
@@ -302,6 +305,10 @@ pub struct HorizonFrontEnd {
     looks: crate::looks::Looks,
     /// The look of the character selected on character select, when one is remembered.
     lobby_look: Option<crate::looks::Look>,
+    /// The mule's body as the Forms view's preview space was last built.
+    mule_built: Option<crate::looks::Look>,
+    /// How far that body reaches, which its view is framed from.
+    mule_reach: Option<pyreal_client_contract::overlay::PreviewReach>,
     /// What went wrong, for the shell to log.
     pub errors: Vec<String>,
     /// The chat windows' titles the game has set, by window id.
@@ -388,6 +395,8 @@ impl HorizonFrontEnd {
             doll_built: None,
             looks,
             lobby_look: None,
+            mule_built: None,
+            mule_reach: None,
             keys: None,
             key_requests: Vec::new(),
             abuse_code: None,
@@ -1022,6 +1031,7 @@ impl HorizonFrontEnd {
         // The shortcut slots holding command buttons are not empty to the runtime, while
         // RynthSuite is on.
         cx.set_held_shortcut_slots(self.ui.windows.bar_button_slots());
+        cx.show_shortcut_slots(self.ui.hud.action_slots());
         if let Some(id) = cx.take_world_menu() {
             self.ui.windows.ask_world_menu(id);
         }
@@ -1058,6 +1068,7 @@ impl HorizonFrontEnd {
         let proc_scripts = cx.take_proc_scripts();
         let own_deaths = cx.hud_mut().take_own_deaths();
         let mut state = crate::state::snapshot(cx, chat);
+        self.keep_shortcuts(cx, &state);
         if let Some(item) = self.carry_asked.take() {
             self.carry_now(&state, item);
         }
@@ -1158,6 +1169,32 @@ impl HorizonFrontEnd {
                     .filter_map(|id| Some((id, healths.share(id)?)))
                     .collect();
             }
+            let feed = &cx.model().server_feed.debuffs;
+            state.debuff_feed = feed.sent().then(|| {
+                state
+                    .nameplates
+                    .iter()
+                    .map(|n| n.id)
+                    .chain(state.target.as_ref().map(|t| t.id))
+                    .chain(self.ui.hud.alt)
+                    .map(|id| (id, feed.on(id, cx.now()).collect::<Vec<_>>()))
+                    .filter(|(_, debuffs)| !debuffs.is_empty())
+                    .collect()
+            });
+            state.in_thread = cx.model().server_feed.zone.in_thread;
+            let givers = &cx.model().server_feed.quest_givers;
+            state.quest_givers = state
+                .nameplates
+                .iter()
+                .map(|n| n.id)
+                .chain(state.target.as_ref().map(|t| t.id))
+                .filter_map(|id| Some((id, givers.on(id, cx.now())?)))
+                .collect();
+            state.quest_giver_wcids = state
+                .quest_givers
+                .keys()
+                .map(|id| (*id, view.item_wcid(*id)))
+                .collect();
             state.cast_at = cx
                 .model()
                 .magic
@@ -1249,7 +1286,9 @@ impl HorizonFrontEnd {
             .filter(|t| crate::ring::ringed(t.relation))
             .map(|t| (t.id, t.relation));
         self.remember_look(cx, &state);
-        if !served_looks(&mut self.looks, &state, &cx.pregame().served_looks) {
+        self.remember_mule_look(cx, &state);
+        // In the world the player's own look is the one kept.
+        if !state.in_world && !served_looks(&mut self.looks, &state, &cx.pregame().served_looks) {
             self.errors
                 .push("the characters' looks could not be saved".to_owned());
         }
@@ -1257,6 +1296,7 @@ impl HorizonFrontEnd {
             self.errors
                 .push("the characters' looks could not be saved".to_owned());
         }
+        served_details(&mut state, &cx.pregame().served_details);
         self.examine_and_containers(cx, &mut state, notices);
         self.info_words(cx, &mut state);
         state.shop_buying = std::mem::take(&mut self.shop_buying);
@@ -1319,7 +1359,12 @@ impl HorizonFrontEnd {
                 .unwrap_or(notice);
             state.failure = Some(text);
             state.disconnected = true;
+            state.failure_line.clone_from(&cx.pregame().disconnect_line);
         }
+        state.server_log_offs = cx.pregame().server_log_offs;
+        state
+            .server_log_off_line
+            .clone_from(&cx.pregame().server_log_off_line);
         {
             let view = cx.hud().view(cx.objects());
             state.game_time = view.game_date_time();
@@ -1866,6 +1911,7 @@ impl HorizonFrontEnd {
                 crate::options::CHARACTER_BACKUP_KEY => {
                     options.character_backup = value == "true";
                 }
+                crate::options::RECONNECT_KEY => options.reconnect = value == "true",
                 "spell-dimming" => options.spell_dimming = value == "true",
                 "combat-ammo" => options.combat_ammo = value == "true",
                 crate::options::BARS_LOCKED_KEY | crate::options::SPELL_BARS_LOCKED_KEY => {
@@ -1894,6 +1940,9 @@ impl HorizonFrontEnd {
                     options.monster_weaknesses = value == "true";
                 }
                 crate::options::CORPSE_LOOT_KEY => options.corpse_loot = value == "true",
+                crate::options::LEARNED_SPELL_OPENS_KEY => {
+                    options.learned_spell_opens = value == "true";
+                }
                 crate::options::POPOUTS_KEY => options.allow_popouts = value == "true",
                 crate::options::REMEMBER_WINDOWS_KEY => {
                     options.remember_windows = value == "true";
@@ -1927,9 +1976,19 @@ impl HorizonFrontEnd {
                         options.spell_rows = n;
                     }
                 }
+                "action-rows" => {
+                    if let Some(n) = crate::options::parse_action_rows(value) {
+                        options.action_rows = n;
+                    }
+                }
                 "status-bar-style" => {
                     if let Some(s) = crate::ui::hud::StatusStyle::from_word(value) {
                         options.status_style = s;
+                    }
+                }
+                "party-list-size" => {
+                    if let Some(s) = crate::ui::hud::party::PartySize::from_word(value) {
+                        options.party_size = s;
                     }
                 }
                 "colour-scheme" => {
@@ -1949,6 +2008,11 @@ impl HorizonFrontEnd {
                 "waypoints" => {
                     if let Some(s) = crate::ui::waypoint::WaypointStyle::from_word(value) {
                         options.waypoint_style = s;
+                    }
+                }
+                crate::options::WAYPOINT_BEACON_KEY => {
+                    if let Some(s) = crate::ui::waypoint::BeaconStyle::from_word(value) {
+                        options.waypoint_beacon = s;
                     }
                 }
                 crate::ui::waypoint::UNITS_KEY => {
@@ -2036,7 +2100,8 @@ impl HorizonFrontEnd {
             Some((id, ..)) => (None, doll.map(|d| (id, d))),
             None => (doll, None),
         };
-        let spaces: Vec<_> = [self.creation_preview(cx, dt), here]
+        let mule = self.mule_preview(cx, dt);
+        let spaces: Vec<_> = [self.creation_preview(cx, dt), here, mule]
             .into_iter()
             .flatten()
             .collect();
@@ -2066,6 +2131,14 @@ impl HorizonFrontEnd {
         }
         cx.present_mut()
             .set_waypoint_ring(self.ui.waypoint_ring.filter(|_| shown));
+        cx.present_mut()
+            .set_waypoint_beacon(self.ui.waypoint_beacon.filter(|_| shown));
+        let awake: &[_] = if self.in_gameplay() {
+            self.ui.windows.exploration.awake()
+        } else {
+            &[]
+        };
+        cx.present_mut().set_awake(awake);
         cx.present_mut()
             .ask_above(self.ui.hud.above_ask.take().filter(|_| shown));
         #[allow(clippy::cast_precision_loss)] // window pixels
@@ -2114,7 +2187,7 @@ impl HorizonFrontEnd {
         let heritage = state.heritage_group;
         // The heritage's standing pose, still.
         let rest = pyreal_ui_logic::chargen::rest_animation_enum(state.heritage_group);
-        let heading = creation.heading;
+        let heading = creation.turn.heading(crate::ui::creation::HEADING);
         let store = Arc::clone(cx.store());
         let assets = Arc::clone(cx.anim_assets());
         let palettes = &mut self.creation_palettes;
@@ -2214,6 +2287,11 @@ impl HorizonFrontEnd {
         let in_world = self.ui.screen == crate::ui::Screen::Game;
         let window = self.ui.windows.doll.take();
         let lobby = self.ui.pregame.doll.take();
+        let turn = if in_world {
+            self.ui.windows.doll_turn
+        } else {
+            self.ui.pregame.doll_turn
+        };
         // In the world, the player as they stand; on character select, the selected character
         // as they stood when they were last in the world.
         let (placed, look, heritage, scale, motion_table) = if in_world {
@@ -2292,7 +2370,6 @@ impl HorizonFrontEnd {
                 self.errors
                     .push(format!("the paper doll {:08X} did not load", look.0 .0));
             }
-            present.preview_set_heading(id, 0, pd::HEADING_DEGREES);
             // On character select the body plays its own idle, from its setup's motion table;
             // the Character window, and a body without one, holds the paper doll's pose.
             let idle = if in_world {
@@ -2335,11 +2412,155 @@ impl HorizonFrontEnd {
             }
             self.doll_built = Some(look);
         }
+        // It faces as the player last turned it.
+        present.preview_set_heading(id, 0, turn.heading(pd::HEADING_DEGREES));
         present.preview_set_scale(id, 0, scale);
         present.preview_set_camera_position(
             id,
             pyreal_primitives::Vec3::new(camera.0, camera.1, camera.2),
         );
+        present.preview_set_camera_direction(
+            id,
+            pyreal_primitives::Vec3::new(
+                pd::CAMERA_TARGET.0,
+                pd::CAMERA_TARGET.1,
+                pd::CAMERA_TARGET.2,
+            ),
+        );
+        present.preview_use_time(id, dt);
+        Some((id, rect, at))
+    }
+
+    /// Keep the mule's look while it stands near on DreamWeave, under the form it wears, so the
+    /// Form view can show it when it is away.
+    fn remember_mule_look<S: Shell>(
+        &mut self,
+        cx: &mut Cx<'_, S>,
+        state: &crate::ui::game::GameState,
+    ) {
+        if !state.in_world || state.name.is_empty() {
+            return;
+        }
+        let Some(look) = state
+            .mule_near
+            .and_then(|id| creature_look(cx.objects().presence(id)?))
+        else {
+            return;
+        };
+        let key = self
+            .ui
+            .windows
+            .dreamweave
+            .mule
+            .look_key(&state.address, &state.name);
+        if !self.looks.remember(&key, look) {
+            self.errors
+                .push("the mule's look could not be saved".to_owned());
+        }
+    }
+
+    /// The mule in the examination preview space where the DreamWeave window's Forms view shows
+    /// it: as it stands near the player, else as it last stood in that form.
+    fn mule_preview<S: Shell>(
+        &mut self,
+        cx: &mut Cx<'_, S>,
+        dt: f64,
+    ) -> Option<(
+        pyreal_client_contract::overlay::PreviewSpace,
+        crate::draw::Rect,
+        usize,
+    )> {
+        use pyreal_client_contract::overlay::{PreviewLight, PreviewSpace};
+        use pyreal_ui_logic::paper_doll as pd;
+        let id = PreviewSpace::Examine;
+        let placed = self.ui.windows.dreamweave.mule_figure.take();
+        let look = placed.as_ref().and_then(|(_, _, near, key)| {
+            let live = near.and_then(|n| creature_look(cx.objects().presence(n)?));
+            match live {
+                Some(l) => {
+                    if !self.looks.remember(key, l.clone()) {
+                        self.errors
+                            .push("the mule's look could not be saved".to_owned());
+                    }
+                    Some(l)
+                }
+                None => self.looks.get(key).cloned(),
+            }
+        });
+        self.ui.windows.dreamweave.mule_figure_shown = look.is_some();
+        let (Some((rect, at, ..)), Some(look)) = (placed, look) else {
+            if self.mule_built.take().is_some() {
+                cx.present_mut().preview_remove_all_objects(id);
+            }
+            return None;
+        };
+        let store = Arc::clone(cx.store());
+        let assets = Arc::clone(cx.anim_assets());
+        let setup = pyreal_animation::data::AnimAssets::setup(&*assets, look.setup);
+        let present = cx.present_mut();
+        if present.preview_ensure(id, &assets) {
+            self.mule_built = None;
+            present.preview_set_light(
+                id,
+                PreviewLight::Directional,
+                pd::LIGHT_INTENSITY,
+                pyreal_primitives::Vec3::new(
+                    pd::LIGHT_DIRECTION.0,
+                    pd::LIGHT_DIRECTION.1,
+                    pd::LIGHT_DIRECTION.2,
+                ),
+            );
+        }
+        present.preview_set_fov(id, pyreal_client_contract::overlay::PreviewReach::FOV);
+        if self.mule_built.as_ref() != Some(&look) {
+            present.preview_remove_all_objects(id);
+            if !matches!(
+                present.preview_add_object_dressed(id, &store, look.setup, Some(&look.desc)),
+                Ok(Some(_))
+            ) {
+                self.errors
+                    .push(format!("the mule's body {:08X} did not load", look.setup.0));
+            }
+            // Its own idle, from the motion table it had in the world, else its setup's.
+            let motions = Some(look.motion_table)
+                .filter(|m| m.0 != 0)
+                .or_else(|| setup.as_ref().and_then(|s| s.default_motion_table));
+            present.preview_clear_sequence_anims(id, 0);
+            let idle = motions.map_or_else(Vec::new, |m| idle_cycle(&*assets, m));
+            for (n, anim) in idle.iter().enumerate() {
+                present.preview_set_sequence_animation(
+                    id,
+                    0,
+                    anim.anim_id,
+                    n == 0,
+                    anim.low_frame,
+                    anim.framerate,
+                );
+            }
+            // How far it reaches over that idle, at its own size, is what the view is framed
+            // from: measured once, so the view holds still while the body sways and turns.
+            present.preview_set_scale(id, 0, look.scale);
+            self.mule_reach = present.preview_reach(id, 0, &store);
+            self.mule_built = Some(look.clone());
+        }
+        let turn = self.ui.windows.dreamweave.mule_turn;
+        present.preview_set_heading(id, 0, turn.heading(MULE_HEADING));
+        present.preview_set_scale(id, 0, look.scale);
+        // The camera stands level with the body's middle, far enough back for the whole of it
+        // however it is turned.
+        use pyreal_client_contract::overlay::PreviewReach;
+        let reach = self.mule_reach.unwrap_or_else(|| {
+            let (centre, radius) = setup.as_ref().map_or((0.9, 1.0), |s| body_sphere(s));
+            // Nothing measured it: the round its setup names, as a body that wide all the way up.
+            let (low, high) = (centre - radius, centre + radius);
+            PreviewReach::of(&[
+                (radius * look.scale, low * look.scale),
+                (radius * look.scale, high * look.scale),
+            ])
+        });
+        let aspect = if rect.h > 0.0 { rect.w / rect.h } else { 1.0 };
+        let (back, up) = reach.camera(PreviewReach::FOV, aspect, PreviewReach::ROOM);
+        present.preview_set_camera_position(id, pyreal_primitives::Vec3::new(0.0, -back, up));
         present.preview_set_camera_direction(
             id,
             pyreal_primitives::Vec3::new(
@@ -2723,6 +2944,21 @@ impl HorizonFrontEnd {
         self.carry_asked = Some(item);
     }
 
+    /// Put back the shortcuts this computer keeps for the character once the server has sent
+    /// theirs, and keep each change after that.
+    fn keep_shortcuts<S: Shell>(&mut self, cx: &mut Cx<'_, S>, state: &crate::ui::game::GameState) {
+        let hud = &mut self.ui.hud;
+        if cx.wants_kept_shortcuts() {
+            if state.in_world && !state.name.is_empty() {
+                let dir = hud.settings_dir.as_deref();
+                let kept = hud.kept_shortcuts.load(dir, &state.address, &state.name);
+                cx.restore_shortcuts(kept);
+            }
+        } else if let Some(now) = cx.kept_shortcuts() {
+            hud.kept_shortcuts.follow(now);
+        }
+    }
+
     fn carry_now(&mut self, state: &crate::ui::game::GameState, item: pyreal_primitives::ObjectId) {
         let Some(it) = state
             .pack
@@ -2928,6 +3164,21 @@ fn listed_looks(looks: &mut crate::looks::Looks, state: &mut crate::ui::game::Ga
     saved
 }
 
+/// What the world says of the listed characters, over what was remembered of them.
+fn served_details(
+    state: &mut crate::ui::game::GameState,
+    served: &[pyreal_client_contract::pregame::ServedDetails],
+) {
+    for d in served {
+        if !state.characters.iter().any(|c| c.id == d.id) {
+            continue;
+        }
+        state.levels.insert(d.id, d.level);
+        state.heritages.insert(d.id, d.heritage);
+        state.character_details.insert(d.id, d.clone());
+    }
+}
+
 /// The animations of a body's idle: `motion_table`'s default stance and that stance's default
 /// motion, as a body standing in the world plays them. Empty when there is no such table or
 /// cycle.
@@ -2987,6 +3238,35 @@ fn undressed(state: &pyreal_chargen::CharGenState, dressed: bool) -> pyreal_char
         shown.footwear_style = -1;
     }
     shown
+}
+
+/// A creature's look as it stands in the world; none while its setup is not known.
+fn creature_look(p: &pyreal_client_runtime::objects::Presence) -> Option<crate::looks::Look> {
+    Some(crate::looks::Look {
+        setup: p.setup_id?,
+        desc: pyreal_client_runtime::movement::to_anim_objdesc(&p.objdesc),
+        heritage: 0,
+        scale: p.scale,
+        level: 0,
+        motion_table: p.mtable_id.unwrap_or(pyreal_primitives::DataId(0)),
+    })
+}
+
+/// The way the mule's body faces in its preview, in degrees: turned a little from the camera.
+const MULE_HEADING: f32 = 205.0;
+/// The height of a body's middle and how far it reaches from there, from its setup: its
+/// selection sphere, else its sorting sphere, else its height and radius.
+fn body_sphere(setup: &pyreal_animation::data::SetupData) -> (f32, f32) {
+    [setup.selection_sphere, setup.sorting_sphere]
+        .into_iter()
+        .find(|s| s.radius > 0.0)
+        .map_or_else(
+            || {
+                let half = (setup.height / 2.0).max(0.5);
+                (half, half.max(setup.radius))
+            },
+            |s| (s.center.z, s.radius),
+        )
 }
 
 /// The seconds since the previews last moved, read from the runtime's clock `now` and
@@ -3506,6 +3786,27 @@ mod tests {
         assert_eq!(cora.desc.palette_id, DataId(0x0400_007E));
         assert_eq!(kept.get(&key(&one.address, "")), None);
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_world_s_word_on_a_listed_character_goes_over_the_remembered_one() {
+        use pyreal_client_contract::pregame::ServedDetails;
+        let mut one = listing("127.0.0.1", 9000);
+        one.levels.insert(CORA, 30);
+        let cora = ServedDetails {
+            id: CORA,
+            heritage: 2,
+            level: 47,
+            ..ServedDetails::default()
+        };
+        let other = ServedDetails {
+            id: ObjectId(0x5000_0009),
+            ..cora.clone()
+        };
+        super::served_details(&mut one, &[cora.clone(), other]);
+        assert_eq!(one.levels, [(CORA, 47)].into());
+        assert_eq!(one.heritages, [(CORA, 2)].into());
+        assert_eq!(one.character_details, [(CORA, cora)].into());
     }
 
     #[test]

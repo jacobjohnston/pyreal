@@ -281,7 +281,7 @@ pub fn gate_of(key: &str) -> Option<BotFeature> {
 fn owner(key: &str) -> &'static str {
     match key.split_once('.').map_or(key, |(a, _)| a) {
         "combat" => "Auto-Combat",
-        "shape" => "The monster rule for anything else",
+        "shape" | "debuff" => "The monster rule for anything else",
         "heal" => "Auto-Heal",
         "buff" => "Auto-Buff",
         "loot" => "Auto-Loot",
@@ -410,9 +410,9 @@ fn scale_steps(w: &Windows) -> (Vec<f32>, Vec<String>) {
     (steps, names)
 }
 
-/// The place of the character's corpse, while one out on the land is on record.
+/// The place of the newest death's corpse, while one out on the land is on record.
 fn corpse_of(w: &Windows, state: &GameState) -> Option<crate::ui::waypoint::Waypoint> {
-    w.waypoints.corpse.waypoint(&state.name)
+    w.waypoints.corpse.record()?.waypoint(&state.name)
 }
 
 /// One of Pyreal's own settings as it is, with its list's choices and why it is held.

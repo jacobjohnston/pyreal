@@ -1,6 +1,6 @@
 //! The DreamWeave mule kept between logins: what it holds, its room, setting, sharing, activity
 //! and form, kept per account, drawn at once with how old it is, replaced by what DreamWeave shows,
-//! sent to the character's backup, and nothing of it with Server-Specific Interfaces off.
+//! sent to the character's backup, and nothing of it with Show DreamWeave Interface off.
 
 use std::path::{Path, PathBuf};
 
@@ -16,10 +16,10 @@ use pyreal_primitives::{DataId, ObjectId};
 use crate::Harness;
 
 const ADDRESS: &str = "play.acdreamweave.com:9000";
-const ACCOUNT: &str = "ethanacct";
+const ACCOUNT: &str = "larkacct";
 const VAULT: u32 = 0x800D_A672;
 const WALL: u64 = 1_797_610_000;
-const NOTE: &str = "Ethanbow's Vault[0x800DA672]: BuyRate: 0% SellRate: 0% MaxValue: 2,147,483,647 Buy: Disabled Sell: Disabled";
+const NOTE: &str = "Larkbow's Vault[0x800DA672]: BuyRate: 0% SellRate: 0% MaxValue: 2,147,483,647 Buy: Disabled Sell: Disabled";
 const ROOM: &str = "Vault: 72 of 1000 entries. A whole stack of one item counts as a single entry, however many units it holds.";
 
 fn folder(name: &str) -> PathBuf {
@@ -36,7 +36,7 @@ fn on(name: &str, account: &str, wall: u64) -> GameState {
         connected: true,
         name: name.into(),
         account: account.into(),
-        characters: ["Ethanbow", "Ethancook"]
+        characters: ["Larkbow", "Larkcook"]
             .iter()
             .enumerate()
             .map(|(i, n)| CharacterEntry {
@@ -162,10 +162,10 @@ fn names(v: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Ethanbow opens the account's mule once: its room and what it holds are kept.
+/// Larkbow opens the account's mule once: its room and what it holds are kept.
 fn first_visit(dir: &Path) {
     let mut h = harness(dir, true);
-    let state = on("Ethanbow", ACCOUNT, WALL);
+    let state = on("Larkbow", ACCOUNT, WALL);
     frames(&mut h, &state, 3);
     frames(&mut h, &vault(&says(&state, &[ROOM, NOTE]), stock()), HOLD);
     // Logged off.
@@ -178,7 +178,7 @@ fn first_visit(dir: &Path) {
 fn a_mule_never_seen_shows_that_it_is_not_known_and_keeps_nothing() {
     let dir = folder("cold");
     let mut h = harness(&dir, true);
-    let state = on("Ethanbow", ACCOUNT, WALL);
+    let state = on("Larkbow", ACCOUNT, WALL);
     let (_, parts) = frames(&mut h, &state, 30);
     let m = &h.ui.windows.dreamweave.mule;
     assert_eq!(m.items, None);
@@ -201,7 +201,7 @@ fn a_kept_mule_is_drawn_at_once_with_how_old_it_is_and_asks_nothing_new() {
     assert_eq!(file["seen_at"].as_u64(), Some(WALL));
 
     // Two hours later: the first frame draws it, with its age.
-    let later = on("Ethanbow", ACCOUNT, WALL + 2 * 3600 + 60);
+    let later = on("Larkbow", ACCOUNT, WALL + 2 * 3600 + 60);
     let mut h = harness(&dir, true);
     let (warm_sent, parts) = frames(&mut h, &later, 2);
     let m = &h.ui.windows.dreamweave.mule;
@@ -211,7 +211,7 @@ fn a_kept_mule_is_drawn_at_once_with_how_old_it_is_and_asks_nothing_new() {
     // It goes to the character's backup at once.
     let part: serde_json::Value = serde_json::from_str(&parts[0]).unwrap();
     assert_eq!(names(&part), ["Shadow Pearl", "Infused Amber Shard"]);
-    assert_eq!(part["character"], "Ethanbow");
+    assert_eq!(part["character"], "Larkbow");
 
     // Nothing more is asked of DreamWeave than a cold start asks.
     let (mut warm, _) = frames(&mut h, &later, 1200);
@@ -230,7 +230,7 @@ fn a_kept_mule_is_drawn_at_once_with_how_old_it_is_and_asks_nothing_new() {
 fn a_stale_mule_is_replaced_by_what_its_storage_shows() {
     let dir = folder("stale");
     first_visit(&dir);
-    let next = on("Ethanbow", ACCOUNT, WALL + 3 * 86_400);
+    let next = on("Larkbow", ACCOUNT, WALL + 3 * 86_400);
     let mut h = harness(&dir, true);
     frames(&mut h, &next, 2);
     assert_eq!(
@@ -257,7 +257,7 @@ fn a_stale_mule_is_replaced_by_what_its_storage_shows() {
 fn a_deposit_or_a_withdrawal_is_kept_at_once_and_a_filter_changes_nothing() {
     let dir = folder("deposit");
     let mut h = harness(&dir, true);
-    let state = on("Ethanbow", ACCOUNT, WALL);
+    let state = on("Larkbow", ACCOUNT, WALL);
     frames(&mut h, &state, 2);
     frames(&mut h, &vault(&says(&state, &[ROOM, NOTE]), stock()), HOLD);
     // Deposit: a row more is a slot more, and the file has it as soon as the rows hold.
@@ -299,7 +299,7 @@ fn a_deposit_or_a_withdrawal_is_kept_at_once_and_a_filter_changes_nothing() {
 fn two_characters_of_one_account_share_the_mule_and_keep_their_own_shared_mules() {
     let dir = folder("account");
     let mut h = harness(&dir, true);
-    let bow = on("Ethanbow", ACCOUNT, WALL);
+    let bow = on("Larkbow", ACCOUNT, WALL);
     frames(&mut h, &bow, 2);
     let lines = [
         ROOM,
@@ -311,24 +311,24 @@ fn two_characters_of_one_account_share_the_mule_and_keep_their_own_shared_mules(
     gone.in_world = false;
     frames(&mut h, &gone, 2);
 
-    // Ethancook, the same account: the mule is there; Borin shared his with Ethanbow only.
-    let cook = on("Ethancook", ACCOUNT, WALL + 600);
+    // Larkcook, the same account: the mule is there; Borin shared his with Larkbow only.
+    let cook = on("Larkcook", ACCOUNT, WALL + 600);
     frames(&mut h, &cook, 2);
     let m = &h.ui.windows.dreamweave.mule;
     assert_eq!(m.items.as_ref().map(Vec::len), Some(2));
     assert_eq!(m.used, Some(72));
     assert!(m.shared.is_empty());
     assert_eq!(m.header, "72 of 1,000 slots  ·  Last seen 10 minutes ago.");
-    // Ethancook opens Ethanbow's storage, the account's own: it is kept for both.
+    // Larkcook opens Larkbow's storage, the account's own: it is kept for both.
     let rows = vec![row(0x8000_0101, "Shadow Pearl", 20)];
     frames(&mut h, &vault(&says(&cook, &[NOTE]), rows), HOLD);
     assert_eq!(names(&kept(&dir, ACCOUNT).unwrap()), ["Shadow Pearl"]);
-    // Ethanbow still has Borin's in its own file.
-    let bow_file = std::fs::read_to_string(dir.join(file_name(ADDRESS, "Ethanbow"))).unwrap();
+    // Larkbow still has Borin's in its own file.
+    let bow_file = std::fs::read_to_string(dir.join(file_name(ADDRESS, "Larkbow"))).unwrap();
     assert!(bow_file.contains("Borin"));
 
     // Another account's character sees none of it, and a vault of another account is not kept.
-    let mut other = on("Dark Anarchy", "otheracct", WALL + 900);
+    let mut other = on("Dark Ivy", "otheracct", WALL + 900);
     other.characters.clear();
     frames(&mut h, &cook_left(&cook), 2);
     frames(&mut h, &other, 2);
@@ -348,7 +348,7 @@ fn the_form_view_reads_the_mule_s_level_once_a_login_and_shows_it_kept_from_the_
     ];
     let dir = folder("status");
     let mut h = harness(&dir, true);
-    let state = on("Ethanbow", ACCOUNT, WALL);
+    let state = on("Larkbow", ACCOUNT, WALL);
     frames(&mut h, &says(&state, &[ROOM]), 2);
     // The Form view shown: `/mule status` goes once.
     h.ui.windows.dreamweave.mule.view = 0;
@@ -370,8 +370,8 @@ fn the_form_view_reads_the_mule_s_level_once_a_login_and_shows_it_kept_from_the_
     let mut gone = said.clone();
     gone.in_world = false;
     frames(&mut h, &gone, 2);
-    // Ethancook, the same account, has it at once, and reads it again once on the Form view.
-    let cook = on("Ethancook", ACCOUNT, WALL + 600);
+    // Larkcook, the same account, has it at once, and reads it again once on the Form view.
+    let cook = on("Larkcook", ACCOUNT, WALL + 600);
     frames(&mut h, &cook, 2);
     let m = &h.ui.windows.dreamweave.mule;
     assert_eq!(
@@ -387,6 +387,27 @@ fn the_form_view_reads_the_mule_s_level_once_a_login_and_shows_it_kept_from_the_
     h.ui.windows.dreamweave.mule_shown();
     let (sent, _) = frames(&mut h, &cook, 60 * 20);
     assert_eq!(sent.iter().filter(|c| *c == "/mule status").count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_duel_is_kept_for_the_account_and_not_in_the_backup() {
+    let dir = folder("duels");
+    let mut h = harness(&dir, true);
+    let state = on("Larkbow", ACCOUNT, WALL);
+    frames(&mut h, &state, 2);
+    let lost = "Your mule was slain by another player's mule. Mule kill is OFF for 1 hour: your mule will not fight other players' mules. Type /mk on to fight again sooner.";
+    let (_, mut parts) = frames(&mut h, &says(&state, &[lost]), 2);
+    let mut gone = state.clone();
+    gone.in_world = false;
+    parts.extend(frames(&mut h, &gone, 2).1);
+    // Another character of the account, ten minutes on.
+    let cook = on("Larkcook", ACCOUNT, WALL + 600);
+    parts.extend(frames(&mut h, &cook, 2).1);
+    let duels = h.ui.windows.dreamweave.mule.duels.expect("kept");
+    assert_eq!(duels.off_for(WALL + 600), Some(3000));
+    assert!(!parts.is_empty());
+    assert!(!format!("{parts:?}").contains("duels"), "{parts:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -413,7 +434,7 @@ fn the_storage_s_assessments_are_kept_for_the_account_and_refreshed_once_a_login
     };
     let dir = folder("assess");
     let mut h = harness(&dir, true);
-    let state = on("Ethanbow", ACCOUNT, WALL);
+    let state = on("Larkbow", ACCOUNT, WALL);
     let out = h.frame(&state);
     assert_eq!(told(&out), [(true, None)], "kept while on DreamWeave");
     frames(&mut h, &state, 2);
@@ -461,7 +482,7 @@ fn the_storage_s_assessments_are_kept_for_the_account_and_refreshed_once_a_login
     }
     assert!(more.is_empty());
 
-    // With Server-Specific Interfaces off, nothing is told or asked.
+    // With Show DreamWeave Interface off, nothing is told or asked.
     let mut h = harness(&dir, false);
     let (mut storage, mut ids) = (Vec::new(), Vec::new());
     for i in 0..120 {
@@ -484,7 +505,7 @@ fn a_row_s_assessment_is_kept_and_shown_on_the_mule_inventory_while_the_mule_is_
     let pearl = ObjectId(0x8000_0101);
     let dir = folder("details");
     let mut h = harness(&dir, true);
-    let state = on("Ethanbow", ACCOUNT, WALL);
+    let state = on("Larkbow", ACCOUNT, WALL);
     frames(&mut h, &state, 2);
     // Open, the pearl's assessment comes: what its details show is kept.
     let mut open = vault(&says(&state, &[ROOM, NOTE]), stock());
@@ -517,7 +538,7 @@ fn a_row_s_assessment_is_kept_and_shown_on_the_mule_inventory_while_the_mule_is_
 
     // The next login, closed: the list says when it was updated, and the pearl's row shows its
     // details as an item's.
-    let next = on("Ethanbow", ACCOUNT, WALL + 3600);
+    let next = on("Larkbow", ACCOUNT, WALL + 3600);
     let mut h = harness(&dir, true);
     frames(&mut h, &next, 3);
     assert_eq!(
@@ -537,6 +558,32 @@ fn a_row_s_assessment_is_kept_and_shown_on_the_mule_inventory_while_the_mule_is_
     h.move_to(r.x + 20.0, r.y + r.h / 2.0);
     frames(&mut h, &next, 3);
     assert!(h.ui.windows.item_details().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_row_counted_down_by_a_purchase_is_kept_with_its_new_count_and_its_assessment() {
+    use pyreal_horizon::ui::appraisals::Appraised;
+    let eggnog = 0x8000_0101;
+    let dir = folder("counted-down");
+    let mut h = harness(&dir, true);
+    let state = on("Larkbow", ACCOUNT, WALL);
+    frames(&mut h, &state, 2);
+    let held = |n: i32| vec![row(eggnog, &format!("Eggnog ({n} in vault)"), n)];
+    let mut open = vault(&says(&state, &[ROOM, NOTE]), held(12));
+    open.appraised = vec![Appraised {
+        id: ObjectId(eggnog),
+        delivery: 1,
+        success: true,
+        ..Appraised::default()
+    }];
+    frames(&mut h, &open, HOLD);
+    assert!(h.ui.windows.dreamweave.mule.detail(eggnog).is_some());
+    frames(&mut h, &vault(&state, held(9)), HOLD);
+    let file = kept(&dir, ACCOUNT).unwrap();
+    assert_eq!(names(&file), ["Eggnog (9 in vault)"]);
+    assert_eq!(file["items"][0]["count"], 9);
+    assert!(h.ui.windows.dreamweave.mule.detail(eggnog).is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -560,7 +607,7 @@ fn with_server_specific_interfaces_off_the_mule_is_not_read_kept_or_shown() {
     first_visit(&dir);
     let before = std::fs::read(dir.join(mule_file_name(ADDRESS, ACCOUNT))).unwrap();
     let mut h = harness(&dir, false);
-    let state = on("Ethanbow", ACCOUNT, WALL + 60);
+    let state = on("Larkbow", ACCOUNT, WALL + 60);
     let mut more = stock();
     more.push(row(0x8000_0103, "Ancient Armoredillo Hide", 3));
     let (sent, parts) = frames(&mut h, &vault(&says(&state, &[ROOM, NOTE]), more), 6 * 60);
@@ -616,7 +663,7 @@ fn draw_the_mule_page_warm_from_its_file_for_a_person_to_look_at() {
     ];
     // The storage open once, its room, setting, sharing and activity read, a form worn.
     let mut h = harness(&dir, true);
-    let state = on("Ethanbow", ACCOUNT, WALL);
+    let state = on("Larkbow", ACCOUNT, WALL);
     frames(&mut h, &state, 2);
     let lines = [
         "Vault: 14 of 1215 entries. A whole stack of one item counts as a single entry, however many units it holds.",
@@ -624,16 +671,16 @@ fn draw_the_mule_page_warm_from_its_file_for_a_person_to_look_at() {
         "Auto-combine of partial salvage is ON for your vault.",
         "Borin has shared their vault with you - use /mule Borin to open it. You may deposit only.",
         "Your vault is shared with:",
-        "  Ethangar (deposit and withdraw)",
-        "  Ethancook (deposit and withdraw)",
+        "  Larkgar (deposit and withdraw)",
+        "  Larkcook (deposit and withdraw)",
         "Your Bokrok Lugian mule is level 23 (4,180 XP to level 24).",
         "Mule bonus for your account: +115 vault entries, +23 market listings (highest mule level 23).",
         "Monster kills: 412. Mule duel wins: 3.",
         "Recent vault activity:",
-        "  2026-12-18 15:44:50Z Ethanbow Withdraw Pyreal Mote x6",
-        "  2026-12-18 15:26:01Z Ethanbow Deposit Salvaged Iron x1",
-        "  2026-12-18 10:14:59Z Ethangar Deposit Healing Kit x20",
-        "  2026-12-17 22:10:00Z Ethanbow Grant Ethancook (deposit and withdraw)",
+        "  2026-12-18 15:44:50Z Larkbow Withdraw Pyreal Mote x6",
+        "  2026-12-18 15:26:01Z Larkbow Deposit Salvaged Iron x1",
+        "  2026-12-18 10:14:59Z Larkgar Deposit Healing Kit x20",
+        "  2026-12-17 22:10:00Z Larkbow Grant Larkcook (deposit and withdraw)",
     ];
     let mut open = vault(&says(&state, &lines), held);
     let sword = ObjectId(0x8000_0301);
@@ -671,7 +718,7 @@ fn draw_the_mule_page_warm_from_its_file_for_a_person_to_look_at() {
             pyreal_dat::RetailDatStore::open_dir(Path::new(&dats)).expect("the data files open");
         h.ui.art.set_ac_store(std::sync::Arc::new(store));
     }
-    let mut later = on("Ethanbow", ACCOUNT, WALL + 2 * 3600 + 300);
+    let mut later = on("Larkbow", ACCOUNT, WALL + 2 * 3600 + 300);
     later.level = 180;
     later.utc_offset = -8 * 3600;
     frames(&mut h, &later, 2);

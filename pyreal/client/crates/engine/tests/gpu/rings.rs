@@ -1,5 +1,6 @@
 //! The selection's target ring lies on the ground round its object's feet, never on another
-//! body or a thing standing in it, and turns; the waypoint's ring lies on the ground and turns.
+//! body or a thing standing in it, and turns; the waypoint's ring lies on the ground and turns; its
+//! beacon stands in the sky over what hides its foot.
 
 use std::sync::Arc;
 
@@ -227,6 +228,88 @@ fn the_waypoint_ring_lies_on_the_ground_with_its_arrow_east_and_turns() {
     assert!(moved > 10, "the ring does not turn");
 }
 
+/// The waypoint's beacon two kilometres north of Holtburg: a narrow pillar in the sky, its foot
+/// hidden by the land before it, every other pixel as it was; it moves; and at hand it is gone.
+#[test]
+fn the_waypoint_beacon_stands_over_the_land_that_hides_its_foot() {
+    use pyreal_engine::waypoint_beacon::WaypointBeacon;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = super::engine();
+    engine.renderer.exposure = Exposure::Manual(1.0);
+    let mut loader = AssetLoader::default();
+    load_area(
+        &mut engine,
+        &mut loader,
+        &store,
+        &region,
+        Area {
+            center: 0xA9B4,
+            radius: 1,
+        },
+    );
+    let ground = ground_height(&store, &region, 0xA9B4, 96.0, 40.0).expect("the ground");
+    let camera = Camera {
+        position: Vec3::new(96.0, 40.0, ground + 2.0),
+        far: 600.0,
+        ..Camera::default()
+    };
+    let light = SkyLight::at(&region, 0, 0.5);
+    let (w, h) = (320usize, 200usize);
+    let mut frame = |north: Option<f32>, clock: f64| {
+        engine.renderer.clock = clock;
+        engine.renderer.beacon = north.map(|n| WaypointBeacon {
+            at: Vec3::new(96.0, 40.0 + n, ground - 40.0),
+            shown: 1.0,
+            spiral: false,
+        });
+        let mut rgba = Vec::new();
+        for _ in 0..3 {
+            rgba = engine
+                .render_to_rgba(&camera, &light, (320, 200))
+                .expect("a frame");
+        }
+        let target = engine.renderer.depth_texture().expect("the depth target");
+        let depth: Vec<f32> = pyreal_engine::read_texture(&engine.gpu, target, 4)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        (rgba, depth)
+    };
+    let (bare, depth) = frame(None, 0.0);
+    let (far, _) = frame(Some(2000.0), 0.0);
+    let (later, _) = frame(Some(2000.0), 3.0);
+    let (bare_later, _) = frame(None, 3.0);
+    let (at_hand, _) = frame(Some(3.0), 0.0);
+    let off = |a: &[u8], b: &[u8], i: usize| {
+        (0..3)
+            .map(|c| a[i * 4 + c].abs_diff(b[i * 4 + c]))
+            .max()
+            .unwrap_or(0)
+    };
+    let lit: Vec<usize> = (0..w * h).filter(|&i| off(&bare, &far, i) > 8).collect();
+    let on_land = lit.iter().filter(|&&i| depth[i] > 0.0).count();
+    let aside = lit.iter().filter(|&&i| (i % w).abs_diff(w / 2) > 6).count();
+    eprintln!("lit {}, on land {on_land}, aside {aside}", lit.len());
+    assert!(lit.len() > 60, "no pillar in the sky");
+    assert!(on_land * 20 < lit.len(), "it shows through the land");
+    assert_eq!(aside, 0, "the scenery beside it changed");
+    // Its rise over the horizon: a sixth of the view's height at least.
+    let rows: std::collections::BTreeSet<usize> = lit.iter().map(|i| i / w).collect();
+    assert!(rows.len() > h / 6, "{} rows", rows.len());
+    let moved = (0..w * h)
+        .filter(|&i| off(&far, &later, i) > off(&bare, &bare_later, i) + 3)
+        .count();
+    assert!(moved > 10, "it stands still");
+    // Three metres off only its soft light on the ground is left, none over the sky.
+    let sky = (0..w * h)
+        .filter(|&i| depth[i] <= 0.0 && off(&bare, &at_hand, i) > 4)
+        .count();
+    assert_eq!(sky, 0, "it covers the view at hand");
+}
+
 /// Three navigation marks on Holtburg's ground going north, the next teal, a portal purple and a
 /// jump green: they light the ground in their own colours, the trail between them lights more,
 /// and with none laid the frame is as it was. With `PYREAL_NAV_MARKS_RGBA` set, the frame with
@@ -291,6 +374,7 @@ fn the_navigation_marks_lie_on_the_ground_in_their_colours_joined_by_a_trail() {
                     next,
                     joined: joined && i > 0,
                     draped: false,
+                    along: 0.0,
                     ring_weight: 1.0,
                     trail_weight: 1.0,
                 }));
@@ -440,6 +524,7 @@ fn the_navigation_marks_show_through_the_grass() {
                         next,
                         joined: i > 0,
                         draped: false,
+                        along: 0.0,
                         ring_weight: 1.0,
                         trail_weight: 1.0,
                     }));
@@ -536,6 +621,7 @@ fn a_draped_guide_line_lies_on_the_land_however_far_its_end() {
                     next: false,
                     joined,
                     draped: draped && joined,
+                    along: 0.0,
                     ring_weight: 1.0,
                     trail_weight: 1.0,
                 }));
@@ -572,6 +658,73 @@ fn a_draped_guide_line_lies_on_the_land_however_far_its_end() {
         draped > straight * 4,
         "the guide runs no further on the land: {draped} against {straight}"
     );
+}
+
+/// A trail laid in two stretches, the second's dashes starting as far along as it does, is the
+/// trail laid in one.
+#[test]
+fn a_trails_dashes_run_on_past_its_corners() {
+    use pyreal_engine::renderer::{nav_glyph, NavMarkDraw};
+    const MEADOW: u16 = 0xA9B3;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = super::engine();
+    engine.renderer.exposure = Exposure::Manual(1.0);
+    let mut loader = AssetLoader::default();
+    let area = Area {
+        center: MEADOW,
+        radius: 1,
+    };
+    load_area(&mut engine, &mut loader, &store, &region, area);
+    let ground = ground_height(&store, &region, MEADOW, 40.0, 60.0).expect("the ground");
+    let at = |along: f32| Vec3::new(37.0 + along, 64.0, ground);
+    let camera = Camera {
+        position: Vec3::new(40.0, 60.0, ground + 2.5),
+        pitch: -0.5,
+        far: 300.0,
+        ..Camera::default()
+    };
+    let light = SkyLight::at(&region, 0, 0.5);
+    // Each mark `(along the line, where its trail starts)`.
+    let mut frame = |marks: &[(f32, f32)]| {
+        engine.renderer.clock = 0.0;
+        engine.renderer.nav.clear();
+        for (i, &(to, along)) in marks.iter().enumerate() {
+            assert!(engine.renderer.nav.push(NavMarkDraw {
+                at: at(to),
+                radius: 0.0,
+                colour: 0xFF2E_F2D2,
+                glyph: nav_glyph::POINT,
+                heading: 0.0,
+                next: false,
+                joined: i > 0,
+                draped: true,
+                along,
+                ring_weight: 1.0,
+                trail_weight: 1.0,
+            }));
+        }
+        let mut rgba = Vec::new();
+        for _ in 0..3 {
+            rgba = engine
+                .render_to_rgba(&camera, &light, (320, 200))
+                .expect("a frame");
+        }
+        rgba
+    };
+    let whole = frame(&[(0.0, 0.0), (6.0, 0.0)]);
+    let run_on = frame(&[(0.0, 0.0), (2.5, 0.0), (6.0, 2.5)]);
+    let anew = frame(&[(0.0, 0.0), (2.5, 0.0), (6.0, 0.0)]);
+    let differ = |a: &[u8]| {
+        a.chunks(4)
+            .zip(whole.chunks(4))
+            .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 24))
+            .count()
+    };
+    let (run_on, anew) = (differ(&run_on), differ(&anew));
+    eprintln!("pixels off the whole trail: {run_on} run on, {anew} begun anew");
+    assert!(anew > 60, "the trail is not seen: {anew}");
+    assert!(run_on * 10 < anew, "{run_on} against {anew}");
 }
 
 /// The same guide on the land seen running away towards the horizon: it narrows with distance as
@@ -622,6 +775,7 @@ fn the_guide_line_grows_no_wider_towards_the_horizon() {
                     next: false,
                     joined,
                     draped: joined,
+                    along: 0.0,
                     ring_weight: 1.0,
                     trail_weight: 1.0,
                 }));

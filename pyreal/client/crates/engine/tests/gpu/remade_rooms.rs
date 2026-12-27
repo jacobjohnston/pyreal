@@ -59,6 +59,7 @@ fn block(lo: Vec3, hi: Vec3) -> PackPrimitive {
             coverage: false,
             mirror: None,
         },
+        piece: None,
     }
 }
 
@@ -91,6 +92,7 @@ fn vault_pack() -> ArtPack {
             blocks: Vec::new(),
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: pyreal_assets::art_pack::Credit::default(),
         }],
         cells: vec![ManifestCell {

@@ -350,7 +350,7 @@ fn a_profile_from_a_newer_pyreal_is_never_written_over_or_loaded() {
     let e = n
         .named(Kind::Profile, Act::Choose("Future".into()), None)
         .expect_err("refused");
-    assert!(e.contains("newer Pyreal"), "{e}");
+    assert!(e.contains("newer version of Pyreal"), "{e}");
     let e = n
         .named(
             Kind::Profile,
@@ -361,7 +361,7 @@ fn a_profile_from_a_newer_pyreal_is_never_written_over_or_loaded() {
             None,
         )
         .expect_err("refused");
-    assert!(e.contains("never written over"), "{e}");
+    assert!(e.contains("cannot be overwritten"), "{e}");
     assert_eq!(
         read(&s.0.join("Thistledown/Character/Profiles/Future.toml")),
         newer
@@ -693,7 +693,7 @@ fn a_file_of_a_newer_format_is_not_renamed_and_a_rename_that_cannot_be_kept_chan
         let e = n
             .named(kind, Act::Rename("Marsh".into()), None)
             .expect_err("refused");
-        assert!(e.contains("newer Pyreal"), "{e}");
+        assert!(e.contains("newer version of Pyreal"), "{e}");
     }
     assert_eq!(read(&profile), newer);
     assert_eq!(read(&layout), newer);

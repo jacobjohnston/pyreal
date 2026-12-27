@@ -311,6 +311,8 @@ pub struct Market {
     /// What changed and wants reading again.
     pub stale_mine: bool,
     pub stale_vault: bool,
+    /// A sale or purchase was announced since the window last looked.
+    pub traded: bool,
     /// The page or one of its views showed: what it shows is read on the next frame.
     pub shown_pending: bool,
     pub controls: Vec<(String, crate::draw::Rect)>,
@@ -605,6 +607,15 @@ impl Market {
 
     /// A `[MARKET]` message at `now`: what it says is kept.
     pub fn hear(&mut self, text: &str, now: f64) {
+        if let Some(n) = notice(text) {
+            // A sale or purchase changes the listings, the mule and the bank.
+            self.said = Some((n, false));
+            self.stale_mine = true;
+            self.stale_vault = true;
+            self.read_at = None;
+            self.traded = true;
+            return;
+        }
         let Some(reply) = reply(text) else {
             return;
         };
@@ -1179,6 +1190,40 @@ fn n32(s: &str) -> u32 {
     whole(s).and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
 }
 
+/// DreamWeave's notice of a sale or a purchase, in plain words:
+/// `[Market] Sold 2 x Iron Greaves to Ann for 10 MMD.`, `[Market] Bought ... from Ann for ...`.
+#[must_use]
+pub fn notice(text: &str) -> Option<String> {
+    let body = text.trim().strip_prefix("[Market] ")?;
+    let line = body.lines().next()?.trim();
+    let (deal, price) = line.split_once(" for ")?;
+    let notes = price.split_once(" MMD")?.0;
+    if notes.is_empty() || !notes.chars().all(|c| c.is_ascii_digit() || c == ',') {
+        return None;
+    }
+    let notes = if notes == "1" {
+        "1 trade note".to_owned()
+    } else {
+        format!("{notes} trade notes")
+    };
+    if let Some(rest) = deal.strip_prefix("Sold ") {
+        let (item, buyer) = rest.rsplit_once(" to ")?;
+        let buyer = buyer.strip_suffix("'s buy order").unwrap_or(buyer);
+        return Some(format!("Sold {item} to {buyer} for {notes}."));
+    }
+    if let Some(rest) = deal.strip_prefix("Bought ") {
+        let (item, seller) = rest.rsplit_once(" from ")?;
+        return Some(format!(
+            "Purchased {item} from {seller} for {notes}. Check your mule's inventory."
+        ));
+    }
+    let (seller, item) = deal.split_once(" sold ")?;
+    let item = item.strip_suffix(" into your buy order")?;
+    Some(format!(
+        "{seller} sold {item} into your buy order for {notes}. Check your mule's inventory."
+    ))
+}
+
 /// What a `[MARKET]` message `text` says, when it is one.
 #[must_use]
 pub fn reply(text: &str) -> Option<Reply> {
@@ -1709,5 +1754,34 @@ mod tests {
         )];
         assert_eq!(banked(&b).as_deref(), Some("12.5"));
         assert_eq!(thousands(1_234_567), "1,234,567");
+    }
+    #[test]
+    fn a_sale_or_purchase_announced_marks_the_listings_and_the_mule_stale() {
+        assert_eq!(
+            notice("[Market] Bought Frost Baton from Ann for 10 MMD. It is in your vault.")
+                .as_deref(),
+            Some("Purchased Frost Baton from Ann for 10 trade notes. Check your mule's inventory.")
+        );
+        assert_eq!(
+            notice("[Market] Sold 2 x Iron Greaves to Bo the Bold for 1 MMD.").as_deref(),
+            Some("Sold 2 x Iron Greaves to Bo the Bold for 1 trade note.")
+        );
+        assert_eq!(
+            notice("[Market] Sold Iron Greaves to Ann's buy order for 1,250 MMD.").as_deref(),
+            Some("Sold Iron Greaves to Ann for 1,250 trade notes.")
+        );
+        assert_eq!(
+            notice("[Market] Ann sold Iron Greaves into your buy order for 5 MMD. It is in your vault.").as_deref(),
+            Some("Ann sold Iron Greaves into your buy order for 5 trade notes. Check your mule's inventory.")
+        );
+        // The crier's lines and the command replies are not notices.
+        assert_eq!(
+            notice("[Market] Newest listing: Haebrean Greaves at 5 MMD each."),
+            None
+        );
+        assert_eq!(notice("[MARKET] Your vault:"), None);
+        let mut m = Market::default();
+        m.hear("[Market] Sold Iron Greaves to Ann for 5 MMD.", 1.0);
+        assert!(m.stale_mine && m.stale_vault && m.traded);
     }
 }

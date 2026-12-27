@@ -18,6 +18,7 @@ pub enum ShortcutAction {
 /// | `0x1000004E` … `0x10000059` | use slot `action − 0x1000004E`, secondary — slots 0–11 |
 /// | `0x10000132` … `0x10000137` | use slots 12…17, primary |
 /// | `0x10000138` … `0x1000013D` | use slots 12…17, secondary |
+/// | `0x20000074` … `0x20000085` | this client's own: use slots 18…35, primary |
 /// | `0x1000010D` | create a shortcut to the selected object |
 ///
 /// Note the overlap the two tables describe: the first range covers **twelve** slots (0–11) even
@@ -25,7 +26,14 @@ pub enum ShortcutAction {
 /// first three of bank 2. That is what the client does and it is reproduced, not tidied.
 #[must_use]
 pub fn shortcut_action(action: u32) -> Option<ShortcutAction> {
+    use pyreal_client_contract::actions::pyreal::{SHORTCUT_SLOT_ACTIONS, USE_SHORTCUT_19};
+    const OWN: u32 = USE_SHORTCUT_19.0;
+    const OWN_LAST: u32 = OWN + SHORTCUT_SLOT_ACTIONS - 1;
     match action {
+        OWN..=OWN_LAST => Some(ShortcutAction::Use {
+            slot: 18 + (action - OWN),
+            primary: true,
+        }),
         0x1000_0042..=0x1000_004D => Some(ShortcutAction::Use {
             slot: action - 0x1000_0042,
             primary: true,
@@ -112,6 +120,10 @@ mod tests {
                 primary: false
             })
         );
+        for (action, slot) in [(0x2000_0074, 18), (0x2000_0085, 35)] {
+            let primary = true;
+            assert_eq!(shortcut_action(action), Some(Use { slot, primary }));
+        }
         assert_eq!(shortcut_action(0x1000_010D), Some(CreateToSelected));
         // Just outside every range.
         for a in [
@@ -120,6 +132,8 @@ mod tests {
             0x1000_0131,
             0x1000_013E,
             0x1000_010C,
+            0x2000_0073,
+            0x2000_0086,
         ] {
             assert_eq!(shortcut_action(a), None, "{a:#X}");
         }

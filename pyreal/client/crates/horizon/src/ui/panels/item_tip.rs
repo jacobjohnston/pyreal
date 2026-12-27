@@ -233,6 +233,20 @@ pub fn comparison(
     Comparison::Differences(appraisals::compare_worn(places, &a.stats, &pieces))
 }
 
+/// On DreamWeave, the mods' rows of `c`: the hovered item's mods beside those of the worn items
+/// it is compared with.
+fn compare_mods(c: &mut Comparison, hovered: Status<'_>, worn: &[(&Item, Status<'_>)]) {
+    let (Comparison::Differences(c), Some(a)) = (c, hovered.appraised()) else {
+        return;
+    };
+    let theirs: Vec<&[pyreal_presentation::item_mods::Line]> = worn
+        .iter()
+        .filter_map(|(_, s)| s.appraised())
+        .map(|b| b.mods.as_slice())
+        .collect();
+    c.mods = pyreal_presentation::item_mods::compare(&a.mods, &theirs);
+}
+
 /// The sentences under a comparison about the spells on what is worn: its numbers are compared
 /// without them, and the first number they change, with them.
 #[must_use]
@@ -392,6 +406,8 @@ impl Windows {
         let Some(mut panel) = kept else {
             return false;
         };
+        self.mark_mods(state, &mut panel);
+        self.add_notes(&mut panel);
         if !self.rarity_colours {
             super::examine::ungrade(panel.lines.iter_mut().map(|(_, c)| c));
             super::examine::ungrade(panel.pieces.iter_mut().flatten().map(|(_, c)| c));
@@ -399,6 +415,34 @@ impl Windows {
         draw_panels(p, ctx, std::slice::from_ref(&panel));
         self.item_details = vec![panel];
         true
+    }
+
+    /// On DreamWeave, the panel's mod lines in their coloured pieces, and what its weapon mods
+    /// come to together as a line after its details.
+    fn mark_mods(&self, state: &GameState, panel: &mut DetailPanel) {
+        let text: Vec<&str> = panel.lines.iter().map(|(l, _)| l.as_str()).collect();
+        let text = text.join("\n");
+        let pieces = self.mod_pieces(state, std::iter::once(text.as_str()));
+        let note = self.mod_note(state, panel.look.as_ref(), std::iter::once(text.as_str()));
+        panel.pieces.extend(pieces);
+        if let Some(note) = note {
+            panel.lines.push((String::new(), 0));
+            panel.lines.push((note, 0));
+        }
+    }
+
+    /// What the item is good for and who takes it, as the panel's last lines, a blank one before
+    /// each.
+    fn add_notes(&self, panel: &mut DetailPanel) {
+        let Some(item) = &panel.look else {
+            return;
+        };
+        for line in self.item_notes.of(item) {
+            if !panel.lines.is_empty() {
+                panel.lines.push((String::new(), 0));
+            }
+            panel.lines.push((line, 0));
+        }
     }
 
     /// The one rule for the item whose details the pointer rests on, with the `worn` items they
@@ -478,16 +522,20 @@ impl Windows {
             .map(|w| (w, self.appraisals.lookup(state, w.id, now)))
             .collect();
         let places = h.item.equip_locations;
+        let mods = self.dreamweave_shown(state);
+        let mut compare = |with: &[(&Item, Status<'_>)]| {
+            let mut c = comparison(places, status, with, asking);
+            if mods {
+                compare_mods(&mut c, status, with);
+            }
+            first.comparisons.push(c);
+        };
         if places & appraisals::BodyPart::PLACES != 0 && !worn_status.is_empty() {
             // Armour is compared with everything it would displace at once.
-            first
-                .comparisons
-                .push(comparison(places, status, &worn_status, asking));
+            compare(&worn_status);
         } else {
             for w in &worn_status {
-                first
-                    .comparisons
-                    .push(comparison(places, status, std::slice::from_ref(w), asking));
+                compare(std::slice::from_ref(w));
             }
         }
         panels.extend(
@@ -496,6 +544,10 @@ impl Windows {
                 .map(|(w, ws)| panel(w, *ws, true, asking)),
         );
         panels.insert(0, first);
+        for panel in &mut panels {
+            self.mark_mods(state, panel);
+            self.add_notes(panel);
+        }
         if !self.rarity_colours {
             for panel in &mut panels {
                 super::examine::ungrade(panel.lines.iter_mut().map(|(_, c)| c));
@@ -567,7 +619,7 @@ fn rows(p: &Painter<'_>, ctx: &Ctx<'_>, panel: &DetailPanel, body: &TextStyle, w
                 for l in p.wrap(body, &format!("Compared with {}", c.with), w) {
                     out.push(Row::Text(l, p.art.palette().label));
                 }
-                if c.rows.is_empty() && c.parts.is_empty() {
+                if c.rows.is_empty() && c.parts.is_empty() && c.mods.is_empty() {
                     out.push(Row::Text(
                         "No numbers to compare.".into(),
                         ctx.colours.dim(),
@@ -609,6 +661,22 @@ fn rows(p: &Painter<'_>, ctx: &Ctx<'_>, panel: &DetailPanel, body: &TextStyle, w
                     for l in p.wrap(body, &note, w) {
                         out.push(Row::Text(l, ctx.colours.dim()));
                     }
+                }
+                if !c.mods.is_empty() {
+                    out.push(Row::Text("Mods".into(), ctx.colours.dim()));
+                }
+                for d in &c.mods {
+                    let (by, colour) = match d.better {
+                        Some(better) => (d.shown_by(), if better { BETTER } else { WORSE }),
+                        None => ("same".into(), ctx.colours.dim()),
+                    };
+                    // A mod only the worn item has shows what would be lost, and no number.
+                    let value = if d.item == 0.0 {
+                        String::new()
+                    } else {
+                        d.shown_item()
+                    };
+                    out.push(Row::Stat(d.name.clone(), value, by, colour));
                 }
             }
         }

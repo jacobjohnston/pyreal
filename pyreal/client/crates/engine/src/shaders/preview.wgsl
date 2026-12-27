@@ -184,6 +184,9 @@ fn preview_glow(in: VsOut) -> vec4<f32> {
 const PREVIEW_SKIN_WRAP: f32 = 0.35;
 const PREVIEW_SKIN_THROUGH: vec3<f32> = vec3<f32>(0.75, 0.32, 0.22);
 
+// How brightly glowing eyes show, in multiples of their colour.
+const PREVIEW_EYES: f32 = 2.3;
+
 fn shade(in: VsOut) -> vec4<f32> {
     let m = materials[in.material];
     let dx = dpdx(in.uv);
@@ -195,7 +198,7 @@ fn shade(in: VsOut) -> vec4<f32> {
         c *= pic_grad(m.tex_base, in.uv, dx, dy, in.hold);
     }
     let is_face = (m.flags & M_FACE) != 0u;
-    var face = Face(c, 0.0, 0.0, 0.0, vec3<f32>(0.0, 0.0, 1.0));
+    var face = Face(c, 0.0, 0.0, 0.0, vec3<f32>(0.0, 0.0, 1.0), 0.0, 0.0);
     if (is_face) {
         face = face_detail(m, c, in.uv, dx, dy, in.hold, in.local, wdx, wdy, in.border);
         c = face.c;
@@ -226,6 +229,8 @@ fn shade(in: VsOut) -> vec4<f32> {
             let shine = clamp(2.0 / max(r4, 1e-4) - 2.0, 2.0, 1024.0);
             let spec = pow(max(dot(n, h), 0.0), shine) * (shine + 8.0) / 25.13 * 0.04;
             lit += pf.light.rgb * min(spec, 4.0) * d * face.region;
+            // Its eyes' own light (`eye_light`).
+            lit += eye_colour(m, face.white) * face.glow * PREVIEW_EYES;
         }
     }
     var a = c.a;

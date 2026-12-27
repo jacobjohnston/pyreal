@@ -10,6 +10,61 @@ use std::collections::BTreeMap;
 /// The capacity test returns `count > 8`, i.e. the maximum fellowship is **9**.
 pub const MAX_MEMBERS: usize = 9;
 
+/// How a sharing fellowship's even split follows its member count.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EvenShares {
+    /// Retail's table ([`even_split_xp_percentage`]): to ten members, nothing past it.
+    Retail,
+    /// Retail's table to eight members; from nine up, `total` divided among them.
+    Plateau { total: f32 },
+}
+
+/// When a sharing fellowship splits evenly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvenSplit {
+    /// Retail's test: every member level 50+, or all within 5 levels of the leader.
+    ByLevel,
+    /// The shard decides: the flag it last sent stands.
+    AsSent,
+}
+
+/// A shard's fellowship rules: how many it holds and how it shares. The caller says which
+/// shard's they are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rules {
+    pub max_members: usize,
+    pub shares: EvenShares,
+    pub even: EvenSplit,
+}
+
+impl Rules {
+    /// Retail's: nine members, its table, its level test.
+    pub const RETAIL: Self = Self {
+        max_members: MAX_MEMBERS,
+        shares: EvenShares::Retail,
+        even: EvenSplit::ByLevel,
+    };
+
+    /// The even-split share for a member count, single precision as retail's table is.
+    #[must_use]
+    pub fn even_share(&self, member_count: usize) -> f32 {
+        match self.shares {
+            EvenShares::Plateau { total } if member_count >= 9 => {
+                #[allow(clippy::cast_precision_loss)]
+                let members = member_count as f32;
+                total / members
+            }
+            _ => even_split_xp_percentage(member_count),
+        }
+    }
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self::RETAIL
+    }
+}
+
 /// One fellowship member as decoded from the wire.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fellow {
@@ -42,9 +97,10 @@ pub struct Fellowship {
 }
 
 impl Fellowship {
+    /// Retail's test is `count > 8`: full at the shard's most, nine there.
     #[must_use]
-    pub fn is_full(&self) -> bool {
-        self.members.len() > 8
+    pub fn is_full(&self, rules: &Rules) -> bool {
+        self.members.len() >= rules.max_members
     }
 
     /// Behavior: the member table contains `id`.
@@ -89,9 +145,9 @@ impl Fellowship {
     /// Recalculate even experience splitting across fellowship members.
     ///
     /// An even split is possible when every member is level 50+, **or** the level spread around the
-    /// leader is at most 5 in both directions.
-    pub fn recalculate_even_xp_splitting(&mut self) {
-        if !self.share_xp {
+    /// leader is at most 5 in both directions. Where the shard decides, its flag is left alone.
+    pub fn recalculate_even_xp_splitting(&mut self, rules: &Rules) {
+        if !self.share_xp || rules.even == EvenSplit::AsSent {
             return;
         }
         let leader_level = self.leaders_level();
@@ -219,11 +275,73 @@ mod tests {
         }
         assert_eq!(f.members.len(), MAX_MEMBERS);
         assert!(
-            f.is_full(),
+            f.is_full(&Rules::RETAIL),
             "`count > 8` already reads true at nine, which is what caps the fellowship there"
         );
         f.members.remove(&ObjectId(8));
-        assert!(!f.is_full(), "eight members leaves room for a ninth");
+        assert!(
+            !f.is_full(&Rules::RETAIL),
+            "eight members leaves room for a ninth"
+        );
+    }
+
+    /// A shard with a plateau: its limit, its total held from nine members up, and its own flag.
+    const PLATEAU: Rules = Rules {
+        max_members: 20,
+        shares: EvenShares::Plateau { total: 2.7 },
+        even: EvenSplit::AsSent,
+    };
+
+    #[test]
+    fn a_fellowship_is_full_at_its_shard_s_limit() {
+        let mut f = Fellowship::default();
+        for i in 0..19u32 {
+            f.members.insert(ObjectId(i), fellow(10));
+        }
+        assert!(f.is_full(&Rules::RETAIL));
+        assert!(!f.is_full(&PLATEAU), "nineteen of twenty");
+        f.members.insert(ObjectId(19), fellow(10));
+        assert!(f.is_full(&PLATEAU));
+    }
+
+    /// To eight members a plateau shares as retail does; from nine the group's total is held.
+    #[test]
+    fn a_plateau_keeps_the_group_s_total_from_nine_members_up() {
+        for n in 0..=8 {
+            assert_eq!(
+                PLATEAU.even_share(n).to_bits(),
+                even_split_xp_percentage(n).to_bits(),
+                "{n} members"
+            );
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let tenths = |n| (f64::from(PLATEAU.even_share(n)) * 1000.0).round() as i32;
+        assert_eq!(
+            [9, 10, 11, 13, 20].map(tenths),
+            [300, 270, 245, 208, 135],
+            "30%, 27%, 24.5%, 20.8% and 13.5%"
+        );
+        // Retail's own rules keep its table, nothing past ten.
+        assert_eq!(Rules::RETAIL.even_share(9).to_bits(), 0x3E9F_49F4);
+        assert_eq!(Rules::RETAIL.even_share(11), 0.0);
+        assert_eq!(Rules::default(), Rules::RETAIL);
+    }
+
+    /// Where the shard decides, a level spread that fails retail's test leaves its flag alone.
+    #[test]
+    fn a_shard_that_sends_the_even_flag_keeps_it() {
+        let mut f = Fellowship {
+            share_xp: true,
+            even_xp_split: true,
+            leader: ObjectId(1),
+            ..Default::default()
+        };
+        f.members.insert(ObjectId(1), fellow(300));
+        f.members.insert(ObjectId(2), fellow(10));
+        f.recalculate_even_xp_splitting(&PLATEAU);
+        assert!(f.even_xp_split);
+        f.recalculate_even_xp_splitting(&Rules::RETAIL);
+        assert!(!f.even_xp_split, "retail's test: 300 > 10 + 5");
     }
 
     /// Oracle: §6's, transcribed condition by condition.
@@ -236,7 +354,7 @@ mod tests {
         };
         f.members.insert(ObjectId(1), fellow(60));
         f.members.insert(ObjectId(2), fellow(80));
-        f.recalculate_even_xp_splitting();
+        f.recalculate_even_xp_splitting(&Rules::RETAIL);
         assert!(
             f.even_xp_split,
             "everyone at level 50+ is always an even split"
@@ -244,7 +362,7 @@ mod tests {
 
         // A low-level member with a big spread above the leader.
         f.members.insert(ObjectId(3), fellow(10));
-        f.recalculate_even_xp_splitting();
+        f.recalculate_even_xp_splitting(&Rules::RETAIL);
         assert!(!f.even_xp_split, "maxLevel 80 > leaderLevel 60 + 5");
 
         // A tight spread around the leader is fine even below 50.
@@ -252,19 +370,19 @@ mod tests {
         f.members.insert(ObjectId(1), fellow(10));
         f.members.insert(ObjectId(2), fellow(14));
         f.members.insert(ObjectId(3), fellow(6));
-        f.recalculate_even_xp_splitting();
+        f.recalculate_even_xp_splitting(&Rules::RETAIL);
         assert!(f.even_xp_split, "spread of 4 either side of the leader");
 
         // Leader too far above the lowest member.
         f.members.insert(ObjectId(3), fellow(4));
-        f.recalculate_even_xp_splitting();
+        f.recalculate_even_xp_splitting(&Rules::RETAIL);
         assert!(!f.even_xp_split, "leaderLevel 10 > minLevel 4 + 5");
 
         // With sharing off the flag is not touched at all.
         f.share_xp = false;
         f.even_xp_split = true;
         f.members.insert(ObjectId(4), fellow(1));
-        f.recalculate_even_xp_splitting();
+        f.recalculate_even_xp_splitting(&Rules::RETAIL);
         assert!(
             f.even_xp_split,
             "the whole function returns early when _share_xp is clear"
@@ -321,7 +439,7 @@ mod tests {
         };
         f.members.insert(ObjectId(1), fellow(1));
         assert_eq!(f.leaders_level(), u32::MAX);
-        f.recalculate_even_xp_splitting();
+        f.recalculate_even_xp_splitting(&Rules::RETAIL);
         assert!(
             !f.even_xp_split,
             "the sentinel makes the second test fire: leaderLevel > minLevel + 5"

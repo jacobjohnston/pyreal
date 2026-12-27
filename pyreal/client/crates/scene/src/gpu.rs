@@ -109,6 +109,7 @@ pub(crate) fn lay_preview(
         position: [p[0], p[1], 0.0],
         colour: 0xFFFF_FFFF,
         uv: [u, t],
+        grey: 0.0,
     };
     let quad = [
         v(ndc(x0, y0), 0.0, 0.0),
@@ -255,13 +256,14 @@ pub fn nav_mark_draw(
         next: mark.next,
         joined: mark.joined,
         draped: mark.draped,
+        along: mark.along,
         ring_weight: mark.ring_weight,
         trail_weight: mark.trail_weight,
     }
 }
 
-/// Where a navigation mark in `cell`, at `at` in render space, is laid: over the water, as a route
-/// recorded wading lies at the feet under it. With the character in a dungeon (`sealed`) it stays,
+/// Where a navigation mark in `cell`, at `at` in render space, is laid ([`place_lift`]): up with
+/// the drawn land, and over the water, as a route recorded wading lies at the feet under it. With the character in a dungeon (`sealed`) it stays,
 /// as a route file names a dungeon's floor by the land cell over it, often the sea's.
 #[must_use]
 pub fn nav_mark_place(
@@ -270,10 +272,56 @@ pub fn nav_mark_place(
     at: glam::Vec3,
     sealed: bool,
 ) -> glam::Vec3 {
-    match land {
-        Some(l) if cell.is_outdoor() && !sealed => l.over_water(at),
-        _ => at,
+    at + glam::Vec3::Z * place_lift(land, cell, at, sealed)
+}
+
+/// How far above `at` in render space a mark on it in `cell` is drawn, metres: moved with Landscape
+/// Smoothing's drawn land as a body there is, and on the water, whose surface stays where it is,
+/// up to it. Nought for a dungeon's floor named by the land cell over it: with the character in a
+/// dungeon (`sealed`), or well under dry land.
+#[must_use]
+pub fn place_lift(
+    land: Option<&pyreal_engine::land::LandField>,
+    cell: pyreal_primitives::CellId,
+    at: glam::Vec3,
+    sealed: bool,
+) -> f32 {
+    let Some(land) = land.filter(|_| cell.is_outdoor() && !sealed) else {
+        return 0.0;
+    };
+    let p = at.truncate();
+    if land.water_at(p).is_some_and(|(_, inside)| inside > 0.0) {
+        return land.over_water(at).z - at.z;
     }
+    match land.drawn_height(p) {
+        // Never under the drawn land, the wet sand where a body stands sunk included.
+        Some(ground) if land.height_at(p).is_some_and(|g| g - at.z <= UNDER_LAND) => {
+            land.lift(at).max(ground - at.z)
+        }
+        _ => 0.0,
+    }
+}
+
+/// How far under the land a place no longer stands on it, metres: deeper than retail's physics
+/// sinks a body by the water.
+const UNDER_LAND: f32 = 1.5;
+
+/// Whether the character is in a room with no way to see outside: a dungeon.
+fn in_sealed_room(ws: &WorldState) -> bool {
+    ws.character.as_ref().is_some_and(|c| {
+        let cell = c.position().cell;
+        !cell.is_outdoor() && !ws.cell_seen_outside(cell)
+    })
+}
+
+/// How far over the drawn land a navigation mark stands on something, metres.
+const NAV_RAISED: f32 = 1.5;
+
+/// Whether a navigation mark at `at` in render space stands over the land, on a bridge or a roof.
+#[must_use]
+pub fn nav_mark_raised(land: Option<&pyreal_engine::land::LandField>, at: glam::Vec3) -> bool {
+    land.and_then(|l| l.drawn_height(at.truncate()))
+        .is_some_and(|g| at.z - g > NAV_RAISED)
 }
 
 /// Keep the frame's own ambient light for the plugins, the room's in one sealed from the sky, and
@@ -720,6 +768,9 @@ pub struct SceneRenderer {
     /// The bands drawn through the world (a plugin's path, a journey's trail), over the marks.
     world_bands: Vec<pyreal_client_contract::overlay::WorldBand>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
+    beacon: crate::beacon::BeaconState,
+    /// The places [`Self::set_awake`] gave.
+    awake: Vec<pyreal_client_contract::overlay::AwakePlace>,
     /// The navigation marks asked for, laid on the ground each frame.
     nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
     /// The land's passability asked for, coloured on the ground each frame.
@@ -728,7 +779,7 @@ pub struct SceneRenderer {
     /// Thunder on its way: when it is heard (the engine's clock), which peal and how loud.
     thunder_due: Vec<(f64, u32, f32)>,
     /// The last frame's lightning, so a strike is heard once.
-    last_flash: f32,
+    last_strike: Option<u64>,
     /// The pick asked for after the last frame, at that viewport point, and what turns its
     /// render-space point into metres from the world's south-west corner (added).
     pick_at: Option<(f32, f32)>,
@@ -763,6 +814,8 @@ pub struct SceneRenderer {
     applied: Option<crate::settings::Settings>,
     /// Where the eye was last frame, in the engine's space.
     last_eye: Option<glam::Vec3>,
+    /// How far that was over the client's own camera.
+    eye_lift: glam::Vec3,
     /// When the world was last drawn, for the engine's clock.
     last_render: Option<std::time::Instant>,
     /// `PYREAL_FRAME_LOG`: a line a frame (times, where the eye is, what is loaded), for a run's
@@ -1313,11 +1366,13 @@ impl SceneRenderer {
             ground_marks: Vec::new(),
             world_bands: Vec::new(),
             waypoint_ring: None,
+            beacon: crate::beacon::BeaconState::default(),
+            awake: Vec::new(),
             nav_marks: Vec::new(),
             land_shade: Box::default(),
             look: Look::default(),
             thunder_due: Vec::new(),
-            last_flash: 0.0,
+            last_strike: None,
             pick_at: None,
             pick_base: glam::Vec2::ZERO,
             tele_aim: None,
@@ -1336,6 +1391,7 @@ impl SceneRenderer {
             frame_started: None,
             applied: None,
             last_eye: None,
+            eye_lift: glam::Vec3::ZERO,
             last_render: None,
             ui_blur_ms: (0.0, 0.0),
             frame_log: std::env::var_os("PYREAL_FRAME_LOG")
@@ -1439,6 +1495,7 @@ impl SceneRenderer {
         }
         if self.store.is_some() {
             self.remake_engine();
+            self.beacon.forget();
         }
         // High-Res Textures is fixed for a dat set before any of its textures is made: a change
         // takes effect with the next one, as the engine is made anew for it.
@@ -1990,6 +2047,7 @@ impl SceneRenderer {
         #[allow(clippy::cast_precision_loss)]
         let far = (bridge.reach.radius.max(bridge.reach.far) as f32 + 0.5) * 192.0;
         let mut camera = crate::bridge::camera(&eye, offset, fov, far, ws.viewer_cell());
+        let unlifted = camera.position;
         if camera.cell.is_none() {
             let feet = ws
                 .character
@@ -2004,10 +2062,14 @@ impl SceneRenderer {
                 .water_surface_at(camera.position.truncate(), camera.position);
             camera.position += crate::bridge::water_lift(camera.position, surface);
         }
+        self.eye_lift = camera.position - unlifted;
         let t = std::time::Instant::now();
         // Faces made off the frame taken on, and detail no near player drew let go.
         self.loader.tick_faces(&mut self.engine, &bridge.store);
         self.loader.tick_sparks(&mut self.engine, &bridge.store);
+        if bridge.awake != self.awake {
+            bridge.awake.clone_from(&self.awake);
+        }
         bridge.sync(&mut self.engine, &mut self.loader, ws, camera.position);
         self.work.sync_ms += pyreal_engine::frame_work::ms_since(t);
         let retail =
@@ -2044,7 +2106,7 @@ impl SceneRenderer {
                 },
             ],
             &mut self.thunder_due,
-            &mut self.last_flash,
+            &mut self.last_strike,
             &self.look,
         );
         let weather = &mut self.engine.renderer.weather;
@@ -2154,21 +2216,36 @@ impl SceneRenderer {
                 around,
             })
         });
+        // The waypoint's beacon, on the land where the waypoint is.
+        let (vx, vy) = bridge.viewer();
+        #[allow(clippy::cast_precision_loss)]
+        let corner = offset.truncate() - glam::Vec2::new((vx * 192) as f32, (vy * 192) as f32);
+        self.engine.renderer.beacon = self.beacon.frame(
+            &bridge.store,
+            &bridge.region,
+            self.engine.land.as_ref(),
+            corner,
+            self.engine.renderer.clock,
+        );
         // The land's passability round the character, from the original land.
         self.engine.renderer.land_shade = self.land_shade.frame(ws.character.as_ref(), offset);
         // The navigation marks, where the character's own frame puts their places.
         self.engine.renderer.nav.clear();
-        let sealed = ws.character.as_ref().is_some_and(|c| {
-            let cell = c.position().cell;
-            !cell.is_outdoor() && !ws.cell_seen_outside(cell)
-        });
+        let sealed = in_sealed_room(ws);
+        // Whether the mark before lies on the land, and whether it stands over it.
+        let mut before = (false, false);
         for m in &self.nav_marks {
             let at = ws.character.as_ref().map_or_else(
                 || bridge.point_of(&m.at, ws),
                 |c| crate::bridge::frame_point(&c.render_frame_of(m.at)) + offset,
             );
-            let at = nav_mark_place(self.engine.land.as_ref(), m.at.cell, at, sealed);
-            if !self.engine.renderer.nav.push(nav_mark_draw(m, at)) {
+            let land = self.engine.land.as_ref();
+            let raised = m.draped && nav_mark_raised(land, at);
+            let mut draw = nav_mark_draw(m, nav_mark_place(land, m.at.cell, at, sealed));
+            // Over a bridge or a roof, and on a dungeon's floor, the trail runs from mark to mark.
+            draw.draped &= !sealed && !(before.0 && (before.1 || raised));
+            before = (m.draped, raised);
+            if !self.engine.renderer.nav.push(draw) {
                 break;
             }
         }
@@ -2232,18 +2309,26 @@ impl SceneRenderer {
         let loaded = self
             .above_world
             .is_some_and(|(was, at)| was != world && at.elapsed() >= ABOVE_RELOAD);
-        self.above_job = self
+        let due = self
             .above_ask
-            .filter(|a| self.above_drawn != Some(*a) || loaded)
-            .zip(self.bridge.as_ref())
-            .map(|(a, b)| {
-                let view = pyreal_engine::above::AboveView {
-                    centre: b.point_of(&a.at, ws),
-                    across: a.across,
-                    size: a.size,
-                };
-                (a, view, crate::bridge::noon(&b.region, ws), world)
-            });
+            .filter(|a| self.above_drawn != Some(*a) || loaded);
+        // A wide one waits for the ground past the exact cells.
+        let (engine, loader) = (&mut self.engine, &mut self.loader);
+        let due = due.filter(|a| {
+            a.across / 2.0 <= pyreal_engine::above::EXACT_REACH
+                || self
+                    .bridge
+                    .as_mut()
+                    .is_some_and(|b| b.land_above(engine, loader, a))
+        });
+        self.above_job = due.zip(self.bridge.as_ref()).map(|(a, b)| {
+            let view = pyreal_engine::above::AboveView {
+                centre: b.point_of(&a.at, ws),
+                across: a.across,
+                size: a.size,
+            };
+            (a, view, crate::bridge::noon(&b.region, ws), world)
+        });
         self.frame = Some((camera, light));
         self.push_marks(ws);
     }
@@ -2287,6 +2372,7 @@ impl SceneRenderer {
                         position: ndc(p.x, p.y, d),
                         colour: mark.color,
                         uv: [0.5, 0.5],
+                        grey: 0.0,
                     });
                 }
             };
@@ -2322,6 +2408,7 @@ impl SceneRenderer {
                             position: ndc(x, y, depth_metres(z)),
                             colour: *colour,
                             uv: [0.5, 0.5],
+                            grey: 0.0,
                         })
                     })
                     .collect();
@@ -2365,7 +2452,7 @@ impl SceneRenderer {
         let (w, h) = self.size;
         let fov = self.look.fov_y(w, h);
         let eye =
-            crate::bridge::camera(&ws.camera.frame(), glam::Vec3::ZERO, fov, 1000.0, None).position;
+            crate::bridge::camera(&ws.camera.frame(), self.eye_lift, fov, 1000.0, None).position;
         let mut batches = Vec::new();
         for mark in &self.ground_marks {
             let Some(&key) = self.overlay_keys.get(&mark.texture) else {
@@ -2418,6 +2505,7 @@ impl SceneRenderer {
                             position: ndc(x, y, depth_metres(z)),
                             colour: c.tint,
                             uv: c.uv,
+                            grey: 0.0,
                         })
                     })
                     .collect();
@@ -2436,6 +2524,7 @@ impl SceneRenderer {
             position: [x, y, 0.0],
             colour: 0xFFFF_FFFF,
             uv: [u, w],
+            grey: 0.0,
         };
         let quad = [
             v(-1.0, 1.0, 0.0, 0.0),
@@ -2488,6 +2577,7 @@ impl SceneRenderer {
                             ],
                             colour: v.color,
                             uv: v.uv,
+                            grey: v.grey,
                         })
                         .collect();
                     let sampling = Sampling {
@@ -3592,6 +3682,21 @@ impl SceneRenderer {
         self.waypoint_ring = ring;
     }
 
+    /// The waypoint's beacon for the frames until the next call; `None` lets it fade out.
+    pub fn set_waypoint_beacon(
+        &mut self,
+        beacon: Option<pyreal_client_contract::overlay::WaypointBeacon>,
+    ) {
+        self.beacon.set(beacon);
+    }
+
+    /// The places where what this character has woken stands, until the next call.
+    pub fn set_awake(&mut self, places: &[pyreal_client_contract::overlay::AwakePlace]) {
+        if self.awake != places {
+            self.awake = places.to_vec();
+        }
+    }
+
     /// The navigation marks laid on the ground for the frames until the next call, in the route's
     /// order; none takes them away.
     pub fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
@@ -3703,15 +3808,49 @@ impl SceneRenderer {
     // what the interface asks of the world as drawn
     // -------------------------------------------------------------------------------------------
 
-    /// Where render-space point `p` (the client's) stands on screen and its depth (0 near, 1
-    /// far, as `z / w`); `None` behind the camera.
+    /// Where the camera stood in the last frame drawn (engine space).
+    #[must_use]
+    pub fn eye(&self) -> Option<glam::Vec3> {
+        self.last_eye
+    }
+
+    /// How far over the client's own camera the last frame was drawn from, metres.
+    #[must_use]
+    pub fn eye_lift(&self) -> f32 {
+        self.eye_lift.z
+    }
+
+    /// How far above `at` what is there is drawn, metres: object `of` where it is drawn, else a
+    /// mark on the place ([`place_lift`]).
+    #[must_use]
+    pub fn drawn_lift(
+        &self,
+        ws: &WorldState,
+        at: &pyreal_primitives::Position,
+        of: Option<ObjectId>,
+    ) -> f32 {
+        let Some(bridge) = self.bridge.as_ref() else {
+            return 0.0;
+        };
+        if let Some(id) = of.filter(|&id| bridge.number_of(id).is_some()) {
+            return bridge.lift_of(id).z;
+        }
+        let p = ws.character.as_ref().map_or_else(
+            || bridge.point_of(at, ws),
+            |c| crate::bridge::frame_point(&c.render_frame_of(*at)) + bridge.offset(),
+        );
+        place_lift(self.engine.land.as_ref(), at.cell, p, in_sealed_room(ws))
+    }
+
+    /// Where render-space point `p` (the client's), as it is drawn, stands on screen and its depth
+    /// (0 near, 1 far, as `z / w`); `None` behind the camera.
     fn screen_point(&self, ws: &WorldState, p: glam::Vec3) -> Option<(f32, f32, f32)> {
         let (w, h) = self.size;
         #[allow(clippy::cast_precision_loss)]
         let (fw, fh) = (w as f32, h as f32);
         let fov = self.look.fov_y(w, h);
         let f = ws.camera.frame();
-        let cam = crate::bridge::camera(&f, glam::Vec3::ZERO, fov, 1000.0, None);
+        let cam = crate::bridge::camera(&f, self.eye_lift, fov, 1000.0, None);
         let view = cam.view();
         let proj = glam::Mat4::perspective_rh(fov, fw / fh.max(1.0), MARK_NEAR, MARK_FAR);
         let q = proj * view * p.extend(1.0);
@@ -3723,6 +3862,13 @@ impl SceneRenderer {
             fh * 0.5 - (q.y / q.w) * fh * 0.5,
             q.z / q.w,
         ))
+    }
+
+    /// How far object `id` is drawn above where the world has it ([`Bridge::lift_of`]).
+    fn lift_of(&self, id: ObjectId) -> glam::Vec3 {
+        self.bridge
+            .as_ref()
+            .map_or(glam::Vec3::ZERO, |b| b.lift_of(id))
     }
 
     /// Where an object's selection sphere stands on screen, for the target reticule.
@@ -3757,9 +3903,9 @@ impl SceneRenderer {
                 })
         };
         let at = pyreal_engine::asset::object::frame_affine(&object.frame);
-        let world_center = at.transform_point3(center);
+        let world_center = at.transform_point3(center) + self.lift_of(id);
         let f = ws.camera.frame();
-        let cam = crate::bridge::camera(&f, glam::Vec3::ZERO, 1.0, 1000.0, None);
+        let cam = crate::bridge::camera(&f, self.eye_lift, 1.0, 1000.0, None);
         let right = cam.right();
         let up = right.cross(cam.forward()).normalize_or(glam::Vec3::Z);
         let a = world_center - right * radius + up * radius;
@@ -3795,7 +3941,7 @@ impl SceneRenderer {
                 .map_or(0.1, |s| s.selection_sphere.center.z * parts.scale.z)
         };
         let at = pyreal_engine::asset::object::frame_affine(&object.frame);
-        let p = at.transform_point3(glam::Vec3::new(0.0, 0.0, height));
+        let p = at.transform_point3(glam::Vec3::new(0.0, 0.0, height)) + self.lift_of(id);
         let (x, y, _) = self.screen_point(ws, p)?;
         Some((
             pyreal_primitives::num::to_i32(x),
@@ -3815,7 +3961,8 @@ impl SceneRenderer {
         }
         let ws = ws?;
         let top = ws.name_top(id)?;
-        let (x, y, depth) = self.screen_point(ws, glam::Vec3::new(top.x, top.y, top.z))?;
+        let top = glam::Vec3::new(top.x, top.y, top.z) + self.lift_of(id);
+        let (x, y, depth) = self.screen_point(ws, top)?;
         // The name stands at its top's depth: hidden where a wall or a hill stands nearer.
         Some((x, y, Some(depth)))
     }
@@ -4016,16 +4163,16 @@ fn hear_weather(
     room: pyreal_audio::Room,
     falls: [pyreal_engine::falls::Heard; 2],
     due: &mut Vec<(f64, u32, f32)>,
-    last_flash: &mut f32,
+    last_strike: &mut Option<u64>,
     look: &Look,
 ) {
     let sky = Sky {
         rain: if w.on { w.rain.clamp(0.0, 1.0) } else { 0.0 },
         storm: w.storminess(),
         gust: w.gust(),
-        flash: w.flash,
+        strike: w.strike,
     };
-    let (sound, peals) = weather_heard(sky, clock, room, falls, due, last_flash);
+    let (sound, peals) = weather_heard(sky, clock, room, falls, due, last_strike);
     look.weather_sound.set(sound);
     let mut heard = look.thunder.borrow_mut();
     heard.extend(peals.into_iter().map(|(peal, volume)| {
@@ -4034,21 +4181,21 @@ fn hear_weather(
 }
 
 /// The weather this frame as the sound takes it: the rain falling, the storm, its gust (-1 to 1)
-/// and the lightning.
+/// and the lightning striking now.
 #[derive(Debug, Clone, Copy, Default)]
 struct Sky {
     rain: f32,
     storm: f32,
     gust: f32,
-    flash: f32,
+    strike: Option<pyreal_engine::sky_bolts::Strike>,
 }
 
 /// How loud the weather is heard through a building's walls, rain and thunder alike.
 const WALLED: f32 = 0.6;
 
 /// The weather's sound from `sky` as heard from `room`, with the waterfalls and fountains, and the
-/// peals of thunder due now. A strike of lightning is heard as thunder one to five seconds later,
-/// a peal and a loudness of its own. Rain and thunder share one rule: heard outdoors, muffled in a
+/// peals of thunder due now. Each strike of lightning is heard as one peal, as long after it as
+/// sound takes from where it struck. Rain and thunder share one rule: heard outdoors, muffled in a
 /// building, and not at all in a dungeon, where a peal due is dropped.
 fn weather_heard(
     sky: Sky,
@@ -4056,7 +4203,7 @@ fn weather_heard(
     room: pyreal_audio::Room,
     [falls, fountains]: [pyreal_engine::falls::Heard; 2],
     due: &mut Vec<(f64, u32, f32)>,
-    last_flash: &mut f32,
+    last_strike: &mut Option<u64>,
 ) -> (pyreal_audio::WeatherSound, Vec<(u32, f32)>) {
     use pyreal_audio::Room;
     let (open, walled) = match room {
@@ -4084,15 +4231,12 @@ fn weather_heard(
             gain: 0.0,
         },
     };
-    if sky.flash > 0.3 && *last_flash <= 0.3 {
-        let h = clock.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
-        #[allow(clippy::cast_precision_loss)] // under a thousand
-        let delay = 1.0 + (h % 1000) as f64 / 250.0;
-        #[allow(clippy::cast_possible_truncation)] // under six
-        let peal = ((h / 1000) % 6) as u32;
-        due.push((clock + delay, peal, (0.6 + 0.4 * storm).min(1.0)));
+    if let Some(s) = sky.strike.filter(|s| *last_strike != Some(s.number)) {
+        *last_strike = Some(s.number);
+        let thunder = s.thunder();
+        let at = clock + f64::from(thunder.delay - s.age);
+        due.push((at, thunder.peal, thunder.volume * storm.min(1.0)));
     }
-    *last_flash = sky.flash;
     let through = open * (1.0 + (WALLED - 1.0) * walled);
     let mut peals = Vec::new();
     due.retain(|&(at, peal, volume)| {
@@ -4219,6 +4363,7 @@ mod tests {
             next: true,
             joined: true,
             draped: true,
+            along: 3.0,
             ring_weight: 1.5,
             trail_weight: 0.5,
         };
@@ -4269,6 +4414,63 @@ mod tests {
         assert!((height(-12.0, true) + 12.0).abs() < 1e-5);
         assert!(height(-0.9, false).abs() < 1e-5);
         assert!((height(3.0, false) - 3.0).abs() < 1e-5);
+        let raised = |z: f32| super::nav_mark_raised(Some(&sea), glam::Vec3::new(72.0, 114.0, z));
+        assert!(
+            raised(3.0) && !raised(0.5) && !raised(-3.0),
+            "on a bridge alone"
+        );
+    }
+
+    /// A mark goes up with the drawn land where it is dry, lies on the water whatever the bed under
+    /// it does, and stays on a dungeon's floor.
+    #[test]
+    fn a_mark_goes_up_with_the_drawn_land_and_lies_on_the_water() {
+        use pyreal_engine::drawn::BLOCK_SIDE;
+        use pyreal_engine::land::{BlockLand, LandField};
+        // The land drawn 0.75 m up all over, `word` at every vertex.
+        let land = |word: u16| {
+            let mut f = LandField::new((0, 0xAD), (1, 1), glam::Vec2::ZERO);
+            f.add_block(&BlockLand {
+                block: (0, 0xAD),
+                heights: [0.0; 81],
+                terrain: [word; 81],
+                buildings: Vec::new(),
+                footprints: Vec::new(),
+                clearings: Vec::new(),
+                drawn: Some(std::sync::Arc::new(vec![0.75; BLOCK_SIDE * BLOCK_SIDE])),
+            });
+            f.finish(&pyreal_engine::water::WaterTable::default());
+            f
+        };
+        let (dry, sea) = (land(1 << 2), land(17 << 2));
+        let lift = |land: &LandField, cell: u32, z: f32, sealed: bool| {
+            let (cell, at) = (
+                pyreal_primitives::CellId(cell),
+                glam::Vec3::new(72.0, 114.0, z),
+            );
+            let laid = super::nav_mark_place(Some(land), cell, at, sealed).z;
+            let lift = super::place_lift(Some(land), cell, at, sealed);
+            assert!(
+                (laid - z - lift).abs() < 1e-5,
+                "a route's mark as any other"
+            );
+            lift
+        };
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        assert!(close(lift(&dry, 0x00AD_0015, 0.0, false), 0.75));
+        // Sunk by retail's physics beside the water, up onto the drawn land.
+        assert!(close(lift(&dry, 0x00AD_0015, -0.45, false), 1.2));
+        // On the water: its surface, however deep the place, and over it on a bridge as it is.
+        for z in [-0.45, -0.9, -5.0] {
+            assert!(close(lift(&sea, 0x00AD_0015, z, false), -z), "{z}");
+        }
+        assert!(close(lift(&sea, 0x00AD_0015, 0.5, false), 0.0));
+        // A dungeon's floor under the land or the sea, from inside it and from the land over it.
+        for land in [&dry, &sea] {
+            assert!(close(lift(land, 0x00AD_0015, -12.0, true), 0.0));
+            assert!(close(lift(land, 0x00AD_0100, -12.0, false), 0.0));
+        }
+        assert!(close(lift(&dry, 0x00AD_0015, -12.0, false), 0.0));
     }
 
     /// Capabilities listing `formats`, each with its colour spaces.
@@ -4313,18 +4515,28 @@ mod tests {
             rain: 1.0,
             storm: 1.0,
             gust: 0.0,
-            flash: 0.0,
+            strike: None,
         };
         let strike = super::Sky {
-            flash: 1.0,
+            strike: Some(pyreal_engine::sky_bolts::Strike {
+                number: 7,
+                seed: 3,
+                age: 0.0,
+                flash: 1.0,
+                origin: glam::Vec2::new(0.0, pyreal_engine::sky_bolts::REACH.0),
+                ground: true,
+            }),
             ..storm
         };
         let hear = |room| {
-            let (mut due, mut last) = (Vec::new(), 0.0);
+            let (mut due, mut last) = (Vec::new(), None);
             let heard = |sky, clock, due: &mut _, last: &mut _| {
                 super::weather_heard(sky, clock, room, Default::default(), due, last)
             };
+            // A strike lit over two frames is one peal.
             heard(strike, 100.0, &mut due, &mut last);
+            heard(strike, 100.1, &mut due, &mut last);
+            assert!(due.len() <= 1, "{room:?}");
             let (sound, peals) = heard(storm, 106.0, &mut due, &mut last);
             assert!(due.is_empty(), "{room:?}: the peal is no longer due");
             (sound, peals)
@@ -4348,7 +4560,7 @@ mod tests {
         assert!(below_peals.is_empty(), "no thunder in a dungeon");
 
         // A peal due as the eye goes below is not heard there.
-        let (mut due, mut last) = (Vec::new(), 0.0);
+        let (mut due, mut last) = (Vec::new(), None);
         super::weather_heard(
             strike,
             100.0,

@@ -165,6 +165,8 @@
 //! laid_palettes = ["0x04000BEF"] # drawn where an object's look lays one of these over the
 //!                            # picture (a creature's palette template), not where the picture
 //!                            # shows it as its own; before the picture's other materials there
+//!                            # (a base_color with either key is painted in those palettes' colours,
+//!                            # and is drawn on the dyed picture; one without leaves the dye's)
 //! author = "..."
 //! tool = "..."
 //! license = "..."
@@ -384,7 +386,9 @@
 //! outermost of them (`outline`, the longest side it keeps, metres); it fades in over the `edge`
 //! metres past that, so walking in darkens the land gradually. It may stand in for retail emitters (`replaces`), which are then not drawn while the
 //! pack is. Every part is optional; a colour is `"#RRGGBB"`, and mid grey (`"#808080"`) keeps the
-//! brightness of what it tints.
+//! brightness of what it tints. Its clouds stand in for the weather's, rain or shine: one low sheet
+//! of their colour, as dark as `cover`, its sky's horizon colour in its hollows, turning about the
+//! middle of its land (the Graveyard's about the glow under its citadel).
 //!
 //! ```toml
 //! [[variant.ambience]]

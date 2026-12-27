@@ -689,7 +689,7 @@ impl Fletcher {
             return peace;
         };
         if !fits(head, shaft, scene.room) {
-            let why = format!("The pack has no free slot for the {}.", recipe.output);
+            let why = format!("A free pack slot is required for the {}.", recipe.output);
             self.reset(now, &why, false);
             return peace;
         }
@@ -828,7 +828,7 @@ impl Fletcher {
             let of = |id: u32| scene.items.iter().find(|i| i.id == id);
             if let (Some(h), Some(sh)) = (of(self.head), of(self.shaft)) {
                 if !fits(h, sh, scene.room) {
-                    let why = format!("the pack has no free slot for the {output}");
+                    let why = format!("a free pack slot is required for the {output}");
                     self.stop_for_room(now, &why);
                     return None;
                 }
@@ -1077,7 +1077,7 @@ impl Fletcher {
         look.combines = pairs;
         if pairs == 0 {
             look.pack_why = if scene.room == Some(0) {
-                format!("the pack has no free slot for the {}", best.output)
+                format!("a free pack slot is required for the {}", best.output)
             } else {
                 format!("there are no bundles for {}", best.output)
             };
@@ -1760,7 +1760,7 @@ impl super::State {
         }
         f.busy_why = self.ammo_busy_why(world, scene, true, readying);
         if f.busy_why.is_empty() && self.kits_under_way() {
-            f.busy_why = "kits are being made".into();
+            f.busy_why = "kit crafting is in progress".into();
         }
         f.vitals_why = vitals_why(world);
         f.nearest = nearest_monster(world);

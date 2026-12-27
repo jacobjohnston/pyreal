@@ -233,6 +233,8 @@ pub struct CollisionCounters {
     pub skipped_self: u32,
     /// Handed to the object's collision search.
     pub objects_tested: u32,
+    /// Of those, objects too far away to touch, whose shapes were not placed.
+    pub objects_out_of_reach: u32,
     /// A shadow handle that no longer names a live object. **Unreachable in the client**, whose
     /// shadow list holds raw pointers that object removal clears; here the list
     /// holds arena handles, and a stale one would be a bug in
@@ -309,6 +311,11 @@ pub struct Transition {
     /// observationally the same, and it is what lets the transition hold no mutable borrow of the
     /// arena.
     pub kill_velocity: bool,
+    /// Hold every sub-step to one radius once it is turned along the ground as well, and a landing
+    /// to the move it lands from. This client's own, for the bodies the server moves: in the final
+    /// client a step turned down a plane near a wall's steepness grows several times over, and one
+    /// that lands twice may be thrown any distance, and both pass a floor untested.
+    pub short_steps: bool,
     /// How the world this transition runs in tunes it. Kept by [`Self::init`]: set them with
     /// [`Self::set_rules`].
     pub rules: TransitionRules,
@@ -335,6 +342,7 @@ impl Transition {
         self.cell_array.clear();
         self.cell_array.do_not_load_cells = false;
         self.kill_velocity = false;
+        self.short_steps = false;
         self.counters = CollisionCounters::default();
     }
 

@@ -207,6 +207,15 @@ pub fn record(state: &GameState, i: &Item, place: Place, path: &[String]) -> Ite
         r.ratings.clone_from(&a.ratings);
         r.value = a.value;
         r.burden = a.burden;
+        if crate::ui::panels::dreamweave::on_dreamweave(state) {
+            let mods = a.mods.iter().filter(|l| l.is_mod());
+            r.mods = mods
+                .map(|l| {
+                    let roll = l.roll.map(|r| format!(" [{r}%]")).unwrap_or_default();
+                    format!("{}{roll}: {}", l.name, l.effect)
+                })
+                .collect();
+        }
     }
     r
 }
@@ -362,6 +371,32 @@ mod tests {
             s.polled(12.0 + f64::from(n), 100 + u64::try_from(n).unwrap());
         }
         assert!(s.should_write(42.0));
+    }
+
+    #[test]
+    fn an_assessed_item_s_mods_are_recorded_on_dreamweave_only() {
+        use crate::ui::appraisals::Appraised;
+        let bow = it(7, "Yew Bow");
+        let mut state = GameState {
+            name: "Bob".into(),
+            appraised: vec![Appraised {
+                id: bow.id,
+                success: true,
+                mods: pyreal_presentation::item_mods::read(
+                    "Weapon Mods:\n- Heft [70%]: +15.4 damage\n- Tinkers: 4 Iron",
+                ),
+                ..Appraised::default()
+            }],
+            ..GameState::default()
+        };
+        assert!(record(&state, &bow, Place::Pack, &[]).mods.is_empty());
+        state.server_id = Some(crate::ui::panels::dreamweave::ID.to_owned());
+        let r = record(&state, &bow, Place::Pack, &[]);
+        assert_eq!(r.mods, ["Heft [70%]: +15.4 damage"]);
+        assert_eq!(super::super::record::mod_name(&r.mods[0]), "Heft");
+        // An item with no mod is written as it always was.
+        let plain = serde_json::to_string(&ItemRecord::default()).unwrap();
+        assert!(!plain.contains("mods"));
     }
 
     #[test]

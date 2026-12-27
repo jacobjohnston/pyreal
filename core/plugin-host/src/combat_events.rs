@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use pyreal_automation::amount;
 use pyreal_client_runtime::frame_hook::{HookFrame, WireMessage};
 use pyreal_plugin_api::combat::{AttackKind, CombatEvent, DamageType, Height, Side};
 use pyreal_primitives::ObjectId;
@@ -519,7 +520,12 @@ impl CombatTracker {
             });
         } else if let Some(r) = rest.strip_prefix("You cast ") {
             // "You cast Imperil Other I on Brown Rabbit", a debuff landed on a monster.
-            let r = r.split(", but").next().unwrap_or(r);
+            // One cast over another says so after the name.
+            let r = [", but", ", refreshing ", ", surpassing "]
+                .iter()
+                .filter_map(|also| r.find(also))
+                .min()
+                .map_or(r, |i| &r[..i]);
             if let Some((spell, name)) = r.rsplit_once(" on ") {
                 let target = self.target.map(|(t, _)| t);
                 let other = target
@@ -615,7 +621,7 @@ fn blow_dealt(text: &str) -> Option<(String, u32, String, DamageType)> {
         let name = name.trim_end_matches('.');
         return Some((
             name.to_owned(),
-            amount.parse().ok()?,
+            amount::read(amount)?,
             spell.to_owned(),
             DamageType::Drain,
         ));
@@ -626,7 +632,7 @@ fn blow_dealt(text: &str) -> Option<(String, u32, String, DamageType)> {
     let (name, r) = r.rsplit_once(" for ")?;
     let (amount, r) = r.split_once(" points with ")?;
     let spell = r.split('.').next()?;
-    Some((name.to_owned(), amount.parse().ok()?, spell.to_owned(), dt))
+    Some((name.to_owned(), amount::read(amount)?, spell.to_owned(), dt))
 }
 
 /// "+Delwyn singes you for 13 points with Flame Bolt I.": the caster, the amount, the spell and
@@ -637,7 +643,7 @@ fn blow_taken(text: &str) -> Option<(String, u32, String, DamageType)> {
     let dt = verb_type(verb, true)?;
     let (amount, r) = r.split_once(" points with ")?;
     let spell = r.split('.').next()?;
-    Some((name.to_owned(), amount.parse().ok()?, spell.to_owned(), dt))
+    Some((name.to_owned(), amount::read(amount)?, spell.to_owned(), dt))
 }
 
 #[cfg(test)]

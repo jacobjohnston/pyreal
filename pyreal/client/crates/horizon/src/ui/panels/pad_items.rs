@@ -118,7 +118,7 @@ impl ItemAct {
             Self::Use | Self::Open => crate::ui::hud::ACTION_USE,
             Self::PickUp => crate::ui::hud::ACTION_PICK_UP,
             Self::Examine => 0x1000_002B,
-            Self::Split => 0x1000_002D,
+            Self::Split => crate::ui::hud::ACTION_SPLIT,
             Self::Give => 0x1000_0040,
             Self::Drop => 0x1000_0041,
             Self::SetToHotbar => 0x1000_010D,
@@ -863,8 +863,13 @@ impl Windows {
                 let n = now.stack.unwrap_or(1);
                 self.split_box = Some((now.clone(), (n / 2).max(1)));
             }
+            // As a drag to the Sell list: the open splitter's amount of its own stack.
             ItemAct::Sell | ItemAct::SellContents => {
-                out.requests.push(UiRequest::VendorAddToSell { item: id });
+                let part = self
+                    .part_of_stack()
+                    .filter(|(stack, split, max)| *stack == id && split < max)
+                    .map(|(_, split, max)| (split, max));
+                out.requests.extend(kit::Drop::Sell.request(id, part));
             }
             // Into the salvage window; with it shut, the Ust opens it and the item goes in once
             // it is up.

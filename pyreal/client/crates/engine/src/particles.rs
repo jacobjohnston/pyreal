@@ -27,7 +27,7 @@ use pyreal_primitives::{DataId, Frame, ServerTime};
 use crate::scene::{Draw, MeshId, PipelineKind};
 
 /// The most particles drawn a frame.
-pub const MAX_PARTICLES: usize = 16 << 10;
+pub const MAX_PARTICLES: usize = 32 << 10;
 /// One particle's bytes on the GPU: its transform's rows, its material word (the turn's mode in
 /// the top byte), its alpha (a glow's colour word), its cell and its flags (1: a lamp's light sprite,
 /// its seed 1 when warm).
@@ -326,6 +326,8 @@ fn laid(look: Look) -> bool {
 const BLOB_SPRITES: [(u32, u8); 2] = [(0x0100_1BBE, 0), (0x0100_3BA3, 1)];
 /// The most balls of one body merged as one liquid.
 pub const BLOB_RUN: usize = 255;
+/// The mark of a body's second drawing, while it goes from marched to summed or back.
+const EASED_GROUP: u32 = 0x4000_0000;
 /// A steam ball's reach over its scale (`puffs.wgsl`'s `PUFF_SIZE`).
 const PUFF_REACH: f32 = 0.85;
 
@@ -374,7 +376,7 @@ struct Drip {
 }
 
 /// A number from 0 to 1 dealt by `h`.
-fn unit(h: u32) -> f32 {
+pub(crate) fn unit(h: u32) -> f32 {
     let mut x = h.wrapping_mul(0x9E37_79B9);
     x ^= x >> 16;
     x = x.wrapping_mul(0x85EB_CA6B);
@@ -426,6 +428,66 @@ pub struct Batch {
     pub distance: f32,
 }
 
+/// `batches` with those of one card and one blend that nothing is drawn between joined, and where
+/// each one's instances were. The laid ones keep their order; light added to light comes out the
+/// same in any. `between` is how far all else that is drawn among them is, which goes before a
+/// batch no farther than itself.
+#[must_use]
+pub fn joined(batches: &[Batch], between: &mut [f32]) -> (Vec<Batch>, Vec<(u32, u32)>) {
+    between.sort_unstable_by(|a, b| b.total_cmp(a));
+    let mut out: Vec<Batch> = Vec::with_capacity(batches.len());
+    let mut from = Vec::with_capacity(batches.len());
+    let card = |b: &Batch| (b.draw.first_index, b.draw.index_count);
+    let (mut k, mut passed, mut first) = (0, 0, 0);
+    let mut stretch: Vec<&Batch> = Vec::new();
+    while k < batches.len() {
+        // Whatever is not added is laid over, by one pipeline.
+        let (far, added) = (batches[k].distance, additive(&batches[k].draw));
+        while between.get(passed).is_some_and(|d| *d >= far) {
+            passed += 1;
+        }
+        let next = between.get(passed).copied().unwrap_or(f32::MIN);
+        stretch.clear();
+        stretch.push(&batches[k]);
+        k += 1;
+        while let Some(b) = batches
+            .get(k)
+            .filter(|b| additive(&b.draw) == added && next < b.distance)
+        {
+            stretch.push(b);
+            k += 1;
+        }
+        if added {
+            stretch.sort_by_key(|b| card(b));
+        }
+        for (n, b) in stretch.iter().enumerate() {
+            match out.last_mut().filter(|_| n > 0) {
+                Some(last) if card(last) == card(b) => last.count += b.count,
+                _ => out.push(Batch {
+                    first,
+                    distance: far,
+                    ..**b
+                }),
+            }
+            from.push((b.first, b.count));
+            first += b.count;
+        }
+    }
+    (out, from)
+}
+
+/// Puts the batches' instances, first in `bytes`, in the order [`joined`] draws them.
+pub fn move_joined(bytes: &mut [u8], moved: &[(u32, u32)]) {
+    #[allow(clippy::cast_possible_truncation)] // 64
+    let size = PARTICLE_SIZE as usize;
+    let mut out = Vec::with_capacity(bytes.len());
+    for &(first, count) in moved {
+        let at = first as usize * size;
+        out.extend_from_slice(&bytes[at..at + count as usize * size]);
+    }
+    bytes[..out.len()].copy_from_slice(&out);
+}
+
 /// Every host, every picture, and this frame's particles.
 pub struct Particles {
     /// The dats as the animation code reads them; `None` leaves the world without particles.
@@ -436,6 +498,10 @@ pub struct Particles {
     /// Each emitter picture, by graphics object id (`None`: it draws nothing).
     // ORDER-OK: looked up by id, never iterated.
     pub sprites: HashMap<u32, Option<Sprite>>,
+    /// The pictures' cards, by their corners' places and texture coordinates: pictures on one card
+    /// are one draw ([`joined`]).
+    // ORDER-OK: looked up, never iterated.
+    pub cards: HashMap<Vec<u32>, u32>,
     /// Whether particles are stepped and drawn.
     pub on: bool,
     /// Leave out the sprites that only stand for a lamp's light (the lamps light per pixel).
@@ -474,6 +540,9 @@ pub struct Particles {
     /// The object being gathered is lit by the pack's own lights, which stand in for the glow its
     /// particles carry.
     pub own_lights: bool,
+    /// How much of the effects gathered from the next drivers shows, 0 to 1: their object's glow
+    /// where its model wakes ([`crate::waking`]).
+    pub glow: f32,
     /// The object the body being gathered is drawn as (its instances carry it), nought for none.
     pub object: u32,
     /// The object being gathered is out of view, its lights still lit: a thing the player holds,
@@ -512,6 +581,19 @@ pub struct Particles {
     pub body_jets: Vec<crate::fountains::BodyJets>,
     /// Bodies gathered since the last frame, which numbers each one's particles.
     pub gathered: u32,
+    /// Who each of those with a volume is, by its number.
+    // ORDER-OK: looked up by number, never iterated.
+    pub bodies: HashMap<u32, u64>,
+    /// The frame's view and projection where its crowds are held to a budget
+    /// ([`crate::crowding`]); `None` draws every volume whole.
+    pub crowd_view: Option<glam::Mat4>,
+    pub crowd: crate::crowding::Crowd,
+    /// The volumes (body and kind) drawn this frame in the summed pass in place of marched.
+    // ORDER-OK: only looked up.
+    pub eased: std::collections::HashSet<(u32, u8)>,
+    /// The snow puffs gathered since the last frame, and how many flakes each sheds
+    /// ([`crate::rime::shed`]).
+    pub snow: (u32, f32),
     /// The liquid balls in the instance list: the first and how many ([`Look::Blob`]).
     pub blobs: (u32, u32),
     /// The heat hazes in the instance list, after the vapour: the first and how many
@@ -631,6 +713,7 @@ impl Default for Particles {
             hosts: Vec::new(),
             replaced: Vec::new(),
             sprites: HashMap::new(),
+            cards: HashMap::new(),
             on: true,
             skip_light_sprites: false,
             flamed: std::collections::HashSet::new(),
@@ -647,6 +730,7 @@ impl Default for Particles {
             show: crate::appear::Show::Whole,
             colour: None,
             own_lights: false,
+            glow: 1.0,
             object: 0,
             unseen: false,
             coloured: HashMap::new(),
@@ -662,6 +746,11 @@ impl Default for Particles {
             external: Vec::new(),
             body_jets: Vec::new(),
             gathered: 0,
+            bodies: HashMap::new(),
+            crowd_view: None,
+            crowd: crate::crowding::Crowd::default(),
+            eased: std::collections::HashSet::new(),
+            snow: (0, crate::rime::FLAKES as f32),
             blobs: (0, 0),
             hazes: (0, 0),
             puffs: (0, 0),
@@ -1446,7 +1535,7 @@ impl Particles {
             self.strikes
                 .retain(|k, s| struck.contains(k) && s.body != body);
         }
-        let (shown, light) = (self.show.shown(), self.show.light());
+        let (shown, light) = (self.show.shown() * self.glow, self.show.light() * self.glow);
         if shown < 1.0 {
             for d in &mut self.external[drawn..] {
                 d.alpha *= shown;
@@ -1526,6 +1615,8 @@ impl Particles {
         let ring = crate::spell_ring::on_ring(driver.particles.iter().map(|e| &*e.info));
         #[allow(clippy::cast_possible_truncation)] // a body's seed
         let seed = std::ptr::from_ref(driver) as usize as u32;
+        self.bodies
+            .insert(self.gathered, std::ptr::from_ref(driver) as usize as u64);
         let ringed = self.hoops && self.ringed.contains_key(&seed);
         if ringed {
             self.ringed.insert(seed, self.clock);
@@ -1539,13 +1630,17 @@ impl Particles {
         };
         // Asheron's spirits are figures of light ([`crate::glow::SPIRIT`]).
         let spirit = self.smoke && crate::glow::spirit(driver);
+        // A Syrup Elemental's sprites give way to its liquid ([`crate::syrup`]).
+        let syrup = self.smoke && crate::syrup::is_syrup(driver);
         let roles: Vec<Option<Role>> = driver
             .particles
             .iter()
             .enumerate()
             .map(|(k, e)| {
                 if jetted && crate::fountains::drawn_for(driver, &e.info)
+                    || crate::eye_glow::stands_for(driver, e)
                     || dressed.get(k).copied().unwrap_or(false)
+                    || syrup && sprite_of(&e.info).0 == crate::syrup::DROP
                 {
                     None
                 } else if self.smoke
@@ -1919,8 +2014,10 @@ impl Particles {
                     let seconds = p.lifetime as f32;
                     let centre = Vec3::new(o.x, o.y, o.z) + offset;
                     let reach = p.scale * sprite.half / crate::puffs::STEAM_HALF * PUFF_REACH;
-                    for f in crate::rime::flakes(seed, seconds, age, reach, distance) {
-                        if f.alpha <= 1e-3 {
+                    self.snow.0 += 1;
+                    let flakes = crate::rime::flakes(seed, seconds, age, reach, distance);
+                    for (f, shown) in flakes.zip(crate::rime::shown(self.snow.1)) {
+                        if f.alpha * shown <= 1e-3 {
                             continue;
                         }
                         let at = centre + f.offset;
@@ -1932,7 +2029,7 @@ impl Particles {
                                 glam::Quat::IDENTITY,
                                 at,
                             ),
-                            alpha: f.alpha,
+                            alpha: f.alpha * shown,
                             cell,
                             distance: at.distance(eye),
                             light: false,
@@ -1944,6 +2041,9 @@ impl Particles {
                     }
                 }
             }
+        }
+        if syrup {
+            self.syrup(driver, cell, offset, eye);
         }
         let arcing =
             !worn.is_empty() && stands.distance(eye) < crate::spell_lightning::WORN_DISTANCE;
@@ -2035,6 +2135,32 @@ impl Particles {
             self.blood.floors.push((self.gathered, feet));
         }
         self.gathered += 1;
+    }
+
+    /// A Syrup Elemental's balls of syrup ([`crate::syrup`]).
+    fn syrup(&mut self, driver: &MotionDriver, cell: u32, offset: Vec3, eye: Vec3) {
+        let parts: Vec<Option<Affine3A>> = driver
+            .part_array
+            .parts
+            .iter()
+            .map(|p| (!p.no_draw()).then(|| crate::body::part_affine(&p.pos, p.gfxobj_scale)))
+            .collect();
+        for b in crate::syrup::balls(&parts, self.clock) {
+            let at = b.at + offset;
+            self.external.push(Drawn {
+                sprite: crate::syrup::DROP,
+                transform: Affine3A::from_translation(at)
+                    * Affine3A::from_scale(Vec3::splat(b.radius / BLOB_SIZE)),
+                alpha: 1.0,
+                cell,
+                distance: at.distance(eye),
+                light: false,
+                look: Look::Blob(crate::syrup::KIND),
+                age: b.age,
+                seed: b.seed,
+                group: self.gathered,
+            });
+        }
     }
 
     /// The particles seen from `eye` inside `planes` (their cells' rectangles not empty, as
@@ -2380,13 +2506,22 @@ impl Particles {
             }
             self.drawn.push(d);
         }
-        self.drawn.sort_by(|a, b| {
-            b.distance
-                .total_cmp(&a.distance)
-                .then(a.sprite.cmp(&b.sprite))
-                .then(laid(a.look).cmp(&laid(b.look)))
+        // Sorted by their places in the list: a particle is ten times the size of its key.
+        let mut order: Vec<(f32, u32, bool, usize)> = self
+            .drawn
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.distance, d.sprite, laid(d.look), i))
+            .collect();
+        order.sort_unstable_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then(a.1.cmp(&b.1))
+                .then(a.2.cmp(&b.2))
+                .then(a.3.cmp(&b.3))
         });
-        self.drawn.truncate(MAX_PARTICLES);
+        // More than there is room for: the farthest go.
+        let from = order.len().saturating_sub(MAX_PARTICLES);
+        self.drawn = order[from..].iter().map(|o| self.drawn[o.3]).collect();
         self.gathered = 0;
         self.coloured_drawn = std::mem::take(&mut self.coloured);
         // The vapour kinds `diagnose.txt` leaves out.
@@ -2408,7 +2543,20 @@ impl Particles {
         let (mut puffs, mut blobs): (Vec<Drawn>, Vec<Drawn>) = balls
             .into_iter()
             .partition(|d| matches!(d.look, Look::Puff(_)));
-        blobs.sort_by_key(|d| d.group);
+        self.snow = (0, crate::rime::shed(self.snow.0, self.snow.1));
+        self.ease(&mut puffs, eye);
+        // The nearest body first, whose balls hide the rest's.
+        // ORDER-OK: looked up by group, never iterated.
+        let mut near: HashMap<u32, f32> = HashMap::new();
+        for d in &blobs {
+            let n = near.entry(d.group).or_insert(f32::MAX);
+            *n = n.min(d.distance);
+        }
+        blobs.sort_by(|a, b| {
+            near[&a.group]
+                .total_cmp(&near[&b.group])
+                .then(a.group.cmp(&b.group))
+        });
         // ORDER-OK: looked up by group, never iterated.
         let mut far: HashMap<u32, f32> = HashMap::new();
         for d in &puffs {
@@ -2433,6 +2581,9 @@ impl Particles {
                         .total_cmp(&a.transform.matrix3.x_axis.length()),
                 )
         });
+        if self.crowd_view.is_some() {
+            self.thin(&mut puffs);
+        }
         // Steam's, haze's, gas's, fume's and wisps' seed is its picture's material (its colour); its ball is
         // as wide as its picture.
         for d in &mut puffs {
@@ -2551,6 +2702,101 @@ impl Particles {
         self.cpu_ms += started.elapsed().as_secs_f64() * 1e3;
     }
 
+    /// Holds the marched bodies among `puffs` to a crowd's budget ([`crate::crowding`]): those past
+    /// it are marked for the summed pass, one on its way there or back drawn by both.
+    fn ease(&mut self, puffs: &mut Vec<Drawn>, eye: Vec3) {
+        self.eased.clear();
+        let keys = std::mem::take(&mut self.bodies);
+        let Some(view_proj) = self.crowd_view else {
+            return;
+        };
+        let kind = |d: &Drawn| match d.look {
+            Look::Puff(k) if crate::crowding::weight(k).is_some() => Some((d.group, k)),
+            _ => None,
+        };
+        let mut of: std::collections::BTreeMap<(u32, u8), Vec<(Vec3, f32)>> = Default::default();
+        for d in puffs.iter() {
+            if let Some(k) = kind(d) {
+                let t = &d.transform;
+                let reach = t.matrix3.x_axis.x.abs() * PUFF_REACH;
+                of.entry(k).or_default().push((t.translation.into(), reach));
+            }
+        }
+        let bodies: Vec<crate::crowding::Body> = of
+            .iter()
+            .map(|(&(group, k), balls)| crate::crowding::Body {
+                key: keys.get(&group).copied().unwrap_or(u64::from(group)) << 5 | u64::from(k),
+                cost: crate::puffs::screen_share(balls, eye, view_proj)
+                    * crate::crowding::weight(k).unwrap_or(0.0),
+                distance: balls
+                    .iter()
+                    .map(|b| b.0.distance(eye))
+                    .fold(f32::MAX, f32::min),
+            })
+            .collect();
+        // ORDER-OK: only looked up.
+        let eased: HashMap<(u32, u8), f32> = of
+            .into_keys()
+            .zip(self.crowd.settle(self.clock, &bodies))
+            .filter(|(_, e)| *e > 0.0)
+            .collect();
+        let mut both = Vec::new();
+        for d in puffs.iter_mut() {
+            let Some((k, &e)) = kind(d).and_then(|k| Some((k, eased.get(&k)?))) else {
+                continue;
+            };
+            if e >= 1.0 {
+                self.eased.insert(k);
+                continue;
+            }
+            let group = d.group ^ EASED_GROUP;
+            self.eased.insert((group, k.1));
+            both.push(Drawn {
+                alpha: d.alpha * crate::crowding::fade(k.1, e),
+                group,
+                ..*d
+            });
+            d.alpha *= crate::crowding::fade(k.1, 1.0 - e);
+        }
+        puffs.extend(both);
+    }
+
+    /// Thins the summed bodies among `puffs`, each body's together and its biggest first, to what
+    /// the summed pass has room for: one that did not fit would be marched.
+    fn thin(&self, puffs: &mut Vec<Drawn>) {
+        let kind = |d: &Drawn| match d.look {
+            Look::Puff(k) => (d.group, k),
+            _ => (d.group, 0),
+        };
+        let summed = |k: (u32, u8)| crate::vapour::soft(k.1) || self.eased.contains(&k);
+        let balls: Vec<usize> = puffs
+            .chunk_by(|a, b| kind(a) == kind(b))
+            .map(|c| if summed(kind(&c[0])) { c.len() } else { 0 })
+            .collect();
+        if balls.iter().sum::<usize>() <= crate::vapour::BALLS {
+            return;
+        }
+        let keep = crate::crowding::thinned(&balls, crate::vapour::BALLS);
+        let mut out = Vec::with_capacity(puffs.len());
+        for ((c, &n), &all) in puffs
+            .chunk_by(|a, b| kind(a) == kind(b))
+            .zip(&keep)
+            .zip(&balls)
+        {
+            out.extend_from_slice(&c[..if all == 0 { c.len() } else { n }]);
+        }
+        *puffs = out;
+    }
+
+    /// Whether run `run` is drawn in the summed pass in place of marched, for its crowd's budget.
+    #[must_use]
+    pub fn run_eased(&self, run: PuffRun) -> bool {
+        self.instances
+            .get(run.0 as usize)
+            .and_then(|&(i, _)| self.drawn.get(i))
+            .is_some_and(|d| matches!(d.look, Look::Puff(k) if self.eased.contains(&(d.group, k))))
+    }
+
     /// The balls `from..to` of `drawn` as instances, each body's run together: their material
     /// word the run's first instance, its length and its kind. Where they are in the list, and
     /// each run (first, how many, its balls' mean distance).
@@ -2571,7 +2817,9 @@ impl Particles {
             }
             let start = u32::try_from(self.instances.len()).unwrap_or(0);
             // A volume's strikes trail its first run, as lines of light (flag 1).
-            let lines: Vec<usize> = if matches!(look, Look::Puff(_)) && lit.insert(group) {
+            let summed = matches!(look, Look::Puff(k) if self.eased.contains(&(group, k)));
+            let lines: Vec<usize> = if matches!(look, Look::Puff(_)) && !summed && lit.insert(group)
+            {
                 self.strike_lines(group)
             } else {
                 Vec::new()
@@ -3684,11 +3932,12 @@ impl Particles {
                 shell,
                 seed,
                 opacity: sa::opacity(intensity),
+                burst: None,
             });
         }
         suits.retain(|u| now - u.start < f64::from(u.sign.kind.seconds()));
-        let suits = std::mem::take(suits);
-        for u in &suits {
+        let mut suits = std::mem::take(suits);
+        for u in &mut suits {
             let Some(Some(card)) = self.sprites.get(&u.sign.card) else {
                 continue;
             };
@@ -4799,9 +5048,16 @@ pub fn prepare_sprite(
         engine.particles.sprites.insert(gfx.0, sprite);
         return;
     }
-    let sprite = loader.mesh(engine, store, gfx, false).and_then(|mesh| {
-        let m = engine.scene.mesh(mesh)?;
-        let draws = m.draws.clone();
+    engine.scene.noted_cards = Some(Vec::new());
+    let mesh = loader.mesh(engine, store, gfx, false);
+    let cards = engine.scene.noted_cards.take().unwrap_or_default();
+    let sprite = mesh.and_then(|mesh| {
+        let mut draws = engine.scene.mesh(mesh)?.draws.clone();
+        for d in &mut draws {
+            if let Some((_, corners)) = cards.iter().find(|c| c.0 == d.first_index) {
+                d.first_index = shared_card(engine, corners).unwrap_or(d.first_index);
+            }
+        }
         let reach = crate::asset::object::degrade_chain(store, gfx)
             .iter()
             .find(|l| l.mesh.is_none())
@@ -4826,6 +5082,41 @@ pub fn prepare_sprite(
         })
     });
     engine.particles.sprites.insert(gfx.0, sprite);
+}
+
+/// Where the one copy of the card with these corners (three to a triangle) starts in the pool of
+/// indices. A particle's shader reads no more of a corner than its place and texture coordinate.
+fn shared_card(engine: &mut crate::Engine, corners: &[crate::asset::mesh::Vertex]) -> Option<u32> {
+    use crate::asset::mesh::{MeshData, Sides, SubMesh};
+    let key: Vec<u32> = corners
+        .iter()
+        .flat_map(|v| v.position.into_iter().chain(v.uv))
+        .map(f32::to_bits)
+        .collect();
+    if let Some(&first) = engine.particles.cards.get(&key) {
+        return Some(first);
+    }
+    let count = u32::try_from(corners.len()).ok()?;
+    let mut mesh = MeshData {
+        vertices: corners.to_vec(),
+        indices: (0..count).collect(),
+        submeshes: vec![SubMesh {
+            surface_index: 0,
+            surface: None,
+            sides: Sides::Both,
+            first_index: 0,
+            index_count: count,
+        }],
+        ..MeshData::default()
+    };
+    mesh.fit_bounds();
+    let id = engine
+        .scene
+        .add_mesh(&engine.gpu, &mesh, |_| Some((0, PipelineKind::Translucent)))
+        .ok()?;
+    let first = engine.scene.mesh(id)?.draws.first()?.first_index;
+    engine.particles.cards.insert(key, first);
+    Some(first)
 }
 
 /// Whether a particle at `at` drawn at `scale` may show inside `planes`: its picture's reach

@@ -251,6 +251,18 @@ impl AppraisalCache {
         self.profiles.get(&id)
     }
 
+    /// The answer about `id`, or the one the account's storage keeps, into `to` as it is here.
+    pub fn copy_answer(&self, id: ObjectId, to: &mut Self) {
+        if let Some(p) = self.profiles.get(&id) {
+            to.profiles.insert(id, p.clone());
+            if let Some(o) = self.origins.get(&id) {
+                to.origins.insert(id, *o);
+            }
+        } else if let Some(k) = self.account.entries.get(&id) {
+            to.account.entries.insert(id, k.clone());
+        }
+    }
+
     /// The objects with an answer.
     pub fn answered(&self) -> impl Iterator<Item = ObjectId> + '_ {
         self.profiles.keys().copied()
@@ -688,39 +700,6 @@ impl World {
         }
     }
 
-    /// This session's answers about the storage's stock (one stored since it came, say) kept
-    /// with the account's.
-    fn gather_account_answers(&mut self) {
-        if self.appraisal.account.file.is_none() {
-            return;
-        }
-        let ids: Vec<ObjectId> = self
-            .shop
-            .stock
-            .iter()
-            .map(|s| s.iid)
-            .filter(|id| self.in_account_storage(*id))
-            .collect();
-        for id in ids {
-            let Some(origin) = self.appraisal.origin(id).filter(|o| !o.changed) else {
-                continue;
-            };
-            let known = self.appraisal.account.entries.get(&id);
-            if known.is_some_and(|k| k.assessed >= origin.assessed) {
-                continue;
-            }
-            let (Some(p), Some(w)) = (self.appraisal.get(id), self.tables.weenies.get(id)) else {
-                continue;
-            };
-            let (p, stamp) = (p.clone(), crate::appraisal_store::Stamp::of(&w.pwd));
-            let place = crate::appraisal_store::Place::Carried;
-            self.appraisal.account.keep(id, stamp, place, &p);
-            if let Some(k) = self.appraisal.account.entries.get_mut(&id) {
-                k.assessed = origin.assessed;
-            }
-        }
-    }
-
     fn offer_account_answers(&mut self) {
         let known: Vec<(ObjectId, crate::appraisal_store::Stamp)> = self
             .tables
@@ -755,69 +734,6 @@ impl World {
             kept.unsaved_since = Some(now);
         }
         self.offer_account_answers();
-    }
-
-    /// The account's storage's answers' file bytes, the objects in view marked seen.
-    pub fn account_appraisals_bytes(&mut self) -> Vec<u8> {
-        self.gather_account_answers();
-        let wall = self.appraisal.account.wall;
-        let ids: Vec<ObjectId> = self.appraisal.account.entries.keys().copied().collect();
-        for id in ids {
-            if !self.tables.weenies.contains_key(id) {
-                continue;
-            }
-            if let Some(k) = self.appraisal.account.entries.get_mut(&id) {
-                k.seen = wall;
-            }
-        }
-        self.appraisal.account.prune(wall);
-        self.appraisal.account.unsaved_since = None;
-        self.appraisal.account.to_bytes()
-    }
-
-    /// The account's storage's answers are no longer kept: left to be written.
-    pub fn close_account_appraisals(&mut self) {
-        let Some(file) = self.appraisal.account.file.clone() else {
-            return;
-        };
-        let bytes = self.account_appraisals_bytes();
-        let kept = &mut self.appraisal.account;
-        kept.pending = Some((file, bytes));
-        kept.file = None;
-        kept.entries.clear();
-    }
-
-    /// The kept answers' file bytes, once the objects in view are marked seen and the answers past
-    /// their time dropped.
-    pub fn kept_appraisals_bytes(&mut self) -> Vec<u8> {
-        let wall = self.appraisal.kept.wall;
-        let ids: Vec<ObjectId> = self.appraisal.kept.entries.keys().copied().collect();
-        for id in ids {
-            if !self.tables.weenies.contains_key(id) {
-                continue;
-            }
-            let place = self.keeping_place(id);
-            if let Some(k) = self.appraisal.kept.entries.get_mut(&id) {
-                k.seen = wall;
-                k.place = place;
-            }
-        }
-        self.appraisal.kept.prune(wall);
-        self.appraisal.kept.unsaved_since = None;
-        self.appraisal.kept.to_bytes()
-    }
-
-    /// The character is leaving the world: its kept answers are left to be written, with the
-    /// objects in view marked seen, and nothing more is kept until the next character's are read.
-    pub fn close_kept_appraisals(&mut self) {
-        let Some(file) = self.appraisal.kept.file.clone() else {
-            return;
-        };
-        let bytes = self.kept_appraisals_bytes();
-        let kept = &mut self.appraisal.kept;
-        kept.pending = Some((file, bytes));
-        kept.file = None;
-        kept.entries.clear();
     }
 
     /// Where `id` is, for how long its answer is kept: carried by the character, somewhere it

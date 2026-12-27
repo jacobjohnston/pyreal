@@ -1182,67 +1182,38 @@ fn the_gate_refuses_auto_buff_then_allows_it_then_at_the_keyboard_waits_when_the
 }
 
 #[test]
-fn the_player_taking_the_controls_holds_casting_a_few_seconds() {
-    let c = caster(catalogue(1800), 400);
-    let mut r = rig(&c, settings(&["Strength Self"]));
-    r.auto.note_input(InputKind::Movement);
-    r.run(2.5, 0.5);
-    assert!(r.world.sent.is_empty());
-    r.run(1.0, 0.5);
-    assert_eq!(commands(&r), [cast(7, None)]);
-}
-
-#[test]
-fn auto_buff_casts_and_changes_no_stance_or_wield_until_3_s_after_the_players_last_action() {
-    // A fighter standing still: sword in hand, the wand in the pack, at peace after a fight.
+fn auto_buff_takes_up_its_wand_and_casts_while_the_player_moves() {
+    // A fighter: sword in hand, the wand in the pack, at peace after a fight.
     let mut c = caster(catalogue(1800), 400);
     c.caster = None;
     c.weapon = Some(SWORD);
     c.pack_casters = vec![WAND];
     c.stance = Stance::Peace;
     let mut r = rig(&c, settings(&["Strength Self"]));
-    for _ in 0..10 {
+    // The player keeps moving the whole time.
+    let moves = |r: &mut Rig, secs: f64| {
         r.auto.note_input(InputKind::Movement);
-        r.run(2.0, 0.5);
-    }
-    assert!(r.world.sent.is_empty(), "nothing while the player moves");
-    r.run(0.5, 0.5);
-    assert!(r.world.sent.is_empty(), "nothing until 3 s after the last");
-    r.run(1.0, 0.5);
+        r.after(secs);
+    };
+    moves(&mut r, 0.1);
     assert_eq!(commands(&r), [String::from(crate::Command::Wield(WAND))]);
     c.caster = Some(WAND);
     c.weapon = None;
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
-    r.after(0.5);
+    moves(&mut r, 0.5);
     assert_eq!(commands(&r)[1], String::from(crate::Command::Fight(true)));
-    // The player steps while the stance change is under way: it stops, and nothing else goes.
-    r.auto.note_input(InputKind::Movement);
-    r.after(0.1);
-    assert_eq!(r.world.count("halt"), 1);
-    r.run(2.5, 0.5);
-    assert_eq!(r.world.sent.len(), 2);
-    let mut notes = r.lines(LineKind::Note);
-    notes.retain(|l| !l.starts_with("You took the controls"));
-    assert_eq!(
-        notes,
-        ["Auto-Buff was turned on, with Auto-Heal."],
-        "giving way is no failure"
-    );
-    r.run(1.0, 0.5);
-    assert_eq!(commands(&r)[2], String::from(crate::Command::Fight(true)));
+    moves(&mut r, 0.1);
+    assert_eq!(r.world.count("halt"), 0, "a step stops no stance change");
     c.stance = Stance::Magic;
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
-    r.run(1.0, 0.5);
-    assert_eq!(commands(&r)[3], cast(7, None));
-    // Each time the player gives way a cast, it is tried again in full, never set aside.
-    for _ in 0..5 {
-        r.auto.note_input(InputKind::Movement);
-        r.run(10.5, 0.5);
-    }
-    assert!(commands(&r).iter().skip(3).all(|c| *c == cast(7, None)));
-    assert!(commands(&r).len() >= 8);
+    moves(&mut r, 0.5);
+    moves(&mut r, 0.5);
+    assert_eq!(commands(&r)[2], cast(7, None));
+    moves(&mut r, 0.5);
+    assert_eq!(r.world.count("halt"), 0, "nor a cast");
+    assert_eq!(r.auto.status().held, Some(crate::Held::Controls));
 }
 
 #[test]

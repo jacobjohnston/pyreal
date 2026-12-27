@@ -501,7 +501,7 @@ impl DunExplore {
             if self.run.as_ref().is_some_and(DunExploreRun::active) {
                 self.end(
                     DunExploreState::Stopped,
-                    "the server asks for no dungeon patrols here",
+                    "the server does not allow Dungeon Patrol here",
                     true,
                     f.running,
                     &mut out,
@@ -1170,7 +1170,7 @@ impl DunExplore {
                         | DunBuildRefusal::EmptyRoute
                 ) {
                     let note = if *refusal == DunBuildRefusal::Policy {
-                        "the server asks for no dungeon patrols here"
+                        "the server does not allow Dungeon Patrol here"
                     } else {
                         "no walk from here"
                     };

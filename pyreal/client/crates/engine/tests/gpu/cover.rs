@@ -63,6 +63,7 @@ pub(super) fn grass_pack() -> ArtPack {
                 coverage: false,
                 mirror: None,
             },
+            piece: None,
         }],
         views: None,
         shadows_only: false,
@@ -84,6 +85,7 @@ pub(super) fn grass_pack() -> ArtPack {
             blocks: Vec::new(),
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: Default::default(),
         }],
         ground_cover: vec![PackGroundCover {

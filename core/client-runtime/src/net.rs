@@ -844,6 +844,22 @@ impl ClientNetwork {
         self.consume_transport_server_died();
     }
 
+    /// For a test's socket-free endpoint, which skips the login: the link reads as connected.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn assume_connected(&mut self) {
+        self.status = LinkStatus::Connected;
+    }
+
+    /// Call the link lost on the client's own word: goodbye to the server, then the server-died
+    /// edge, as a net error after the login raises it.
+    pub fn link_lost(&mut self) {
+        if self.ac1999.is_some() {
+            return;
+        }
+        self.log_off_server();
+        self.raise_server_died();
+    }
+
     fn consume_transport_server_died(&mut self) {
         if self.session.transport.take_server_died() {
             self.raise_server_died();

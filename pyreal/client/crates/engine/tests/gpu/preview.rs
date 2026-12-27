@@ -1,7 +1,8 @@
 //! A preview space draws its bodies' particles as the world draws them: the smoke an Umbraen body's
 //! default script makes shows in the space's picture, turned to its camera; an Undead's flame is a
-//! body of fire, added light carrying a lamp; an Empyrean's eyes are creatures' light; a
-//! Penumbraen's crown is the world's crown smoke.
+//! body of fire, added light carrying a lamp; the balls before an
+//! Empyrean's eyes are left out, as its eyes glow by themselves; a Penumbraen's crown is the world's
+//! crown smoke.
 
 use std::sync::Arc;
 
@@ -41,13 +42,10 @@ fn an_undead_flame_is_a_body_of_fire_in_a_preview() {
 }
 
 #[test]
-fn an_empyreans_eyes_are_creatures_light_in_a_preview() {
-    let (with, _, made) = particle_pictures(GLOWING);
-    assert!(
-        made.draws.iter().all(|d| d.glow.is_some()),
-        "the eyes are drawn as light"
-    );
-    assert_added(&with, "eyes", 2);
+fn an_empyreans_balls_are_left_out_of_a_preview() {
+    let (with, without, made) = particle_pictures(GLOWING);
+    assert!(made.draws.is_empty() && made.fire.is_empty() && made.lamps.is_empty());
+    assert!(with == without, "nothing hangs before the eyes");
 }
 
 #[test]
@@ -112,10 +110,6 @@ fn particle_pictures(
     let hosts = std::mem::take(&mut engine.particles.hosts);
     let made = pyreal_engine::preview::particles(&mut engine.particles, &hosts[0].driver, eye);
     engine.particles.hosts = hosts;
-    assert!(
-        !made.draws.is_empty() || !made.fire.is_empty() || !made.crown.is_empty(),
-        "the body gives off particles"
-    );
     engine.upload().expect("the pools");
     let mut pass = PreviewPass::new(&engine.gpu, &engine.materials);
     let view = PreviewView {

@@ -347,6 +347,15 @@ impl Presentation for SimPresentation {
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         self.device.set_waypoint_ring(ring);
     }
+    fn set_waypoint_beacon(
+        &mut self,
+        beacon: Option<pyreal_client_contract::overlay::WaypointBeacon>,
+    ) {
+        self.device.set_waypoint_beacon(beacon);
+    }
+    fn set_awake(&mut self, places: &[pyreal_client_contract::overlay::AwakePlace]) {
+        self.device.set_awake(places);
+    }
     fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
         self.device.set_nav_marks(marks);
     }
@@ -435,6 +444,14 @@ impl Presentation for SimPresentation {
         scale: f32,
     ) {
         self.device.preview_set_scale(id, index, scale)
+    }
+    fn preview_reach(
+        &mut self,
+        id: pyreal_client_contract::overlay::PreviewSpace,
+        index: usize,
+        store: &pyreal_dat::RetailDatStore,
+    ) -> Option<pyreal_client_contract::overlay::PreviewReach> {
+        self.device.preview_reach(id, index, store)
     }
     fn preview_set_sequence_animation(
         &mut self,

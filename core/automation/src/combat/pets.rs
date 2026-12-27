@@ -420,8 +420,7 @@ impl State {
         s.last_think = None;
         s.reset();
         self.note(format!(
-            "The {name} asks for more Summoning or a higher level than you have, so the summoner \
-             skips it until your Summoning rises."
+            "The {name} requires a higher Summoning skill or character level. Summoning attempts with this essence will resume when your Summoning skill increases."
         ));
     }
 
@@ -524,7 +523,7 @@ impl State {
         s.parked.retain(|_, until| now < *until);
         let what = match (left, in_flight) {
             (0, false) => return,
-            (0, true) => "the summon under way was dropped.".to_owned(),
+            (0, true) => "the pending summon was canceled.".to_owned(),
             (n, dropped) => format!(
                 "{}.{}",
                 match n {
@@ -532,14 +531,14 @@ impl State {
                     n => format!("{n} pets out are left behind and no longer count"),
                 },
                 if dropped {
-                    " The summon under way was dropped."
+                    " The pending summon was canceled."
                 } else {
                     ""
                 }
             ),
         };
         self.pet_detail(format!(
-            "After the {why}, {what} The next fight gets a new pet."
+            "After the {why}, {what} A new pet will be summoned for the next fight."
         ));
     }
 

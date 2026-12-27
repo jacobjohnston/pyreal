@@ -327,8 +327,7 @@ impl Metas {
         }
         if !meta_edit::reads_back(&self.edit.rules) && meta_edit::reads_back(&before.0) {
             (self.edit.rules, self.edit.navs, self.edit.uids) = before;
-            let why = "The change could not be saved. Its text would not read back the same from \
-                       the meta file. Look for a brace without its partner or a line break in it.";
+            let why = "The change could not be saved reliably in the meta file. Check for unmatched braces or line breaks.";
             self.refuse(why, change);
             said.push(why.into());
             return;

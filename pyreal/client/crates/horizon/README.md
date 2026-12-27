@@ -108,6 +108,16 @@ cottages, villas and mansions as the map is zoomed in; an administrator also see
 lifestones, dungeons, portals, portal drops, meeting halls, apartments, vendors, people,
 collectors, bindstones, spawn areas and camps, and picks which with the Places button.
 
+An item's details end with who takes it for a reward, from the list built in for the world's era
+(`turn-ins-launch.tsv`, `turn-ins-infiltration.tsv`, `turn-ins-eor.tsv`, written by
+`tools/turn-in-lists`). The item is found by its class, and its name must be the list's too, so a
+server that numbers its items its own way shows none. In the examine window each name is a link
+that sets the waypoint to the nearest of those people, from `takers-<era>.tsv`, or to the entrance
+of the dungeon they are in; a name the map has no way to is plain. Before that line, an item used in
+crafting has a rumor of the type of crafting, such as cooking, from `crafting-<era>.tsv`; the item's
+class picks the words, so an item always says the same. The lines are the interface's own: details
+pasted to chat or read by a plugin do not have them.
+
 The client has the art built in.
 
 ## How the game's concepts are drawn

@@ -186,7 +186,8 @@ internet address, and nearly all of them see Pyreal's name and version. It conne
   world. A world can also offer an art pack. Pyreal downloads one of up to 512 MB by itself and asks
   you before downloading a larger one.
 - pyrealclient.app, or GitHub when the site does not answer, each time Pyreal opens, to see whether a
-  newer Pyreal is out. The request carries only Pyreal's name and version.
+  newer Pyreal is out, and when you open Release Notes. The request carries only Pyreal's name and
+  version.
 - The Dereth Network hub at hub.dereth.network, or the community's world list on GitHub when the
   hub does not answer, at most once a day for the list of worlds.
 - The plugin sources you add, when you add or refresh one or install or update a plugin. Pyreal
@@ -213,7 +214,8 @@ Thank you to everyone who has given Pyreal their time.
 - [vicomte](https://github.com/vicomte), for keeping AMD Radeon RX 6800 cards from hanging, for
   fixing a crash at startup on Windows and for the lists in Loot Sorting.
 - [secbitchris](https://github.com/secbitchris), for a dozen careful bug reports on metas, looting,
-  dungeon patrols, combat and long walks, with patches for seven of them.
+  dungeon patrols, combat and long walks, with patches for seven of them, and for the ideas behind
+  the added interface sizes, render scale and frame rates.
 - [MaBu-NL](https://github.com/MaBu-NL), for finding why large metas never ran and why the quest
   list was empty on Conquest.
 - [Detritus78](https://github.com/Detritus78), for the first reports here, on following, vendor

@@ -1499,6 +1499,7 @@ impl PhysicsWorld {
             t.init_object(o, h, state);
         }
         t.collision_info.frames_stationary_fall = frames_stationary;
+        t.short_steps = self.player.is_some_and(|p| p != h);
         t.sphere_path.init_sphere(&spheres, scale);
         // init_path takes the object's own cell, not the `from` position's.
         let own_cell = self.objects.get(h).and_then(|o| o.cell);

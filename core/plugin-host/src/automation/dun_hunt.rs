@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use pyreal_automation::{Place, Route, RouteKind};
-use pyreal_navigation::dungeon::explore_run::{took, DoorSight};
+use pyreal_navigation::dungeon::explore_run::{took, DoorSight, WOULD_NOT_OPEN};
 use pyreal_navigation::dungeon::hazards::HazardStore;
 use pyreal_navigation::dungeon::hunt::{describe, Act, Goal, GoalKind};
 use pyreal_navigation::dungeon::patrol::PATROL_OFF_MESSAGE;
@@ -43,6 +43,10 @@ pub const USAGE: &str = "Usage: /ra dunhunt [start|rounds|stop|status]. It walks
 
 /// How far the monsters it walks to may be, yards (`DunHuntRangeYd`).
 pub const RANGE_YD: f64 = 400.0;
+
+/// A monster this far under its room's origin, metres, fell through the floor on the client's own
+/// physics: no room's floor lies more than 24 m under it.
+const FELL_M: f32 = 30.0;
 
 /// How often it looks for portals, shut doors and things in doorways (`DunHuntCheckMs`).
 pub const CHECK_MS: i64 = 1000;
@@ -243,6 +247,14 @@ impl DunHunt {
         self.hunt.active() && self.as_patrol
     }
 
+    /// Whether a monster at `p` fell out of its room: nothing there to walk to.
+    fn fell_out(&self, p: &Place) -> bool {
+        self.graph
+            .as_ref()
+            .and_then(|g| g.get(&p.cell))
+            .is_some_and(|n| p.z < n.z - FELL_M)
+    }
+
     /// Being started, or on.
     #[must_use]
     pub fn is_busy(&self) -> bool {
@@ -409,6 +421,19 @@ impl DunHunt {
         took(self.started_at, self.ended_at, self.now_ms)
     }
 
+    /// The openings of the run's shut doors but those that only wouldn't open when tried.
+    fn locked_edges(&self, run: &DunExploreRun) -> BTreeSet<u64> {
+        run.doors
+            .iter()
+            .filter(|d| {
+                self.refused
+                    .get(&d.id)
+                    .is_none_or(|why| why != WOULD_NOT_OPEN)
+            })
+            .flat_map(|d| d.edges.iter().copied())
+            .collect()
+    }
+
     fn shut_doors(&self) -> usize {
         self.run.as_ref().map_or(0, |r| r.doors.len())
     }
@@ -513,7 +538,7 @@ impl DunHunt {
         self.deaths_seen = Some(f.deaths);
         for id in &x.given_up_doors {
             if self.refused_seen.insert(*id) {
-                self.note_door_refused(*id, "wouldn't open");
+                self.note_door_refused(*id, WOULD_NOT_OPEN);
             }
         }
         // What the character sees and the monsters, every frame, even while the travel works.
@@ -754,6 +779,7 @@ impl DunHunt {
         ask.route = Some(RouteAsk::Hunt(HuntAsk {
             want_graph: true,
             closed: BTreeSet::new(),
+            doors: (!f.unlock_doors).then(BTreeSet::new),
             door_candidates: doors.clone(),
             blocker_candidates: things.clone(),
             lay: None,
@@ -1073,6 +1099,7 @@ impl DunHunt {
         ask.route = Some(RouteAsk::Hunt(HuntAsk {
             want_graph: self.graph_lb != self.hunt.landblock() || self.graph.is_none(),
             closed: run.door_edges.union(&run.blocked_edges).copied().collect(),
+            doors: (!f.unlock_doors).then(|| self.locked_edges(run)),
             door_candidates: doors.clone(),
             blocker_candidates: things.clone(),
             lay: None,
@@ -1423,8 +1450,10 @@ impl DunHunt {
                     .as_ref()
                     .map(|r| r.door_edges.union(&r.blocked_edges).copied().collect())
                     .unwrap_or_default();
+                let doors = self.run.as_ref().map(|r| self.locked_edges(r));
                 ask.route = Some(RouteAsk::Hunt(HuntAsk {
                     closed,
+                    doors: doors.filter(|_| !f.unlock_doors),
                     lay: Some((d.goal.x, d.goal.y, d.goal.z)),
                     ..HuntAsk::default()
                 }));
@@ -1537,6 +1566,19 @@ fn place(
 // ── The hunt in the client ──────────────────────────────────────────────────────────────────
 
 impl super::Native {
+    /// How far monsters are looked for now, in metres: an area hunt and the dungeon hunt walk to
+    /// far ones.
+    pub(super) fn field_look(&self) -> f32 {
+        let roams = self.engine.is_on(pyreal_plugin_api::BotFeature::CombatRoam);
+        let look = super::combat::look_for(roams.then_some(self.where_to_hunt.range));
+        if self.dun_hunt.is_busy() {
+            // LINT-OK: a small constant.
+            #[allow(clippy::cast_possible_truncation)]
+            return look.max(RANGE_YD as f32);
+        }
+        look
+    }
+
     /// The hunt's facts beyond the patrol's: the monsters combat would fight, those it keeps that
     /// the client still has, whether something else has the turn, and the route walk's end. The
     /// monsters are gathered only while the hunt is on or being started.
@@ -1560,7 +1602,7 @@ impl super::Native {
                     .iter()
                     .filter(|m| m.health != Some(0.0) && m.distance <= range)
                     .filter_map(|m| {
-                        let p = m.place?;
+                        let p = m.place.filter(|p| !self.dun_hunt.fell_out(p))?;
                         let priority = self.combat.hunt_priority(m)?;
                         Some(HuntMonster {
                             id: m.id,
@@ -1580,14 +1622,21 @@ impl super::Native {
         } else {
             (Vec::new(), Vec::new())
         };
+        let here = frame.places.player();
         let known = watched
             .into_iter()
             .filter(|id| {
-                frame
-                    .places
-                    .object(pyreal_primitives::ObjectId(*id))
-                    .is_some()
-                    || killed.contains(id)
+                killed.contains(id)
+                    || frame
+                        .places
+                        .object(pyreal_primitives::ObjectId(*id))
+                        .is_some_and(|at| {
+                            // Past where monsters are looked for it is only out of sight.
+                            here.as_ref().is_none_or(|me| {
+                                pyreal_primitives::position::distance(me, &at)
+                                    <= self.fighting.reach()
+                            })
+                        })
             })
             .collect();
         HuntFacts {

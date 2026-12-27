@@ -136,24 +136,19 @@ fn each_request_reaches_the_engine_exactly_once() {
 }
 
 #[test]
-fn the_players_movement_holds_casting_a_few_seconds() {
+fn auto_buff_casts_while_the_player_moves() {
     let mut run = caster_run();
     run.host()
         .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
-    // The player keeps moving for three seconds.
-    for _ in 0..30 {
+    // The player keeps moving the whole time.
+    for _ in 0..130 {
         run.player_moves();
         run.advance(0.1);
     }
-    assert!(casts(&run).is_empty(), "{:?}", run.sent());
+    assert_eq!(casts(&run).len(), 3, "every buff: {:?}", run.sent());
     let status = run.host().automation().expect("engine").status();
-    assert_eq!(
-        status.line,
-        "You have the controls. Automated movement, and casting outside a fight, wait a few seconds."
-    );
     assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
-    run.advance(13.0);
-    assert!(!casts(&run).is_empty());
+    run.advance(3.1);
     let status = run.host().automation().expect("engine").status();
     assert_eq!(status.held, None);
     // A click on the world from the interface moves nothing and takes no controls.
@@ -220,13 +215,17 @@ fn a_player_who_keeps_moving_keeps_the_hold_until_three_seconds_after_stopping()
         let status = run.host().automation().expect("engine").status();
         assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
     }
-    assert!(casts(&run).is_empty(), "{:?}", run.sent());
     // The hold is 3 seconds from the last movement.
     run.player_keeps_moving(false);
     run.advance(2.5);
-    assert!(casts(&run).is_empty(), "2.5 s after: {:?}", run.sent());
-    run.advance(4.0);
-    assert!(!casts(&run).is_empty());
+    let held = |run: &mut PluginRun| run.host().automation().expect("engine").status().held;
+    assert_eq!(
+        held(&mut run),
+        Some(pyreal_automation::Held::Controls),
+        "2.5 s after"
+    );
+    run.advance(1.0);
+    assert_eq!(held(&mut run), None, "3.5 s after");
 }
 
 #[test]
@@ -616,6 +615,58 @@ fn a_strength_spell_from_a_worn_ring_covers_auto_buffs_strength_and_its_row_name
 }
 
 #[test]
+fn a_weapon_with_the_same_spell_put_away_for_a_wand_leaves_auto_buffs_own_cast_on() {
+    let mut dir = profile_dir("weapon-given", &["Strength Self"]);
+    let mut run = PluginRun::new();
+    run.casts_land(true);
+    run.host().set_automation_dir(Some(dir.path().to_owned()));
+    run.scripted_world("Alba", vec![wand()]);
+    run.set_skill("Creature Enchantment", 400);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(10.0);
+    let own = [format!("cast {MIGHT} {SCRIPTED_PLAYER:#x}")];
+    assert_eq!(casts(&run), own);
+    let category = run
+        .world_mut()
+        .magic
+        .spell_table
+        .as_ref()
+        .and_then(|t| t.spells.get(&MIGHT))
+        .map_or(0, |b| b.category);
+    // The weapon's own spell is the same one, on its next layer, for as long as it is held.
+    let layer = 2;
+    for _ in 0..3 {
+        run.server_says(&[pyreal_testkit::plugins::ui_event(
+            &pyreal_protocol::qualities::MagicUpdateEnchantment(
+                pyreal_protocol::types::qualities::Enchantment {
+                    id: layer << 16 | MIGHT,
+                    category_word: category,
+                    duration: -1.0,
+                    caster: pyreal_primitives::ObjectId(RING),
+                    smod: pyreal_protocol::types::qualities::StatMod {
+                        kind: 0x0200_8001,
+                        key: 1,
+                        value: 10.0,
+                    },
+                    ..Default::default()
+                },
+            ),
+        )]);
+        run.advance(10.0);
+        run.server_says(&[pyreal_testkit::plugins::ui_event(
+            &pyreal_protocol::qualities::MagicDispelEnchantment {
+                layered_spell_id: layer << 16 | MIGHT,
+            },
+        )]);
+        run.advance(10.0);
+    }
+    let chosen = lines(&mut run, LineKind::Decision);
+    assert_eq!(casts(&run), own, "cast once: {chosen:#?}");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
 fn impenetrability_on_the_coat_is_read_first_and_never_cast_over_a_stronger_one() {
     let coat = |spells: Vec<u32>| ScriptedObject {
         spells,
@@ -774,4 +825,74 @@ fn a_round_of_buffs_puts_a_second_weapon_back_in_the_off_hand() {
         Some(&format!("wield {OFF:#x} {OFF_HAND:#x}")),
         "{wields:?}"
     );
+}
+
+/// How many jumps the character made.
+fn leaps(run: &PluginRun) -> usize {
+    run.moves().iter().filter(|m| m.starts_with("leap")).count()
+}
+
+/// Run until the first cast has gone out.
+fn until_a_cast(run: &mut PluginRun) {
+    for _ in 0..200 {
+        run.advance(0.1);
+        if !casts(run).is_empty() {
+            return;
+        }
+    }
+    panic!("no cast: {:?}", run.sent());
+}
+
+#[test]
+fn a_cast_the_server_never_finishes_is_broken_by_a_jump_and_buffing_goes_on() {
+    let mut run = caster_run();
+    run.stick_casts(1, true);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    until_a_cast(&mut run);
+    run.advance(4.5);
+    assert_eq!(
+        (leaps(&run), casts(&run).len()),
+        (0, 1),
+        "{:?}",
+        run.moves()
+    );
+    run.advance(1.5);
+    assert_eq!(leaps(&run), 1, "{:?}", run.moves());
+    run.advance(30.0);
+    assert_eq!(leaps(&run), 1, "{:?}", run.moves());
+    // The broken cast again, and the other two buffs.
+    assert_eq!(casts(&run).len(), 4, "{:?}", run.sent());
+    assert!(lines(&mut run, LineKind::Note)
+        .iter()
+        .any(|l| l.contains("Jumping to interrupt the cast")));
+}
+
+#[test]
+fn a_cast_no_jump_breaks_is_ended_by_peace_and_buffing_goes_on() {
+    let mut run = caster_run();
+    run.stick_casts(1, false);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    until_a_cast(&mut run);
+    run.advance(40.0);
+    assert_eq!(leaps(&run), 1, "{:?}", run.moves());
+    assert_eq!(casts(&run).len(), 4, "{:?}", run.sent());
+    assert!(lines(&mut run, LineKind::Note)
+        .iter()
+        .any(|l| l.contains("Switching to peace mode")));
+}
+
+#[test]
+fn casts_that_are_answered_and_one_too_busy_answer_start_no_jump() {
+    let mut run = caster_run();
+    run.fail_casts([0x001D]);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(40.0);
+    assert_eq!(casts(&run).len(), 4, "{:?}", run.sent());
+    assert_eq!(leaps(&run), 0, "{:?}", run.moves());
+    assert!(!lines(&mut run, LineKind::Note)
+        .iter()
+        .any(|l| l.contains("No cast response") || l.contains("was busy")));
 }

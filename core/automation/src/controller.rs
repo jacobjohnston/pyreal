@@ -20,6 +20,7 @@ use crate::activity::{
 use crate::clock::{Budget, Clock};
 use crate::log::{LineKind, Log, LogLine};
 use crate::status::{weight, ActivityStatus, FeatureStatus, GateKind, Held, Phase, Status};
+use crate::stuck_cast::{self, Breaker, BusyStance};
 use crate::watchdog::{spoken, Escalation, HardStop, Limits, Running, Verdict, Watch, Watchdog};
 use crate::world::{Observation, World};
 
@@ -34,9 +35,9 @@ pub use lease::{Lease, LeaseNews};
 /// Said once a session when Boost Nav Priority keeps a fight or a corpse waiting behind a route.
 pub const BOOST_NAV_NOTICE: &str = "Boost Nav Priority pauses combat and looting while following a route. Turn it off to hunt along the way.";
 
-/// How long movement, and casting outside a fight, wait after the player's last input that takes
-/// the controls ([`PLAYER_YIELD_SECS`]); each new input asks again. The rule is Pyreal's own:
-/// RynthAi waits for no movement of the player's.
+/// How long automated movement waits after the player's last input that takes the controls
+/// ([`PLAYER_YIELD_SECS`]); each new input asks again. Fights, heals and buffs go on. The rule is
+/// Pyreal's own: RynthAi waits for no movement of the player's.
 #[must_use]
 pub fn player_yield() -> Duration {
     Duration::from_secs_f64(PLAYER_YIELD_SECS)
@@ -151,7 +152,7 @@ impl PlayerInput {
 /// Why the chosen activity isn't acting this tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hold {
-    /// The player has the controls (movement, and casting outside a fight, wait).
+    /// The player has the controls (movement waits; fights, heals and buffs go on).
     PlayerHasControls,
     /// The player is casting by hand.
     HandCast,
@@ -377,6 +378,8 @@ pub struct Automation<W: World> {
     /// The health in percent and the heal line it is under, with the line's value, at the last
     /// tick: what a stop or pause says (RynthAi's MacroStopWho).
     health_line: Option<(u32, &'static str, u32)>,
+    breaker: Breaker,
+    busy_stance: BusyStance,
 }
 
 /// Why a start is refused while the Enable RynthSuite switch is off.
@@ -451,6 +454,8 @@ impl<W: World> Automation<W> {
             allowed: true,
             errand: false,
             health_line: None,
+            breaker: Breaker::default(),
+            busy_stance: BusyStance::default(),
         }
     }
 
@@ -999,7 +1004,7 @@ impl<W: World> Automation<W> {
         if self.hand_cast_at.is_none() && !self.on.is_empty() {
             self.detail(
                 LineKind::Note,
-                "You are casting by hand, so automation waits until 3 seconds after your last cast.",
+                "Manual casting detected. Automation resumes 3 seconds after your last cast.",
             );
         }
         self.hand_cast_at = Some(self.clock.now());
@@ -1240,6 +1245,9 @@ impl<W: World> Automation<W> {
         if cast_by_hand {
             self.yield_to_player(world, &obs, now, |fl| fl.kind == ActionKind::Move);
         }
+        if self.break_stuck_cast(world, &obs, now) {
+            return;
+        }
         self.let_go(world, &obs, now);
         self.give_way(world, &obs, now);
         self.pre_empt(world, &obs, now);
@@ -1248,6 +1256,93 @@ impl<W: World> Automation<W> {
         }
         self.send_background(world, &obs, now);
         self.send_aside(world, &obs, now);
+    }
+
+    /// The longest a cast may stay unanswered before it is broken; zero breaks none.
+    pub fn set_stuck_cast_break(&mut self, after: Duration) {
+        self.breaker.break_after = after.min(stuck_cast::BREAK_AFTER_MOST);
+    }
+
+    /// RynthAi's stuck-cast breaker, and its way out of a Magic stance that answers only "too
+    /// busy". Whether nothing else goes this tick.
+    fn break_stuck_cast(&mut self, world: &mut W, obs: &Observation, now: Duration) -> bool {
+        let in_magic = obs
+            .character
+            .as_ref()
+            .is_some_and(|c| c.stance == crate::character::Stance::Magic);
+        let by_hand = self.controls_at.is_some() || self.hand_cast_at.is_some();
+        let step = self.breaker.step(
+            now,
+            &stuck_cast::Seen {
+                cast: obs.open_cast.as_ref(),
+                here: obs.position,
+                heading: obs.heading,
+                airborne: obs.airborne,
+                in_magic,
+                by_hand,
+                in_portal: obs.portal_space || obs.arriving,
+            },
+        );
+        match step {
+            Some(stuck_cast::Step::Turn(heading, waited)) => {
+                world.face(heading);
+                let text = format!(
+                    "No cast response for {}. Turning to face the target.",
+                    spoken(waited)
+                );
+                self.detail_in(LogCat::General, LineKind::Decision, &text);
+            }
+            Some(stuck_cast::Step::Jump(waited)) => {
+                world.jump();
+                let text = format!(
+                    "No cast response for {}. Jumping to interrupt the cast.",
+                    spoken(waited)
+                );
+                self.line(LineKind::Note, &text);
+            }
+            Some(stuck_cast::Step::Peace(waited)) => {
+                self.let_time_out(world, obs, now);
+                world.peace();
+                let text = format!(
+                    "Still no cast response after {}. Switching to peace mode.",
+                    spoken(waited)
+                );
+                self.line(LineKind::Note, &text);
+            }
+            Some(stuck_cast::Step::GiveUp(waited)) => {
+                let text = format!(
+                    "No cast response for {}. Resuming automation.",
+                    spoken(waited)
+                );
+                self.line(LineKind::Note, &text);
+            }
+            None => {}
+        }
+        let free = self.in_flight.is_none()
+            && obs.open_cast.is_none()
+            && !by_hand
+            && obs.character.as_ref().is_some_and(|c| !c.busy);
+        if self.busy_stance.step(now, in_magic, free) {
+            world.peace();
+            self.line(
+                LineKind::Note,
+                "The server repeatedly reported that your character was busy. Switching to peace mode and back.",
+            );
+        }
+        self.breaker.holds() || self.busy_stance.holds()
+    }
+
+    /// The action in flight is given up on, so what comes next does not wait behind it.
+    fn let_time_out(&mut self, world: &mut W, obs: &Observation, now: Duration) {
+        let Some(fl) = self.in_flight.take() else {
+            return;
+        };
+        world.timed_out(fl.id);
+        let view = View { now, world: obs };
+        let after = self.slots[fl.slot]
+            .activity
+            .answered(&Answer::TimedOut, &view);
+        self.apply(fl.slot, after);
     }
 
     /// The character died, or is back: from a death nothing goes on until a few seconds after it
@@ -1378,10 +1473,21 @@ impl<W: World> Automation<W> {
         a.feature() == Some(BotFeature::Combat) && a.priority() == Priority::Combat
     }
 
-    /// Whether activity `i`'s action waits while the player has the controls. Auto-Combat's
-    /// stances, wields, turns, casts and attacks go on, as in RynthAi; its walks wait.
+    /// Whether activity `i` is Auto-Heal or Auto-Buff, which walk nowhere.
+    fn heals_or_buffs(&self, i: usize) -> bool {
+        matches!(
+            self.slots[i].activity.feature(),
+            Some(BotFeature::Vitals | BotFeature::SelfBuff)
+        )
+    }
+
+    /// Whether activity `i`'s action waits while the player has the controls. As in RynthAi,
+    /// Auto-Heal and Auto-Buff go on, and so do Auto-Combat's stances, wields, turns, casts and
+    /// attacks; its walks wait.
     fn waits_for_player(&self, i: usize, action: &Action<W::Command>) -> bool {
-        action.waits_for_player() && !(self.fights(i) && action.domain == Some(AutoDomain::Combat))
+        action.waits_for_player()
+            && !self.heals_or_buffs(i)
+            && !(self.fights(i) && action.domain == Some(AutoDomain::Combat))
     }
 
     /// An action in flight that waits for the player stops when the player takes the controls,
@@ -1962,6 +2068,21 @@ impl<W: World> Automation<W> {
         if answer.code() == Some(crate::activity::NO_COMPONENTS) {
             self.watchdog.no_components(now);
         }
+        match fl.kind {
+            ActionKind::Mode if answer == Answer::Done => {
+                let stance = obs.character.as_ref().map(|c| c.stance);
+                self.busy_stance
+                    .changed(now, stance == Some(crate::character::Stance::Magic));
+            }
+            // Only the server's own word counts: done, or a refusal with its code.
+            ActionKind::Cast | ActionKind::Use
+                if answer == Answer::Done || answer.code().is_some() =>
+            {
+                let busy = answer.code() == Some(crate::activity::TOO_BUSY);
+                self.busy_stance.answered(now, busy);
+            }
+            _ => {}
+        }
         let name = self.slots[fl.slot].activity.name().to_owned();
         // The host can give up before the action's own time is over.
         let waited = now.saturating_sub(fl.sent).min(fl.timeout);
@@ -2441,9 +2562,12 @@ impl<W: World> Automation<W> {
                     p.action.what,
                     self.slots[j].activity.name()
                 ),
-                None if !fits => format!("{name}: {} no longer fits.", p.action.what),
+                None if !fits => format!(
+                    "{name} skipped {} because it no longer applies.",
+                    p.action.what
+                ),
                 None => format!(
-                    "{name}: {} is chosen again after {}.",
+                    "{name} reconsidered {} after {}.",
                     p.action.what,
                     if p.by == Hold::HandCast {
                         "you cast by hand"
@@ -2593,10 +2717,10 @@ impl<W: World> Automation<W> {
         if let Some(by) = held {
             self.say_wait(match by {
                 Hold::PlayerHasControls => {
-                    format!("{name} holds {} while you have the controls.", action.what)
+                    format!("{name} deferred {} during manual movement.", action.what)
                 }
                 Hold::HandCast => {
-                    format!("{name} holds {} while you cast by hand.", action.what)
+                    format!("{name} deferred {} during manual casting.", action.what)
                 }
                 Hold::RateLimited(kind) => format!(
                     "{name} waits a moment before the next {}: {}.",
@@ -2763,7 +2887,7 @@ impl<W: World> Automation<W> {
         let now = self.clock.now();
         self.ended_itself = match &ending {
             Ending::Hard(stop) => Some(stop.paused_line()),
-            Ending::Because(why) => Some(format!("Automation is paused because it stopped: {why}")),
+            Ending::Because(why) => Some(format!("Automation is paused after a stop. {why}")),
             Ending::Player { .. } | Ending::Disabled | Ending::Panic => None,
         }
         .map(|paused_line| EndedItself {
@@ -3066,11 +3190,11 @@ impl<W: World> Automation<W> {
         let name = self.slots[i].activity.name();
         match self.hold {
             Some(Hold::PlayerHasControls) => {
-                return "You have the controls. Automated movement, and casting outside a fight, wait a few seconds."
+                return "Manual movement detected. Automated movement will resume after a short delay."
                     .to_owned()
             }
             Some(Hold::HandCast) => {
-                return "You are casting by hand. Automation waits until 3 seconds after your last cast."
+                return "Manual casting detected. Automation resumes 3 seconds after your last cast."
                     .to_owned()
             }
             Some(Hold::RateLimited(kind)) => {
@@ -3109,7 +3233,7 @@ fn failure_words<W: World>(world: &W, why: &str) -> String {
         }
         CLIENT_REFUSED => "The game client did not send it.".to_owned(),
         "teleported_too_recently" => {
-            "The server kept refusing the portal as too soon after the last one.".to_owned()
+            "The server repeatedly rejected portal travel because the previous portal was used too recently.".to_owned()
         }
         "target_gone" => "The target is gone.".to_owned(),
         crate::activity::TRAVELLING => "A trip was under way.".to_owned(),

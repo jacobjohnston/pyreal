@@ -562,6 +562,8 @@ pub fn maps_of(pack: &ArtPack, i: usize) -> PackMaps {
     let surface = real(&m.surface).then(|| key("surface")).flatten();
     PackMaps {
         base: m.albedo.as_ref().and_then(|_| key("albedo")),
+        painted_for_palettes: m.albedo.is_some()
+            && !(m.palettes.is_empty() && m.laid_palettes.is_empty()),
         normal: real(&m.normal).then(|| key("normal")).flatten(),
         height: surface.clone(),
         roughness_metal: surface.clone(),
@@ -623,6 +625,7 @@ impl MaterialOverrides for PackOverrides {
         let surface = real(&m.surface).then(|| key("surface")).flatten();
         PackMaps {
             base: m.albedo.as_ref().and_then(|_| key("albedo")),
+            painted_for_palettes: false,
             normal: real(&m.normal).then(|| key("normal")).flatten(),
             // Laid along the world's axes, it has no depth to map.
             height: None,
@@ -1209,6 +1212,7 @@ pub(crate) mod tests {
                         coverage: false,
                         mirror: None,
                     },
+                    piece: None,
                 }],
                 views: None,
                 shadows_only: false,
@@ -1223,6 +1227,7 @@ pub(crate) mod tests {
             blocks: Vec::new(),
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: pyreal_assets::art_pack::Credit::default(),
         }
     }

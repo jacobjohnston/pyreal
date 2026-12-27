@@ -48,3 +48,6 @@ desktop.ini
 # Merge leftovers.
 *.orig
 *.rej
+
+# Hitch reports the tests write.
+/pyreal/client/logs/

@@ -126,6 +126,41 @@ fn each_servers_list_holds_its_every_portal_with_what_it_asks_and_what_it_is() {
 }
 
 #[test]
+fn each_worlds_senders_are_people_with_one_place_they_send_to() {
+    for (world, count) in [
+        (PortalWorld::Launch, 0),
+        (PortalWorld::Infiltration, 56),
+        (PortalWorld::Eor, 142),
+        (PortalWorld::Ac1999, 0),
+    ] {
+        let list = sender_list(world);
+        assert_eq!(list.len(), count, "{world:?}");
+        assert!(list.iter().all(|e| e.source == EdgeSource::Hint
+            && e.to.is_some()
+            && e.is_sender()
+            && e.traits.contains(&Trait::NoRecall)));
+    }
+    // Aun Firanauri sends any character up onto the small plateau of Timaru, in both eras.
+    for world in [PortalWorld::Infiltration, PortalWorld::Eor] {
+        let gate_keeper = sender_list(world)
+            .iter()
+            .find(|e| e.wcid == Some(11_406))
+            .expect("Aun Firanauri the Gate Keeper");
+        assert_eq!(gate_keeper.name, "Aun Firanauri the Gate Keeper");
+        assert_eq!(gate_keeper.from.cell, CellId(0x1DB6_001E));
+        assert_eq!(gate_keeper.to.map(|t| t.cell), Some(CellId(0x1DB6_0025)));
+        assert!(gate_keeper.requires.is_empty() && gate_keeper.levels == (None, None));
+    }
+    let eor = sender_list(PortalWorld::Eor);
+    let asks = |f: fn(&Requirement) -> bool| {
+        let asking = eor.iter().filter(|e| e.requires.iter().any(f));
+        asking.count()
+    };
+    assert!(asks(|r| matches!(r, Requirement::Quest(_))) > 50);
+    assert!(asks(|r| matches!(r, Requirement::Test(_))) > 10);
+}
+
+#[test]
 fn from_arwic_the_way_to_far_claw_villas_goes_through_its_settlement_portal() {
     // Arwic, and the waypoint the developer's Navigate walked to on a world that publishes no
     // portal table: just south of Far Claw Villas.

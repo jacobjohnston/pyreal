@@ -32,7 +32,8 @@ struct VsOut {
     // The cover's vertex colour (its brightness); a model's baked shade inside what it wears.
     @location(13) shade: f32,
     // A player's head: how far from the border of its face picture, 0 at it to 1 a few millimetres
-    // in (crate::face_detail::shape_head); 1 elsewhere. (Whether an instance moves is the top bit of
+    // in (crate::face_detail::shape_head); 1 elsewhere, or below 0 by how far short of its own glow
+    // a piece of a model that wakes is (appear.rs `show_word`). (Whether an instance moves is the top bit of
     // `fade`.)
     @location(14) border: f32,
     // Where on its model, in the model's own frame.
@@ -269,6 +270,8 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
     out.border = 1.0;
     if (!posed && (materials[e.y & 0xFFFFu].flags & M_FACE) != 0u) {
         out.border = 1.0 - f32((v.extra >> 8u) & 255u) / 255.0;
+    } else if ((inst.sway & (SKINNED | APPEAR)) == APPEAR) {
+        out.border = -f32((inst.sway >> 16u) & 255u) / 255.0;
     }
     out.local = v.position;
     out.shade = select(f32(v.extra2 & 255u) / 255.0, 0.0, posed);
@@ -770,6 +773,23 @@ fn fs_object(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     return g;
 }
 
+// What glows on a piece of a model that wakes is painted bright: while it does not glow, its paint
+// has these shares of its lightness and saturation (sRGB), in full from this much of its glow map.
+const UNWOKEN_LIGHT: f32 = 0.38;
+const UNWOKEN_SATURATION: f32 = 0.35;
+const UNWOKEN_FULL: f32 = 0.45;
+
+// The linear colour `c` of such paint, `k` of the way to its dullest.
+fn unwoken_paint(c: vec3<f32>, k: f32) -> vec3<f32> {
+    let s = pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    let l = 0.5 * (max(s.r, max(s.g, s.b)) + min(s.r, min(s.g, s.b)));
+    let low = l * UNWOKEN_LIGHT;
+    // The most a colour of each lightness spreads.
+    let spread = (1.0 - abs(2.0 * low - 1.0)) / max(1.0 - abs(2.0 * l - 1.0), 1e-3);
+    let dull = max(low + (s - l) * spread * UNWOKEN_SATURATION, vec3<f32>(0.0));
+    return pow(mix(s, dull, k), vec3<f32>(2.2));
+}
+
 // Each effect only some surfaces use stands behind its gate, `FX_…` (object_shaders.rs, which says
 // how to add one): a pipeline whose surfaces never use it shuts the gate, and is cheaper for it.
 // `hold`: the axes the polygon's picture is held to its edge along (`HOLD_U`, `HOLD_V`), the wear
@@ -853,7 +873,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if (card) {
         return impostor(in, m, c, uv, dx * tile.zw, dy * tile.zw);
     }
-    var face = Face(c, 0.0, 0.0, 0.0, vec3<f32>(0.0, 0.0, 1.0));
+    var face = Face(c, 0.0, 0.0, 0.0, vec3<f32>(0.0, 0.0, 1.0), 0.0, 0.0);
     if (FX_FACE && (m.flags & M_FACE) != 0u) {
         face = face_detail(m, c, uv, dx, dy, hold, in.local, wdx, wdy, in.border);
         c = face.c;
@@ -959,7 +979,9 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if ((in.fade >> 31u) != 0u) {
         bits |= G_MOVES;
     }
-    var emissive = m.emissive.x;
+    // How much of its own glow a piece of a model that wakes shows; whole elsewhere.
+    let woken = 1.0 + min(in.border, 0.0);
+    var emissive = m.emissive.x * woken;
     if (FX_NIGHT_GLOW) {
         let windowed = night_lit(c.rgb, emissive, m.flags);
         c = vec4<f32>(windowed.rgb, c.a);
@@ -972,8 +994,21 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         let g = textureSampleGrad(textures[m.tex_metal], samp_repeat, uv, dx * mip_scale(), dy * mip_scale()).rgb;
         // Beside a metal map, in green (the metal is in red).
         let k = select(max(g.r, max(g.g, g.b)), g.g, (m.flags & M_HAS_METAL) != 0u);
-        emissive = saturate(k * m.emissive.x / GLOW_MAP_MOST);
+        emissive = saturate(k * m.emissive.x / GLOW_MAP_MOST) * woken;
+        if (woken < 1.0) {
+            let shown = select(luma(g), g.g, (m.flags & M_HAS_METAL) != 0u);
+            c = vec4<f32>(unwoken_paint(c.rgb, saturate(shown / UNWOKEN_FULL) * (1.0 - woken)), c.a);
+        }
         if (emissive > 0.0) {
+            bits |= G_GLOWS;
+        }
+    }
+    // A face whose eyes glow (`eye_light`).
+    if (FX_FACE && eyes_lit(m)) {
+        emissive = sqrt(face.glow);
+        // How white it is, where the skin round the eye is already whole.
+        metal = max(metal, face.white);
+        if (face.glow > 0.0) {
             bits |= G_GLOWS;
         }
     }

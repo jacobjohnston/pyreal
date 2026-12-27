@@ -6,6 +6,7 @@ use pyreal_client_contract::spellbook::SpellTopic;
 use pyreal_client_contract::view::SpellExamineView;
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
+use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::game::{GameState, Spell};
 use pyreal_horizon::ui::kit::{Drop, BODY_TOP};
 use pyreal_horizon::ui::panels::spell_filters::{level_bit, Off, SpellFilters};
@@ -1061,4 +1062,96 @@ fn the_next_character_s_spells_are_not_spells_learned() {
     });
     h.frame(&second);
     assert!(h.ui.windows.is_open(WindowId::Actions));
+}
+
+/// A spell of `school` named `name`, as learning it adds it to the spellbook.
+fn learn(state: &mut GameState, id: u32, name: &str, school: u32) {
+    let spell = Spell {
+        id,
+        name: name.into(),
+        school,
+        ..state.spells[0].clone()
+    };
+    state.spells.push(spell);
+}
+
+/// The spellbook open on the War tab with Flame Bolt I chosen and "flame" in its search box,
+/// still being typed in.
+fn open_searching(state: &GameState, opens: bool) -> Harness {
+    let mut h = open_on_flame_bolt(state);
+    h.ui.options.learned_spell_opens = opens;
+    let b = body(&h);
+    click(&mut h, state, (b.x + 60.0, b.y + 49.0));
+    h.input.chars = "flame".chars().collect();
+    assert_eq!(h.frame(state).examine_spell, Some(FLAME_BOLT));
+    assert!(h.ui.windows.has_text_focus());
+    h
+}
+
+/// Open Spellbook for New Spells on: the shut Spellbook opens on the learned spell's school with
+/// it chosen.
+#[test]
+fn a_learned_spell_opens_the_spellbook_with_it_chosen() {
+    let mut state = caster(MELEE);
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    learn(&mut state, FLAME_BOLT + 1, "Heal Self I", 2);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Actions));
+    assert_eq!(h.frame(&state).examine_spell, Some(FLAME_BOLT + 1));
+}
+
+/// Open Spellbook for New Spells off: the Spellbook stays shut, and the spell is in it when the
+/// player opens it. On again, only the next spell learned opens it.
+#[test]
+fn a_learned_spell_leaves_the_spellbook_shut_with_its_switch_off() {
+    let mut state = caster(MELEE);
+    let mut h = Harness::new(HorizonOptions::parse("learned-spell-opens=false\n"));
+    h.frame(&state);
+    learn(&mut state, FLAME_BOLT + 1, "Acid Stream I", 1);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::Actions));
+    h.ui.options.learned_spell_opens = true;
+    h.frame(&state);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::Actions));
+    h.ui.windows.open(WindowId::Actions, 0.0);
+    for _ in 0..12 {
+        h.frame(&state);
+    }
+    assert_eq!(first_listed(&mut h, &state), Some(FLAME_BOLT + 1));
+    h.ui.windows.close(WindowId::Actions);
+    learn(&mut state, FLAME_BOLT + 2, "Heal Self I", 2);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Actions));
+}
+
+/// Open Spellbook for New Spells off: a Spellbook already open keeps its tab, its search, its
+/// typing and its chosen spell, whichever school the spell learned is of.
+#[test]
+fn a_learned_spell_leaves_an_open_spellbook_alone_with_its_switch_off() {
+    let mut state = caster(MAGIC);
+    let mut h = open_searching(&state, false);
+    learn(&mut state, FLAME_BOLT + 1, "Heal Self I", 2);
+    assert_eq!(h.frame(&state).examine_spell, Some(FLAME_BOLT));
+    learn(&mut state, FLAME_BOLT + 2, "Acid Stream I", 1);
+    assert_eq!(h.frame(&state).examine_spell, Some(FLAME_BOLT));
+    learn(&mut state, FLAME_BOLT + 3, "Flame Arc I", 1);
+    assert_eq!(h.frame(&state).examine_spell, Some(FLAME_BOLT));
+    assert!(h.ui.windows.is_open(WindowId::Actions));
+    assert!(h.ui.windows.has_text_focus());
+    // Still the War tab with "flame" searched for: Flame Arc I is first, with no Acid Stream I.
+    assert_eq!(first_listed(&mut h, &state), Some(FLAME_BOLT + 3));
+}
+
+/// Open Spellbook for New Spells on: a Spellbook already open turns to the learned spell, its
+/// search cleared.
+#[test]
+fn a_learned_spell_turns_an_open_spellbook_to_it() {
+    let mut state = caster(MAGIC);
+    let mut h = open_searching(&state, true);
+    learn(&mut state, FLAME_BOLT + 1, "Heal Self I", 2);
+    h.frame(&state);
+    assert_eq!(h.frame(&state).examine_spell, Some(FLAME_BOLT + 1));
+    assert_eq!(first_listed(&mut h, &state), Some(FLAME_BOLT + 1));
 }

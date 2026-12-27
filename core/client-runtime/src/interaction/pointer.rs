@@ -237,6 +237,10 @@ impl Interaction {
         objects: &mut crate::objects::ObjectStream,
         now: pyreal_primitives::LocalTime,
     ) {
+        // Asked after every message, and nearly always with nothing waiting.
+        if self.pending_defender_notifications == 0 && self.pending_selection_changes == 0 {
+            return;
+        }
         let origin = body.map(crate::character::Character::position);
         let phys = crate::selection_geometry::SceneSelectionPhysics::new(origin.as_ref(), objects);
         let radius = pyreal_client_contract::radar::radar_range(

@@ -22,7 +22,7 @@ use pyreal_primitives::{ObjectId, Position, Vec3};
 
 use crate::frame_hook::{RayHit, RayWhat, SightAsk, SightSeen, WalkSeen, WalkWhy};
 
-use crate::flight::{Flight, Path, ARC_SPELL_AIM, ARC_SPELL_CLOSE, FLAT, GRAVITY};
+use crate::flight::{Flight, Path, ARC_SPELL_AIM, ARC_SPELL_CLOSE, FLAT, GRAVITY, MISSILE_FROM};
 
 /// The radius of the sphere swept along a line of sight, metres: about a bolt's.
 pub const SIGHT_RADIUS: f32 = 0.15;
@@ -66,6 +66,31 @@ pub struct ArcShot {
     pub speed: f32,
     pub room: f32,
     pub radius: f32,
+}
+
+/// A missile to judge ([`Sight::missile_lands`]): its launch speed, how high up its target's body it
+/// is aimed as a share of the body's height, the room its path is given above its middle, and the
+/// radius it is swept at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MissileShot {
+    pub speed: f32,
+    pub aim: f32,
+    pub room: f32,
+    pub radius: f32,
+}
+
+/// A shot on its way: the target's feet in the shooter's space and its radius and height, the
+/// shooter's height, how far ahead of and above the shooter's feet it starts, how far above them it
+/// comes down, and how it flies.
+struct Flown {
+    feet: Vec3,
+    head: f32,
+    its: (f32, f32),
+    ahead: f32,
+    up: f32,
+    falls: f32,
+    flight: Flight,
+    radius: f32,
 }
 
 /// The radius the server reads of a body: its first cylinder's, else its first sphere's.
@@ -130,6 +155,35 @@ impl<'w> Sight<'w> {
             &end,
         )?;
         Some(pyreal_physics::math::distance(&t.sphere_path.curr_pos, &end) <= REACH)
+    }
+
+    /// Whether the straight line from `from` to `to` is clear of the bodies of the creatures `solid`
+    /// too, which [`Self::clear`] passes: a server's walls that are creatures.
+    #[must_use]
+    pub fn clear_of(&self, from: &Position, to: &Position, solid: &[ObjectId]) -> Option<bool> {
+        let creatures = |on: bool, bodies: &[PhysHandle]| {
+            let mut world = self.world.try_borrow_mut().ok()?;
+            for h in bodies {
+                if let Some(w) = world.get_mut(*h).and_then(|o| o.weenie.as_mut()) {
+                    w.is_creature = on;
+                }
+            }
+            Some(())
+        };
+        let bodies: Vec<PhysHandle> = {
+            let world = self.world.try_borrow().ok()?;
+            let creature = |h: &PhysHandle| {
+                let weenie = world.get(*h).and_then(|o| o.weenie.as_ref());
+                weenie.is_some_and(|w| w.is_creature)
+            };
+            let found = solid.iter().filter_map(|id| world.by_object_id(*id));
+            found.filter(creature).collect()
+        };
+        // A line of sight stops at any body but a creature's.
+        creatures(false, &bodies)?;
+        let clear = self.clear(from, to);
+        creatures(true, &bodies)?;
+        clear
     }
 
     /// Whether what is sent from `from` flies to `to` as `flight` does: along the straight line
@@ -207,28 +261,9 @@ impl<'w> Sight<'w> {
         let slope = (run * run + (aim - my_height).powi(2)).sqrt().max(0.01);
         let ahead = ahead + (run / slope - 1.0) * both;
         let up = my_height + (aim - my_height) / slope * both;
-        let (ux, uy) = if run < 0.05 {
-            (0.0, 0.0)
-        } else {
-            (dx / run, dy / run)
-        };
-        // Its start, looked at from the head, which stands clear of the walls.
-        let head = Self::placed(&mut world, &raised(from, my_height - 2.0 * r));
-        let mut spawn = *from;
-        spawn.frame.origin = Vec3::new(a.x + ux * ahead, a.y + uy * ahead, a.z + up);
-        let mut first = head;
-        first.frame.origin = pyreal_physics::math::pos_localtoglobal(&head, &spawn, Vec3::ZERO);
-        let swept = self.sweep(&mut world, &head, &first, r)?;
-        if pyreal_physics::math::distance(&swept, &first) > REACH {
-            return Some(false);
-        }
-        let left = run - ahead;
-        let touch = its_radius + r;
-        if left <= touch {
-            return Some(true);
-        }
         // No object goes faster than the server's limit: an arc sent up or down a steep slope is
         // slowed to it, and falls short of where it was aimed.
+        let left = (run - ahead).max(0.01);
         let secs = left / shot.speed;
         let climb = (aim - up) / secs + GRAVITY * secs / 2.0;
         let fast = (shot.speed * shot.speed + climb * climb).sqrt();
@@ -239,7 +274,115 @@ impl<'w> Sight<'w> {
             speed: shot.speed * slowed,
             room: shot.room,
         };
-        let Some(path) = flight.path(left, falls - up) else {
+        let flown = Flown {
+            feet,
+            head: my_height,
+            its: (its_radius, its_height),
+            ahead,
+            up,
+            falls,
+            flight,
+            radius: r,
+        };
+        self.lands(&mut world, from, &flown)
+    }
+
+    /// Whether a missile shot from `from` at the body of `target`, whose feet are at `to`, lands on
+    /// it, by the path the server gives it: from [`MISSILE_FROM`] of the shooter's height, ahead of
+    /// both bodies along the way it is aimed, on the low arc to `aim` of the target's height, with
+    /// `room` above its middle, till a sphere of `radius` touches the body. `None` where the client
+    /// holds no body for either or the sweep cannot be made.
+    #[must_use]
+    pub fn missile_lands(
+        &self,
+        from: &Position,
+        to: &Position,
+        target: ObjectId,
+        shot: MissileShot,
+    ) -> Option<bool> {
+        let mut world = self.world.try_borrow_mut().ok()?;
+        let me = world.get(self.mover)?;
+        let (my_radius, my_height) = (body_radius(me), me.height());
+        let them = world.get(world.by_object_id(target)?)?;
+        let its = (body_radius(them), them.height());
+        if my_height <= 0.0 || its.1 <= 0.0 {
+            return None;
+        }
+        let feet = pyreal_physics::math::pos_localtoglobal(from, to, Vec3::ZERO);
+        let a = from.frame.origin;
+        let run = ((feet.x - a.x).powi(2) + (feet.y - a.y).powi(2)).sqrt();
+        let (eye, aim) = (
+            my_height * MISSILE_FROM,
+            feet.z - a.z + its.1 * shot.aim.clamp(0.0, 1.0),
+        );
+        let flown = |room| Flight::Missile {
+            speed: shot.speed,
+            room,
+        };
+        // The way it is aimed, in the steps of 15 degrees the server has a motion for.
+        let Some(path) = flown(0.0).path(run.max(0.05), aim - eye) else {
+            return Some(false);
+        };
+        let slope = path.leaves();
+        let level = (slope / (1.0 + slope * slope).sqrt() * 6.0).round() * 15.0;
+        let (rise, level) = pyreal_primitives::num::math::sin_cosf(level.to_radians());
+        let ahead = (my_radius + shot.radius) * 2.0;
+        // A short, flat shot needs no room.
+        let room = if path.sag() < FLAT { 0.0 } else { shot.room };
+        let flown = Flown {
+            feet,
+            head: my_height,
+            its,
+            ahead: ahead * level,
+            up: eye + ahead * rise,
+            falls: aim,
+            flight: flown(room),
+            radius: shot.radius,
+        };
+        self.lands(&mut world, from, &flown)
+    }
+
+    /// The heights of the mover's body and of object `target`'s, metres; `None` where the client
+    /// holds no body with a height for either.
+    #[must_use]
+    pub fn heights(&self, target: ObjectId) -> Option<(f32, f32)> {
+        let world = self.world.try_borrow().ok()?;
+        let mine = world.get(self.mover)?.height();
+        let its = world.get(world.by_object_id(target)?)?.height();
+        (mine > 0.0 && its > 0.0).then_some((mine, its))
+    }
+
+    /// Whether `flown`, sent from a body whose feet are at `from`, touches the body it is sent at.
+    fn lands(&self, world: &mut PhysicsWorld, from: &Position, flown: &Flown) -> Option<bool> {
+        let Flown {
+            feet, ahead, up, ..
+        } = *flown;
+        let (r, (its_radius, its_height)) = (flown.radius, flown.its);
+        let a = from.frame.origin;
+        let (dx, dy, dz) = (feet.x - a.x, feet.y - a.y, feet.z - a.z);
+        let run = (dx * dx + dy * dy).sqrt();
+        let (ux, uy) = if run < 0.05 {
+            (0.0, 0.0)
+        } else {
+            (dx / run, dy / run)
+        };
+        // Its start, looked at from the head, which stands clear of the walls.
+        let head = Self::placed(world, &raised(from, flown.head - 2.0 * r));
+        let mut spawn = *from;
+        spawn.frame.origin = Vec3::new(a.x + ux * ahead, a.y + uy * ahead, a.z + up);
+        let mut first = head;
+        first.frame.origin = pyreal_physics::math::pos_localtoglobal(&head, &spawn, Vec3::ZERO);
+        let swept = self.sweep(world, &head, &first, r)?;
+        if pyreal_physics::math::distance(&swept, &first) > REACH {
+            return Some(false);
+        }
+        let left = run - ahead;
+        let touch = its_radius + r;
+        if left <= touch {
+            return Some(true);
+        }
+        let falls = flown.falls;
+        let Some(path) = flown.flight.path(left, falls - up) else {
             return Some(false);
         };
         let share = (left - touch) / left;
@@ -251,7 +394,7 @@ impl<'w> Sight<'w> {
         let mut end = *from;
         end.frame.origin = Vec3::new(feet.x, feet.y, a.z + falls);
         let end = pyreal_physics::math::pos_localtoglobal(&swept, &end, Vec3::ZERO);
-        self.follow(&mut world, &swept, end, &path, share, r)
+        self.follow(world, &swept, end, &path, share, r)
     }
 
     /// Whether a sphere of `radius` flies `path` from `start` toward `end`, in `start`'s space,

@@ -598,3 +598,170 @@ fn no_tab_label_is_cut_and_the_sheet_stands_by_the_slots_at_each_scale() {
         );
     }
 }
+
+/// DreamWeave retired enlightenment: a planner left open shuts there, and stays open elsewhere.
+#[test]
+fn the_enlightenment_planner_shuts_on_dreamweave() {
+    for (server, open) in [
+        (None, true),
+        (Some("levistras"), true),
+        (Some("dreamweave"), false),
+    ] {
+        let mut h = Harness::with_built_in_art();
+        let state = GameState {
+            connected: true,
+            server_id: server.map(Into::into),
+            ..character()
+        };
+        h.ui.windows.open(WindowId::Enlightenment, 0.0);
+        h.frame(&state);
+        h.frame(&state);
+        assert_eq!(
+            h.ui.windows.is_open(WindowId::Enlightenment),
+            open,
+            "{server:?}"
+        );
+    }
+}
+
+/// [`character`] with auras, a Seer's among them, and augmentations.
+fn augmented() -> GameState {
+    let info = pyreal_client_contract::view::CharacterInfo {
+        aug_ints: [(333, 10), (335, 7), (336, 3), (218, 3), (238, 2)].into(),
+        ..Default::default()
+    };
+    GameState {
+        connected: true,
+        luminance: (412_000, 1_500_000),
+        character_info: Some(info),
+        ..character()
+    }
+}
+
+/// View on the Profile tab opens the Augmentations window, whose rows tell what each gives.
+#[test]
+fn the_profile_tab_opens_the_augmentations_window_and_its_rows_have_tooltips() {
+    let state = augmented();
+    let mut h = Harness::with_built_in_art();
+    h.ui.windows.open(WindowId::Character, -1.0);
+    h.frame(&state);
+    h.frame(&state);
+    let snap = h.input.nav.last.clone();
+    let bar = snap.tabs_in(snap.layers.len()).expect("the tabs");
+    h.input.pad.tab_step = Some((bar, 2));
+    h.frame(&state);
+    h.frame(&state);
+    // The section's button is the first on the tab.
+    let view = h
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .map(|t| t.rect)
+        .filter(|r| r.y > bar.bottom() && r.x > bar.x)
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("View");
+    h.move_to(view.x + view.w / 2.0, view.y + view.h / 2.0);
+    h.input.pressed[0] = true;
+    h.input.down[0] = true;
+    h.frame(&state);
+    h.input.released[0] = true;
+    h.input.down[0] = false;
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Augmentations));
+    h.ui.windows.close(WindowId::Character);
+    h.move_to(0.0, 0.0);
+    h.frame(&state);
+    h.frame(&state);
+    let auras = rows(&h);
+    let (title, lines) = tip_over(&mut h, &state, auras[3]).expect("a tooltip");
+    assert_eq!(title, "Aura of Temperance");
+    assert!(lines[1].starts_with("Rank 4 costs 250,000"), "{lines:?}");
+    // The other tab lists the gems, those held first.
+    let snap = h.input.nav.last.clone();
+    let bar = snap.tabs_in(snap.layers.len()).expect("the window's tabs");
+    h.input.pad.tab_step = Some((bar, 1));
+    h.move_to(0.0, 0.0);
+    h.frame(&state);
+    h.frame(&state);
+    let gems = rows(&h);
+    let tip = tip_over(&mut h, &state, gems[0]).expect("a tooltip");
+    assert_eq!(tip.0, "Reinforcement of the Lugians");
+}
+
+/// A world without augmentations has no window for them; one without luminance has no auras.
+#[test]
+fn the_augmentations_window_follows_what_the_world_has() {
+    for (augmentations, luminance, first) in [
+        (true, true, Some("Aura of Valor")),
+        (true, false, Some("Reinforcement of the Lugians")),
+        (false, false, None),
+    ] {
+        let mut h = Harness::with_built_in_art();
+        h.ui.windows.open(WindowId::Augmentations, 0.0);
+        let mut state = augmented();
+        state.in_world = true;
+        state.world_services.features = pyreal_primitives::EraFeatures {
+            augmentations,
+            luminance,
+            ..pyreal_primitives::EraFeatures::ALL
+        };
+        h.frame(&state);
+        h.frame(&state);
+        assert_eq!(
+            h.ui.windows.is_open(WindowId::Augmentations),
+            first.is_some()
+        );
+        if let Some(first) = first {
+            let row = rows(&h)[0];
+            let tip = tip_over(&mut h, &state, row).expect("a tooltip");
+            assert_eq!(tip.0, first);
+        }
+    }
+}
+
+/// The tooltip over the Profile tab's Pyreals row, found by sweeping down the tab.
+fn pyreals_tip(state: &GameState) -> Option<(String, Vec<String>)> {
+    let mut h = opened(state);
+    let snap = h.input.nav.last.clone();
+    let bar = snap.tabs_in(snap.layers.len()).expect("the tabs");
+    h.input.pad.tab_step = Some((bar, 2));
+    h.frame(state);
+    h.frame(state);
+    let mut found = None;
+    for dy in (0..160).step_by(4) {
+        #[allow(clippy::cast_precision_loss)]
+        let y = bar.bottom() + dy as f32;
+        h.move_to(bar.x + bar.w / 2.0, y);
+        h.frame(state);
+        if let Some(t) = h.ui.windows.tip().cloned().filter(|t| t.0 == "Pyreals") {
+            found = Some(t);
+            break;
+        }
+    }
+    found
+}
+
+/// DreamWeave's pyreal total counts the bank, and the Profile tab's Pyreals row says so there.
+#[test]
+fn the_pyreals_row_says_the_total_counts_the_bank_on_dreamweave() {
+    let on = |server: Option<&str>| GameState {
+        connected: true,
+        server_id: server.map(Into::into),
+        pyreals: 1_250_000,
+        ..character()
+    };
+    assert_eq!(
+        pyreals_tip(&on(Some("dreamweave"))),
+        Some((
+            "Pyreals".to_owned(),
+            vec![pyreal_horizon::ui::game::PYREALS_WITH_BANK.to_owned()]
+        ))
+    );
+    assert_eq!(pyreals_tip(&on(Some("levistras"))), None);
+    assert_eq!(pyreals_tip(&on(None)), None);
+    assert!(
+        super::common::breaks_text_rules(pyreal_horizon::ui::game::PYREALS_WITH_BANK).is_none()
+    );
+}

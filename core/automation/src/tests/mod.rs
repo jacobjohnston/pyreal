@@ -29,6 +29,7 @@ mod sell;
 mod server_status;
 mod shop_window;
 mod status;
+mod stuck_cast;
 mod switches;
 mod turns;
 mod use_passing;
@@ -184,6 +185,14 @@ impl World for ScriptedWorld {
 
     fn unstick(&mut self) {
         self.calls.push("unstick".into());
+    }
+
+    fn face(&mut self, heading: f32) {
+        self.calls.push(format!("face {heading:.0}"));
+    }
+
+    fn jump(&mut self) {
+        self.calls.push("jump".into());
     }
 
     fn go_to(&mut self, place: &Place) {

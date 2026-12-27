@@ -12,6 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
+use pyreal_client_contract::overlay::AwakePlace;
+
 use crate::ui::game::GameState;
 use crate::ui::panels::map::spot_in;
 
@@ -263,6 +265,14 @@ pub struct Exploration {
     /// The world, character and object id the finds are for.
     loaded_for: Option<(String, u32)>,
     dirty: bool,
+    /// Where the markers found stand ([`Self::awake`]), made again when a find is `stale` to it.
+    awake: Vec<AwakePlace>,
+    stale: bool,
+    /// The character the finds are for is in the world.
+    playing: bool,
+    /// The markers used in this session, by index, and how many of `unlisted` were not.
+    used: Vec<usize>,
+    unlisted_before: usize,
 }
 
 /// The file, in the settings folder, a character's finds are kept in.
@@ -305,6 +315,8 @@ impl Exploration {
         if let Some(text) = text {
             self.read(&text, id.0);
         }
+        self.unlisted_before = self.unlisted.len();
+        self.stale = true;
         self.loaded_for = Some(key);
     }
 
@@ -368,6 +380,10 @@ impl Exploration {
 
     /// Follow a frame: the stamps among the world's quests, then its lines about markers.
     pub fn follow(&mut self, state: &GameState) {
+        self.playing = self.loaded_for.as_ref().is_some_and(|(key, id)| {
+            state.player_id.is_some_and(|p| p.0 == *id)
+                && key.split_once('|') == Some((state.address.as_str(), state.name.as_str()))
+        });
         if state.player_id.is_none() || self.loaded_for.is_none() {
             return;
         }
@@ -382,6 +398,9 @@ impl Exploration {
             }
         }
         self.save();
+        if std::mem::take(&mut self.stale) {
+            self.awake = self.places();
+        }
     }
 
     fn take_stamps(&mut self, journal: &pyreal_client_contract::journal::JournalView) {
@@ -396,6 +415,7 @@ impl Exploration {
                 if new(&mut self.group_stamps[g]) {
                     let bits = u16::try_from(q.solves & 0x3FF).unwrap_or(0);
                     self.dirty |= self.found[g] != bits;
+                    self.stale |= self.found[g] != bits;
                     self.found[g] = bits;
                 }
             } else if name == TOTAL_STAMP {
@@ -453,6 +473,10 @@ impl Exploration {
             let bit = 1 << (i % GROUPS);
             self.dirty |= self.found[i / GROUPS] & bit == 0;
             self.found[i / GROUPS] |= bit;
+            if !self.used.contains(&i) {
+                self.used.push(i);
+                self.stale = true;
+            }
             return;
         }
         let here = metres(cell, at);
@@ -467,6 +491,7 @@ impl Exploration {
                 in_dungeon,
             });
             self.dirty = true;
+            self.stale = true;
         }
     }
 
@@ -487,6 +512,49 @@ impl Exploration {
         {
             self.rewards = Some(self.rewards.unwrap_or(0) | (1 << tier));
         }
+    }
+
+    /// Where the markers found stand, which the world draws glowing, those used in this session
+    /// fresh; none while the character they are for is not in the world.
+    #[must_use]
+    pub fn awake(&self) -> &[AwakePlace] {
+        if self.playing {
+            &self.awake
+        } else {
+            &[]
+        }
+    }
+
+    /// The character left the world.
+    pub fn left_world(&mut self) {
+        self.playing = false;
+    }
+
+    fn places(&self) -> Vec<AwakePlace> {
+        let mut out = Vec::new();
+        for (i, m) in MARKERS
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.is_found(*i))
+        {
+            let own = [m.cell >> 16];
+            let same: &[u32] = if own[0] == EGG_ORCHARD {
+                &EGG_ORCHARDS
+            } else {
+                &[]
+            };
+            out.extend(own.iter().chain(same).map(|block| AwakePlace {
+                cell: (block << 16) | (m.cell & 0xFFFF),
+                at: m.at,
+                fresh: self.used.contains(&i),
+            }));
+        }
+        out.extend(self.unlisted.iter().enumerate().map(|(k, u)| AwakePlace {
+            cell: u.cell,
+            at: u.at,
+            fresh: k >= self.unlisted_before,
+        }));
+        out
     }
 
     /// Whether marker `i` of [`MARKERS`] is found.

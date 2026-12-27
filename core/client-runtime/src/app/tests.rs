@@ -6,7 +6,7 @@ fn navigation_offers_only_the_recall_commands_the_world_announces() {
     let mut world = pyreal_client_model::World::new();
     world.player = Some(pyreal_primitives::ObjectId(1));
     let has = |features: EraFeatures, recall: pyreal_navigation::Recall| {
-        nav_character(&world, None, features)
+        nav_character(&world, None, features, 0.0)
             .recall_commands
             .iter()
             .any(|(r, _)| *r == recall)
@@ -42,6 +42,71 @@ fn navigation_offers_only_the_recall_commands_the_world_announces() {
     };
     assert!(!has(eor_without, pyreal_navigation::Recall::Lifestone));
     assert!(!has(eor_without, pyreal_navigation::Recall::Marketplace));
+}
+
+/// On `DreamWeave` alone the gems carried and the networks' commands are offered, a gem with what is
+/// left of its cooldown.
+#[test]
+fn navigation_offers_the_hub_gems_and_commands_on_dreamweave_alone() {
+    use pyreal_client_model::{Qualities, Weenie};
+    use pyreal_navigation::{hubs::Hub, Recall};
+    use pyreal_primitives::ObjectId;
+    use pyreal_protocol::types::qualities::StatMod;
+    use pyreal_rules::enchant::{ench_type, Enchantment};
+    let (me, gem, other) = (ObjectId(1), ObjectId(2), ObjectId(3));
+    let mut world = pyreal_client_model::World::new();
+    world.player = Some(me);
+    let mut row = Weenie::new(me);
+    let mut q = Qualities::new();
+    assert!(q.enchantments.update_enchantment(Enchantment {
+        id: 0x0001_8007,
+        spell_category: 0x8000,
+        power_level: 0,
+        start_time: 100.0,
+        duration: 30.0,
+        caster: me,
+        degrade_modifier: 0.0,
+        degrade_limit: -666.0,
+        last_time_degraded: 100.0,
+        smod: StatMod {
+            kind: ench_type::COOLDOWN,
+            key: 0,
+            value: 0.0,
+        },
+        spell_set_id: None,
+    }));
+    row.qualities = Some(q);
+    world.tables.weenies.insert(me, row);
+    for (id, name) in [(gem, "Stamped Drift Gem"), (other, "Stamped Letter")] {
+        let mut w = Weenie::new(id);
+        w.pwd.name = name.into();
+        w.pwd.cooldown_id = Some(7);
+        world.tables.weenies.insert(id, w);
+    }
+    world.tables.inventories.insert(
+        me,
+        pyreal_client_model::objects::ObjectInventory {
+            container: me,
+            items: vec![gem, other],
+            containers: Vec::new(),
+            placements: Vec::new(),
+        },
+    );
+    let features = pyreal_primitives::era::EraId::Eor.features();
+    let elsewhere = nav_character(&world, None, features, 110.0);
+    assert!(elsewhere.recall_gems.is_empty() && elsewhere.landings.is_empty());
+    assert_eq!(elsewhere.recall_commands.len(), 2);
+    world.server_feed.dreamweave = true;
+    let here = nav_character(&world, None, features, 110.0);
+    let drift = Recall::Hub(Hub::DriftNetwork);
+    assert_eq!(here.recall_gems.len(), 1);
+    let g = &here.recall_gems[0];
+    assert_eq!((g.item, g.recall, g.wait), (gem, drift, 20.0));
+    assert!(here.recall_commands.iter().any(|(r, _)| *r == drift));
+    assert_eq!(
+        nav_character(&world, None, features, 131.0).recall_gems[0].wait,
+        0.0
+    );
 }
 
 /// The landblock line prints when any number in it moves under a held block.
@@ -539,9 +604,11 @@ fn a_scripted_entry_with_no_interface_does_not_take_a_longer_name_for_the_one_na
 mod art_pack_question;
 mod bulk_patch;
 mod character_backup;
+mod dreamweave_characters;
 mod explore;
 mod kept_appraisals;
 mod patch_1999;
+mod patch_before_entry;
 mod patch_rebuild;
 mod recall_places;
 mod teleport_arrival;
@@ -623,12 +690,14 @@ fn a_minimized_window_rests_its_frames_until_it_is_restored() {
     assert!(app.frame(&mut shell));
     assert_eq!(*told.borrow(), ["full rate", "rests", "full rate"]);
 
-    // Slow Down in the Background on: the background frame is slowed, and the frame after the
+    // Limit Background FPS on: the background frame is slowed, and the frame after the
     // window takes the focus is at full rate again.
     told.borrow_mut().clear();
     assert!(store::set_value(
         pyreal_client_contract::options::background::SLOW_DOWN_IN_BACKGROUND,
-        pyreal_client_contract::view::PrefValue::Bool(true)
+        pyreal_client_contract::view::PrefValue::Int(
+            pyreal_client_contract::options::background::LEAST
+        )
     ));
     assert!(app.frame(&mut shell));
     app.handle_window_event(&mut shell, &HostEvent::Focused(true), 0);

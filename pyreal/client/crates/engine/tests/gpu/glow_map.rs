@@ -186,6 +186,7 @@ fn square(k: f32, material: pyreal_art_pack::PackMaterial) -> pyreal_art_pack::P
         vertices: vertices.into(),
         indices: vec![0, 1, 2, 0, 2, 3].into(),
         material,
+        piece: None,
     }
 }
 
@@ -258,6 +259,7 @@ fn a_pack_models_emissive_texture_is_its_glow_map() {
             blocks: Vec::new(),
             lights: Vec::new(),
             fountain: None,
+            waking: None,
             credit: Default::default(),
         }],
         images: vec![Image {

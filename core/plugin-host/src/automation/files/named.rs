@@ -320,7 +320,7 @@ pub fn writable(path: &Path) -> Result<(), String> {
         .unwrap_or_default();
     if newer(&text) {
         return Err(format!(
-            "{} was written by a newer Pyreal, so it is never written over",
+            "{} was saved by a newer version of Pyreal and cannot be overwritten",
             file_name(path)
         ));
     }
@@ -336,7 +336,9 @@ pub fn intact(path: &Path) -> Result<(), String> {
     writable(path)?;
     if files::exists(path) {
         read_table(path).map_err(|why| {
-            format!("{why}; it is never written over, so mend it or move it out of its folder")
+            format!(
+                "{why}. Pyreal will not overwrite the file. Repair it or move it out of the folder"
+            )
         })?;
     }
     Ok(())
@@ -349,7 +351,7 @@ pub fn intact(path: &Path) -> Result<(), String> {
 fn renamable(path: &Path) -> Result<(), String> {
     writable(path).map_err(|_| {
         format!(
-            "{} was written by a newer Pyreal, so it is never renamed",
+            "{} was saved by a newer version of Pyreal and cannot be renamed",
             file_name(path)
         )
     })
@@ -590,7 +592,7 @@ pub fn doc_writable(doc: &Doc, f: &Files) -> Result<(), String> {
 fn doc_whole(doc: &Doc) -> Result<(), String> {
     match doc.refused.first() {
         Some((p, why)) => Err(format!(
-            "{} was not read, so what it holds would be missing: {why}",
+            "Pyreal could not read {}. Saving would omit its contents ({why})",
             file_name(p)
         )),
         None => Ok(()),
@@ -751,7 +753,7 @@ impl super::super::Native {
                     );
                     put_table(&copy, &own)?;
                     saved = format!(
-                        " The settings before it are {PROFILES}/{DELETED}/{}.",
+                        " Previous settings were saved to {PROFILES}/{DELETED}/{}.",
                         file_name(&copy)
                     );
                 }
@@ -865,7 +867,7 @@ impl super::super::Native {
                 match self.load_profile(f, &name, true) {
                     Ok(mut d) => {
                         d.line = format!(
-                            "Made profile {name}: your settings as they are, without monster rules or items, as RynthAi's New makes one. It is in use now.{}",
+                            "Made profile {name}: your settings as they are, without monster rules or items, as RynthAi's New makes one. The new profile is active.{}",
                             d.line.split_once("now.").map_or("", |(_, rest)| rest)
                         );
                         Ok(d)

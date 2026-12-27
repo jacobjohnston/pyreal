@@ -9,8 +9,8 @@ pub const CHAT_LINE_MAX: usize = 400;
 pub const CHAT_LINES: usize = 3;
 /// The window [`CHAT_LINES`] counts over, in seconds.
 pub const CHAT_WINDOW_SECS: f64 = 3.0;
-/// Seconds after the player moves the character themselves during which automated movement (and,
-/// for the native engine, casting outside a fight) waits. The rule is Pyreal's own: RynthAi's 3 s
+/// Seconds after the player moves the character themselves during which automated movement waits;
+/// the native engine's fights, heals and buffs go on. The rule is Pyreal's own: RynthAi's 3 s
 /// holds follow a shortcut press and a cast by hand, and none follows the player's movement.
 pub const PLAYER_YIELD_SECS: f64 = 3.0;
 /// Seconds after the player's last cast by hand during which RynthSuite starts nothing but an

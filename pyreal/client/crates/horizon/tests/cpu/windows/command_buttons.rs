@@ -656,6 +656,35 @@ fn with_rynthsuite_off_the_bar_s_buttons_leave_it_until_it_is_on_again() {
 }
 
 #[test]
+fn a_button_in_the_third_row_sends_its_line_and_is_put_away_with_the_row() {
+    use pyreal_client_contract::actions::pyreal::USE_SHORTCUT_19;
+    let state = in_world();
+    let mut h = opened(&state);
+    h.ui.windows
+        .command_buttons
+        .add(Scope::Character, CommandButton::new("Home", "@home"));
+    h.ui.options.action_rows = 3;
+    h.frame(&state);
+    h.frame(&state);
+    let from = control(&h, "button Home");
+    let to = slot_rect(&h, 26);
+    drag(&mut h, &state, from, to);
+    assert!(h.ui.windows.command_buttons.on_bar(26).is_some());
+    assert_eq!(h.ui.windows.bar_button_slots(), 1 << 26);
+    let third = USE_SHORTCUT_19.0 + (26 - 18);
+    assert_eq!(key(&mut h, &state, third), ["@home"]);
+    // With one row its key does nothing, and it is there again with three.
+    h.ui.options.action_rows = 1;
+    h.frame(&state);
+    h.frame(&state);
+    assert!(key(&mut h, &state, third).is_empty());
+    h.ui.options.action_rows = 3;
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(key(&mut h, &state, third), ["@home"]);
+}
+
+#[test]
 fn a_button_on_the_bar_comes_back_with_the_character() {
     let dir =
         std::env::temp_dir().join(format!("pyreal-command-button-bar-{}", std::process::id()));

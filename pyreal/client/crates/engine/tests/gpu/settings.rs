@@ -91,6 +91,7 @@ fn weather_rain_and_snow_change_the_frame() {
     let dry = frames(&mut engine, &region, &cam, 0.5, 1);
     let dry_next = frames(&mut engine, &region, &cam, 0.5, 1);
     engine.renderer.weather.falls(Fall::Rain, false);
+    engine.renderer.weather.settle();
     let rain = frames(&mut engine, &region, &cam, 0.5, 300);
     assert!(
         engine.renderer.weather.wet > 0.05,
@@ -121,6 +122,58 @@ fn weather_rain_and_snow_change_the_frame() {
         s > floor + 0.2,
         "snow changes the frame: {s} against {floor}"
     );
+}
+
+/// A storm closes the sky before it rains, and stops raining before the sky opens, nothing moving
+/// far in a frame.
+#[test]
+fn the_sky_closes_before_the_rain_and_opens_after_it() {
+    let (mut engine, _, _) = holtburg();
+    let weather = &mut engine.renderer.weather;
+    let mut clock = 1000.0;
+    weather.falls(Fall::Nothing, false);
+    weather.settle();
+    weather.step(clock, Vec3::ZERO);
+    let mut run = |weather: &mut pyreal_engine::weather::Weather, seconds: u32| {
+        // How closed the sky is as the rain starts or stops, and how open it gets while it rains.
+        let (mut turned, mut open_in_rain) = (None, 1.0f32);
+        for _ in 0..seconds * 30 {
+            clock += 1.0 / 30.0;
+            let last = (weather.precip, weather.closed, weather.brooding());
+            weather.step(clock, Vec3::ZERO);
+            let now = (weather.precip, weather.closed, weather.brooding());
+            for (a, b) in [(last.0, now.0), (last.1, now.1), (last.2, now.2)] {
+                assert!((a - b).abs() < 0.01, "{last:?} to {now:?} in a frame");
+            }
+            if (last.0 > 0.0) != (now.0 > 0.0) {
+                turned = Some(now.1);
+            }
+            if now.0 > 0.0 {
+                open_in_rain = open_in_rain.min(now.1);
+            }
+        }
+        (turned, open_in_rain)
+    };
+    weather.falls(Fall::Rain, true);
+    let (starts, least) = run(weather, 90);
+    assert!(starts.is_some_and(|c| c > 0.7) && least > 0.7, "{starts:?}");
+    assert_eq!((weather.precip, weather.closed), (1.0, 1.0));
+    assert!((weather.storminess() - 1.0).abs() < 1e-5);
+    weather.falls(Fall::Nothing, false);
+    let (stops, least) = run(weather, 90);
+    assert!(stops.is_some_and(|c| c > 0.7) && least > 0.7, "{stops:?}");
+    assert_eq!(
+        (weather.precip, weather.gathered, weather.closed),
+        (0.0, 0.0, 0.0)
+    );
+    // Switched off and on, it goes and comes at once.
+    weather.falls(Fall::Rain, false);
+    weather.settle();
+    weather.step(clock, Vec3::ZERO);
+    assert_eq!((weather.precip, weather.closed), (1.0, 1.0));
+    weather.on = false;
+    weather.step(clock, Vec3::ZERO);
+    assert_eq!((weather.precip, weather.closed), (0.0, 0.0));
 }
 
 /// Each Bloom level glows more than the one below it, and Off leaves nothing of the glow drawn
@@ -411,6 +464,7 @@ fn a_roof_keeps_the_rain_off() {
         ..Camera::default()
     };
     engine.renderer.weather.falls(Fall::Rain, false);
+    engine.renderer.weather.settle();
     let _ = frames(&mut engine, &region, &camera, 0.5, 600);
     let at = engine
         .renderer
@@ -427,10 +481,12 @@ fn a_roof_keeps_the_rain_off() {
         "nothing stands over the open grass: {:?}",
         heights[1]
     );
-    // The rain stopped, the ground still wet; then dried at once.
+    // The rain gone and the sky open, the ground still wet; then dried at once.
+    let soaked = (engine.renderer.weather.wet, engine.renderer.weather.puddles);
     engine.renderer.weather.falls(Fall::Nothing, false);
-    engine.renderer.weather.precip = 0.0;
-    engine.renderer.weather.rain = 0.0;
+    engine.renderer.weather.settle();
+    let _ = frames(&mut engine, &region, &camera, 0.5, 120);
+    (engine.renderer.weather.wet, engine.renderer.weather.puddles) = soaked;
     let wet = frames(&mut engine, &region, &camera, 0.5, 1);
     let depth = super::words(&engine, engine.renderer.depth_texture());
     engine.renderer.weather.on = false;

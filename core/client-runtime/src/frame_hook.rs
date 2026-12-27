@@ -537,6 +537,16 @@ pub trait Places {
     ) -> Option<bool> {
         None
     }
+    /// As [`Self::sight`], with the bodies of the creatures `solid` in the way too (see
+    /// [`crate::sight::Sight::clear_of`]).
+    fn sight_past(
+        &self,
+        from: &pyreal_primitives::Position,
+        to: &pyreal_primitives::Position,
+        _solid: &[pyreal_primitives::ObjectId],
+    ) -> Option<bool> {
+        self.sight(from, to)
+    }
     /// Whether what is sent from `from` flies to `to` as `flight` does, its rise on the way
     /// counted (see [`crate::sight::Sight::flies`]); `None` where it cannot tell.
     fn flies(
@@ -557,6 +567,23 @@ pub trait Places {
         _target: pyreal_primitives::ObjectId,
         _shot: crate::sight::ArcShot,
     ) -> Option<bool> {
+        None
+    }
+    /// Whether a missile shot from `from` at object `target`, whose feet are at `to`, lands on its
+    /// body by the path the server gives it (see [`crate::sight::Sight::missile_lands`]); `None`
+    /// where it cannot tell.
+    fn missile_lands(
+        &self,
+        _from: &pyreal_primitives::Position,
+        _to: &pyreal_primitives::Position,
+        _target: pyreal_primitives::ObjectId,
+        _shot: crate::sight::MissileShot,
+    ) -> Option<bool> {
+        None
+    }
+    /// The heights of the player's body and of object `target`'s, metres; `None` where the client
+    /// holds no body for either.
+    fn heights(&self, _target: pyreal_primitives::ObjectId) -> Option<(f32, f32)> {
         None
     }
     /// Whether a body standing at `from` walks straight to `to`, both on the floor: clear at its
@@ -758,6 +785,15 @@ impl Places for StreamPlaces<'_> {
         self.sight?.clear(from, to)
     }
 
+    fn sight_past(
+        &self,
+        from: &pyreal_primitives::Position,
+        to: &pyreal_primitives::Position,
+        solid: &[pyreal_primitives::ObjectId],
+    ) -> Option<bool> {
+        self.sight?.clear_of(from, to, solid)
+    }
+
     fn flies(
         &self,
         from: &pyreal_primitives::Position,
@@ -775,6 +811,20 @@ impl Places for StreamPlaces<'_> {
         shot: crate::sight::ArcShot,
     ) -> Option<bool> {
         self.sight?.arc_lands(from, to, target, shot)
+    }
+
+    fn missile_lands(
+        &self,
+        from: &pyreal_primitives::Position,
+        to: &pyreal_primitives::Position,
+        target: pyreal_primitives::ObjectId,
+        shot: crate::sight::MissileShot,
+    ) -> Option<bool> {
+        self.sight?.missile_lands(from, to, target, shot)
+    }
+
+    fn heights(&self, target: pyreal_primitives::ObjectId) -> Option<(f32, f32)> {
+        self.sight?.heights(target)
     }
 
     fn walkable(

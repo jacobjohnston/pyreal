@@ -366,7 +366,7 @@ impl Nearby {
         if !facts.on {
             if self.running() {
                 self.stand_down(
-                    "Loot Nearby Chests was turned off or your pack is full",
+                    "Loot Nearby Chests is disabled or your packs are full",
                     notes,
                 );
             }

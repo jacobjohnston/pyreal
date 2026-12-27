@@ -22,13 +22,23 @@ pub const LAND_FEATURE: &str = "landscape_radar";
 /// player's own bars.
 pub const PLATES_FEATURE: &str = "nameplates";
 
+/// The keys of Show Quest Markers on NPCs and Show Debuffs on All Monsters.
+pub const QUEST_MARKERS_KEY: &str = "quest-markers";
+pub const ALL_DEBUFFS_KEY: &str = "all-debuffs";
+/// The keys of DreamWeave's Activity card, its World Event notices and their sound.
+pub const ACTIVITY_CARD_KEY: &str = "activity-card";
+pub const EVENT_NOTICES_KEY: &str = "world-event-notices";
+pub const EVENT_SOUND_KEY: &str = "world-event-sound";
+
 /// The settings file's keys, in the order the file writes them.
-pub const KEYS: [&str; 20] = [
+pub const KEYS: [&str; 27] = [
     "radar-rings",
     "radar-markers",
     "mini-map",
     "health-bars",
     "bar-debuffs",
+    QUEST_MARKERS_KEY,
+    ALL_DEBUFFS_KEY,
     "own-bars",
     MARKER_VISIBILITY_KEY,
     SHOWN[0].2,
@@ -44,6 +54,11 @@ pub const KEYS: [&str; 20] = [
     YOUR_CORPSE.1,
     JOURNAL_ENTRIES.1,
     STAIRS.1,
+    YOUR_PETS.1,
+    OTHER_PETS.1,
+    ACTIVITY_CARD_KEY,
+    EVENT_NOTICES_KEY,
+    EVENT_SOUND_KEY,
 ];
 
 /// Each kind of marker the radar can leave out: the mark, its box on the Interface page and its
@@ -67,6 +82,11 @@ pub const YOUR_CORPSE: (&str, &str) = ("Your Corpse", "radar-show-your-corpse");
 /// The box for the dungeon maps' stairs and its key in the settings file.
 pub const STAIRS: (&str, &str) = ("Stairs", "radar-show-stairs");
 
+/// The boxes for the player's own Mule and summoned creatures and for other people's, whose
+/// markers follow these and not Monsters or People, and their keys in the settings file.
+pub const YOUR_PETS: (&str, &str) = ("Your Mule and Summons", "radar-show-your-pets");
+pub const OTHER_PETS: (&str, &str) = ("Other Mules and Summons", "radar-show-other-pets");
+
 /// Marker Visibility's own setting: every marker shown, or the boxes under it chosen one by one.
 pub const MARKER_VISIBILITY_KEY: &str = "marker-visibility";
 
@@ -74,13 +94,16 @@ pub const MARKER_VISIBILITY_KEY: &str = "marker-visibility";
 pub const JOURNAL_ENTRIES: (&str, &str) = ("Journal Entries", "radar-show-journal-entries");
 
 /// A box under Marker Visibility: a kind of marker by its place in [`SHOWN`], the player's own
-/// corpse, the dungeon maps' stairs, or the journal's pages on the map.
+/// corpse, the dungeon maps' stairs, the journal's pages on the map, or the Mules and summoned
+/// creatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visible {
     Kind(usize),
     YourCorpse,
     Stairs,
     JournalEntries,
+    YourPets,
+    OtherPets,
 }
 
 /// What Marker Visibility shows: every marker, or those whose boxes are ticked.
@@ -107,14 +130,17 @@ impl Choice for MarkerVisibility {
 }
 
 impl Visible {
-    /// The boxes in order, the player's corpse after the creatures', the stairs after the doors,
+    /// The boxes in order, the Mules and summons after the fellows, the player's corpse after the
+    /// creatures', the stairs after the doors,
     /// the journal's pages before Other Things, which stays last.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Kind(0),
         Self::Kind(1),
         Self::Kind(2),
         Self::Kind(3),
         Self::Kind(4),
+        Self::YourPets,
+        Self::OtherPets,
         Self::Kind(5),
         Self::Kind(6),
         Self::Kind(7),
@@ -132,6 +158,8 @@ impl Visible {
             Self::YourCorpse => YOUR_CORPSE.0,
             Self::Stairs => STAIRS.0,
             Self::JournalEntries => JOURNAL_ENTRIES.0,
+            Self::YourPets => YOUR_PETS.0,
+            Self::OtherPets => OTHER_PETS.0,
         }
     }
 
@@ -142,6 +170,8 @@ impl Visible {
             Self::YourCorpse => YOUR_CORPSE.1,
             Self::Stairs => STAIRS.1,
             Self::JournalEntries => JOURNAL_ENTRIES.1,
+            Self::YourPets => YOUR_PETS.1,
+            Self::OtherPets => OTHER_PETS.1,
         }
     }
 
@@ -152,6 +182,8 @@ impl Visible {
             Self::YourCorpse => 1 << SHOWN.len(),
             Self::JournalEntries => 1 << (SHOWN.len() + 1),
             Self::Stairs => 1 << (SHOWN.len() + 2),
+            Self::YourPets => 1 << (SHOWN.len() + 3),
+            Self::OtherPets => 1 << (SHOWN.len() + 4),
         }
     }
 
@@ -321,8 +353,18 @@ pub struct Settings {
     pub health_bars: HealthBars,
     /// The player's own debuffs show on a creature's bar.
     pub bar_debuffs: bool,
+    /// The quest givers a world marks (DreamWeave) have a mark over their names.
+    pub quest_markers: bool,
+    /// Everyone's debuffs show from a world that sends them (DreamWeave), not the player's alone.
+    pub all_debuffs: bool,
     /// The player's health, stamina and mana as three thin bars on the screen.
     pub own_bars: bool,
+    /// The Activity card shows a Thread and a World Event on a world that has them (DreamWeave).
+    pub activity_card: bool,
+    /// World Events are announced, and the daily one counted down to.
+    pub event_notices: bool,
+    /// An announced World Event plays the chat alert's chime.
+    pub event_sound: bool,
     /// The kinds the radar leaves out, a bit for each by its place in [`SHOWN`], and the player's
     /// own corpse after them. They count only under [`MarkerVisibility::Custom`].
     pub radar_hidden: u16,
@@ -338,7 +380,12 @@ impl Default for Settings {
             mini_map: MiniMap::default(),
             health_bars: HealthBars::default(),
             bar_debuffs: true,
+            quest_markers: true,
+            all_debuffs: true,
             own_bars: false,
+            activity_card: true,
+            event_notices: true,
+            event_sound: true,
             radar_hidden: 0,
             marker_visibility: None,
         }
@@ -355,7 +402,12 @@ impl Settings {
             "mini-map" => Some(self.mini_map.word()),
             "health-bars" => Some(self.health_bars.word()),
             "bar-debuffs" => Some(if self.bar_debuffs { "true" } else { "false" }),
+            QUEST_MARKERS_KEY => Some(if self.quest_markers { "true" } else { "false" }),
+            ALL_DEBUFFS_KEY => Some(if self.all_debuffs { "true" } else { "false" }),
             "own-bars" => Some(if self.own_bars { "true" } else { "false" }),
+            ACTIVITY_CARD_KEY => Some(if self.activity_card { "true" } else { "false" }),
+            EVENT_NOTICES_KEY => Some(if self.event_notices { "true" } else { "false" }),
+            EVENT_SOUND_KEY => Some(if self.event_sound { "true" } else { "false" }),
             // Written once chosen; before, it follows the boxes ([`Self::marker_mode`]).
             MARKER_VISIBILITY_KEY => self.marker_visibility.map(MarkerVisibility::word),
             _ => Some(if self.ticked(Visible::of_key(key)?) {
@@ -379,7 +431,12 @@ impl Settings {
             "mini-map" => put(&mut self.mini_map, value),
             "health-bars" => put(&mut self.health_bars, value),
             "bar-debuffs" => self.bar_debuffs = value.trim() == "true",
+            QUEST_MARKERS_KEY => self.quest_markers = value.trim() == "true",
+            ALL_DEBUFFS_KEY => self.all_debuffs = value.trim() == "true",
             "own-bars" => self.own_bars = value.trim() == "true",
+            ACTIVITY_CARD_KEY => self.activity_card = value.trim() == "true",
+            EVENT_NOTICES_KEY => self.event_notices = value.trim() == "true",
+            EVENT_SOUND_KEY => self.event_sound = value.trim() == "true",
             MARKER_VISIBILITY_KEY => {
                 if let Some(m) = MarkerVisibility::from_word(value.trim()) {
                     self.marker_visibility = Some(m);
@@ -429,6 +486,18 @@ impl Settings {
         self.own_bars && state.allows_feature(PLATES_FEATURE)
     }
 
+    /// Whether quest givers are marked in `state`'s world.
+    #[must_use]
+    pub fn quest_markers(self, state: &GameState) -> bool {
+        self.quest_markers && state.allows_feature(PLATES_FEATURE)
+    }
+
+    /// Everyone's debuffs, where `state`'s world sends them and the player shows them.
+    #[must_use]
+    pub fn sent_debuffs(self, state: &GameState) -> Option<&crate::ui::game::SentDebuffs> {
+        state.debuff_feed.as_ref().filter(|_| self.all_debuffs)
+    }
+
     /// Marker Visibility as it stands: as chosen, or for a file from before it was offered,
     /// Custom where a box was unticked and All where none was.
     #[must_use]
@@ -450,6 +519,17 @@ impl Settings {
     #[must_use]
     pub const fn shows(self, mark: Mark) -> bool {
         !self.custom() || self.radar_hidden & (1 << mark as u16) == 0
+    }
+
+    /// Whether a marker of kind `mark` shows: for a Mule or summoned creature, by the box for the
+    /// player's own (`pet` is true) or for other people's.
+    #[must_use]
+    pub const fn shows_marker(self, mark: Mark, pet: Option<bool>) -> bool {
+        match pet {
+            Some(true) => self.visible(Visible::YourPets),
+            Some(false) => self.visible(Visible::OtherPets),
+            None => self.shows(mark),
+        }
     }
 
     /// Whether the markers of box `v` show: all of them under All, else as it is ticked.
@@ -485,6 +565,12 @@ impl Settings {
     /// Whether the radar marks the corpses of the player's kills.
     #[must_use]
     pub fn kill_corpses(self, state: &GameState) -> bool {
+        state.allows_feature(MARKERS_FEATURE)
+    }
+
+    /// Whether the radar marks the Mules and summoned creatures the world keeps off it.
+    #[must_use]
+    pub fn pets(self, state: &GameState) -> bool {
         state.allows_feature(MARKERS_FEATURE)
     }
 
@@ -572,6 +658,10 @@ pub const fn mark_colour(mark: Mark, game: Argb) -> Argb {
         Mark::Thing => 0xFFE0_E0E0,
     }
 }
+
+/// The colours of [`own_ring`] and of the ground inside it.
+pub const OWN_RING: Argb = 0xFFFF_FFFF;
+pub const OWN_GROUND: Argb = 0xFF10_1418;
 
 /// A filled round of radius `r` about `(cx, cy)`, a row of pixels at a time.
 pub fn disc(p: &mut Painter<'_>, (cx, cy): (f32, f32), r: f32, c: Argb) {
@@ -674,6 +764,13 @@ pub fn draw_mark(p: &mut Painter<'_>, mark: Mark, at: (f32, f32), k: f32, colour
             colour,
         ),
     }
+}
+
+/// The ring about the player's own Mule and summoned creatures, inside the selection's and clear
+/// of the dot, whose rim a player's mark has.
+pub fn own_ring(p: &mut Painter<'_>, at: (f32, f32), k: f32) {
+    disc(p, at, 6.4 * k, OWN_GROUND);
+    ring(p, at, 5.8 * k, 1.3 * k, OWN_RING, false);
 }
 
 /// The game's blip for `mark` on the Classic radar: the shape and colour it gives that kind most
@@ -1227,7 +1324,12 @@ mod tests {
             mini_map: MiniMap::Outdoors,
             health_bars: HealthBars::All,
             bar_debuffs: false,
+            quest_markers: false,
+            all_debuffs: false,
             own_bars: true,
+            activity_card: false,
+            event_notices: false,
+            event_sound: false,
             radar_hidden: 0b10_1000_0001,
             marker_visibility: Some(MarkerVisibility::Custom),
         };
@@ -1436,6 +1538,26 @@ mod tests {
             "Other Things",
             "Other Things last"
         );
+    }
+
+    #[test]
+    fn mules_and_summons_have_boxes_of_their_own_apart_from_monsters_and_people() {
+        let mut s = Settings::default();
+        assert!(s.set("radar-show-monsters", "false") && s.set("radar-show-people", "false"));
+        assert!(!s.shows_marker(Mark::Monster, None) && !s.shows_marker(Mark::Person, None));
+        assert!(s.shows_marker(Mark::Monster, Some(true)));
+        assert!(s.shows_marker(Mark::Person, Some(false)));
+        assert!(s.set(OTHER_PETS.1, "false"));
+        assert!(s.shows_marker(Mark::Person, Some(true)));
+        assert!(!s.shows_marker(Mark::Person, Some(false)));
+        assert!(s.set(YOUR_PETS.1, "false"));
+        assert!(!s.shows_marker(Mark::Monster, Some(true)));
+        let mut back = Settings::default();
+        for line in s.to_text().lines() {
+            let (k, v) = line.split_once('=').expect("key=value");
+            back.set(k, v);
+        }
+        assert_eq!(back, s);
     }
 
     #[test]

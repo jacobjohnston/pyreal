@@ -36,9 +36,11 @@ struct Air {
     deck_laying: vec4<f32>,
     // x: its height over the eye (m); y: how opaque; z: how bright; w: its detail (Cloud Detail).
     deck: vec4<f32>,
-    // x: its picture's slot (none: 0xFFFFFFFF); yzw unused.
+    // x: its picture's slot (none: 0xFFFFFFFF); y: how far the sky has closed into one sheet of
+    // cloud, 0 to 1, a float's bits; z: the slot of the deck thinning out as the sky turns to
+    // another day's; w: how overcast the broken clouds are, 0 to 1, a float's bits.
     deck_info: vec4<u32>,
-    // xy: the picture's drift, in picture units; zw unused.
+    // xy: the picture's drift, in picture units; zw: where in the clouds lightning starts, render space.
     deck_scroll: vec4<f32>,
     // x: how bright the stars are; y: the twinkle's phase; z: the sky's turn (radians); w unused.
     stars: vec4<f32>,
@@ -59,12 +61,25 @@ struct Air {
     // x: radians a texel of their picture spans; y: how far off they fade into the haze (m);
     // zw: the detail's periods a metre along x and y.
     cloud_march: vec4<f32>,
-    // x: how far a storm has come in, 0 to 1; y: the lightning; z: how far the rain has closed
-    // the sky; w: the frames laid into their history (0: started afresh).
+    // x: how much of a storm's the closed sheet is, 0 to 1; y: the lightning; z: how far the broken
+    // clouds thicken before rain or snow; w: the frames laid into their history (0: started afresh).
     cloud_storm: vec4<f32>,
     // Their shadow map: xy its centre on their base, render space; z how far it reaches each way
     // (m); w how much of the sun their shadows take from the land.
     cloud_shadow: vec4<f32>,
+    // The broken clouds' base over the eye and their depth, then the closed sheet's (m): `cloud`'s
+    // layer spans what is drawn of them.
+    cloud_slabs: vec4<f32>,
+    // The deck thinning out, as `cloud_laying` and `cloud_offset`'s xy; and how much of it (z) and of
+    // the one forming (w) shows, 0 to 1.
+    cloud_old_laying: vec4<f32>,
+    cloud_old: vec4<f32>,
+    // xy: `cloud_offset`'s for the closed sheet, which drifts its own way; z: how far the clouds are
+    // an ambience's own rather than the weather's, 0 to 1; w unused.
+    cloud_sheet: vec4<f32>,
+    // An ambience's own sheet's turning: xy the middle it turns about, render space; z how far round
+    // it has turned (radians); w how far through its winding near the eye it is, 0 to 1.
+    cloud_vortex: vec4<f32>,
     // rgb: the clouds' purple glow by night, scene units; w: how far the night has come in.
     cloud_glow: vec4<f32>,
 }

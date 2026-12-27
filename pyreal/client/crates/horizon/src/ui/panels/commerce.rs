@@ -24,6 +24,9 @@ use crate::ui::kit::{self, Ctx, Drop};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
 
+/// What the Sell tab says of a part of a stack that there is no slot to split off into.
+const PACKS_FULL: &str = "Your packs are full. Free one slot to sell part of this stack.";
+
 /// The vendor's search box's text-box id.
 const SEARCH_FIELD: u32 = 0x0C4A_7B00;
 
@@ -67,6 +70,9 @@ struct Row {
     item: ObjectId,
     icon: Option<u32>,
     name: String,
+    /// How many after the name, never cut short, and in a dimmer colour what it is part of.
+    count: String,
+    of: String,
     right: String,
 }
 
@@ -80,8 +86,32 @@ fn shop_row(r: &ShopRow, currency: Option<&ShopCurrency>) -> Row {
         } else {
             r.name.clone()
         },
+        count: String::new(),
+        of: String::new(),
         right: retail::amount(r.price, currency),
     }
+}
+
+/// An item to sell, with how many of its stack to sell and, when that is not all, how many it
+/// holds. `splitting` is the stack the sale is having split.
+fn sell_row(r: &ShopRow, splitting: Option<ObjectId>) -> Row {
+    let mut row = shop_row(r, None);
+    row.name.clone_from(&r.name);
+    if let Some(part) = r.sell_part {
+        row.count = format!(" x{part}");
+        row.of = format!(" of {}", r.stack_size);
+    } else if r.stack_size > 1 {
+        row.count = format!(" x{}", r.stack_size);
+    }
+    if splitting == Some(r.item) {
+        row.right = "Splitting".into();
+    }
+    row
+}
+
+/// The number to sell's id while it has the keyboard, each stack's its own.
+fn sell_number_id(item: ObjectId) -> u32 {
+    item.0 ^ 0x5E11_0000
 }
 
 /// What the buy side counts in and how much of it the player has: the vendor's alternate currency,
@@ -97,6 +127,12 @@ fn trade_row(r: &TradeRow) -> Row {
         item: r.item,
         icon: r.icon.map(|d| d.0),
         name: r.name.clone(),
+        count: if r.count > 1 {
+            format!(" x{}", r.count)
+        } else {
+            String::new()
+        },
+        of: String::new(),
         right: String::new(),
     }
 }
@@ -147,6 +183,7 @@ fn list(
         6.0 * k
     };
     let name = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
+    let dim = TextStyle::new(Family::Body, 13.0, ctx.colours.dim()).edge(ctx.colours.edge());
     let price = TextStyle::new(Family::Body, 12.0, 0xFFE8_D8A0).edge(ctx.colours.edge());
     let mut pressed = Pressed::default();
     p.list.push_clip(area);
@@ -195,13 +232,18 @@ fn list(
             p.measure(&price, &row.right) + 16.0 * k
         };
         let name_w = (r.right() - 8.0 * k - price_w - name_x).max(0.0);
-        let shown = p.fit(&name, &row.name, name_w);
-        p.text_in(
-            &name,
-            Rect::new(name_x, r.y, name_w, r.h),
-            Align::Left,
-            &shown,
-        );
+        let count_w = p.measure(&name, &row.count);
+        let of_w = p.measure(&dim, &row.of);
+        let shown = p.fit(&name, &row.name, (name_w - count_w - of_w).max(0.0));
+        let mut x = name_x;
+        for (style, part) in [(&name, &shown), (&name, &row.count), (&dim, &row.of)] {
+            if part.is_empty() {
+                continue;
+            }
+            let room = Rect::new(x, r.y, (name_x + name_w - x).max(0.0), r.h);
+            p.text_in(style, room, Align::Left, part);
+            x += p.measure(style, part);
+        }
         if !row.right.is_empty() {
             p.text_in(&price, r.offset(-8.0 * k, 0.0), Align::Right, &row.right);
         }
@@ -249,6 +291,7 @@ impl Windows {
             self.open(WindowId::Vendor, ctx.time);
             self.vendor_tab = 0;
         }
+        self.follow_sell_list(state);
         // A world without trade never opens its window, and so has nothing to close in the game.
         let trade = state.trade.as_ref().is_some_and(|t| t.open);
         if trade && !self.trade_shown {
@@ -262,6 +305,98 @@ impl Windows {
         } else if trade && !self.is_open(WindowId::Trade) {
             out.requests.push(UiRequest::TradeClose);
             self.trade_shown = false;
+        }
+    }
+
+    /// An item newly on the Sell list is its picked row, ready for its number. While a sale
+    /// splits stacks a new one only takes the place of a picked row that is gone.
+    fn follow_sell_list(&mut self, state: &GameState) {
+        let shop = state.shop.as_ref().filter(|s| s.open);
+        let rows = shop.map_or(&[][..], |s| &s.sell_list);
+        let holds = |rows: &[ShopRow], id| rows.iter().any(|r| Some(r.item) == id);
+        let fresh = rows
+            .iter()
+            .rfind(|r| !self.sell_listed.iter().any(|(id, _)| *id == r.item))
+            .map(|r| r.item);
+        let keep = self.basket_selected.is_some()
+            && shop.is_some_and(|s| {
+                (s.sale_splitting && holds(rows, self.basket_selected))
+                    || (self.vendor_tab == 0 && holds(&s.buy_list, self.basket_selected))
+            });
+        if fresh.is_some() && !keep {
+            self.basket_selected = fresh;
+        }
+        self.sell_listed.clear();
+        self.sell_listed
+            .extend(rows.iter().map(|r| (r.item, r.stack_size > 1)));
+        self.sell_number = None;
+    }
+
+    /// The picked stack's number to sell, at the right of `line`: its label, the number and All.
+    fn sell_amount(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: &ShopRow,
+        line: Rect,
+        usable: bool,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let max = u32::try_from(r.stack_size).unwrap_or(1).max(1);
+        let amount = r.sell_part.unwrap_or(max);
+        let all = Rect::new(line.right() - 52.0 * k, line.y, 52.0 * k, line.h);
+        let pick = Rect::new(all.x - 124.0 * k, line.y, 116.0 * k, line.h);
+        let focus = kit::number_box_rect(pick);
+        self.sell_number = Some(focus);
+        let id = sell_number_id(r.item);
+        if std::mem::take(&mut self.sell_number_wanted) && usable {
+            if ctx.input.pad.mode.is_some() {
+                ctx.input.nav.want_focus(focus);
+            } else {
+                let shown = amount.to_string();
+                let now = ctx.time;
+                kit::number::focus(ctx.input, kit::number_key(id), &shown, now);
+            }
+        }
+        let text = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
+        let name = if r.plural_name.is_empty() {
+            &r.name
+        } else {
+            &r.plural_name
+        };
+        // Clear of the pad's pointer, which rests left of the number.
+        let gap = if ctx.input.pad.mode.is_some() {
+            26.0
+        } else {
+            8.0
+        } * k;
+        let label = Rect::new(line.x, line.y, (pick.x - gap - line.x).max(0.0), line.h);
+        let shown = p.fit(&text, &format!("{name} to sell"), label.w);
+        p.text_in(&text, label, Align::Right, &shown);
+        let range = kit::number::Range::new(1.0, max.into(), 1.0);
+        let mut next = kit::number_field_keyed(p, ctx, pick, id, amount.into(), range, "", usable)
+            .map(|n| {
+                // LINT-OK: within 1 and the stack's size.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let n = n as u32;
+                n
+            });
+        if ctx.input.pad.focus == Some(focus) {
+            let by = std::mem::take(&mut ctx.input.pad.nudge);
+            if by != 0 && usable {
+                let to = (i64::from(amount) + i64::from(by)).clamp(1, i64::from(max));
+                next = u32::try_from(to).ok();
+            }
+        }
+        if kit::button(p, ctx, all, "All", usable && amount < max) {
+            next = Some(max);
+        }
+        if let Some(amount) = next.filter(|n| *n != amount) {
+            out.requests.push(UiRequest::VendorSetSellAmount {
+                item: r.item,
+                amount,
+            });
         }
     }
 
@@ -281,15 +416,6 @@ impl Windows {
         let (held, currency) = buy_money(shop);
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let text = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
-        // Something of the player's dragged over the window turns it to selling.
-        let selling_drag = ctx
-            .drag
-            .as_ref()
-            .is_some_and(|d| d.active && !shop.stock.iter().any(|r| r.item == d.item));
-        if selling_drag && self.vendor_tab != 1 && ctx.over(&body) {
-            self.vendor_tab = 1;
-            self.vendor_filter_menu = None;
-        }
         // The open category list takes the presses over it before the stock under it, and a
         // press anywhere else closes it.
         let occluders = ctx.input.occluders.len();
@@ -316,12 +442,18 @@ impl Windows {
         } else {
             retail::purse_line(shop.total_value, None)
         };
-        p.text_in(
-            &dim,
-            Rect::new(body.x, body.y, body.w - 6.0 * k, 26.0 * k),
-            Align::Right,
-            &purse,
-        );
+        let purse_row = Rect::new(body.x, body.y, body.w - 6.0 * k, 26.0 * k);
+        p.text_in(&dim, purse_row, Align::Right, &purse);
+        // A purse of pyreals counts the bank on DreamWeave.
+        let in_pyreals = self.vendor_tab != 0 || currency.is_none();
+        let purse_w = p.measure(&dim, &purse);
+        let over = Rect::new(purse_row.right() - purse_w, body.y, purse_w, 26.0 * k);
+        if let Some(note) = state
+            .pyreals_note()
+            .filter(|_| in_pyreals && ctx.input.hover(&over))
+        {
+            self.tip = Some(("Pyreals".to_owned(), vec![note.to_owned()]));
+        }
         // The vendor's terms between the tabs and the purse, cut short where they would reach it;
         // all of them are in its tooltip. Show Vendor Terms off leaves them out.
         if self.vendor_terms {
@@ -680,15 +812,53 @@ impl Windows {
             }
         } else {
             // Selling: drop items from the inventory here.
-            let area = Rect::new(body.x, top + 20.0 * k, body.w, foot - top - 60.0 * k);
+            let mut area = Rect::new(body.x, top + 20.0 * k, body.w, foot - top - 60.0 * k);
             p.text(
                 &dim,
                 area.x,
                 top,
-                "Drag items here from your inventory to sell them.",
+                "Drag items here from your inventory to sell them. Click a stack to choose how many.",
             );
+            let selling = shop.sale_splitting;
+            // The picked stack's number, before the list: a click on another row enters what was
+            // typed for this one.
+            let picked = shop
+                .sell_list
+                .iter()
+                .find(|r| Some(r.item) == self.basket_selected && r.stack_size > 1);
+            let sum =
+                retail::transaction_line("Selling", shop.sell_items, shop.sell_transaction, None);
+            if let Some(r) = picked {
+                let sum_w = p.measure(&text, &sum) + 16.0 * k;
+                let line = Rect::new(area.x + sum_w, foot - 34.0 * k, area.w - sum_w, 22.0 * k);
+                self.sell_amount(p, ctx, r, line, !selling, out);
+                let on_number =
+                    self.sell_number.is_some() && ctx.input.pad.focus == self.sell_number;
+                let note = if r.no_room_to_split && !selling {
+                    Some((PACKS_FULL.to_owned(), 0xFFF0_A070))
+                } else if on_number && ctx.input.pad.mode.is_some() {
+                    let back = crate::ui::hud::pad::button_name(ctx.pad_family, "B");
+                    let keys = format!("D-pad: 1   Shoulders: 10   {back}: Done");
+                    Some((keys, ctx.colours.dim()))
+                } else {
+                    None
+                };
+                // A line of its own over the foot of the list.
+                if let Some((note, colour)) = note {
+                    area.h -= 20.0 * k;
+                    let style = TextStyle::new(Family::Body, 12.0, colour).edge(ctx.colours.edge());
+                    p.text(&style, area.x, area.bottom() + 4.0 * k, &note);
+                }
+            } else {
+                self.sell_number_wanted = false;
+            }
+            let sum_line = Rect::new(area.x, foot - 34.0 * k, area.w, 22.0 * k);
             ctx.drops.push((area, Some(Drop::Sell)));
-            let rows: Vec<Row> = shop.sell_list.iter().map(|r| shop_row(r, None)).collect();
+            let rows: Vec<Row> = shop
+                .sell_list
+                .iter()
+                .map(|r| sell_row(r, shop.splitting))
+                .collect();
             let pressed = list(
                 p,
                 ctx,
@@ -703,23 +873,22 @@ impl Windows {
                 .filter(|&i| !click_row(state, rows[i].item, out))
             {
                 self.basket_selected = Some(rows[i].item);
+                // With the pad, confirming on a stack goes to its number.
+                self.sell_number_wanted =
+                    ctx.input.pad.mode.is_some() && shop.sell_list[i].stack_size > 1;
             }
             // A right-click takes a row back off the list.
-            if let Some(i) = pressed.right {
+            if let Some(i) = pressed.right.filter(|_| !selling) {
                 out.requests.push(UiRequest::VendorClearList {
                     sell: true,
                     item: Some(rows[i].item),
                 });
             }
-            p.text(
-                &text,
-                area.x,
-                area.bottom() + 8.0 * k,
-                &retail::transaction_line("Selling", shop.sell_items, shop.sell_transaction, None),
-            );
+            p.text_in(&text, sum_line, Align::Left, &sum);
             let chosen = self
                 .basket_selected
-                .filter(|id| shop.sell_list.iter().any(|r| r.item == *id));
+                .filter(|id| !selling && shop.sell_list.iter().any(|r| r.item == *id));
+            let any = !selling && !rows.is_empty();
             let bw = 110.0 * k;
             let by = foot;
             if kit::button(
@@ -738,7 +907,7 @@ impl Windows {
                 ctx,
                 Rect::new(body.x + bw + 8.0 * k, by, bw, 28.0 * k),
                 "Sell All",
-                !rows.is_empty(),
+                any,
             ) {
                 out.requests.push(UiRequest::VendorSellAll);
             }
@@ -759,7 +928,7 @@ impl Windows {
                 ctx,
                 Rect::new(body.x + 3.0 * (bw + 8.0 * k), by, bw, 28.0 * k),
                 "Clear",
-                !rows.is_empty(),
+                any,
             ) {
                 out.requests.push(UiRequest::VendorClearList {
                     sell: true,
@@ -770,7 +939,8 @@ impl Windows {
             let junk = self.junk_plan(state);
             self.ask_junk_appraisals(state, ctx.time, out);
             let add = Rect::new(body.right() - bw, by, bw, 28.0 * k);
-            if kit::button(p, ctx, add, "Add Junk", !junk.listed.is_empty()) {
+            let some = !selling && !junk.listed.is_empty();
+            if kit::button(p, ctx, add, "Add Junk", some) {
                 out.requests.extend(junk.listed);
             }
             if ctx.input.hover(&add) {
@@ -965,7 +1135,8 @@ fn row_name(r: &ShopRow, count: u32) -> String {
 /// What `count` of stock row `r` costs: the vendor's price for the whole count, as the basket and
 /// the charge price it.
 fn row_cost(shop: &ShopView, r: &ShopRow, count: u32) -> i32 {
-    pyreal_rules::vendor::sell_price_on_world(
+    pyreal_rules::vendor::sell_price_rounded(
+        shop.price_per_unit,
         shop.notes_cash_anywhere,
         r.unit_value,
         r.obj_type,
@@ -977,6 +1148,45 @@ fn row_cost(shop: &ShopView, r: &ShopRow, count: u32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_to_sell_says_how_many_its_stack_holds() {
+        let of = |stack_size, sell_part, splitting| {
+            let r = ShopRow {
+                item: ObjectId(1),
+                name: "Prismatic Taper".into(),
+                amount: 1,
+                stack_size,
+                sell_part,
+                price: 90,
+                ..ShopRow::default()
+            };
+            let row = sell_row(&r, splitting);
+            (format!("{}{}{}", row.name, row.count, row.of), row.right)
+        };
+        assert_eq!(of(100, None, None).0, "Prismatic Taper x100");
+        assert_eq!(of(100, Some(10), None).0, "Prismatic Taper x10 of 100");
+        assert_eq!(of(100, Some(10), None).1, "90p");
+        assert_eq!(of(100, Some(10), Some(ObjectId(1))).1, "Splitting");
+        assert_eq!(of(100, Some(10), Some(ObjectId(2))).1, "90p");
+        assert_eq!(of(1, None, None).0, "Prismatic Taper");
+        assert_eq!(of(0, None, None).0, "Prismatic Taper");
+    }
+
+    #[test]
+    fn a_row_in_a_trade_says_how_many_its_stack_holds() {
+        let of = |count| {
+            let row = trade_row(&TradeRow {
+                name: "Black Opal".into(),
+                count,
+                ..TradeRow::default()
+            });
+            format!("{}{}", row.name, row.count)
+        };
+        assert_eq!(of(4), "Black Opal x4");
+        assert_eq!(of(1), "Black Opal");
+        assert_eq!(of(0), "Black Opal");
+    }
 
     #[test]
     fn a_long_terms_line_is_cut_short_to_its_room() {
@@ -1056,6 +1266,12 @@ mod tests {
         };
         assert_eq!(row_cost(&shop, &row, 1), 4);
         assert_eq!(row_cost(&shop, &row, 100), 345);
+        // A vendor that rounds each one up charges 4 for every one of them.
+        let shop = ShopView {
+            price_per_unit: true,
+            ..shop
+        };
+        assert_eq!(row_cost(&shop, &row, 100), 400);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use pyreal_client_model::chat::text_type;
 use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::combat_numbers::{Element, Over};
 use pyreal_horizon::ui::death_recap::{
-    death_line, loss_line, taken, Killing, Kind, LossLine, Recap, DEATH_LINES, KEEP_DEATHS,
+    death_line, loss_line, split_blow, taken, Blow, Killing, Kind, LossLine, Recap, DEATH_LINES,
     KEEP_ENTRIES, KEEP_SECONDS, LOSS_SECONDS, OPENS_KEY,
 };
 use pyreal_horizon::ui::game::{ChatLine, GameState, Vital};
@@ -311,7 +311,7 @@ fn a_death_with_no_hits_says_so() {
 }
 
 #[test]
-fn the_first_death_count_is_no_death_and_leaving_the_world_forgets_the_recap() {
+fn the_first_death_count_is_no_death_and_leaving_the_world_keeps_the_recap() {
     let mut h = opening();
     let mut state = world(3);
     h.frame(&state);
@@ -320,11 +320,11 @@ fn the_first_death_count_is_no_death_and_leaving_the_world_forgets_the_recap() {
     h.frame(&state);
     assert!(h.ui.windows.death_recap.last.is_some());
     h.frame(&GameState::default());
-    assert!(h.ui.windows.death_recap.last.is_none());
-    // Back in with a higher count than before: still no death.
+    assert_eq!(h.ui.windows.death_recap.deaths().count(), 1);
+    // Back in with a higher count than before: no new death.
     state.deaths = Some(5);
     h.frame(&state);
-    assert!(h.ui.windows.death_recap.last.is_none());
+    assert_eq!(h.ui.windows.death_recap.deaths().count(), 1);
 }
 
 #[test]
@@ -555,7 +555,7 @@ fn set_waypoint_to_corpse_leads_back_outside_a_dungeon_from_the_newest_death() {
         &mut state,
         vec![chat(text_type::DEFAULT, "You've lost your Short Sword!")],
     );
-    assert!(h.ui.windows.waypoints.corpse.active.is_some());
+    assert!(h.ui.windows.waypoints.corpse.newest().is_some());
     // Risen at the lifestone, away from the corpse.
     state.here = Some((40.4, 33.0));
     run(&mut h, &state, 0.5);
@@ -643,27 +643,27 @@ fn the_deaths_tab_lists_the_last_deaths_newest_first_and_shows_the_one_chosen() 
         Some("Olthoi Soldier")
     );
 
-    // No more than the last ten are kept, and leaving the world lets them all go.
-    for n in 7..7 + KEEP_DEATHS {
+    // However many come, none is let go.
+    for n in 7..27 {
         run(&mut h, &state, 5.0);
-        state.deaths = Some(i32::try_from(n).unwrap());
+        state.deaths = Some(n);
         h.frame(&state);
     }
     let at: Vec<f64> = h.ui.windows.death_recap.deaths().map(|r| r.at).collect();
-    assert_eq!(at.len(), KEEP_DEATHS);
+    assert_eq!(at.len(), 23);
     assert!(at.windows(2).all(|w| w[0] > w[1]), "newest first");
-    h.frame(&GameState::default());
-    assert_eq!(h.ui.windows.death_recap.deaths().count(), 0);
 }
 
 #[test]
 fn ago_words_say_how_long_ago_a_death_came() {
     use pyreal_horizon::ui::panels::recap::ago_words;
-    assert_eq!(ago_words(12.0), "Just now");
-    assert_eq!(ago_words(75.0), "1 minute ago");
-    assert_eq!(ago_words(59.0 * 60.0), "59 minutes ago");
-    assert_eq!(ago_words(61.0 * 60.0), "1 hour ago");
-    assert_eq!(ago_words(3.0 * 3600.0), "3 hours ago");
+    assert_eq!(ago_words(12), "Just now");
+    assert_eq!(ago_words(75), "1 minute ago");
+    assert_eq!(ago_words(59 * 60), "59 minutes ago");
+    assert_eq!(ago_words(61 * 60), "1 hour ago");
+    assert_eq!(ago_words(3 * 3600), "3 hours ago");
+    assert_eq!(ago_words(25 * 3600), "1 day ago");
+    assert_eq!(ago_words(400 * 86_400), "400 days ago");
 }
 
 #[test]
@@ -1088,4 +1088,145 @@ fn the_vitae_penalty_is_the_enchantment_s() {
     assert_eq!(vitae_words(Some(0.6)), "Your vitae penalty is 40%.");
     assert_eq!(vitae_words(Some(1.0)), "You have no vitae penalty.");
     assert_eq!(vitae_words(None), "You have no vitae penalty.");
+}
+
+/// DreamWeave ends its death lines with the killing blow's numbers. Every line reads with the
+/// ending as it does without, and the ending alone marks a death line whose words are new.
+#[test]
+fn a_death_line_reads_with_the_killing_blow_s_numbers_at_its_end() {
+    let blow = Blow {
+        damage: 1551,
+        health: 63,
+        max: 343,
+    };
+    for (template, element, critical) in DEATH_LINES {
+        let bare = template
+            .replace("{1}", "Drudge Skulker")
+            .replace("{0}", "Tester");
+        let plain = death_line(0, &bare, "Tester").expect(&bare);
+        assert_eq!(plain.blow, None);
+        let text = format!("14:02:31 {bare} (Killing blow: 1551 damage. You had 63/343 health.)");
+        let death = death_line(0, &text, "Tester").expect(&text);
+        assert_eq!(death.blow, Some(blow), "{text}");
+        assert_eq!(death.line, bare);
+        assert_eq!((death.element, death.critical), (element, critical));
+        assert_eq!(death.killer, plain.killer);
+    }
+    // Commas in a number, and the ending before the line's last words.
+    assert_eq!(
+        split_blow("You died! (Killing blow: 1,551 damage. You had 63/343 health.)"),
+        Some(("You died!".into(), blow))
+    );
+    assert_eq!(
+        split_blow("Ouch (Killing blow: 4 damage. You had 3/308 health.) indeed"),
+        Some((
+            "Ouch indeed".into(),
+            Blow {
+                damage: 4,
+                health: 3,
+                max: 308
+            }
+        ))
+    );
+    // Words not known here are a death by the ending, and no death without it.
+    let new = "Vellin Thresh unravels you! (Killing blow: 30 damage. You had 16/343 health.)";
+    let death = death_line(0, new, "Tester").expect("a death by its ending");
+    assert_eq!(death.killer, None);
+    assert_eq!(death.line, "Vellin Thresh unravels you!");
+    assert_eq!(death_line(0, "Vellin Thresh unravels you!", "Tester"), None);
+    assert_eq!(death_line(2, new, "Tester"), None, "speech is not one");
+    // A broken ending is no ending.
+    for text in [
+        "You died! (Killing blow: damage. You had 63/343 health.)",
+        "You died! (Killing blow: 30 damage. You had 63 health.)",
+        "You died! (Killing blow: 30 damage.)",
+        "You died!",
+    ] {
+        assert_eq!(split_blow(text), None, "{text}");
+    }
+}
+
+/// The killing blow takes its damage from the death line's ending, whether the line comes with
+/// the death or a moment after, and the tab says what health the player had.
+#[test]
+fn the_killing_blow_takes_its_damage_from_the_death_line_s_ending() {
+    let line = "Olthoi Soldier brings you to a fiery end! \
+                (Killing blow: 74 damage. You had 58/100 health.)";
+    let mut h = opening();
+    let mut state = world(3);
+    h.frame(&state);
+    state.health.current = 58;
+    say(&mut h, &mut state, vec![blow("Drudge Skulker", 22)]);
+    run(&mut h, &state, 1.0);
+    state.health.current = 0;
+    state.deaths = Some(4);
+    say(&mut h, &mut state, vec![chat(text_type::DEFAULT, line)]);
+    let r = recap(&h);
+    let last = r.taken.last().expect("the killing blow");
+    assert_eq!(last.killing, Some(Killing::Told));
+    assert_eq!(
+        (last.source(), last.amount_words(), last.type_words()),
+        (
+            "Olthoi Soldier",
+            "-74".to_owned(),
+            "Fire, killing blow".to_owned()
+        )
+    );
+    assert_eq!(r.taken.len(), 2);
+    assert_eq!(r.damage_total(), 96);
+    assert_eq!(r.killer(), Some("Olthoi Soldier"));
+    assert_eq!(r.detail(), "Olthoi Soldier brings you to a fiery end!");
+    assert_eq!(
+        r.health_words(),
+        "Health, 58 of 100 before the killing blow"
+    );
+
+    // The count first and the line a moment after: the worked-out blow takes the line's damage.
+    let mut h = opening();
+    let mut state = world(3);
+    h.frame(&state);
+    state.health.current = 58;
+    say(&mut h, &mut state, vec![blow("Drudge Skulker", 22)]);
+    run(&mut h, &state, 1.0);
+    state.health.current = 0;
+    state.deaths = Some(4);
+    h.frame(&state);
+    let last = recap(&h).taken.last().cloned().expect("the killing blow");
+    assert_eq!((last.killing, last.amount), (Some(Killing::FromHealth), 58));
+    assert_eq!(recap(&h).health_words(), "Health");
+    run(&mut h, &state, 0.5);
+    say(&mut h, &mut state, vec![chat(text_type::DEFAULT, line)]);
+    let r = recap(&h);
+    let last = r.taken.last().expect("the killing blow");
+    assert_eq!((last.killing, last.amount), (Some(Killing::Told), 74));
+    assert_eq!(r.taken.len(), 2, "one blow, not two");
+
+    // With no health known the blow comes from the line alone, in words not known here too.
+    let mut h = opening();
+    let mut state = world(3);
+    state.health = Vital::default();
+    h.frame(&state);
+    state.deaths = Some(4);
+    say(
+        &mut h,
+        &mut state,
+        vec![chat(
+            text_type::DEFAULT,
+            "Vellin Thresh unravels you! (Killing blow: 30 damage. You had 16/343 health.)",
+        )],
+    );
+    let r = recap(&h);
+    let blows: Vec<_> = r
+        .taken
+        .iter()
+        .map(|t| (t.killing, t.amount, t.type_words()))
+        .collect();
+    assert_eq!(
+        blows,
+        [(Some(Killing::Told), 30, "Killing blow".to_owned())]
+    );
+    assert_eq!(
+        r.health_words(),
+        "Health, 16 of 343 before the killing blow"
+    );
 }

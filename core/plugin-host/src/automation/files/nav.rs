@@ -105,6 +105,12 @@ pub fn write(route: &Value) -> Result<String, String> {
                 l.push(i(p.get("ms"), &what)?.to_string());
                 l
             }
+            // The format has no kind for an item's use: the chat line that uses it.
+            "use_item" => {
+                let mut l = place(4)?;
+                l.push(format!("/mt usei {}", s(p.get("name"), &what)?));
+                l
+            }
             // The line as it is, leading spaces too.
             "chat" => {
                 let mut l = place(4)?;

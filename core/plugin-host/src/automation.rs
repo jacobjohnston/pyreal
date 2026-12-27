@@ -232,6 +232,9 @@ pub struct ClientWorld {
     /// The watchdog asked to get unstuck, or to go back to a place.
     pub(crate) unstick: bool,
     pub(crate) go_to: Option<Place>,
+    /// The engine turns to a stuck cast's target, or jumps to break the cast.
+    pub(crate) face: Option<f32>,
+    pub(crate) jump: bool,
     /// How the character recalls, when it was chosen, and the watchdog asked for it.
     pub(crate) recall_way: recall::Way,
     pub(crate) recall_asked: bool,
@@ -258,7 +261,7 @@ struct StoppedRun {
 
 /// The log's line at a login the macro doesn't start at (Start Macro On Login).
 const LOGIN_PAUSED: &str =
-    "Automation is paused at login. Press Start to go on, or turn on Start Macro On Login.";
+    "Automation is paused at login. Select Start to resume or enable Start Macro On Login for future sessions.";
 
 /// A number no engine's settings had before.
 fn next_serial() -> u64 {
@@ -334,6 +337,8 @@ impl ClientWorld {
             log_out: false,
             unstick: false,
             go_to: None,
+            face: None,
+            jump: false,
             recall_way: recall::Way::Off,
             recall_asked: false,
         }
@@ -379,6 +384,7 @@ impl World for ClientWorld {
         self.obs.hazard_hits.clear();
         self.obs.kit_results.clear();
         self.obs.portal_too_soon = false;
+        self.obs.open_cast.take_if(|c| c.answered.is_some());
         self.obs.pet_lines.clear();
         self.obs.craft_lines.clear();
         self.obs.journeys.clear();
@@ -432,6 +438,14 @@ impl World for ClientWorld {
 
     fn go_to(&mut self, place: &Place) {
         self.go_to = Some(*place);
+    }
+
+    fn face(&mut self, heading: f32) {
+        self.face = Some(heading);
+    }
+
+    fn jump(&mut self) {
+        self.jump = true;
     }
 
     // The recall the player chose for after a death; none chosen, the watchdog passes over it.
@@ -675,6 +689,22 @@ pub fn dispel_spell_of(id: u32, b: &SpellBase) -> Option<pyreal_automation::heal
         })
 }
 
+/// How many scarabs a spell's formula has, each a windup; one for a spell cast without any.
+fn scarabs_of(frame: &HookFrame<'_>, spell: u32) -> u32 {
+    use pyreal_client_model::magic;
+    let table = frame.world.magic.spell_table.as_ref();
+    let Some(b) = table
+        .and_then(|t| t.spells.get(&spell))
+        .filter(|b| b.bitfield & magic::spell_index::FAST_CAST == 0)
+    else {
+        return 1;
+    };
+    let n = (b.comps.iter())
+        .filter(|c| pyreal_rules::magic::scarab_power_level(**c) > 0)
+        .count();
+    u32::try_from(n).unwrap_or(1)
+}
+
 /// A spell's level, I to VIII, from its power component as the spell bar shows it.
 pub(crate) fn level_of(b: &SpellBase) -> u32 {
     let power = pyreal_rules::magic::scarab_power_level(
@@ -790,7 +820,7 @@ fn lasting_spell(id: u32, b: &SpellBase) -> Option<Spell> {
 /// Auto-Buff's settings for the character, from its `[auto_buff]` table: `profile`,
 /// `rebuff_minutes`, `idle_minutes`, `idle_margin_minutes` (kept while `idle_minutes` is 0),
 /// `refresh_minutes`, `items`, `cast_over_item_buffs`,
-/// `swap_to_caster`, `recast_dispelled`, `skip_unusable`, `cast_interval_ms`,
+/// `swap_to_caster`, `recast_dispelled`, `skip_unusable`, `cast_interval_ms`, `stuck_cast_break_ms`,
 /// `use_buff_items`, `fellowship_buffs`, `[[profiles]]` with `name` and `families`, `[recharge]` with `on`,
 /// `below_percent` and `sources`, `extra` and `skip` families, and `[[item]]` rows of `name` or
 /// `id`, `families` and `never`.
@@ -856,6 +886,11 @@ pub fn buff_settings(text: &str) -> (BuffSettings, Option<String>) {
     s.fellowship = flag("fellowship_buffs", s.fellowship);
     if let Some(ms) = int(&doc, "cast_interval_ms") {
         s.cast_interval = Duration::from_millis(u64::try_from(ms.clamp(100, 1500)).unwrap_or(400));
+    }
+    if let Some(ms) = int(&doc, "stuck_cast_break_ms") {
+        let ms = u64::try_from(ms.max(0)).unwrap_or(0);
+        s.stuck_cast_break =
+            Duration::from_millis(ms).min(pyreal_automation::stuck_cast::BREAK_AFTER_MOST);
     }
     if let Some(list) = doc.get("profiles").and_then(toml::Value::as_array) {
         for p in list.iter().filter_map(toml::Value::as_table) {
@@ -2179,7 +2214,7 @@ impl Native {
             .check(&self.recall_settings, running, &counts);
         if let recall::Low::Still(low) = &low {
             self.world.told.push(format!(
-                "Components are still low ({low}). The macro stopped for this once and stops again only after you restock and run low again."
+                "Components remain low ({low}). The macro will stop for low components again only after you restock and supplies fall back to the threshold."
             ));
         }
         if let recall::Low::Stop(low) = low {
@@ -2217,7 +2252,8 @@ impl Native {
             if home != Home::Stay {
                 if self.end_watch.ran(seen.now) < end_rules::JUST_STARTED {
                     self.world.told.push(
-                        "The macro had only just started, so the character stays here.".to_owned(),
+                        "Recall skipped because the macro stopped within 10 seconds of starting."
+                            .to_owned(),
                     );
                 } else if nav_allowed {
                     self.world
@@ -2389,9 +2425,7 @@ impl Native {
     fn call_off_recall(&mut self) {
         self.recall_again = None;
         if self.recall_after.take().is_some() {
-            self.world
-                .told
-                .push("The recall was called off.".to_owned());
+            self.world.told.push("Recall canceled.".to_owned());
         }
     }
 
@@ -3824,6 +3858,9 @@ impl Native {
             &actions.ours,
         );
         self.world.obs.stance_held = self.stance_hold.is_active();
+        self.see_open_cast(frame, actions);
+        self.engine
+            .set_stuck_cast_break(self.in_force.buff.stuck_cast_break);
         self.say_left_out();
         self.serve_loot_test(frame);
         self.rooms_answered(frame, nav);
@@ -4007,14 +4044,31 @@ impl Native {
         through_doors::pressed(xy(me), xy(door), struck, &monsters)
     }
 
+    /// Wait for the player's Start at this login, with `why` in the log: nothing the settings
+    /// start by themselves starts. A stop already waiting for the player keeps its own reason.
+    pub(crate) fn hold_at_login(&mut self, why: &str) {
+        self.login_start = false;
+        if self.asks.contains(&Ask::Pause) {
+            if std::mem::take(&mut self.login_paused) {
+                self.pause_why = Some(why.to_owned());
+            }
+            return;
+        }
+        let starts =
+            self.metas.want_on || self.asks.iter().any(|a| matches!(a, Ask::Switch(_, true)));
+        if starts {
+            self.asks.push(Ask::Pause);
+            self.pause_why = Some(why.to_owned());
+        }
+    }
+
     /// Hunt On Login and Patrol On Login start the macro themselves, as RynthAi's do.
     pub(super) fn end_login_pause(&mut self) {
         if std::mem::take(&mut self.login_paused) {
             self.asks.retain(|a| *a != Ask::Pause);
             self.pause_why = None;
             self.kept.set_paused(false);
-            self.engine
-                .resume_because("Automation was started at login.");
+            self.engine.resume_because("Automation started at login.");
         }
     }
 
@@ -4380,13 +4434,30 @@ impl Native {
                 SessionRequest::LogOff
             });
         }
-        // The watchdog's own moves: a jump backwards, or a run back to a place.
+        // A stuck cast's target faced; the server's walk to something used keeps its own heading.
+        if let Some(heading) = self.world.face.take() {
+            if !nav.trip_under_way() && !frame.server_control {
+                frame.nav(pyreal_client_runtime::frame_hook::NavRequest::Heading(
+                    heading,
+                ));
+            }
+        }
+        // The engine's own moves: the jump that breaks a stuck cast, and the watchdog's jump
+        // backwards or run back to a place.
         let watchdog = if std::mem::take(&mut self.world.unstick) {
             Some(crate::nav::Goal::Jump {
                 heading: None,
                 hold: 0.3,
                 walk: false,
                 direction: Some(pyreal_client_runtime::frame_hook::NavKey::Backward),
+                settle: false,
+            })
+        } else if std::mem::take(&mut self.world.jump) {
+            Some(crate::nav::Goal::Jump {
+                heading: None,
+                hold: 0.0,
+                walk: false,
+                direction: None,
                 settle: false,
             })
         } else {
@@ -4708,8 +4779,20 @@ impl Native {
                 }
                 continue;
             }
-            // A route's person to talk to: the nearest of that name, used.
+            // A route's person to talk to: the nearest of that name, used. A carried item by name.
             let cmd = match cmd {
+                Command::UseCarried(name) => match recall::carried(
+                    frame.world,
+                    crate::observe::held_items(frame).into_keys(),
+                    |c| frame.view.cooldown_held(c, frame.view.now()),
+                    &name,
+                ) {
+                    Ok(item) => Command::Use(item),
+                    Err(why) => {
+                        self.world.obs.answers.push((id, Err(why)));
+                        continue;
+                    }
+                },
                 Command::UseNamed { name, within, spot } => {
                     match crate::nav::nearest_named(frame, &name, f64::from(within), spot.as_ref())
                     {
@@ -4755,7 +4838,7 @@ impl Native {
                 self.world
                     .obs
                     .answers
-                    .push((id, Err("it lies by a trap".into())));
+                    .push((id, Err("it is near a trap".into())));
                 continue;
             }
             // A patrol's rooms in turn, without stopping between them: the travel's.
@@ -4906,6 +4989,30 @@ impl Native {
         if let Some(id) = self.in_flight.remove(&host_id) {
             self.world.obs.answers.push((id, result));
         }
+    }
+
+    /// The engine's cast the server has yet to answer, for its breaker. An answer stays until the
+    /// engine has seen it.
+    fn see_open_cast(&mut self, frame: &HookFrame<'_>, actions: &crate::actions::ActionQueue) {
+        let obs = &mut self.world.obs;
+        let Some(c) = actions.open_cast() else {
+            obs.open_cast.take_if(|c| c.answered.is_none());
+            return;
+        };
+        let target = c.target.filter(|t| Some(*t) != frame.world.player);
+        obs.open_cast = Some(pyreal_automation::OpenCast {
+            serial: u64::try_from(c.id).unwrap_or(0),
+            spell: c.spell,
+            scarabs: scarabs_of(frame, c.spell),
+            target: target.and_then(|t| frame.places.object(t)).map(|p| Place {
+                cell: p.cell.0,
+                x: p.frame.origin.x,
+                y: p.frame.origin.y,
+                z: p.frame.origin.z,
+            }),
+            age: Duration::try_from_secs_f64(frame.local_time - c.at).unwrap_or_default(),
+            answered: c.answered,
+        });
     }
 
     /// This frame's facts into the world's observation.
@@ -5105,10 +5212,16 @@ impl Native {
             .is_none_or(|t| frame.local_time - t >= REBUILD || frame.local_time < t)
             || !self.world.obs.answers.is_empty();
         if fighting && due {
-            let roams = self.engine.is_on(BotFeature::CombatRoam);
-            let look = combat::look_for(roams.then_some(self.where_to_hunt.range));
-            self.fighting.set_reach(look, self.combat.kept_range());
+            self.fighting
+                .set_reach(self.field_look(), self.combat.kept_range());
             self.fighting.set_sight_rules(self.combat.sight_rules());
+            self.fighting.watch(self.combat.watched());
+            let obs = &self.world.obs;
+            let aims = obs
+                .field
+                .as_deref()
+                .map(|f| self.combat.missile_aims(f, obs.character.as_deref()));
+            self.fighting.aim_missiles(aims.unwrap_or_default());
             // The essences the Items list and the Pets tab name, whatever they are called.
             let s = self.combat.settings();
             let care = &s.pet_care;
@@ -5844,7 +5957,7 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
                 .world
                 .put_away_target(ObjectId(item), ObjectId(container))
             else {
-                return Err("Your packs have no room for it.".into());
+                return Err("No free pack space is available.".into());
             };
             (
                 "items.move",
@@ -5908,6 +6021,7 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
         | Command::Face(_)
         | Command::Stop
         | Command::UseNamed { .. }
+        | Command::UseCarried(_)
         | Command::WalkThrough(_) => {
             return Err("not an action of the host's queue".into());
         }
@@ -6123,7 +6237,7 @@ mod tests {
         assert!(n.answer_word("mt", word(), false).is_ok());
         n.metas_runner_stopped("over its time budget");
         let why = n.answer_word("mt", word(), false).unwrap_err();
-        assert!(why.starts_with("/mt drop Sword was not run:"), "{why}");
+        assert!(why.starts_with("/mt drop Sword could not run:"), "{why}");
         assert_eq!(kept(&mut n), 0, "neither runs once it is back");
         assert!(n.answer_word("mt", word(), false).is_ok());
         assert_eq!(kept(&mut n), 1);

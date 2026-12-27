@@ -1181,6 +1181,110 @@ fn a_debuff_resisted_three_times_is_not_cast_on_that_monster_again() {
     assert_eq!(casts_of(&f, 0x1004), 3);
 }
 
+/// As RynthAi: the debuff goes out again before any attack, whichever of the resist's line and the
+/// cast's answer comes first, and after three resists the monster is fought without it.
+#[test]
+fn a_resisted_debuff_is_cast_again_before_the_attacks() {
+    for line_first in [false, true] {
+        for resisted in 1..=3 {
+            let mut r = rule("Drudge Skulker", 1);
+            r.debuffs = vec![Debuff::Imperil];
+            let mut f = Fight::new(
+                CombatSettings {
+                    rules: MonsterRules::new(vec![r]),
+                    ..wand()
+                },
+                vec![monster(1, "Drudge Skulker", 12.0)],
+            );
+            f.tough(1, 1_000_000);
+            f.character.mana = (100_000, 100_000);
+            f.line_first = line_first;
+            f.resists = vec![true; resisted].into();
+            on(&mut f);
+            f.run(600);
+            let casts: Vec<u32> = f
+                .commands()
+                .iter()
+                .filter_map(|c| match c {
+                    Command::Cast { spell, .. } => Some(*spell),
+                    _ => None,
+                })
+                .collect();
+            let tries = (resisted + 1).min(3);
+            let case = format!("line first {line_first}, {resisted} resisted: {casts:?}");
+            assert!(casts.len() > tries, "{case}");
+            assert!(casts[..tries].iter().all(|s| *s == 0x1004), "{case}");
+            assert!(casts[tries..].iter().all(|s| *s != 0x1004), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_debuff_another_monster_resists_is_cast_again_before_the_pass_ends() {
+    for line_first in [false, true] {
+        let mut r = rule("Drudge Skulker", 1);
+        r.debuffs = vec![Debuff::Imperil];
+        let mut f = Fight::new(
+            CombatSettings {
+                rules: MonsterRules::new(vec![r]),
+                debuff_all: true,
+                ..wand()
+            },
+            vec![
+                monster(1, "Drudge Skulker", 10.0),
+                monster(2, "Drudge Skulker", 14.0),
+            ],
+        );
+        f.tough(1, 1_000_000);
+        f.tough(2, 1_000_000);
+        f.character.mana = (100_000, 100_000);
+        f.line_first = line_first;
+        // The first one's lands and the second one's is resisted once.
+        f.resists = [false, true, false].into();
+        on(&mut f);
+        f.run(300);
+        let on: Vec<Option<u32>> = f
+            .commands()
+            .iter()
+            .filter_map(|c| match c {
+                Command::Cast { spell, target } => Some((*spell, *target)),
+                _ => None,
+            })
+            .take_while(|(spell, _)| *spell == 0x1004)
+            .map(|(_, target)| target)
+            .collect();
+        assert_eq!(on, [Some(1), Some(2), Some(2)], "line first {line_first}");
+    }
+}
+
+#[test]
+fn another_debuffs_landing_or_another_monsters_leaves_a_debuffs_resists_counted() {
+    let mut r = rule("Drudge Skulker", 1);
+    r.debuffs = vec![Debuff::Imperil];
+    r.attack = false;
+    let mut f = Fight::new(rules(vec![r]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.resists = [true; 10].into();
+    on(&mut f);
+    let imperil = f
+        .field
+        .spells
+        .iter()
+        .find(|s| s.id == 0x1004)
+        .map(|s| s.name.clone())
+        .unwrap();
+    for _ in 0..60 {
+        f.run(10);
+        for (id, spell) in [(1, "Corrosion"), (2, imperil.as_str())] {
+            f.event(CombatEvent::Landed {
+                other: Some(id),
+                name: "Drudge Skulker".into(),
+                spell: spell.into(),
+            });
+        }
+    }
+    assert_eq!(casts_of(&f, 0x1004), 3);
+}
+
 #[test]
 fn a_resisted_bolt_does_not_bring_back_the_last_debuff() {
     let mut r = rule("Drudge Skulker", 1);

@@ -129,6 +129,21 @@ fn realm(a: &LandAreas, p: &Position) -> Option<Realm> {
     u16::try_from(p.cell.0 >> 16).ok().map(Realm::Dungeon)
 }
 
+/// Where Aun Mareura the Collector stands, 30 m above the Gate Keeper at the cliffs' foot.
+#[test]
+fn the_small_plateau_of_timaru_is_an_area_apart_from_its_foot() {
+    for era in [Era::EndOfRetail, Era::Feb2005] {
+        let a = areas(era);
+        let collector = at(0x1DB6_0033, 154.257, 66.701);
+        let top = a.area_at(&collector).expect("the top");
+        let foot = a.area_at(&at(0x1DB6_001E, 76.621, 134.649));
+        assert_ne!(Some(top), foot, "{}", era.name());
+        // Where the Gate Keeper sends.
+        assert_eq!(a.area_at(&at(0x1DB6_0025, 98.5, 98.1)), Some(top));
+        assert_eq!(a.off_small(&collector).map(|(_, round)| round), foot);
+    }
+}
+
 #[test]
 fn a_journey_onto_the_crag_takes_the_portal_up_and_without_it_finds_none() {
     let a = areas(Era::EndOfRetail);

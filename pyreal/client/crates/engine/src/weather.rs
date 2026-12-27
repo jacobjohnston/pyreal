@@ -4,7 +4,8 @@
 //! The client says what falls ([`Weather::falls`]: the day's weather group is a rainy one, or the
 //! player asked for rain or snow) and how much of the land round the eye is snowy
 //! ([`Weather::snow_share`]); the engine eases rain, snow and the ground's wetness in and out over
-//! [`EASE_SECONDS`] by its clock, so nothing switches in one frame. On the day's own weather
+//! [`EASE_SECONDS`] by its clock, so nothing switches in one frame, the sky closing before it falls
+//! and opening after ([`GATHER_SECONDS`]). On the day's own weather
 //! ([`Fall::ByLand`]) each drop falls as rain or snow by the land under it ([`snowy_types`]): snow
 //! over snowy terrain, rain elsewhere, mixed in a band where they meet. While it falls:
 //!
@@ -27,7 +28,8 @@
 //!   dries over a few minutes once the rain stops; none of it under a roof or a porch, indoors, or
 //!   on snow, ice and water;
 //! - the water's ripples take the drops;
-//! - on a stormy day lightning flashes now and then, lighting the sky and the land for a moment.
+//! - on a stormy day lightning strikes now and then ([`crate::sky_bolts`]), its bolts in the sky and
+//!   its flash on the clouds and the land.
 //!
 //! Snowing or not, snow lies on the roofs and the tops of what stands on snowy land
 //! ([`Weather::lie`]), held on a pitched roof and shed from a steep one, never under a roof.
@@ -36,8 +38,14 @@
 
 use crate::gpu::Gpu;
 
-/// How long rain or snow takes to come or go, seconds.
-pub const EASE_SECONDS: f32 = 3.0;
+/// How long rain or snow takes to come once the sky has closed enough, and to go, seconds.
+pub const EASE_SECONDS: f32 = 10.0;
+/// How long the sky takes to close before rain or snow, and to open after it, seconds; how far
+/// it has closed as they start; and how long a storm takes to darken out of plain rain.
+pub const GATHER_SECONDS: f32 = 40.0;
+pub const PART_SECONDS: f32 = 50.0;
+pub const FALLS_AT: f32 = 0.75;
+pub const BROOD_SECONDS: f32 = 20.0;
 /// How long the ground takes to soak while it rains, and to dry once it stops, seconds (from
 /// none to wholly wet and back).
 pub const WET_SECONDS: f32 = 60.0;
@@ -88,6 +96,10 @@ pub const COVER_SECONDS: f32 = 240.0;
 pub const MELT_SECONDS: f32 = 900.0;
 /// How long the lying snow takes to show once snowy land is loaded, seconds.
 pub const LIE_SECONDS: f32 = 5.0;
+/// How much brighter lightning makes the sky's light at a full flash (`common.wgsl`).
+pub const FLASH_SKY: f32 = 12.0;
+/// The lightning's colour, retail's pale blue-white (0xE6F5FF) at a luma of 1 (`common.wgsl`).
+pub const FLASH_HUE: glam::Vec3 = glam::Vec3::new(0.885, 1.022, 1.12);
 /// The uniform's bytes.
 const PARAMS_SIZE: u64 = 64 + 32 + 16 * 16 + 16;
 /// The most planes of the eye's room the drops are kept out of.
@@ -231,6 +243,15 @@ pub struct Weather {
     pub wet: f32,
     /// How much falls now, whatever its form, 0 to 1.
     pub precip: f32,
+    /// How much the clouds that rain or snow have gathered, 0 to 1 of the heaviest, and how far
+    /// they have closed the sky over into one sheet ([`crate::clouds::shut`]).
+    pub gathered: f32,
+    pub closed: f32,
+    /// How much light rain or snow thickens the broken clouds, 0 to 1.
+    pub thickened: f32,
+    /// How far they are a storm's, 0 to 1, and the share of what they send that is snow.
+    fierce: f32,
+    snow_part: f32,
     /// The terrain types whose ground is snowy ([`snowy_types`]), and of them the soft snow
     /// that takes prints ([`soft_types`]); the hard ground the rain wets most ([`hard_types`]).
     pub snowy_types: u32,
@@ -252,8 +273,10 @@ pub struct Weather {
     pub snowfall: f64,
     /// How full the puddles are, 0 to 1.
     pub puddles: f32,
-    /// This frame's lightning, 0 to 1.
+    /// This frame's lightning, 0 to 1, and the strike it comes from.
     pub flash: f32,
+    pub strike: Option<crate::sky_bolts::Strike>,
+    bolts: crate::sky_bolts::SkyBolts,
     /// The wind on the drops, metres a second east and north, and how far they have been carried
     /// and have fallen since the start, metres: moved by each frame's step, never jumping.
     pub push: glam::Vec2,
@@ -264,6 +287,8 @@ pub struct Weather {
     /// A storm's gust now, -1 to 1: how much thicker the rain falls.
     gust: f32,
     last_clock: Option<f64>,
+    /// [`Self::on`] at the last step: weather switched on or off comes or goes whole.
+    was_on: bool,
     params: [wgpu::Buffer; 2],
     group: [wgpu::BindGroup; 2],
     pipeline: wgpu::RenderPipeline,
@@ -335,36 +360,6 @@ impl Shelter {
         let at = |v: f32| ((v * side) as u32).min(SHELTER_SIDE - 1);
         Some((at(s.x * 0.5 + 0.5), at(0.5 - s.y * 0.5)))
     }
-}
-
-/// A hash of `x`, 0..1.
-fn hash(x: u64) -> f32 {
-    let mut h = x.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    h ^= h >> 31;
-    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    h ^= h >> 29;
-    #[allow(clippy::cast_precision_loss)]
-    let v = (h >> 40) as f32 / (1u64 << 24) as f32;
-    v
-}
-
-/// The lightning at `clock` seconds: a strike every eight to twenty-eight seconds, each two or three
-/// flickers over a quarter of a second, 0 to 1.
-#[must_use]
-pub fn lightning(clock: f64) -> f32 {
-    // Strikes fall in windows of twenty-eight seconds, one at a time somewhere in each.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let window = (clock / 28.0).floor().max(0.0) as u64;
-    let at = f64::from(hash(window)) * 20.0 + 4.0;
-    let t = clock - window as f64 * 28.0 - at;
-    if !(0.0..0.35).contains(&t) {
-        return 0.0;
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let t = t as f32;
-    let pulses = pyreal_primitives::num::math::sinf(t * 18.0 * std::f32::consts::PI).abs();
-    let envelope = (1.0 - t / 0.35).max(0.0);
-    pulses * envelope * (0.6 + 0.4 * hash(window ^ 0xABCD))
 }
 
 impl Weather {
@@ -509,6 +504,13 @@ impl Weather {
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         };
+        let behind = wgpu::DepthStencilState {
+            format: depth,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        };
         let pipeline = gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
             label: Some("precipitation"),
             layout: Some(&pipeline_layout),
@@ -543,17 +545,36 @@ impl Weather {
                 ],
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: depth,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
+            depth_stencil: Some(behind.clone()),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
+        let added = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let light = |format, blend, write_mask| {
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState {
+                    color: blend,
+                    alpha: blend,
+                }),
+                write_mask,
+            })
+        };
+        let bolts = crate::sky_bolts::SkyBolts::new(
+            gpu,
+            frame_layout,
+            common,
+            &[
+                light(hdr, added, wgpu::ColorWrites::COLOR),
+                light(REACTIVE, most, wgpu::ColorWrites::ALL),
+            ],
+            behind,
+        );
         Self {
             on: true,
             wanted: Fall::Nothing,
@@ -564,6 +585,11 @@ impl Weather {
             snow: 0.0,
             wet: 0.0,
             precip: 0.0,
+            gathered: 0.0,
+            closed: 0.0,
+            thickened: 0.0,
+            fierce: 0.0,
+            snow_part: 0.0,
             snowy_types: 0,
             soft_types: 0,
             hard_types: 0,
@@ -575,12 +601,15 @@ impl Weather {
             snowfall: 0.0,
             puddles: 0.0,
             flash: 0.0,
+            strike: None,
+            bolts,
             push: glam::Vec2::ZERO,
             drift: glam::DVec3::ZERO,
             snow_push: glam::Vec2::ZERO,
             snow_drift: glam::DVec3::ZERO,
             gust: 0.0,
             last_clock: None,
+            was_on: true,
             params,
             group,
             pipeline,
@@ -679,15 +708,21 @@ impl Weather {
         self.lightning = downfall.lightning;
     }
 
+    /// Has the next step bring the weather in whole, as in a world just entered.
+    pub fn settle(&mut self) {
+        self.last_clock = None;
+    }
+
     /// Eases rain, snow and the ground's wetness toward what the day asks, by the engine's
     /// `clock` (seconds), takes this frame's lightning, and carries the drops on the wind from
     /// `breeze` ([`crate::wind::wind`]).
     pub fn step(&mut self, clock: f64, breeze: glam::Vec3) {
         #[allow(clippy::cast_possible_truncation)]
         let dt = self.last_clock.map_or(1.0, |c| (clock - c).clamp(0.0, 1.0)) as f32;
-        let first = self.last_clock.is_none();
-        self.last_clock = Some(clock);
         let on = self.on;
+        let first = self.last_clock.is_none() || on != self.was_on;
+        self.last_clock = Some(clock);
+        self.was_on = on;
         let toward = |v: f32, target: f32, seconds: f32| {
             let step = dt / seconds;
             if v < target {
@@ -703,14 +738,36 @@ impl Weather {
             lightning: self.lightning,
         };
         let (precip, snow_part) = downfall.target(on, self.snow_share);
-        // A world entered while it falls has it falling from the first frame.
-        self.precip = if first {
-            precip
+        // What stops falling goes as what it was.
+        if precip > 0.0 {
+            self.snow_part = snow_part;
+            let fierce = if self.storm { 1.0 } else { 0.0 };
+            self.fierce = if first || self.gathered <= 0.0 {
+                fierce
+            } else {
+                toward(self.fierce, fierce, BROOD_SECONDS)
+            };
+        }
+        // A world entered while it falls has it falling from the first frame; else the sky closes
+        // first, and opens once it stops.
+        let closed = crate::clouds::shut(precip);
+        if first {
+            (self.precip, self.gathered, self.closed) = (precip, precip, closed);
+            self.thickened = if closed > 0.0 { 0.0 } else { precip };
         } else {
-            toward(self.precip, precip, EASE_SECONDS)
-        };
-        self.rain = self.precip * (1.0 - snow_part);
-        self.snow = self.precip * snow_part;
+            let over = |up: bool| if up { GATHER_SECONDS } else { PART_SECONDS };
+            self.gathered = toward(self.gathered, precip, over(precip > self.gathered));
+            self.closed = toward(self.closed, closed, over(closed > self.closed));
+            // What a sheet will hide stays as it is.
+            if closed <= 0.0 {
+                self.thickened = toward(self.thickened, precip, GATHER_SECONDS);
+            }
+            if precip <= self.precip || self.gathered >= precip * FALLS_AT {
+                self.precip = toward(self.precip, precip, EASE_SECONDS);
+            }
+        }
+        self.rain = self.precip * (1.0 - self.snow_part);
+        self.snow = self.precip * self.snow_part;
         // A world entered while it rains has its ground already wet.
         let wet = wet_target(self.rain, self.storminess());
         self.wet = if first {
@@ -747,15 +804,17 @@ impl Weather {
             self.cover = 0.0;
             self.lie = 0.0;
         }
-        self.flash = if on && self.storm && self.lightning && self.rain > 0.5 {
-            lightning(clock) * self.rain
-        } else {
-            0.0
-        };
+        self.strike = crate::sky_bolts::strike(clock)
+            .filter(|_| on && self.storm && self.lightning && self.rain > 0.5)
+            .map(|s| crate::sky_bolts::Strike {
+                flash: s.flash * self.rain,
+                ..s
+            });
+        self.flash = self.strike.map_or(0.0, |s| s.flash);
         let (push, gust) = rain_wind(clock, breeze, self.storminess());
         self.push = push;
         self.gust = gust;
-        self.snow_push = snow_wind(clock, breeze, if self.storm { self.precip } else { 0.0 });
+        self.snow_push = snow_wind(clock, breeze, self.storminess());
         let heavy = 1.0 + 0.6 * self.storminess();
         self.drift += glam::DVec3::new(
             f64::from(push.x),
@@ -789,11 +848,31 @@ impl Weather {
     /// How far a storm has come in, 0 to 1: its rain on a stormy day.
     #[must_use]
     pub fn storminess(&self) -> f32 {
-        if self.storm {
-            self.precip.clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
+        self.precip.clamp(0.0, 1.0) * self.fierce
+    }
+
+    /// Whether the clouds that rain or snow are closing over the day's own.
+    #[must_use]
+    pub fn closing(&self) -> bool {
+        self.on && self.wanted != Fall::Nothing && crate::clouds::shut(self.amount) > self.closed
+    }
+
+    /// How far the sky's clouds are a storm's, 0 to 1, whether or not it rains yet.
+    #[must_use]
+    pub fn brooding(&self) -> f32 {
+        self.gathered.clamp(0.0, 1.0) * self.fierce
+    }
+
+    /// How dark and low the clouds bringing rain or snow lie, as a storm's, 0 to 1.
+    #[must_use]
+    pub fn heavy(&self) -> f32 {
+        crate::clouds::storm(self.fierce * (1.0 - self.snow_part))
+    }
+
+    /// How much of the clouds gathered is snow's, 0 to 1.
+    #[must_use]
+    pub fn snowy_cloud(&self) -> f32 {
+        self.gathered.clamp(0.0, 1.0) * self.snow_part
     }
 
     /// Whether anything falls now.
@@ -802,9 +881,14 @@ impl Weather {
         self.precip > 0.001
     }
 
-    /// The drops and flakes into the lit picture: the pass's targets are the HDR picture `size`
-    /// big and the upscaler's reactive mask, the depth read-only. None fall under the shelter
-    /// map's roofs or inside `room`, the one the eye stands in.
+    /// Lays out this frame's bolts, from clouds whose base is `base` metres over the eye.
+    pub fn prepare_bolts(&mut self, gpu: &Gpu, base: f32) {
+        self.bolts.prepare(gpu, self.strike.as_ref(), base);
+    }
+
+    /// The lightning's bolts, then the drops and flakes, into the lit picture: the pass's targets
+    /// are the HDR picture `size` big and the upscaler's reactive mask, the depth read-only. No
+    /// drop falls under the shelter map's roofs or inside `room`, the one the eye stands in.
     pub fn encode(
         &self,
         gpu: &Gpu,
@@ -822,6 +906,7 @@ impl Weather {
         if amount <= 0.001 {
             return;
         }
+        self.bolts.encode(pass, frame);
         let storm = self.storminess();
         #[allow(clippy::cast_possible_truncation)]
         let wrap = |d: f64, side: f32| d.rem_euclid(f64::from(side)) as f32;

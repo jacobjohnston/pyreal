@@ -773,3 +773,65 @@ fn the_examine_window_s_rarity_colors_follow_color_items_by_rarity() {
     h.frame(&state);
     assert!(drawn(&h, LEGENDARY) > 0 && drawn(&h, SUPERIOR) > 0);
 }
+
+/// The examine window on a Drudge Charm at the 1999 launch, the player near Holtburg.
+fn examining_a_charm(h: &mut Harness) -> GameState {
+    use pyreal_horizon::ui::game::{ExaminePane, Examined, Item};
+    let mut state = selecting(0x8000_0001);
+    state.era_id = pyreal_primitives::EraId::Launch;
+    state.here = Some((42.1, 33.6));
+    state.examine_opened = true;
+    state.examined = Some(Examined {
+        id: ObjectId(0x8000_0001),
+        pane: ExaminePane::Item,
+        title: "Drudge Charm".into(),
+        look: Some(Item {
+            id: ObjectId(0x8000_0001),
+            name: "Drudge Charm".into(),
+            wcid: 3669,
+            ..Item::default()
+        }),
+        ..Examined::default()
+    });
+    h.frame(&state);
+    state.examine_opened = false;
+    for _ in 0..500 {
+        h.frame(&state);
+        if !h.ui.windows.taker_links.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    state
+}
+
+#[test]
+fn a_click_on_who_takes_the_item_sets_a_waypoint_to_the_nearest_of_them() {
+    let mut h = Harness::with_built_in_art();
+    let state = examining_a_charm(&mut h);
+    let links = h.ui.windows.taker_links.clone();
+    let named = |n: &str| links.iter().find(|(_, w)| w.name.as_deref() == Some(n));
+    let (r, way) = named("Hardunna").expect("a link").clone();
+    assert!(named("Lou Ka").is_some());
+    assert!(h.ui.windows.waypoints.active.is_none());
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.frame(&state);
+    let (title, says) = h.ui.windows.tip().expect("a tooltip");
+    assert!(title.starts_with("Hardunna at "), "{title}");
+    assert_eq!(says[..], ["Click to set a waypoint here."]);
+    super::common::click_rect(&mut h, &state, r);
+    assert_eq!(h.ui.windows.waypoints.active, Some(way));
+    let (_, says) = h.ui.windows.tip().expect("a tooltip");
+    assert_eq!(says[..], ["This is your waypoint."]);
+}
+
+#[test]
+fn who_takes_the_item_is_no_link_in_exploration_mode() {
+    let mut h = Harness::with_built_in_art();
+    let mut state = examining_a_charm(&mut h);
+    assert!(!h.ui.windows.taker_links.is_empty());
+    state.explore = Some(pyreal_client_runtime::explore::ExploreView::default());
+    h.frame(&state);
+    assert!(h.ui.windows.taker_links.is_empty());
+}

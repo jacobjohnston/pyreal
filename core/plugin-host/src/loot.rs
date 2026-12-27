@@ -97,6 +97,13 @@ enum Req {
     Buffed(Buffed),
     /// Pyreal's own requirements (types 7000 to 7002), and whether the item must be so.
     Pyreal(PyrealReq, bool),
+    /// A DreamWeave item mod read from the Use text (types 7003 and 7004): a mod whose name
+    /// matches, with a roll (`by_roll`) or a first number of at least `least`.
+    Mod {
+        name: Pattern,
+        least: f64,
+        by_roll: bool,
+    },
     /// A requirement this client cannot evaluate: never matches.
     Unsupported,
     /// A colour requirement, which this client can't read: it never matches, except that the
@@ -362,6 +369,28 @@ impl PyrealReq {
     }
 }
 
+/// Pyreal's requirement types for a DreamWeave item mod: 7003 by its roll, 7004 by its number.
+const MOD_ROLL: i64 = 7003;
+const MOD_NUMBER: i64 = 7004;
+/// The Use text's string property, where DreamWeave writes an item's mods.
+const USE_TEXT: u32 = 0x0E;
+
+/// Whether `item` has a DreamWeave mod named as `name` matches, its roll (`by_roll`) or its
+/// first number at least `least`.
+fn has_mod(world: &World, item: ObjectId, name: &Pattern, least: f64, by_roll: bool) -> bool {
+    let text = reads::string(world, item, USE_TEXT).unwrap_or_default();
+    pyreal_presentation::item_mods::read(&text)
+        .iter()
+        .filter(|l| name.is_match(&l.name))
+        .any(|l| {
+            if by_roll {
+                l.is_mod() && l.roll.map_or(0.0, f64::from) >= least
+            } else {
+                l.compared() && l.value.unwrap_or(0.0) >= least
+            }
+        })
+}
+
 /// What the matcher needs to know about the character.
 #[derive(Debug, Clone, Default)]
 pub struct Character {
@@ -499,6 +528,15 @@ impl Req {
                     format!("it is not {what}")
                 }
             }
+            Self::Mod {
+                name,
+                least,
+                by_roll,
+            } => format!(
+                "a DreamWeave mod matching \"{}\" with a {} of at least {least}",
+                name.as_str(),
+                if *by_roll { "roll" } else { "number" }
+            ),
             Self::Buffed(b) => match b {
                 Buffed::MedianDamage(v) => format!("its buffed middle damage at least {v}"),
                 Buffed::MissileDamage(v) => format!("its buffed missile damage at least {v}"),
@@ -850,6 +888,15 @@ impl Profile {
                     reqs.push(if let Some(p) = PyrealReq::of(ty) {
                         // One line: 1 the item must be so, 0 it must not.
                         Req::Pyreal(p, body.first().is_none_or(|b| b.trim() != "0"))
+                    } else if matches!(ty, MOD_ROLL | MOD_NUMBER) {
+                        // Two lines: the mod's name as a pattern, then the least roll or number.
+                        let pattern = body.first().copied().unwrap_or_default();
+                        let least = body.get(1).map(|v| v.trim().replace(',', "."));
+                        Req::Mod {
+                            name: l.compiled.pattern(pattern).map_err(|e| in_rule(&name, e))?,
+                            least: least.and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                            by_roll: ty == MOD_ROLL,
+                        }
                     } else if (2000..=2008).contains(&ty) {
                         Buffed::read(ty, &body).map_or(Req::Unsupported, Req::Buffed)
                     } else {
@@ -953,7 +1000,9 @@ impl Profile {
         let default = work_ranges(l.line()?);
         let count = l.int()?;
         if count > utl::MOST_MATERIALS {
-            return Err(ReadError(format!("{count} materials to combine")));
+            return Err(ReadError(format!(
+                "too many materials to combine ({count})"
+            )));
         }
         let mut materials = Vec::new();
         for _ in 0..count.max(0) {
@@ -1212,8 +1261,8 @@ fn early_req(q: &Req, world: &World, ch: &Character, item: ObjectId) -> Option<b
             None
         }
         Req::FloatLe(_, k) | Req::FloatGe(_, k) if float_needs_appraisal(*k) => None,
-        // Every buffed value is the appraisal's.
-        Req::Buffed(_) => None,
+        // Every buffed value is the appraisal's, and so is the Use text.
+        Req::Buffed(_) | Req::Mod { .. } => None,
         // A scroll's spell and a component's name are in its public description.
         Req::Pyreal(..) => Some(matches(q, world, ch, item)),
         Req::MinDamage(_) => {
@@ -1279,6 +1328,11 @@ fn matches(q: &Req, world: &World, ch: &Character, item: ObjectId) -> bool {
             .is_some_and(|(_, base)| base >= lo && base <= hi),
         Req::Disabled(off) => !off,
         Req::Buffed(b) => buffed(b, world, item),
+        Req::Mod {
+            name,
+            least,
+            by_roll,
+        } => has_mod(world, item, name, *least, *by_roll),
         Req::Pyreal(p, want) => {
             let is = match p {
                 PyrealReq::SpellUnknown => ch.item_spell_unknown,

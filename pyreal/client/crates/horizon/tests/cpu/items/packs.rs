@@ -436,6 +436,73 @@ fn closing_a_corpse_or_the_inventory_lets_go_of_a_selection_inside_it() {
     );
 }
 
+/// The empty slots drawn at the end of the inventory's grid, open on `pack` with `held` things
+/// in it: every one of them puts a drop in the place after the last thing.
+fn free_slots_drawn(h: &mut Harness, state: &GameState, pack: ObjectId, held: u32) -> usize {
+    let grid = zones(
+        h,
+        |t| matches!(t, DropTarget::ItemListSlot { container, .. } if *container == pack),
+    );
+    let (x, y) = centre(grid[0]);
+    h.move_to(x, y);
+    for _ in 0..20 {
+        h.input.wheel = -1.0;
+        h.frame(state);
+    }
+    zones(
+        h,
+        |t| matches!(t, DropTarget::ItemListSlot { container, index, .. } if *container == pack && *index == held),
+    )
+    .len()
+}
+
+/// `n` things to fill a pack with.
+fn filling(n: u32) -> Vec<Item> {
+    (0..n)
+        .map(|i| item(ObjectId(0x8000_1000 + i), "Gem"))
+        .collect()
+}
+
+#[test]
+fn the_main_pack_shows_only_the_empty_slots_that_can_be_filled() {
+    for held in [98, 101, 102] {
+        let mut state = carrying(0);
+        state.pack_capacity = Some(102);
+        state.pack = filling(held);
+        let mut h = open(&state, &[WindowId::Inventory]);
+        assert_eq!(
+            free_slots_drawn(&mut h, &state, ME, held),
+            102 - held as usize,
+            "{held} of 102"
+        );
+    }
+}
+
+#[test]
+fn a_side_pack_shows_only_the_empty_slots_that_can_be_filled() {
+    // A Small Belt Pouch or Sack, a Belt Pouch, a Pack and the largest packs.
+    for capacity in [12_u32, 18, 24, 48] {
+        for held in [capacity - 1, capacity] {
+            let mut state = carrying(1);
+            state.side_packs[0].0.decoration = Some(pyreal_client_contract::view::SlotDecoration {
+                is_container: true,
+                items_capacity: i32::try_from(capacity).unwrap(),
+                ..Default::default()
+            });
+            state.side_packs[0].1 = filling(held);
+            let mut h = open(&state, &[WindowId::Inventory]);
+            let tile = centre(zones(&h, |t| *t == DropTarget::Container(SACK))[0]);
+            click(&mut h, &state, tile);
+            h.frame(&state);
+            assert_eq!(
+                free_slots_drawn(&mut h, &state, SACK, held),
+                (capacity - held) as usize,
+                "{held} of {capacity}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_focus_opened_in_the_inventory_draws_no_slots() {
     let mut state = carrying(1);
@@ -599,9 +666,9 @@ fn an_item_whose_cooldown_the_game_still_holds_after_its_time_keeps_the_sweep() 
     assert!(drawn_in(&h, tile, 0x9000_0000));
 }
 
-/// Press the Split Selected key (T), which opens the splitter on the selected stack.
+/// Press the Split Selected key, which opens the splitter on the selected stack.
 fn ask_to_split(h: &mut Harness, state: &GameState) {
-    h.input.keys.push(0x54);
+    h.input.actions.push(pyreal_horizon::ui::hud::ACTION_SPLIT);
     h.frame(state);
     h.frame(state);
 }

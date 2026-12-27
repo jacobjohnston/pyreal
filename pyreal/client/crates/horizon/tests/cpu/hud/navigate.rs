@@ -569,6 +569,30 @@ fn on_the_way_navigate_is_navigation_and_shows_the_journey() {
     }
 }
 
+/// On the way there the waypoint's beacon stands at the journey's end, the arrows pointing to its
+/// next step.
+#[test]
+fn on_the_way_the_beacon_stands_at_the_journey_s_end() {
+    let state = standing();
+    let mut h = on_the_way(&state);
+    let pillar = pyreal_horizon::ui::waypoint::BeaconStyle::Pillar;
+    h.ui.options.waypoint_beacon = pillar;
+    h.ui.hud.nav_card = Some(pyreal_horizon::nav_marks::NavCard {
+        route: "To Waypoint".into(),
+        step: "Waypoint 1 of 4".into(),
+        place: None,
+        next: None,
+        left: None,
+        bearing: Some(3.0),
+        metres: Some(60.0),
+    });
+    h.frame(&state);
+    let end = h.ui.windows.waypoints.active.clone().expect("a waypoint");
+    assert_eq!(h.ui.waypoint_beacon, end.beacon(pillar));
+    assert!(h.ui.waypoint_beacon.is_some());
+    assert!((h.ui.waypoint_ring.expect("the ring").bearing - 3.0).abs() < 1e-6);
+}
+
 /// Navigation is Navigate again once the journey ends, gives up or is stopped, and it is Navigate
 /// for a route chosen from the files and for a plan not started.
 #[test]
@@ -625,6 +649,35 @@ fn a_journey_under_way_is_shown_where_the_world_turns_navigate_off() {
     assert!(h.ui.windows.is_open(WindowId::Navigation));
 }
 
+/// A trip stopped with no other way says what stopped it as well as that none was found.
+#[test]
+fn a_trip_with_no_other_way_says_what_stopped_it() {
+    let mut state = standing();
+    let mut h = on_the_way(&state);
+    let view = &mut h.ui.windows.automation.view;
+    view.combat.hunt.trip_again = (
+        1,
+        "Aun Firanauri the Gate Keeper did not send your character on.".into(),
+    );
+    walks(&mut h, false, false);
+    assert_eq!(travel_plans(&h.frame(&state).requests).len(), 1);
+    let name =
+        h.ui.windows
+            .navigate
+            .pending
+            .as_ref()
+            .map(|p| p.to.name.clone());
+    state.travel.answers += 1;
+    state.travel.plan = Some(Err("No known route leads into that area.".into()));
+    h.frame(&state);
+    let note = h.ui.windows.navigation.note.clone().unwrap_or_default();
+    let name = name.expect("planned again");
+    assert_eq!(
+        note,
+        format!("Aun Firanauri the Gate Keeper did not send your character on. No route to {name}. No known route leads into that area.")
+    );
+}
+
 /// RynthNav's `ReplanTrip`: a trip stopped by a portal that refused the character is planned again
 /// from where it stands and walked with no press of Start, four times at most, then it says why it
 /// stopped. A plan the player asks for begins the count again.
@@ -636,7 +689,7 @@ fn a_trip_a_portal_stopped_is_planned_again_four_times() {
     let mut stop = |h: &mut Harness| {
         stops += 1;
         let view = &mut h.ui.windows.automation.view;
-        view.combat.hunt.trip_again = (stops, "Arwic Portal turned you away.".into());
+        view.combat.hunt.trip_again = (stops, "Arwic Portal denied entry.".into());
         walks(h, false, false);
         travel_plans(&h.frame(&state).requests).len()
     };
@@ -650,7 +703,7 @@ fn a_trip_a_portal_stopped_is_planned_again_four_times() {
     let note = h.ui.windows.navigation.note.clone().unwrap_or_default();
     assert_eq!(
         note,
-        "Navigate stopped: Arwic Portal turned you away. The way was planned again 4 times already."
+        "Navigation stopped. Arwic Portal denied entry. The route has already been recalculated 4 times."
     );
     h.ui.windows.travel_command("");
     assert_eq!(travel_plans(&h.frame(&state).requests).len(), 1);

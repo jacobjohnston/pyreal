@@ -172,6 +172,18 @@ pub fn sway_word(sway: u32, left_out: f32) -> u32 {
     base | APPEAR | u32::try_from(share.clamp(1, 255)).unwrap_or(255)
 }
 
+/// The sway word of a piece of a model that wakes ([`crate::waking`]): `left_out` of it left out,
+/// and glowing by `glow` of its materials' own, the share short of it in the third byte.
+#[must_use]
+pub fn show_word(left_out: f32, glow: f32) -> u32 {
+    let short = pyreal_primitives::num::to_i32((1.0 - glow.clamp(0.0, 1.0)) * 255.0);
+    let short = u32::try_from(short).unwrap_or(0);
+    match (sway_word(0, left_out), short) {
+        (word, 0) => word,
+        (word, short) => word | APPEAR | short << 16,
+    }
+}
+
 /// Lamp `l` showing `by` of its light.
 pub fn dim(l: &mut crate::lamps::Lamp, by: f32) {
     let by = by.clamp(0.0, 1.0);

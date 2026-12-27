@@ -5,7 +5,8 @@
 //! changed or removed there, and signed in to on its right. The data files' panel comes up
 //! instead while the client has none, and from the list's Data Files button; the Plugins screen
 //! from its Plugins button. Play Several, from its button above the sign-in, ticks saved characters
-//! to play together and shows the Clients list ([`crate::ui::clients`]).
+//! to play together and shows the Clients list ([`crate::ui::clients`]). Release Notes, from its
+//! button at the foot, shows what each release changed ([`crate::ui::release_notes`]).
 
 use crate::art::Family;
 use crate::draw::Rect;
@@ -16,6 +17,7 @@ use crate::front_door::{
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::pregame::message_box;
+use crate::ui::release_notes;
 use crate::ui::Outcome;
 
 /// The text boxes' ids, for the keyboard's focus.
@@ -156,6 +158,8 @@ pub struct Worlds {
     directory_open: bool,
     search: String,
     directory_scroll: f32,
+    /// The Release Notes window, shown on request.
+    pub release_notes: release_notes::ReleaseNotes,
     /// Play Several, shown on request: the characters ticked, and its lists' scrolls.
     several_open: bool,
     ticked: Vec<CharacterRow>,
@@ -203,7 +207,7 @@ pub const ONE_ACCOUNT: &str =
 pub const CHECKING: &str = "Checking server rules...";
 
 /// What the sign-in says under the password.
-pub const PASSWORD_ADVICE: &str = "Use a password you don't use anywhere else.";
+pub const PASSWORD_ADVICE: &str = "Use a unique password for this account.";
 
 /// The account among `kept` named `typed`, in any case, when its password is kept.
 fn kept_password<'a>(kept: &'a [KeptAccount], typed: &str) -> Option<&'a KeptAccount> {
@@ -291,6 +295,9 @@ impl Worlds {
             self.plugin_screen(p, ctx, out);
         } else if self.directory_open {
             self.directory(p, ctx, view, requests);
+        } else if self.release_notes.open {
+            self.release_notes
+                .frame(p, ctx, &view.release_notes, requests);
         } else if self.several_open {
             self.play_several(p, ctx, view, requests);
         } else {
@@ -387,6 +394,7 @@ impl Worlds {
             sign,
             list,
             quit,
+            notes,
             report,
             notice,
         } = ListLayout::new(p.screen, k, logo, view.update.is_some());
@@ -552,6 +560,10 @@ impl Worlds {
         }
         if kit::button(p, ctx, report, "Report a Bug", !modal) {
             asked.report_bug = true;
+        }
+        if kit::button(p, ctx, notes, release_notes::TITLE, !modal) {
+            self.release_notes.show();
+            requests.push(FrontDoorRequest::ReadReleaseNotes);
         }
         ctx.input.nav.cancel(quit);
         if kit::button(p, ctx, quit, "Quit", !modal) {
@@ -1592,7 +1604,7 @@ impl Worlds {
         let sites = |p: &Painter<'_>, sites: &[String], adds: &[String], w: f32| {
             let mut lines = p.wrap(&dim, &crate::plugin_shelf::sites_said(sites), w);
             if !adds.is_empty() {
-                let more = format!("The update also connects to {}.", adds.join(", "));
+                let more = format!("This update adds access to {}.", adds.join(", "));
                 lines.extend(p.wrap(&dim, &more, w));
             }
             lines
@@ -1995,13 +2007,15 @@ fn notice_button(p: &Painter<'_>, r: Rect) -> Rect {
 }
 
 /// The world list's places: the newer release's notice when there is one, the client's button
-/// row under it, Play Several and the sign-in under that, the list, and Quit at the column's foot.
+/// row under it, Play Several and the sign-in under that, the list, and at the column's foot Report a
+/// Bug, Release Notes and Quit.
 struct ListLayout {
     row: Rect,
     several: Rect,
     sign: Rect,
     list: Rect,
     quit: Rect,
+    notes: Rect,
     report: Rect,
     notice: Option<Rect>,
 }
@@ -2033,15 +2047,18 @@ impl ListLayout {
         let list_w = (sw * 0.45).max(360.0 * k).min(sign.x - 70.0 * k);
         let bottom = sh - 60.0 * k;
         let list = Rect::new(40.0 * k, list_y, list_w, bottom - list_y);
-        let cw = (sign.w - 2.0 * gap) / 3.0;
-        let quit = Rect::new(sign.right() - cw, bottom - 32.0 * k, cw, 32.0 * k);
-        let report = Rect::new(quit.x - gap - cw, quit.y, cw, quit.h);
+        // As wide as their labels need at full size, Quit with the rest of the room.
+        let report = Rect::new(sign.x, bottom - 32.0 * k, 134.0 * k, 32.0 * k);
+        let notes = Rect::new(report.right() + gap, report.y, 142.0 * k, report.h);
+        let quit_x = notes.right() + gap;
+        let quit = Rect::new(quit_x, report.y, sign.right() - quit_x, report.h);
         Self {
             row: Rect::new(sign_x, row_y, sign.w, row_h),
             several,
             sign,
             list,
             quit,
+            notes,
             report,
             notice,
         }
@@ -2513,15 +2530,29 @@ mod list_layout_tests {
                         "{case}: the labels fit"
                     );
                     assert!(
-                        !meet(at.report, at.quit)
-                            && !meet(at.report, at.list)
-                            && !meet(at.report, at.sign),
-                        "{case}: Report a Bug meets Quit or a panel"
+                        at.report.right() < at.notes.x && at.notes.right() < at.quit.x,
+                        "{case}: Release Notes is not between Report a Bug and Quit"
                     );
-                    assert!(
-                        kit::button_label_width(&p, "Report a Bug") < at.report.w,
-                        "{case}: Report a Bug's label fits"
-                    );
+                    for (label, r) in [
+                        ("Report a Bug", at.report),
+                        (release_notes::TITLE, at.notes),
+                        ("Quit", at.quit),
+                    ] {
+                        assert!(
+                            !meet(r, at.list) && !meet(r, at.sign),
+                            "{case}: {label} meets a panel"
+                        );
+                        // Full size inside the button's ends, a little smaller on the least window.
+                        let ends = if screen.0 < 800.0 && k < 0.55 {
+                            0.0
+                        } else {
+                            27.2 * k
+                        };
+                        assert!(
+                            kit::button_label_width(&p, label) <= r.w - ends,
+                            "{case}: {label}'s label fits"
+                        );
+                    }
                     if let Some(n) = at.notice {
                         assert!(
                             !meet(n, logo) && n.y >= 0.0 && n.right() <= screen.0,
@@ -2742,6 +2773,20 @@ mod update_notice_tests {
         let (asked, w, _) = frame(&art, screen, k, None, true, Some(centre(open)));
         assert!(asked.is_empty());
         assert_eq!(w.notice_drawn, None);
+    }
+
+    /// Release Notes opens its window and asks the host for the notes, with a newer release out or
+    /// not.
+    #[test]
+    fn release_notes_opens_its_window_and_asks_for_the_notes() {
+        let art = art();
+        let (screen, k) = ((1280.0, 800.0), 800.0 / 1080.0);
+        for update in [None, Some("0.6.0")] {
+            let (.., at) = frame(&art, screen, k, update, true, None);
+            let (asked, w, _) = frame(&art, screen, k, update, true, Some(centre(at.notes)));
+            assert_eq!(asked, [FrontDoorRequest::ReadReleaseNotes], "{update:?}");
+            assert!(w.release_notes.open, "{update:?}");
+        }
     }
 
     /// On the smallest window, 800 by 600, the notice and its button still fit.

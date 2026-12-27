@@ -40,6 +40,8 @@ pub struct Pregame {
     /// Where the selected character stands this frame, and the mark in the draw list it is
     /// drawn over, while character select shows one.
     pub doll: Option<(Rect, usize)>,
+    /// How far the player has turned the selected character.
+    pub doll_turn: crate::ui::turn::Turn,
     /// Character select says, in place of the selected character, how to see it this frame.
     pub no_look_shown: bool,
     /// The character being made, while the creation screen is up.
@@ -540,6 +542,18 @@ impl Pregame {
         if let Some(c) = state.characters.get(self.selected) {
             if state.known_looks.contains(&c.id) {
                 self.doll = Some((layout.doll, p.list.mark()));
+                // Dragging the character turns it; another character chosen faces front.
+                let free = self.confirm.is_none();
+                self.doll_turn
+                    .step(ctx, k, layout.doll, u64::from(c.id.0) + 1, free);
+                let hint = TextStyle::new(Family::Body, 12.0, 0xC0E0_E0E0).edge(0xFF00_0000);
+                let at = Rect::new(
+                    layout.doll.x,
+                    layout.doll.bottom() - 20.0 * k,
+                    layout.doll.w,
+                    18.0 * k,
+                );
+                p.text_in(&hint, at, Align::Centre, crate::ui::turn::HINT);
             } else if layout.doll.w > 0.0 {
                 // This world does not describe its characters: the look comes from the world.
                 self.no_look_shown = true;
@@ -688,7 +702,8 @@ impl Pregame {
     }
 
     /// The account's characters, a card each, scrolled with the wheel when they outrun the
-    /// room: a click selects one, and a click on the selected one asks to log in with it.
+    /// room: a click selects one, and a click on the selected one asks to log in with it once the
+    /// server has finished with the data files.
     fn character_list(
         &mut self,
         p: &mut Painter<'_>,
@@ -812,7 +827,32 @@ impl Pregame {
             if c.delete_seconds > 0 && own {
                 p.fill(r.inset(3.0 * k), 0x40B0_2018);
             }
-            if own && c.delete_seconds == 0 {
+            let said = state.character_details.get(&c.id);
+            if let Some(d) = said.filter(|_| own && c.delete_seconds == 0) {
+                p.text(&name_style, text_x, r.y + 9.0 * k, &c.name);
+                // Its banked offline experience bonus, at the right under its level.
+                let mut right = r.right() - 18.0 * k;
+                let line = whereabouts(d, state.wall);
+                if let Some((long, short, off)) = bonus_words(d) {
+                    // The longer words where they leave the line at their left whole.
+                    let room = right - text_x - p.measure(&info_style, &line) - 8.0 * k;
+                    let bonus = if p.measure(&info_style, &long) <= room {
+                        long
+                    } else {
+                        short
+                    };
+                    let colour = if off { 0xFF9A_A4B0 } else { 0xFF9A_E08C };
+                    p.text_in(
+                        &info_style.colour(colour),
+                        Rect::new(r.x, r.y + 35.0 * k, right - r.x, 18.0 * k),
+                        Align::Right,
+                        &bonus,
+                    );
+                    right -= p.measure(&info_style, &bonus) + 8.0 * k;
+                }
+                let line = p.fit(&info_style, &line, right - text_x);
+                p.text(&info_style, text_x, r.y + 35.0 * k, &line);
+            } else if own && c.delete_seconds == 0 {
                 // One line on the card: the name, centred on it.
                 p.text_in(
                     &name_style,
@@ -841,16 +881,22 @@ impl Pregame {
             if own {
                 if let Some(level) = state.levels.get(&c.id) {
                     let lv = TextStyle::new(Family::Numerals, 15.0, 0xFFE8_D8A8).edge(0xFF00_0000);
+                    // Beside the name, over its bonus.
+                    let two =
+                        said.is_some_and(|d| bonus_words(d).is_some()) && c.delete_seconds == 0;
+                    let h = if two { 40.0 * k } else { r.h };
                     p.text_in(
                         &lv,
-                        Rect::new(r.x, r.y, r.w - 18.0 * k, r.h),
+                        Rect::new(r.x, r.y, r.w - 18.0 * k, h),
                         Align::Right,
                         &format!("Lv {level}"),
                     );
                 }
             }
             if over && ctx.input.clicked(&r) {
-                if selected && c.delete_seconds == 0 {
+                // Logging in waits for the server to finish with the data files, as Enter does.
+                let open = state.connect_phase == crate::ui::game::ConnectPhase::Ready;
+                if selected && open && c.delete_seconds == 0 {
                     self.confirm = Some(Confirm::LogIn(c.id, c.name.clone()));
                 } else {
                     self.selected = i;
@@ -1187,6 +1233,67 @@ pub fn dialog_box_keyed(
     (clicked, drawn)
 }
 
+/// Where a character is and when it was last played, as its world says.
+fn whereabouts(d: &pyreal_client_contract::pregame::ServedDetails, now: u64) -> String {
+    let place = match (&d.town, d.indoors) {
+        (Some(town), _) => Some(town.as_str()),
+        (None, true) => Some("Indoors"),
+        (None, false) => None,
+    };
+    let ago = d.last_played.map(|then| ago(then, now));
+    match (place, ago) {
+        (Some(p), Some(ago)) => format!("{p}  ·  {ago}"),
+        (Some(p), None) => format!("{p}  ·  Never played"),
+        (None, Some(ago)) => format!("Last played {ago}"),
+        (None, None) => "Never played".to_owned(),
+    }
+}
+
+/// How long before `now` `then` was, both in seconds since 1970, short for a card: "2h ago".
+fn ago(then: u64, now: u64) -> String {
+    let past = now.saturating_sub(then);
+    match (past / 86_400, past / 3_600) {
+        (0, 0) => format!("{}m ago", (past / 60).max(1)),
+        (0, hours) => format!("{hours}h ago"),
+        (1, _) => "yesterday".to_owned(),
+        (days, _) => format!("{days}d ago"),
+    }
+}
+
+/// A character's offline bonus as its card says it, at length and in short, and whether the
+/// character has it switched off. `None` with the bonus on and nothing banked.
+fn bonus_words(
+    d: &pyreal_client_contract::pregame::ServedDetails,
+) -> Option<(String, String, bool)> {
+    let off = "Bonus Off".to_owned();
+    match (d.bonus_off, d.bonus_seconds) {
+        (true, 0) => Some((off.clone(), off, true)),
+        (true, s) => {
+            let short = format!("Bonus Off, {}", span(s));
+            Some((format!("{short} banked"), short, true))
+        }
+        (false, 0) => None,
+        (false, s) => {
+            let short = format!("Bonus {}", span(s));
+            let long = if d.bonus_percent > 0 {
+                format!("Bonus +{}%, {}", d.bonus_percent, span(s))
+            } else {
+                short.clone()
+            };
+            Some((long, short, false))
+        }
+    }
+}
+
+/// A bonus's time: "2h 10m", "25m".
+fn span(seconds: u32) -> String {
+    match (seconds / 3_600, seconds % 3_600 / 60) {
+        (0, m) => format!("{}m", m.max(1)),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1424,5 +1531,67 @@ mod tests {
                 "playtest: {immediate}"
             );
         }
+    }
+
+    #[test]
+    fn a_card_says_where_a_character_is_and_when_it_was_last_played() {
+        use pyreal_client_contract::pregame::ServedDetails;
+        let day = 86_400;
+        let at = |town: Option<&str>, indoors, last_played| ServedDetails {
+            town: town.map(str::to_owned),
+            indoors,
+            last_played,
+            ..ServedDetails::default()
+        };
+        let now = 100 * day;
+        let says = |d: ServedDetails| super::whereabouts(&d, now);
+        assert_eq!(
+            says(at(Some("Shoushi"), true, Some(now - 3 * 3_600))),
+            "Shoushi  ·  3h ago"
+        );
+        assert_eq!(
+            says(at(None, true, Some(now - day))),
+            "Indoors  ·  yesterday"
+        );
+        assert_eq!(
+            says(at(None, false, Some(now - 9 * day))),
+            "Last played 9d ago"
+        );
+        assert_eq!(says(at(None, false, None)), "Never played");
+        assert_eq!(
+            [30, 1_500, 7_200, 7_800].map(super::span),
+            ["1m", "25m", "2h", "2h 10m"]
+        );
+    }
+
+    #[test]
+    fn a_card_says_what_the_offline_bonus_adds_and_when_the_character_has_it_off() {
+        use pyreal_client_contract::pregame::ServedDetails;
+        let says = |bonus_seconds, bonus_off, bonus_percent| {
+            super::bonus_words(&ServedDetails {
+                bonus_seconds,
+                bonus_off,
+                bonus_percent,
+                ..ServedDetails::default()
+            })
+        };
+        let s = String::from;
+        assert_eq!(says(0, false, 75), None);
+        assert_eq!(
+            says(7_800, false, 0),
+            Some((s("Bonus 2h 10m"), s("Bonus 2h 10m"), false))
+        );
+        assert_eq!(
+            says(7_800, false, 75),
+            Some((s("Bonus +75%, 2h 10m"), s("Bonus 2h 10m"), false))
+        );
+        assert_eq!(
+            says(43_200, true, 75),
+            Some((s("Bonus Off, 12h banked"), s("Bonus Off, 12h"), true))
+        );
+        assert_eq!(
+            says(0, true, 75),
+            Some((s("Bonus Off"), s("Bonus Off"), true))
+        );
     }
 }

@@ -325,6 +325,12 @@ impl<T: Transport> Session<T> {
         )
     }
 
+    /// The character the last world entry was asked for; none once the server logged it off.
+    #[must_use]
+    pub fn selected_character(&self) -> Option<ObjectId> {
+        self.flow.selected_character()
+    }
+
     #[must_use]
     pub fn state(&self) -> SessionState {
         self.flow.state()

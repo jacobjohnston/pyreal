@@ -14,9 +14,11 @@ pub const REQUIRED: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
     .union(wgpu::Features::TEXTURE_COMPRESSION_BC);
 
 /// Used where present: pass timings read zero without it; the lamps' shadows are ray traced
-/// with ray queries (the desktop tier), and drawn without shadows elsewhere.
-pub const OPTIONAL: wgpu::Features =
-    wgpu::Features::TIMESTAMP_QUERY.union(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+/// with ray queries (the desktop tier), and drawn without shadows elsewhere; the liquid balls
+/// behind others are left out before they are marched, not after.
+pub const OPTIONAL: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY
+    .union(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+    .union(wgpu::Features::SHADER_EARLY_DEPTH_TEST);
 
 /// `PYREAL_NO_RAY_QUERIES=1` leaves ray queries off for a driver that mishandles them: lamps cast
 /// no shadows and light no bounce, as on a device without them.

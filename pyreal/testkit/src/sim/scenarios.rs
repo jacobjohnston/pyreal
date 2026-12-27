@@ -1146,7 +1146,9 @@ fn armor_banes_cast_on_oneself(pace: &Pace) -> Report {
         .metrics
         .log
         .iter()
-        .filter(|l| l.text.contains("cannot be cast on") || l.text.contains("can't be cast on"))
+        .filter(|l| {
+            l.text.contains("cannot be cast on") || l.text.contains("does not allow spells on")
+        })
         .map(|l| l.text.clone())
         .collect();
     sim.check(
@@ -1745,7 +1747,7 @@ fn metas_keep_vt_lines_off_chat(pace: &Pace) -> Report {
         .run
         .console("sim.meta")
         .iter()
-        .any(|l| l == "/ra loot on: no corpse or chest was opened.");
+        .any(|l| l == "/ra loot on: no corpse or chest opened within 8 seconds.");
     sim.check(
         "the /ra line was answered with a line, not sent",
         dropped,

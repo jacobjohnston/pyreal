@@ -523,7 +523,7 @@ const SHARD: u32 = 4097u;
 const SHARD_BODY: f32 = 0.4;
 const SHARD_SHEEN: f32 = 0.8;
 const SHARD_RIM: f32 = 1.5;
-const SHARD_RIM_WIDTH: f32 = 0.07;
+const SHARD_RIM_WIDTH: f32 = 0.11;
 const SHARD_FLASH: f32 = 1.2;
 // How much deeper its face's shade is than its colour (a power on it).
 const SHARD_DEEP: f32 = 2.2;

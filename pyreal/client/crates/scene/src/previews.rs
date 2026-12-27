@@ -45,6 +45,8 @@ pub struct Space {
     assets: Arc<pyreal_world_data::anim_assets::DatAnimAssets>,
     clock: f64,
     picture: Option<wgpu::Texture>,
+    /// The mesh boxes its bodies' reaches were measured from.
+    boxes: crate::preview::MeshBoxes,
 }
 
 impl std::fmt::Debug for Space {
@@ -65,6 +67,7 @@ impl Space {
             assets,
             clock: 0.0,
             picture: None,
+            boxes: crate::preview::MeshBoxes::default(),
         }
     }
 
@@ -179,6 +182,22 @@ impl Space {
                 .set_scale_internal(Vec3::new(scale, scale, scale));
             o.body.update_parts(&o.frame);
         }
+    }
+
+    /// How far object `i` reaches about its own upright axis over the animation it is playing
+    /// ([`crate::preview::reach_while_playing`]).
+    pub fn reach(
+        &mut self,
+        i: usize,
+        store: &pyreal_dat::RetailDatStore,
+    ) -> Option<pyreal_client_contract::overlay::PreviewReach> {
+        let o = self.objects.get(i)?;
+        Some(crate::preview::reach_while_playing(
+            &o.body,
+            &o.frame,
+            store,
+            &mut self.boxes,
+        ))
     }
 
     /// Advances every object `dt` seconds on the space's clock.
@@ -319,7 +338,9 @@ impl Previews {
                 if p.no_draw() || p.gfxobj_id.0 == 0 {
                     continue;
                 }
-                let dress = Dress::of(p.surface_overrides.as_ref());
+                let mut dress = Dress::of(p.surface_overrides.as_ref());
+                let setup = o.body.part_array.setup.as_deref();
+                dress.eyes = pyreal_engine::eye_glow::lights(store, setup, p.gfxobj_id);
                 let fresh =
                     !matches!(&o.meshes[k], Some((g, d, _)) if *g == p.gfxobj_id && *d == dress);
                 if fresh {

@@ -78,15 +78,17 @@ impl Sampling {
     }
 }
 
-/// One vertex: clip-space position (`y` up), colour `0xAARRGGBB`, texture coordinate.
+/// One vertex: clip-space position (`y` up), colour `0xAARRGGBB`, texture coordinate, and how far
+/// what is drawn is turned to grey (0..1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub colour: u32,
     pub uv: [f32; 2],
+    pub grey: f32,
 }
 
-const VERTEX_SIZE: u64 = 24;
+const VERTEX_SIZE: u64 = 28;
 
 /// A picture the batches name.
 #[derive(Debug)]
@@ -331,7 +333,7 @@ impl Overlay {
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: VERTEX_SIZE,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32x2],
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32x2, 3 => Float32],
                     })],
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -873,6 +875,7 @@ impl Overlay {
             for f in v.uv {
                 list.extend_from_slice(&f.to_le_bytes());
             }
+            list.extend_from_slice(&v.grey.to_le_bytes());
         }
         let count = u32::try_from(vertices.len()).unwrap_or(0);
         match self.batches.last_mut() {

@@ -717,12 +717,7 @@ fn follow_is_chosen_from_starts_menu_and_stop_ends_it() {
         ..route()
     };
     let (mut h, state) = opened(bren(true));
-    pick(
-        &mut h,
-        &state,
-        "start menu",
-        "Follow the fellowship's leader",
-    );
+    pick(&mut h, &state, "start menu", "Follow the fellowship leader");
     assert_eq!(asked(&mut h), vec![NavRequest::Follow(None)]);
     pick(&mut h, &state, "start menu", "Follow Bren");
     assert_eq!(asked(&mut h), vec![NavRequest::Follow(Some("Bren".into()))]);
@@ -979,8 +974,8 @@ fn spread(mut view: NavView, by: f32) -> NavView {
 }
 
 #[test]
-fn outdoors_the_map_fits_the_route_but_shows_no_less_than_the_radar_zoomed_out() {
-    // A small loop shows as much as the radar does zoomed all the way out over the land.
+fn outdoors_the_map_fits_the_route_but_shows_no_less_than_four_of_the_radar_s_reaches() {
+    // A small loop shows four of the radar's reaches each way.
     let (h, _) = opened(route());
     assert!(shows(&h, "600 meters across."));
     assert!(shows(&h, "The next step is ringed in yellow."));

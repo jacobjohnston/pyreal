@@ -1,15 +1,20 @@
 //! The kept assessments' file: read when a character comes into the world, written once a change
-//! has rested and when the character leaves.
+//! has rested and when the character leaves. A save is copied a few answers a frame and written on
+//! a thread of its own.
 //!
 //! What is kept, and for how long, is `pyreal_client_model::appraisal_store`'s.
 
+use pyreal_client_model::appraisal_store::{Owner, Save};
+use pyreal_client_model::World;
+
 use crate::app::App;
+use crate::background::Queue;
 use crate::platform::files;
 use crate::shell::Shell;
 
 impl<S: Shell> App<S> {
     /// The file the character in the world keeps its assessments in, in the settings folder.
-    fn kept_appraisals_file(&self) -> Option<std::path::PathBuf> {
+    pub(crate) fn kept_appraisals_file(&self) -> Option<std::path::PathBuf> {
         self.objects.world.player?;
         let dir = self
             .cfg
@@ -28,7 +33,7 @@ impl<S: Shell> App<S> {
     }
 
     /// The file the account's storage's assessments are in, while an interface keeps them.
-    fn account_appraisals_file(&self) -> Option<std::path::PathBuf> {
+    pub(crate) fn account_appraisals_file(&self) -> Option<std::path::PathBuf> {
         let world = &self.objects.world;
         if !world.appraisal.account_kept {
             return None;
@@ -59,55 +64,75 @@ impl<S: Shell> App<S> {
         } else {
             (self.kept_appraisals_file(), self.account_appraisals_file())
         };
-        let world = &mut self.objects.world;
+        let (world, saves) = (&mut self.objects.world, &mut self.kept_saves);
         world.appraisal.kept.wall = wall;
         world.appraisal.kept.now = now;
         if world.appraisal.kept.file != file {
-            world.close_kept_appraisals();
+            world.close_appraisals(Owner::Character);
         }
-        if let Some((path, bytes)) = world.appraisal.kept.pending.take() {
-            write(&path, &bytes);
-        }
+        hand_on(world.appraisal.kept.pending.take(), saves);
         match file {
             Some(f) if world.appraisal.kept.file.is_none() => {
+                // The last save of this very file may still be on its way.
+                saves.finish();
                 let bytes = files::read(&f).ok();
                 world.load_kept_appraisals(f, bytes.as_deref(), wall, now);
             }
-            Some(f) if world.appraisal.kept.save_due(now) => {
-                let bytes = world.kept_appraisals_bytes();
-                write(&f, &bytes);
-            }
-            _ => {}
+            Some(_) => save(world, Owner::Character, now, saves),
+            None => {}
         }
         // The account's storage's, the same way.
         world.appraisal.account.wall = wall;
         world.appraisal.account.now = now;
         if world.appraisal.account.file != account {
-            world.close_account_appraisals();
+            world.close_appraisals(Owner::Account);
         }
-        if let Some((path, bytes)) = world.appraisal.account.pending.take() {
-            write(&path, &bytes);
-        }
+        hand_on(world.appraisal.account.pending.take(), saves);
         match account {
             Some(f) if world.appraisal.account.file.is_none() => {
+                saves.finish();
                 let bytes = files::read(&f).ok();
                 world.load_account_appraisals(f, bytes.as_deref(), wall, now);
             }
-            Some(f) if world.appraisal.account.save_due(now) => {
-                let bytes = world.account_appraisals_bytes();
-                write(&f, &bytes);
+            // One file's save at a time.
+            Some(_) if world.appraisal.kept.saving.is_none() => {
+                save(world, Owner::Account, now, saves);
             }
             _ => {}
+        }
+        if closing {
+            saves.finish();
         }
     }
 }
 
-fn write(path: &std::path::Path, bytes: &[u8]) {
-    let written = path
-        .parent()
-        .map_or(Ok(()), files::make_dirs)
-        .and_then(|()| files::write(path, bytes));
-    if let Err(error) = written {
+/// This frame's part of the save `owner`'s file is owed, if it is, begun once the one before is
+/// written.
+fn save(world: &mut World, owner: Owner, now: f64, saves: &mut Queue<Save>) {
+    let store = match owner {
+        Owner::Character => &world.appraisal.kept,
+        Owner::Account => &world.appraisal.account,
+    };
+    if store.saving.is_none() && (!store.save_due(now) || saves.busy()) {
+        return;
+    }
+    world.save_appraisals(owner);
+    let store = match owner {
+        Owner::Character => &mut world.appraisal.kept,
+        Owner::Account => &mut world.appraisal.account,
+    };
+    hand_on(store.pending.take(), saves);
+}
+
+fn hand_on(save: Option<Save>, saves: &mut Queue<Save>) {
+    if let Some(save) = save {
+        saves.send(save, "kept-assessments", |save, _| write(&save));
+    }
+}
+
+fn write(save: &Save) {
+    let made = save.file.parent().map_or(Ok(()), files::make_dirs);
+    if let Err(error) = made.and_then(|()| files::write(&save.file, save.to_bytes())) {
         tracing::warn!(%error, "the kept assessments could not be saved");
     }
 }

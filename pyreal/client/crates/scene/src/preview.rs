@@ -182,6 +182,101 @@ pub fn parts_bounding_box(
     out
 }
 
+/// The boxes of the meshes a reach was measured from, kept so each is read once.
+#[derive(Debug, Default)]
+pub struct MeshBoxes(std::collections::HashMap<DataId, Option<pyreal_physics::geom::BBox>>);
+
+impl MeshBoxes {
+    /// Mesh `id`'s box, as [`parts_bounding_box`] reads it; none when it will not read.
+    fn of(
+        &mut self,
+        id: DataId,
+        store: &pyreal_dat::RetailDatStore,
+    ) -> Option<pyreal_physics::geom::BBox> {
+        use pyreal_assets::Decode;
+        *self.0.entry(id).or_insert_with(|| {
+            let bytes = store.read_typed(pyreal_dat::DbType::GfxObj, id).ok()?;
+            let g = pyreal_assets::GfxObj::decode_payload_in(store.era_of(id), id, &bytes).ok()?;
+            Some(pyreal_world_data::setup::gfx_bound_box(&g))
+        })
+    }
+}
+
+/// The corners of every part's box where the part stands, in the space the parts were placed in.
+pub fn part_corners(
+    parts: &PartArray,
+    store: &pyreal_dat::RetailDatStore,
+    boxes: &mut MeshBoxes,
+) -> Vec<pyreal_primitives::Vec3> {
+    let mut out = Vec::with_capacity(parts.parts.len() * 8);
+    for part in &parts.parts {
+        let Some(b) = part.gfxobj_at(0).and_then(|id| boxes.of(id, store)) else {
+            continue;
+        };
+        let s = part.gfxobj_scale;
+        for x in [b.min.x, b.max.x] {
+            for y in [b.min.y, b.max.y] {
+                for z in [b.min.z, b.max.z] {
+                    out.push(pyreal_physics::math::localtoglobal(
+                        &part.pos,
+                        pyreal_primitives::Vec3::new(x * s.x, y * s.y, z * s.z),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Each corner of a preview body's parts as it stands: how far it is from the upright axis
+/// through `origin` and how high above it, which is the same whichever way the body faces.
+fn corner_reaches(
+    parts: &PartArray,
+    origin: pyreal_primitives::Vec3,
+    store: &pyreal_dat::RetailDatStore,
+    boxes: &mut MeshBoxes,
+    out: &mut Vec<(f32, f32)>,
+) {
+    out.extend(part_corners(parts, store, boxes).into_iter().map(|p| {
+        (
+            pyreal_primitives::num::math::hypotf(p.x - origin.x, p.y - origin.y),
+            p.z - origin.z,
+        )
+    }));
+}
+
+/// How often a body's reach is read over the animation it plays, in seconds, and for how long:
+/// long enough for an idle's sway to come round.
+const REACH_STEP: f64 = 0.1;
+const REACH_SECONDS: f64 = 6.0;
+
+/// How far `body` reaches over the animation it is playing, standing at `frame`: a copy of its
+/// parts is played on and read ten times a second, and the body itself is left as it was. A view
+/// framed from this holds the body from its first frame, with no need to follow it.
+#[must_use]
+pub fn reach_while_playing(
+    body: &pyreal_animation::MotionDriver,
+    frame: &pyreal_primitives::Frame,
+    store: &pyreal_dat::RetailDatStore,
+    boxes: &mut MeshBoxes,
+) -> pyreal_client_contract::overlay::PreviewReach {
+    let mut parts = body.part_array.clone();
+    let mut sequence = body.sequence.clone();
+    let mut hooks = Vec::new();
+    let mut corners = Vec::new();
+    parts.update_parts(frame, &sequence);
+    corner_reaches(&parts, frame.origin, store, boxes, &mut corners);
+    let mut played = 0.0;
+    while played < REACH_SECONDS {
+        sequence.update(REACH_STEP, None, &mut hooks);
+        hooks.clear();
+        parts.update_parts(frame, &sequence);
+        corner_reaches(&parts, frame.origin, store, boxes, &mut corners);
+        played += REACH_STEP;
+    }
+    pyreal_client_contract::overlay::PreviewReach::of(&corners)
+}
+
 // =================================================================================================
 // The character-generation update tail that dresses the preview model
 // =================================================================================================
@@ -291,5 +386,103 @@ mod bounding_box_tests {
                 "a person's box on the {files} files stands {height} m tall"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::{part_corners, preview_body, reach_while_playing, step_preview_body, MeshBoxes};
+    use pyreal_animation::data::AnimAssets;
+    use pyreal_client_contract::overlay::PreviewReach;
+    use pyreal_primitives::{DataId, Frame};
+    use std::sync::Arc;
+
+    /// A body of `setup` with six parts or more, as creatures have: playing its motion table's
+    /// idle where its setup names a table, else its own default animation.
+    fn idling(
+        assets: &Arc<dyn AnimAssets>,
+        setup: DataId,
+    ) -> Option<pyreal_animation::MotionDriver> {
+        let data = assets.setup(setup).filter(|d| d.parts.len() >= 6)?;
+        let idle = data
+            .default_motion_table
+            .and_then(|id| assets.motion_table(id))
+            .and_then(|t| {
+                let table = pyreal_animation::table::MotionTable::new(t);
+                let style = table.default_style();
+                let motion = table.style_default(style)?;
+                Some(table.cycle(style, motion)?.anims.clone())
+            });
+        let mut body = preview_body(Arc::clone(assets), data)?;
+        body.part_array.set_placement_frame(0, &mut body.sequence);
+        if let Some(idle) = idle {
+            body.sequence.clear();
+            for anim in idle {
+                body.sequence.append_animation(anim, &**assets);
+            }
+        }
+        Some(body)
+    }
+
+    /// Every body of many parts, at eight turns through what it plays and in three shapes of
+    /// view, has every corner of every part inside the view its reach frames, with the room
+    /// asked for.
+    #[test]
+    #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+    fn every_body_stands_whole_in_the_view_its_reach_frames_however_it_is_turned() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let assets: Arc<dyn AnimAssets> = Arc::new(
+            pyreal_world_data::anim_assets::DatAnimAssets::new(Arc::clone(&store)),
+        );
+        let mut boxes = MeshBoxes::default();
+        let fov = PreviewReach::FOV;
+        let up_most = pyreal_primitives::num::math::tanf(fov / 2.0);
+        let (mut seen, mut tallest, mut widest) = (0_u32, (0.0_f32, 0), (0.0_f32, 0));
+        for raw in 0x0200_0001..=0x0200_2400_u32 {
+            let Some(mut body) = idling(&assets, DataId(raw)) else {
+                continue;
+            };
+            let mut frame = Frame::default();
+            let reach = reach_while_playing(&body, &frame, &store, &mut boxes);
+            if reach.high - reach.low < 0.05 || reach.out < 0.05 {
+                continue;
+            }
+            seen += 1;
+            if reach.high - reach.low > tallest.0 {
+                tallest = (reach.high - reach.low, raw);
+            }
+            if reach.out > widest.0 {
+                widest = (reach.out, raw);
+            }
+            let mut now = 0.0;
+            for turn in 0..8_u8 {
+                pyreal_terrain::math::set_heading(&mut frame, f32::from(turn) * 45.0);
+                // A third of a second on at each turn, so the turns see different poses.
+                for _ in 0..10 {
+                    now += 1.0 / 30.0;
+                    step_preview_body(&mut body, &frame, 1.0 / 30.0, now);
+                }
+                let corners = part_corners(&body.part_array, &store, &mut boxes);
+                for aspect in [0.6_f32, 1.0, 1.8] {
+                    let (back, up) = reach.camera(fov, aspect, PreviewReach::ROOM);
+                    for c in &corners {
+                        let ahead = c.y + back;
+                        assert!(ahead > 0.0, "{raw:08X}: a part behind the camera");
+                        let tall = (c.z - up).abs() / ahead / up_most;
+                        let wide = c.x.abs() / ahead / (up_most * aspect);
+                        assert!(
+                            tall <= 1.0 - PreviewReach::ROOM + 0.01
+                                && wide <= 1.0 - PreviewReach::ROOM + 0.01,
+                            "{raw:08X} turned {turn} in a view {aspect} wide: {tall} {wide}"
+                        );
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "{seen} bodies; the tallest {:08X} at {:.1} m, the widest {:08X} at {:.1} m",
+            tallest.1, tallest.0, widest.1, widest.0
+        );
+        assert!(seen > 500, "{seen} bodies were framed");
     }
 }

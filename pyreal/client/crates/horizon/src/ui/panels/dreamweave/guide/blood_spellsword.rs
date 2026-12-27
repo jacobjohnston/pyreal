@@ -52,7 +52,7 @@ pub fn blood_mage() -> Vec<Ability> {
             max_rank: 3,
             cost: &[1],
             skill: Some("Healing"),
-            summary: "Drain Health normally wastes whatever your own health cannot take. With this, the surplus heals your fellowship and your own summons nearby.",
+            summary: "Drain Health normally wastes whatever your own health cannot take. With this, the surplus heals your fellowship, your own summons and a few other allies nearby.",
             rows: vec![
                 mult("Share of the Drain surplus delivered", "%", &[40.0, 70.0, 100.0]),
                 fixed("Range to fellows and summons", "m", &[10.0]),
@@ -61,6 +61,7 @@ pub fn blood_mage() -> Vec<Ability> {
                 "No fellowship needed: a solo caster with a hurt summon in range still cascades. Monsters only.",
                 "The skill is uncapped, so the share can go past 100% (healing more than was drained).",
                 "Drain's own damage is the same at every rank.",
+                "The envoys of a World Event and the Allegiance Avatar's fighter in range are healed too. The patch notes of 2026-12-24 add your own fighting mule; the code snapshot is older than that.",
             ],
         },
         Ability {
@@ -196,7 +197,7 @@ pub fn blood_mage() -> Vec<Ability> {
             notes: &[
                 "The skill multiplies the ward fraction only, never the health you lose. No cap on it.",
                 "A recast refreshes the ward; an unspent ward expires with no refund. It absorbs monsters only, not players.",
-                "Sanguine Ward and Runic Ward do not stack their shield level; the larger applies.",
+                "Sanguine Ward and Runic Ward do not stack their shield level; the larger applies. While a ward holds, that level also adds to the armor level your Thorns reflects from.",
             ],
         },
     ]
@@ -298,7 +299,7 @@ pub fn spellsword() -> Vec<Ability> {
             notes: &[
                 "The skill speeds up how fast the pool fills; it never raises the cap.",
                 "Absorbs monster damage only: not other players, not hazards. Every landed hit refreshes the 12 s, even at the cap.",
-                "A lapsed ward starts again from zero. Runic Ward and Sanguine Ward do not stack their shield level; the larger applies.",
+                "A lapsed ward starts again from zero. Runic Ward and Sanguine Ward do not stack their shield level; the larger applies. While a ward holds, that level also adds to the armor level your Thorns reflects from.",
             ],
         },
         Ability {

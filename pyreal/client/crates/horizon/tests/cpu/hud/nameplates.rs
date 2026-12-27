@@ -453,3 +453,56 @@ fn the_game_is_told_of_the_health_bars_only_when_they_differ_from_shown() {
     assert_eq!(told(&h.frame(&state).requests), [true]);
     assert!(told(&h.frame(&state).requests).is_empty());
 }
+
+/// Three names, the farthest first, the first with a quest mark, each standing at its place of
+/// `at`; and how strongly each shows and how grey it is.
+fn crowd(at: [f32; 3], change: impl Fn(&mut GameState)) -> [(ObjectId, u32, f32); 3] {
+    use pyreal_client_model::server_feed::quest_givers::{QuestGiver, QuestMark};
+    let mut state = names_at(DRAWN);
+    state.target = None;
+    state.server_id = Some("dreamweave".into());
+    state.nameplates = [FAR, INSIDE, NEAR]
+        .iter()
+        .zip(at)
+        .map(|(id, x)| plate(*id, "Gotrok Lugian", (x, 500.0), 10.0))
+        .collect();
+    let mark = QuestGiver {
+        mark: QuestMark::TurnIn,
+        title: String::new(),
+        hint: String::new(),
+    };
+    state.quest_givers = [(FAR, mark)].into_iter().collect();
+    change(&mut state);
+    let mut h = harness();
+    h.frame(&state);
+    let names = names(&h.list);
+    [FAR, INSIDE, NEAR].map(|id| {
+        let (_, quads) = names.iter().find(|n| n.0 == id).expect("its name");
+        // All that is drawn over one body goes grey together, its mark with it.
+        assert!(quads.iter().all(|q| q.grey == quads[0].grey));
+        let shown = quads.iter().map(|q| q.colour >> 24).max();
+        (id, shown.expect("its quads"), quads[0].grey)
+    })
+}
+
+#[test]
+fn a_name_fades_and_greys_the_more_of_the_nearer_ones_lie_over_it() {
+    let apart = crowd([400.0, 800.0, 1200.0], |_| ());
+    assert!(apart.iter().all(|n| n.1 == 255 && n.2 == 0.0), "{apart:?}");
+    let [far, middle, near] = crowd([800.0; 3], |_| ());
+    assert_eq!((near.1, near.2), (255, 0.0));
+    assert!(middle.1 < 200 && middle.2 > 0.3, "{middle:?}");
+    assert!(far.1 < middle.1 && far.2 > middle.2, "{far:?} {middle:?}");
+    // One only touched at its end fades less than one covered.
+    let w = 95.0;
+    let [_, touched, _] = crowd([400.0, 800.0, 800.0 + w - 20.0], |_| ());
+    assert!(touched.1 > middle.1 && touched.2 > 0.0, "{touched:?}");
+}
+
+#[test]
+fn a_name_hidden_behind_a_wall_fades_none_behind_it() {
+    let seen = crowd([800.0, 800.0, 800.0], |s| {
+        s.in_sight = Some([FAR].into_iter().collect());
+    });
+    assert_eq!((seen[0].1, seen[0].2), (255, 0.0));
+}

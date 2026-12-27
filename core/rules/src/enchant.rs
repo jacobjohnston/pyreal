@@ -433,8 +433,7 @@ impl EnchantmentRegistry {
         let ok = self.update_enchantment(e);
         // The client's list insert counts **only** when its replace attempt answered 0 and it
         // therefore inserted at the list head; a replacement of an existing layer changes no
-        // counter, and neither does the permanent-replaces-timed arm. Both leave the list length
-        // unchanged, which is what this tests.
+        // counter. It leaves the list length unchanged, which is what this tests.
         if ok && self.mult_list.len() + self.add_list.len() > before {
             let b = beneficial(e.spell_id());
             self.update_spell_totals(&e, 1, b);
@@ -476,18 +475,8 @@ impl EnchantmentRegistry {
         } else {
             return false;
         };
-        // A permanent enchantment replaces an existing timed
-        // entry with the same low-16 spell id; otherwise it is inserted at the head and the
-        // helpful/harmful counter is bumped.
-        if e.duration <= 0.0 {
-            if let Some(slot) = list
-                .iter_mut()
-                .find(|x| x.spell_id() == e.spell_id() && x.duration > 0.0)
-            {
-                *slot = e;
-                return true;
-            }
-        }
+        // Each layer of a spell is its own entry, as the server holds it: a worn item's permanent
+        // one never takes the place of the character's own timed cast.
         list.insert(0, e);
         // Counting this insertion needs the spell table's `_bitfield` bit 2 to choose the counter.
         // Until a caller supplies it, count nothing rather than
@@ -1514,27 +1503,29 @@ mod tests {
         assert_eq!(late.start_time, 100.4 - 2.0);
     }
 
-    /// Oracle: §6's registry-maintenance paragraph — a permanent enchantment replaces a *timed*
-    /// entry with the same low-16 spell id.
+    /// A worn item's own spell stands beside the character's cast of the same spell, and the cast
+    /// is still on once the item is put away.
     #[test]
-    fn a_permanent_enchantment_replaces_a_timed_one_of_the_same_spell() {
+    fn a_worn_items_spell_leaves_the_characters_own_cast_of_it_on() {
         let mut reg = EnchantmentRegistry::default();
-        let mut timed = ench(1, 1, 0.0, ench_type::ADDITIVE | ench_type::INT, 5, 1.0);
-        timed.id = 0x0001_0064;
-        timed.duration = 60.0;
-        assert!(reg.update_enchantment(timed));
+        let mut own = ench(1, 1, 0.0, ench_type::ADDITIVE | ench_type::INT, 5, 1.0);
+        own.id = 0x0001_0064;
+        own.duration = 60.0;
+        assert!(reg.update_enchantment(own));
 
-        let mut perm = timed;
-        perm.id = 0x0009_0064; // a different layer, so the id match fails
-        perm.duration = -1.0;
-        perm.smod.value = 7.0;
-        assert!(reg.update_enchantment(perm));
+        let mut items = own;
+        items.id = 0x0002_0064; // the next layer of the same spell
+        items.duration = -1.0;
+        assert!(reg.update_enchantment(items));
+        assert_eq!(reg.add_list.len(), 2, "both are on, as the server has them");
         assert_eq!(
-            reg.add_list.len(),
-            1,
-            "the permanent one replaced the timed one"
+            reg.enchant_int(5, 10, false, true),
+            11,
+            "one of a category counts"
         );
-        assert_eq!(reg.add_list[0].smod.value, 7.0);
+
+        assert!(reg.remove_enchantment(0x0002_0064));
+        assert_eq!(reg.add_list, [own], "the cast is still on");
     }
 
     /// An item's cooldown is held from its arrival to its removal: by this clock it can run out

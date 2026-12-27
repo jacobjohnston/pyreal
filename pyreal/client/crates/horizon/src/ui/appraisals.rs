@@ -81,6 +81,8 @@ pub struct Appraised {
     /// Its value and burden, where the appraisal says.
     pub value: Option<i32>,
     pub burden: Option<i32>,
+    /// The mod lines of its Use text, as DreamWeave writes them; read only on DreamWeave.
+    pub mods: Vec<pyreal_presentation::item_mods::Line>,
 }
 
 /// The gear ratings an appraisal shows, by property id: the thirteen rows, then Vitality.
@@ -142,6 +144,11 @@ impl Appraised {
             ratings: gear_ratings(view),
             value: view.value,
             burden: view.burden,
+            mods: view
+                .use_text
+                .as_deref()
+                .map(pyreal_presentation::item_mods::read)
+                .unwrap_or_default(),
         }
     }
 
@@ -1165,6 +1172,8 @@ pub struct Compared {
     /// The numbers; totals over the body parts and the worn items when `totals` is set.
     pub rows: Vec<Difference>,
     pub totals: bool,
+    /// On DreamWeave, the mods either has, the worn items' added up.
+    pub mods: Vec<pyreal_presentation::item_mods::Difference>,
 }
 
 /// `names` as a sentence lists them: "A", "A and B", "A, B and C".
@@ -1256,6 +1265,7 @@ pub fn compare_worn(places: u32, item: &[Stat], worn: &[WornStats<'_>]) -> Compa
         parts: part_rows,
         rows: compare(&totals(&[(covered, item)]), &totals(&pieces)),
         totals: true,
+        mods: Vec::new(),
     }
 }
 

@@ -9,6 +9,9 @@
 //! the counts `low_tapers` and `low_scarabs` that count as low. The other stops and the recall
 //! after each are [`super::end_rules`]'s.
 
+use pyreal_automation::Command;
+use pyreal_primitives::ObjectId;
+
 use super::end_rules::{Caster, EndRules, Home, NO_LIFESTONE_TIE, NO_PORTAL_TIE};
 
 /// How the character recalls.
@@ -207,7 +210,7 @@ impl DeathRecall {
         };
         matches!(self.state, State::Trying { .. }).then(|| {
             self.give_up();
-            format!("The recall after the death has no {what} to go to, so it was skipped.")
+            format!("Recall after death skipped because no {what} destination is available.")
         })
     }
 
@@ -271,7 +274,7 @@ impl DeathRecall {
                 {
                     self.state = State::Idle;
                     Step::Say(format!(
-                        "The recall after the death did not take the character anywhere in {fires} tries."
+                        "The recall after death failed to teleport your character after {fires} attempts."
                     ))
                 } else if s.now - last >= retry && fires < MAX_FIRES {
                     self.state = State::Trying {
@@ -318,24 +321,24 @@ pub fn spell_try(spell: u32, c: &Caster, wields: &mut usize) -> SpellTry {
     let taken_up = std::mem::take(wields);
     let name = Home::Spell(spell).name();
     let why = if !c.knows {
-        format!("You don't know {name}")
+        format!("Recall skipped because you have not learned {name}.")
     } else if !c.trained {
-        format!("{name} needs the Item Enchantment skill")
+        format!("{name} requires Item Enchantment. Recall skipped.")
     } else if c.held {
         return SpellTry::Cast;
     } else if taken_up < 2 * c.in_pack {
         *wields = taken_up + 1;
         return SpellTry::Wield(taken_up % c.in_pack);
     } else if c.in_pack > 0 {
-        format!("{name} needs a wand, staff or orb that you can hold")
+        format!("{name} requires a wand, staff or orb you can equip. Recall skipped.")
     } else {
-        format!("{name} needs a wand, staff or orb, and none is carried")
+        format!("{name} requires a wand, staff or orb. Recall skipped because none is available.")
     };
     let mut why = why;
     if let Some(first) = why.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    SpellTry::Cannot(format!("{why}, so the recall was skipped."))
+    SpellTry::Cannot(why)
 }
 
 /// From taking up a caster to the cast, where nothing else tries again.
@@ -522,6 +525,31 @@ impl LowComponents {
     }
 }
 
+/// The item of the `held` named `name`, any case, that can be used now, or why there is none:
+/// `cooling` is the seconds left of a cooldown.
+pub(super) fn carried(
+    world: &pyreal_client_model::World,
+    held: impl IntoIterator<Item = u32>,
+    cooling: impl Fn(u32) -> Option<f64>,
+    name: &str,
+) -> Result<u32, String> {
+    let mut why = Command::NOT_CARRIED;
+    for id in held {
+        let Some(w) = world.weenie(ObjectId(id)) else {
+            continue;
+        };
+        if !w.pwd.name.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let cooldown = w.pwd.cooldown_id.filter(|c| *c != 0);
+        if cooldown.and_then(&cooling).is_none_or(|left| left <= 0.0) {
+            return Ok(id);
+        }
+        why = Command::COOLING_DOWN;
+    }
+    Err(format!("{name} {why}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,7 +676,7 @@ mod tests {
             let SpellTry::Cannot(why) = at(none) else {
                 panic!("{none:?} can work");
             };
-            assert!(why.ends_with("so the recall was skipped."), "{why}");
+            assert!(why.contains("Recall skipped"), "{why}");
         }
 
         let way = Way::Spell(PRIMARY_PORTAL_RECALL);
@@ -679,7 +707,7 @@ mod tests {
             match spell_try(PRIMARY_PORTAL_RECALL, &c, &mut wields) {
                 SpellTry::Wield(n) => tried.push(n),
                 SpellTry::Cannot(why) => {
-                    assert!(why.contains("that you can hold"), "{why}");
+                    assert!(why.contains("you can equip"), "{why}");
                     break;
                 }
                 SpellTry::Cast => panic!("none is held"),
@@ -764,5 +792,26 @@ mod tests {
         assert_eq!(low.check(&s, true, &carry(9, 5)), Low::No);
         let none = component_counts([("Prismatic Taper", 9)]);
         assert_eq!(low.check(&s, true, &none), stop("Lead Scarab 0, tapers 9"));
+    }
+
+    #[test]
+    fn a_carried_item_is_found_by_its_name_and_waited_for_while_it_cools_down() {
+        let mut world = pyreal_client_model::World::new();
+        for (id, name, cooldown) in [(1, "Stamped Drift Gem", 7), (2, "Facility Hub Gem", 0)] {
+            let mut w = pyreal_client_model::Weenie::new(ObjectId(id));
+            w.pwd.name = name.into();
+            w.pwd.cooldown_id = Some(cooldown);
+            world.tables.weenies.insert(ObjectId(id), w);
+        }
+        let find = |name: &str, held: &[u32], left: Option<f64>| {
+            carried(&world, held.iter().copied(), |_| left, name)
+        };
+        assert_eq!(find("stamped drift gem", &[2, 1], None), Ok(1));
+        assert_eq!(find("Stamped Drift Gem", &[1], Some(-1.0)), Ok(1));
+        assert_eq!(find("Facility Hub Gem", &[1, 2], Some(9.0)), Ok(2));
+        let why = |r: Result<u32, String>| r.expect_err("not now");
+        assert!(why(find("Stamped Drift Gem", &[1], Some(9.0))).contains(Command::COOLING_DOWN));
+        assert!(why(find("Stamped Drift Gem", &[2], None)).contains(Command::NOT_CARRIED));
+        assert!(why(find("Drift", &[1, 2], None)).contains(Command::NOT_CARRIED));
     }
 }

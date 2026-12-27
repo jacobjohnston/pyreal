@@ -739,3 +739,84 @@ fn an_item_s_rarity_colors_follow_color_items_by_rarity() {
     frames(&mut h, &state, 2);
     assert_eq!(colours(&h), graded);
 }
+
+/// The lines of the details shown for the first slot's item, once its era's lists are read.
+fn noted_lines(h: &mut Harness, state: &GameState) -> Vec<String> {
+    rest_on_the_helm(h, state);
+    for _ in 0..500 {
+        let shown = h.ui.windows.item_details();
+        let noted = |l: &str| l.starts_with("Give this") || l.contains("cook");
+        if shown[0].lines.iter().any(|(l, _)| noted(l)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.frame(state);
+    }
+    let shown = &h.ui.windows.item_details()[0];
+    shown.lines.iter().map(|(l, _)| l.clone()).collect()
+}
+
+/// A Drudge Charm in the pack instead of the helm, of `wcid`.
+fn carrying_a_charm(wcid: u32, era_id: pyreal_primitives::EraId) -> GameState {
+    carrying_a("Drudge Charm", wcid, era_id)
+}
+
+fn carrying_a(name: &str, wcid: u32, era_id: pyreal_primitives::EraId) -> GameState {
+    let mut state = carrying();
+    state.era_id = era_id;
+    state.pack[0].name = name.into();
+    state.pack[0].wcid = wcid;
+    state
+}
+
+#[test]
+fn an_item_people_take_for_a_reward_ends_its_details_with_who() {
+    use pyreal_primitives::EraId;
+    let launch = "Give this to a Collector, Hardunna, Lou Ka, or others for a reward.";
+    let mut h = Harness::with_built_in_art();
+    let mut state = carrying_a_charm(3669, EraId::Launch);
+    // Said while the assessment is waited for, and once, at the end, when it is in.
+    let lines = noted_lines(&mut h, &state);
+    assert_eq!(lines, ["Assessing...", "", launch]);
+    state.appraised = vec![appraised(NEW_HELM, "Drudge Charm", true, 0.0)];
+    let lines = noted_lines(&mut h, &state);
+    assert!(lines.contains(&"Value: 1,200".to_owned()), "{lines:?}");
+    assert_eq!(lines.last().unwrap(), launch);
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with("Give this")).count(),
+        1
+    );
+    // The details kept and pasted to chat are the game's own text.
+    let kept = &state.appraised[0].detail.runs;
+    assert!(kept.iter().all(|(l, ..)| !l.starts_with("Give this")));
+}
+
+#[test]
+fn an_item_of_unknown_class_says_nothing_of_a_turn_in() {
+    use pyreal_primitives::EraId;
+    let mut h = Harness::with_built_in_art();
+    let mut state = carrying_a_charm(0, EraId::Eor);
+    state.appraised = vec![appraised(NEW_HELM, "Drudge Charm", true, 0.0)];
+    let lines = noted_lines(&mut h, &state);
+    assert!(
+        lines.iter().all(|l| !l.starts_with("Give this")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn an_item_used_in_crafting_says_so_in_its_details_and_not_in_what_is_pasted() {
+    use pyreal_primitives::EraId;
+    let mut h = Harness::with_built_in_art();
+    let mut state = carrying_a("Tusker Spit", 29204, EraId::Eor);
+    state.appraised = vec![appraised(NEW_HELM, "Tusker Spit", true, 0.0)];
+    let lines = noted_lines(&mut h, &state);
+    let [.., blank, rumor] = lines.as_slice() else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(blank, "");
+    assert!(rumor.contains("cook"), "{rumor}");
+    assert_eq!(lines.iter().filter(|l| *l == rumor).count(), 1);
+    let kept = &state.appraised[0].detail.runs;
+    assert!(kept.iter().all(|(l, ..)| !l.contains("cook")));
+}

@@ -201,3 +201,50 @@ fn wielding_an_unselected_stack_takes_all_of_it() {
         req.0
     );
 }
+
+/// A person who keeps a shop, as a mule does, let go on in the world or by name: the shop is
+/// asked for, the item waits for its sell list, and nothing goes on the ground.
+#[test]
+fn an_item_dropped_on_a_vendor_waits_for_its_sell_list_and_not_the_ground() {
+    const VENDOR: ObjectId = ObjectId(0x8000_0040);
+    for (shop_open, by_name) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut w = a_pack_with_room_for_ten(30);
+        let mut mule = pyreal_client_model::Weenie::new(VENDOR);
+        mule.pwd.name = "Vault".into();
+        mule.pwd.obj_type = pyreal_rules::weenie::item_type::CREATURE;
+        mule.pwd.bitfield = bitfield::VENDOR;
+        w.tables.weenies.insert(VENDOR, mule);
+        w.tables.weenies.get_mut(PILE).expect("held").pwd.value = Some(90);
+        w.tables.weenies.get_mut(PILE).expect("held").pwd.obj_type =
+            pyreal_rules::weenie::item_type::MONEY;
+        w.shop.profile.item_types = u32::MAX;
+        w.shop.profile.min_value = -1;
+        w.shop.profile.max_value = -1;
+        w.shop.vendor_id = shop_open.then_some(VENDOR);
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        let split = w.split;
+        w.attempt_place_in_3d(
+            &mut req,
+            &mut out,
+            PILE,
+            Some(VENDOR),
+            !by_name,
+            true,
+            split,
+            ServerTime(1.0),
+        );
+        let what = format!("open {shop_open}, by name {by_name}: {:?}", req.0);
+        assert!(
+            !req.0
+                .iter()
+                .any(|r| matches!(r, Request::DropItem(_) | Request::GiveObjectRequest(_))),
+            "{what}"
+        );
+        if shop_open {
+            assert!(w.shop.sell_list.iter().any(|(id, _)| *id == PILE), "{what}");
+        } else {
+            assert_eq!(w.shop.attempt_open_vendor, Some(VENDOR), "{what}");
+            assert_eq!(w.shop.attempt_sale_object, Some(PILE), "{what}");
+        }
+    }
+}

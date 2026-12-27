@@ -117,7 +117,8 @@ struct Frame {
     // Its fog: rgb its colour in scene units, w how thick it is per metre (0: none).
     ambience_fog: vec4<f32>,
     // x: the hard terrain types the rain wets most (u32 bits, one a type); y: how much snow lies on
-    // the tops of what stands on snowy land, snowing or not, 0 to 1.
+    // the tops of what stands on snowy land, snowing or not, 0 to 1; z: the slot and one of a
+    // picture of the whole view drawn in the sky's place under the retail calibration (u32 bits, 0: none).
     rain_ground: vec4<f32>,
     // How rooms are lit (ambience.rs's `room_words`): x a sealed room's flat light, retail's scale;
     // y the share of its lamps' light kept between them; z the metres a lamp lights at its whole
@@ -133,10 +134,14 @@ struct Frame {
     // The navigation marks (renderer.rs's `NavMarks`): x how many are laid.
     nav_count: vec4<u32>,
     // Each one's middle, w its radius, metres.
-    nav: array<vec4<f32>, 64>,
+    nav: array<vec4<f32>, 128>,
     // Each one's x colour (packed RGBA8), y its picture (low byte), 0x100 the point walked to next,
-    // 0x200 a trail from the mark before it; z a jump's way (f32 bits, radians clockwise from north).
-    nav_style: array<vec4<u32>, 64>,
+    // 0x200 a trail from the mark before it, bits 16 to 23 where in a dash that starts (256ths);
+    // z a jump's way (f32 bits, radians clockwise from north).
+    nav_style: array<vec4<u32>, 128>,
+    // The circle each eight of them lie in with their trails: xy its middle, z its radius, w the
+    // largest of their own, metres.
+    nav_groups: array<vec4<f32>, 16>,
     // The land's passability (renderer.rs's `LandShade`): xy where its grid's south-west corner
     // lies, render space; z a cell's side, metres (0: none drawn); w the cells along a side.
     passing: vec4<f32>,
@@ -156,6 +161,11 @@ struct Frame {
     // The hazard floors drawn as trap zones: each the box round a cell's floor, its low corner then
     // its high one, render space.
     passing_floors: array<vec4<f32>, 64>,
+    // The waypoint's beacon (waypoint_beacon.rs): xyz its foot, w its glow's radius (0: none).
+    beacon: vec4<f32>,
+    // x: its height, metres; y: its strength; z: how strongly it lights the ground at its
+    // foot; w: 1 for the spiral, 0 for the pillar.
+    beacon_look: vec4<f32>,
 }
 
 const F_PHYSICAL: u32 = 1u;
@@ -393,6 +403,26 @@ const KIND_OOZE: u32 = 13u;
 // `SurfaceKind::Lava`: retail's lava sheets, a crust drifting over molten rock (`gbuffer.wgsl`'s `lava`).
 const KIND_LAVA: u32 = 14u;
 
+// How much of its colour a glowing eye's white light keeps.
+const EYE_TINT: f32 = 0.3;
+
+// How bright an ember is against an Empyrean's eye.
+const EMBER_LIGHT: f32 = 0.2;
+
+// Whether a glowing eye's light is an ember's (`EyeLight::word`).
+fn eye_ember(m: Material) -> bool {
+    return m.emissive.x > 1.5;
+}
+
+// The colour of a glowing eye's light, `white` of the way to white (crate::eye_glow); an ember's is
+// its own throughout.
+fn eye_colour(m: Material, white: f32) -> vec3<f32> {
+    if (eye_ember(m)) {
+        return m.emissive.yzw * EMBER_LIGHT;
+    }
+    return mix(m.emissive.yzw, mix(vec3<f32>(1.0), m.emissive.yzw, EYE_TINT), white);
+}
+
 @group(0) @binding(0) var<uniform> frame: Frame;
 // [0] the exposure the HDR target is drawn at this frame (last frame's adapted exposure).
 @group(0) @binding(1) var<storage, read> exposure_in: array<f32, 4>;
@@ -416,6 +446,19 @@ fn mip_scale() -> f32 {
 // `x` times itself, whatever its sign: `pow` of a negative number is undefined on some backends.
 fn squared(x: f32) -> f32 {
     return x * x;
+}
+
+// How much brighter a storm's lightning makes the sky's light at a full flash
+// (`weather::FLASH_SKY`).
+const FLASH_SKY: f32 = 12.0;
+// The lightning's colour, its luma 1 (`weather::FLASH_HUE`).
+const FLASH_HUE: vec3<f32> = vec3<f32>(0.885, 1.022, 1.12);
+
+// The sky's light without the lightning, as the sky's own picture (`sky_radiance`) has it.
+fn calm_sky() -> vec3<f32> {
+    let more = FLASH_SKY * frame.jitter.w;
+    let s = frame.sky_light.rgb;
+    return max(s - FLASH_HUE * (luma(s) * more / (1.0 + more)), vec3<f32>(0.0));
 }
 
 fn luma(c: vec3<f32>) -> f32 {
@@ -492,6 +535,10 @@ fn oct_decode(e: vec2<f32>) -> vec3<f32> {
 // In scene units under the physical calibration. The dats' sun never sets, so its disc goes with
 // the daylight.
 fn sky_colour(dir: vec3<f32>) -> vec3<f32> {
+    // Retail's own sky is drawn: the land fades to its fog.
+    if (bitcast<u32>(frame.rain_ground.z) != 0u) {
+        return frame.fog.rgb;
+    }
     let up = clamp(dir.z, -0.2, 1.0);
     let horizon = frame.fog.rgb;
     let zenith = horizon * vec3<f32>(0.45, 0.62, 1.0) * 0.9;
@@ -509,6 +556,9 @@ fn sky_colour(dir: vec3<f32>) -> vec3<f32> {
 // How much fog lies over a point `dist` metres away across the ground: the world fog, closed
 // before the edge of the loaded area.
 fn fog_amount(dist: f32) -> f32 {
+    if (bitcast<u32>(frame.rain_ground.z) != 0u) {
+        return saturate((dist - frame.fog.w) / max(frame.params.x - frame.fog.w, 1.0));
+    }
     return smoothstep(frame.fog.w, frame.params.x, dist);
 }
 
@@ -653,6 +703,22 @@ fn glow_mapped(m: Material) -> bool {
 fn glow_map_light(colour: vec3<f32>, strength: f32) -> vec3<f32> {
     let e = max(pre_exposure(), 1e-6);
     return colour * strength * clamp(GLOW_MAP_UNITS * e, GLOW_MAP_SCREEN.x, GLOW_MAP_SCREEN.y) / e;
+}
+
+// A lit eye's whole glow on screen, in multiples of its colour: past white, for the bloom, but
+// not so far that its iris is lost.
+const EYE_SCREEN: f32 = 3.2;
+
+// Whether material `m` is a face picture whose eyes glow (crate::eye_glow).
+fn eyes_lit(m: Material) -> bool {
+    return (m.flags & (M_FACE | M_LUMINOUS)) == M_FACE && m.emissive.x > 0.0;
+}
+
+// The light, scene units, of a face whose eyes glow, as the G-buffer's emissive holds it: its
+// square root, so the faint light round an eye keeps its steps. `white` as `eye_colour`'s.
+fn eye_light(m: Material, held: f32, white: f32) -> vec3<f32> {
+    let e = max(pre_exposure(), 1e-6);
+    return eye_colour(m, white) * held * held * EYE_SCREEN / e;
 }
 
 // The colour and glow of a surface of `flags`: a lit window's (`M_NIGHT_GLOW`) from dusk to dawn

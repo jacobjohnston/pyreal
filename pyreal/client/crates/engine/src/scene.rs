@@ -489,8 +489,13 @@ pub struct Scene {
     /// lips [`crate::ooze::Bodies`] draws.
     // ORDER-OK: looked up by id, never iterated.
     pub sheets: std::collections::HashMap<u32, Vec<crate::ooze::SheetPart>>,
+    /// While this holds a list, each sub-mesh added is noted: its first index and its triangles'
+    /// corners.
+    pub noted_cards: Option<Vec<(u32, Vec<crate::asset::mesh::Vertex>)>>,
     /// A degrade link changed under placed instances: the counts are taken again.
     recount: bool,
+    /// Every degrade level gives way at its switch at once, as retail's did, with no crossfade.
+    pub hard_switches: bool,
     /// Times the bucket layout was made.
     layouts: u64,
     /// Meshes kept whatever draws them (the previews', the cover's).
@@ -642,7 +647,9 @@ impl Scene {
             unused_since: Vec::new(),
             use_clock: 1,
             sheets: std::collections::HashMap::new(),
+            noted_cards: None,
             recount: false,
+            hard_switches: false,
             layouts: 0,
             pinned: std::collections::BTreeSet::new(),
             static_epoch: 0,
@@ -708,6 +715,14 @@ impl Scene {
             .submeshes
             .iter()
             .fold(Effects::NONE, |a, s| a.and(mesh.marks(s)));
+        if let Some(cards) = self.noted_cards.as_mut() {
+            for s in &mesh.submeshes {
+                let at = s.first_index as usize..(s.first_index + s.index_count) as usize;
+                let corners = mesh.indices.get(at).unwrap_or_default().iter();
+                let corners = corners.filter_map(|&i| mesh.vertices.get(i as usize).copied());
+                cards.push((fi + s.first_index, corners.collect()));
+            }
+        }
         let draws = mesh
             .submeshes
             .iter()
@@ -1740,9 +1755,9 @@ impl Scene {
             // Where its distance is measured from beside the edge ([`Self::measured_from`]).
             #[allow(clippy::cast_possible_truncation)] // a mesh's slot
             let own = self.measured_from(MeshId(m as u32)).unwrap_or(mesh.center);
-            // A stand-in's edge is negative: it gives way at its switch, with no crossfade.
+            // A negative edge gives way at its switch, with no crossfade: a stand-in's.
             #[allow(clippy::cast_possible_truncation)] // a mesh's slot
-            let edge = if self.stands_in_for(MeshId(m as u32)).is_some() {
+            let edge = if self.hard_switches || self.stands_in_for(MeshId(m as u32)).is_some() {
                 -1.0
             } else {
                 mesh.edge

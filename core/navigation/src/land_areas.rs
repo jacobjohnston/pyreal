@@ -8,7 +8,9 @@
 //!
 //! An area of fewer than [`LEAST_AREA`] triangles is a pocket, not an area: a ledge on a hillside or
 //! a hollow among steep slopes. A place in a pocket, or on a triangle too steep or too wet to walk,
-//! is taken to be in the nearest area round it, so pockets never part the land round them.
+//! is taken to be in the nearest area round it, so pockets never part the land round them. A small
+//! area (fewer than [`LEAST_WIDE`]) is as closed to a walk from outside as a large one, but a body
+//! standing on one with no other way off may still go down its side ([`LandAreas::off_small`]).
 //!
 //! The terrain alone decides: buildings, walls, bridges and stairs are not counted. A town wall
 //! parts nothing here, and a stair or ramp up a cliff joins nothing.
@@ -22,9 +24,14 @@ use pyreal_physics::globals::FLOOR_Z;
 use pyreal_physics::land::{split_hash, LandblockCollision, WaterType};
 use pyreal_primitives::{LandblockId, Position};
 
-/// The fewest triangles an area has; a run of fewer is a pocket. About 36 000 square metres, a
-/// square 190 metres a side: the top of the Crystalline Crag is many times this.
-pub const LEAST_AREA: u32 = 128;
+/// The fewest triangles an area has; a run of fewer is a pocket. Two land cells a side. The small
+/// plateau of Timaru has 51. Of the End of Retail land's runs of 8 to 127 with anything placed on
+/// them (54), a route round the statics from the land outside reaches none.
+pub const LEAST_AREA: u32 = 8;
+
+/// The fewest triangles of an area that is not small. About 36 000 square metres, a square 190
+/// metres a side: the top of the Crystalline Crag is many times this.
+pub const LEAST_WIDE: u32 = 128;
 
 /// How far round a place on no area's triangle its area is looked for, in land cells.
 const NEAREST_CELLS: i32 = 6;
@@ -384,8 +391,8 @@ impl LandAreas {
         self.sizes.get(area as usize).copied()
     }
 
-    /// The area of triangle `which` of global land cell `gx, gy`.
-    fn at_cell(&self, gx: i32, gy: i32, which: usize) -> Option<u32> {
+    /// The area of triangle `which` of global land cell `gx, gy`, of at least `least` triangles.
+    fn at_cell(&self, gx: i32, gy: i32, which: usize, least: u32) -> Option<u32> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let limit = (BLOCKS * CELLS) as i32;
         if !(0..limit).contains(&gx) || !(0..limit).contains(&gy) {
@@ -400,6 +407,7 @@ impl LandAreas {
                 Some(each[triangle(gx % CELLS, gy % CELLS, which)]).filter(|&a| a != NONE)
             }
         }
+        .filter(|&a| self.size(a).is_some_and(|s| s >= least))
     }
 
     /// The area a body standing at `p` walks in: the land at its spot, or, where that is in no
@@ -407,6 +415,21 @@ impl LandAreas {
     /// the land or in a building on it; `None` for a place no area is near.
     #[must_use]
     pub fn area_at(&self, p: &Position) -> Option<u32> {
+        self.area_of(p, LEAST_AREA)
+    }
+
+    /// The small area `p` is in, and the nearest one that is not small, which going down its side
+    /// leads to; `None` where `p` is in no small area.
+    #[must_use]
+    pub fn off_small(&self, p: &Position) -> Option<(u32, u32)> {
+        let small = self
+            .area_at(p)
+            .filter(|&a| self.size(a).is_some_and(|s| s < LEAST_WIDE))?;
+        Some((small, self.area_of(p, LEAST_WIDE)?))
+    }
+
+    /// [`Self::area_at`] among the areas of at least `least` triangles.
+    fn area_of(&self, p: &Position, least: u32) -> Option<u32> {
         let block = p.cell.0 >> 16;
         #[allow(clippy::cast_precision_loss)]
         let (gx, gy) = (
@@ -424,7 +447,7 @@ impl LandAreas {
         // The first triangle is the south-east half under a south-west to north-east diagonal,
         // else the south-west half.
         let which = usize::from(if split { fy > fx } else { fx + fy > 1.0 });
-        if let Some(a) = self.at_cell(cx, cy, which) {
+        if let Some(a) = self.at_cell(cx, cy, which, least) {
             return Some(a);
         }
         // The nearest triangle in an area, by its middle, ring by ring of cells outward.
@@ -439,7 +462,7 @@ impl LandAreas {
                     #[allow(clippy::cast_sign_loss)]
                     let s = x >= 0 && y >= 0 && split_hash(x as u32, y as u32);
                     for w in 0..2 {
-                        let Some(a) = self.at_cell(x, y, w) else {
+                        let Some(a) = self.at_cell(x, y, w, least) else {
                             continue;
                         };
                         let (mx, my) = middle(s, w);

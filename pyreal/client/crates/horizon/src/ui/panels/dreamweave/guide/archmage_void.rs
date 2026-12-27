@@ -1,6 +1,6 @@
 //! The Archmage and Void / Summon class abilities (`AbilityGuide.ArchmageVoid.cs`).
 
-use super::{capped, custom, fixed, mult, mult_max, pick, Ability, Affinity, Class};
+use super::{add_cap, capped, custom, fixed, mult, mult_max, pick, Ability, Affinity, Class};
 
 /// Empowered Summons' lifespan bonus in percent: +1% per 10 Loyalty (7.5 Specialized), to 100%.
 fn lifespan_bonus(a: Affinity) -> f64 {
@@ -87,16 +87,19 @@ pub fn archmage() -> Vec<Ability> {
             max_rank: 3,
             cost: &[1],
             skill: Some("Magic Defense"),
-            summary: "A share of every hit you take is paid from your mana instead of your health, one mana for each point of health saved.",
+            summary: "A share of every hit you take is paid from your mana instead of your health, one mana for each point of health saved. While you are casting, it also shields you against physical attacks from the front.",
             rows: vec![
-                capped("Share of each hit paid from mana", "%", 30.0, &[6.0, 12.0, 18.0]),
+                capped("Share of each hit paid from mana", "%", 40.0, &[8.0, 16.0, 24.0]),
                 fixed("Mana kept in reserve (never spent below this)", "", &[50.0]),
                 fixed("Mana spent per point of health saved", "", &[1.0]),
+                fixed("Shield level while you are casting (frontal, monsters)", "", &[100.0]),
             ],
             notes: &[
                 "Covers melee, missiles, hotspots, war, void and life bolts, Harm, Drain and DoT ticks. It does not cover hazard-library hits.",
                 "Direct hits are absorbed only when a monster lands them (not players, not yourself). If mana runs short, only part of the share is paid.",
-                "The skill raises the share, but the total is capped at 30%.",
+                "The skill raises the share, but the total is capped at 40%.",
+                "The casting shield holds from the start of a cast to the spell's release. It is the same at every rank and stops only monsters' physical attacks from the front.",
+                "The share and its cap are from the patch notes of 2026-11-08. The server code's own defaults are still 6/12/18% and a 30% cap, so DreamWeave may tune them.",
             ],
         },
         Ability {
@@ -106,12 +109,19 @@ pub fn archmage() -> Vec<Ability> {
             max_rank: 3,
             cost: &[1],
             skill: Some("Magic Item Tinkering"),
-            summary: "Each damaging spell projectile that lands has a chance to be cast again at the same target for free: no mana and no wind-up.",
-            rows: vec![mult("Chance of a free recast", "%", &[8.0, 16.0, 24.0])],
+            summary: "A harmful spell you cast, or a Heal or Revitalize, has a chance to leave an Echo Wisp beside you. For a few seconds the wisp casts the same spell again and again for free, as if you had cast it.",
+            rows: vec![
+                mult("Chance a cast leaves an Echo Wisp", "%", &[12.0, 24.0, 36.0]),
+                fixed("Wisp lasts", "s", &[9.0]),
+                fixed("Shortest wait between the wisp's casts", "s", &[2.0]),
+                fixed("Longest wait between the wisp's casts", "s", &[3.0]),
+                fixed("Most wisps at once", "", &[3.0]),
+            ],
             notes: &[
-                "Any school's damaging projectile qualifies. The echo is a full second cast with its own resist and crit rolls.",
-                "An echo never echoes, and Spell AOE splashes cannot echo. Spell AOE can splash off an echo. Nothing is echoed at a dead target.",
-                "It also fires off Spellsword procs. The skill raises the chance with no cap.",
+                "One roll per harmful cast of any school, and per Heal or Revitalize on you or a fellow. The wisp's casts count as your own, with your skill, bonuses and procs, and cost no mana.",
+                "A damage spell stays on its target until it dies, then moves on. A debuff moves on to enemies that lack it. A heal moves on to the most hurt member of your fellowship once its target is full.",
+                "A wisp's cast never leaves another wisp, and with three wisps out a winning roll summons none. It also rolls on Spellsword procs. The skill raises the chance with no cap.",
+                "The chance is from the patch notes of 2026-11-08, written before the wisp replaced the single recast on 2026-11-27. The server code's own default is still 8/16/24%, so DreamWeave may tune it.",
             ],
         },
         Ability {
@@ -136,6 +146,22 @@ pub fn archmage() -> Vec<Ability> {
                 "Lightning and Frost last 10 s and are refreshed by a new hit. Acid burns in 3 ticks, one every 2 s. After a stun ends the target is immune to another for 8 s.",
                 "Pierce does one thing per hit, whichever gives more: ignore the resistance (it stacks with Arcane Hollow) or add the damage. Immune targets get neither.",
                 "Nether and life spells do nothing. Monsters only (never players or pets). Spell AOE, Cascade and Echo children apply it too.",
+            ],
+        },
+        Ability {
+            name: "Elemental Rend",
+            class: Class::Archmage,
+            tier: 3,
+            max_rank: 3,
+            cost: &[1],
+            skill: Some("Arcane Lore"),
+            summary: "A damaging spell projectile that lands on a monster has a chance to put the matching element's Vulnerability on it, at the level of the spell that landed.",
+            rows: vec![add_cap("Chance per landed spell projectile", "%", 20.0, &[10.0, 18.0, 26.0])],
+            notes: &[
+                "Fire, frost, acid, lightning, slash, pierce and bludgeon spells can proc it. Void and life spells cannot: they have no matching Vulnerability. Monsters only, never players.",
+                "The level follows the spell: a level 8 fire bolt puts the Incantation of Fire Vulnerability on the target. The usual stacking rules for enchantments apply.",
+                "The skill can add at most 20 points of chance (rank 3 reaches that around Arcane Lore 855 Trained or 549 Specialized). The Elemental Rend gear mod adds on top.",
+                "It stands beside Elemental Proficiency and you can hold both. Spell AOE splashes and Echo Cast recasts can proc it too.",
             ],
         },
         Ability {
@@ -283,13 +309,15 @@ pub fn void_summon() -> Vec<Ability> {
             max_rank: 3,
             cost: &[2],
             skill: Some("Jump"),
-            summary: "When a monster's blow would kill you and a combat pet is alive, the pet dies in your place and you are left at a share of your maximum health. It can fire only once per cooldown.",
+            summary: "When a monster's blow would kill you and a combat pet is alive, the pet dies in your place and you are left at a share of your maximum health, safe from monsters for a few seconds. It can fire only once per cooldown.",
             rows: vec![
-                capped("Health you are left with (of maximum)", "%", 100.0, &[10.0, 10.0, 10.0]),
+                capped("Health you are left with (of maximum)", "%", 100.0, &[20.0, 40.0, 60.0]),
                 fixed("Cooldown between saves", "s", &[360.0, 240.0, 120.0]),
+                fixed("Monsters cannot hurt you after a save for", "s", &[5.0]),
             ],
             notes: &[
-                "Rank buys a shorter cooldown (6, 4 and 2 minutes), not a bigger restore. Jump raises the restore only; it never shortens the cooldown.",
+                "Rank buys a bigger restore and a shorter cooldown (6, 4 and 2 minutes). Jump raises the restore only, up to your full health; it never shortens the cooldown.",
+                "The 5 seconds of safety stop monsters' damage only. Hazards and other players can still hurt you.",
                 "With no live pet there is no save. If your health is already above the restore line, the hit is simply reduced to leave you there.",
                 "Costs 2 points per rank (6 in all).",
             ],

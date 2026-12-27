@@ -1,6 +1,7 @@
 //! Monster rules: what to do with each monster by its name, as the player writes them.
 
 use std::borrow::Cow;
+use std::time::Duration;
 
 use pyreal_plugin_api::combat::{DamageType, Height};
 
@@ -47,6 +48,21 @@ impl Debuff {
         Self::Corrosion,
     ];
 
+    /// [`Self::ALL`] in the order RynthAi casts them.
+    pub const CAST_ORDER: [Self; 11] = [
+        Self::Imperil,
+        Self::Vulnerability,
+        Self::Fester,
+        Self::Yield,
+        Self::Broadside,
+        Self::Gravity,
+        Self::Corrosion,
+        Self::Corruption,
+        Self::Destructive,
+        Self::Weaken,
+        Self::FesteringCurse,
+    ];
+
     /// Its word in the settings file.
     #[must_use]
     pub const fn key(self) -> &'static str {
@@ -84,6 +100,25 @@ impl Debuff {
             Self::Corrosion => "Corrosion",
             Self::SecondVulnerability => "a second Vulnerability",
             Self::Custom(_) => "a debuff of your own",
+        }
+    }
+
+    /// Whether it is a void curse that does damage over a short time.
+    #[must_use]
+    pub const fn short_void(self) -> bool {
+        matches!(
+            self,
+            Self::FesteringCurse | Self::Corruption | Self::Destructive | Self::Corrosion
+        )
+    }
+
+    /// How long it lasts, as RynthAi's `SpellData.txt` has it, where the spell table gives no time.
+    #[must_use]
+    pub const fn lasts(self) -> Option<Duration> {
+        match self {
+            Self::Corrosion => Some(Duration::from_secs(16)),
+            Self::Corruption => Some(Duration::from_secs(31)),
+            _ => None,
         }
     }
 
@@ -331,6 +366,24 @@ impl MonsterRule {
             } else {
                 m.name.trim().eq_ignore_ascii_case(name)
             }
+    }
+
+    /// Casts `debuff`, or does not; a new one goes in by [`Debuff::CAST_ORDER`].
+    pub fn set_debuff(&mut self, debuff: Debuff, on: bool) {
+        if !on {
+            self.debuffs.retain(|d| *d != debuff);
+            return;
+        }
+        if self.debuffs.contains(&debuff) {
+            return;
+        }
+        let rank = |d: Debuff| Debuff::CAST_ORDER.iter().position(|o| *o == d);
+        let at = self
+            .debuffs
+            .iter()
+            .position(|d| rank(*d) > rank(debuff))
+            .unwrap_or(self.debuffs.len());
+        self.debuffs.insert(at, debuff);
     }
 
     /// The custom debuffs, trimmed, with the empty ones left out.

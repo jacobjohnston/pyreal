@@ -594,6 +594,18 @@ pub struct Overlays {
     pub markers: Vec<OverlayView>,
     /// The frame's time, seconds, for what a renderer moves as time passes (a journey's trail).
     pub time: f64,
+    /// The way the engine's own walk takes, for a route's trail to follow.
+    pub walk: Option<Walk>,
+}
+
+/// The way the engine's own walk takes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Walk {
+    /// Straight to the place.
+    Straight(Position),
+    /// By the walker's plan to `goal`: its `way` from the corner passed last, or the goal alone
+    /// while it plans.
+    Round { way: Vec<Position>, goal: Position },
 }
 
 impl Overlays {
@@ -608,6 +620,7 @@ impl Overlays {
             player: places.player(),
             markers: Vec::new(),
             time: 0.0,
+            walk: None,
         };
         for (plugin, ms) in markers {
             for (&id, m) in ms {

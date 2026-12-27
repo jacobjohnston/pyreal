@@ -2191,6 +2191,14 @@ mod tests {
     }
 
     #[test]
+    fn the_monsters_window_and_the_engine_put_debuffs_in_one_order() {
+        use pyreal_automation::combat::Debuff;
+        use pyreal_horizon::ui::panels::monster_rules::model::{DEBUFFS, VOID_DEBUFFS};
+        let window = DEBUFFS.iter().chain(&VOID_DEBUFFS).map(|d| d.0);
+        assert!(window.eq(Debuff::CAST_ORDER.map(Debuff::key)));
+    }
+
+    #[test]
     fn the_monsters_window_decides_a_monster_s_rule_as_the_engine_does() {
         use pyreal_automation::{MonsterRule, MonsterRules, OffHand, Style, WeaponChoice};
         use pyreal_horizon::ui::panels::monster_rules::model;
@@ -2615,34 +2623,31 @@ mod tests {
             // stamina_to_mana_takes_stamina_only_over_its_floor
             (
                 "recharge/in-combat-target-within-monster-range/get-mana-at",
-                "over Re-stam At",
+                "must exceed both Re-stam At",
             ),
             // a_monster_nearly_dead_is_finished_with_the_weapon_in_hand
             (
                 "combat/weapon-swaps/no-swap-under-target-health",
-                "of the same kind",
+                "another of the same type",
             ),
             // the_target_lock_keeps_the_monster_over_a_higher_priority_unless_one_is_on_you
-            ("combat/targeting/target-lock", "With Targeting on Closest"),
+            ("combat/targeting/target-lock", "With Closest targeting"),
             // a_monster_nothing_hurts_is_left_and_stays_left_while_it_hits
-            (
-                "combat/targeting/blacklist-timeout-sec",
-                "or do no damage to",
-            ),
+            ("combat/targeting/blacklist-timeout-sec", "deal no damage"),
             // a_kit_waiting_under_its_least_chance_is_said_once_not_each_tick
             (
                 "recharge/kits-potions/kit-min-success",
-                "still used when nothing else can heal",
+                "may still be used as a last resort",
             ),
             // the_kits_potions_and_food_named_are_used_first_where_the_pack_holds_them
             (
                 "recharge/kits-potions/use-potions",
-                "Potions in the Items panel go first",
+                "Potions listed in Items take priority",
             ),
             // ammunition_must_stay_low_and_another_launcher_starts_over
             (
                 "general/safety-stops/stop-macro-when-low-on-ammunition",
-                "A run that starts that low goes on.",
+                "the stop applies only after restocking",
             ),
         ] {
             let (_, row) = setting_rows().find(|(_, r)| r.id == id).expect(id);
@@ -2650,7 +2655,7 @@ mod tests {
         }
         // a_pack_the_looter_fills_stops_the_run_where_it_is_set_to
         let left = format!(
-            "only {} free slots left",
+            "only {} pack slots remain free",
             pyreal_automation::inventory::LOOT_RESERVE
         );
         for id in [

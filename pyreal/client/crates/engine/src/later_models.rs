@@ -10,7 +10,7 @@
 //! The Bael'Zharon statues (setups 0x02000359, 0x020007C3, 0x02000A53 and 0x02000A54) are
 //! listed by the developer's call of 2026-11-20 that every era draws End of Retail's: the same
 //! model with its redrawn face. A server places them, so they are swapped part by part
-//! (`AssetLoader::later_part`).
+//! (`AssetLoader::later_part`). A server's creatures, corpses and dressed things are not swapped.
 
 use std::collections::HashMap;
 use std::sync::Arc;

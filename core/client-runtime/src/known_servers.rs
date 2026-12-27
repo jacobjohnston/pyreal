@@ -3,6 +3,28 @@
 //! [`crate::config::Config::known_servers`]): matched by the host the client connected to, then by
 //! the world name the server gave at login.
 
+use pyreal_rules::fellowship::{EvenShares, EvenSplit, Rules};
+
+/// DreamWeave's id in the list.
+pub const DREAMWEAVE: &str = "dreamweave";
+
+/// DreamWeave's fellowships: twenty members, the group's total held at nine's from nine members
+/// up (2.7, so 0.3 each at nine), and the even flag as the server sends it.
+pub const DREAMWEAVE_FELLOWSHIP: Rules = Rules {
+    max_members: 20,
+    shares: EvenShares::Plateau { total: 2.7 },
+    even: EvenSplit::AsSent,
+};
+
+/// The fellowship rules of the server with `id`: retail's unless Pyreal knows the server's own.
+#[must_use]
+pub fn fellowship_rules(id: Option<&str>) -> Rules {
+    match id {
+        Some(DREAMWEAVE) => DREAMWEAVE_FELLOWSHIP,
+        _ => Rules::RETAIL,
+    }
+}
+
 /// A known server's identity: its id, its name, the hosts it answers on and the world names it
 /// gives at login.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,7 +60,19 @@ pub fn identify<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{identify, ServerIdentity};
+    use super::{fellowship_rules, identify, ServerIdentity};
+    use pyreal_rules::fellowship::Rules;
+
+    #[test]
+    fn dreamweave_s_fellowships_hold_twenty_and_every_other_server_s_are_retail_s() {
+        let dw = fellowship_rules(Some("dreamweave"));
+        assert_eq!(dw.max_members, 20);
+        #[allow(clippy::cast_possible_truncation)]
+        let tenths = |n| (f64::from(dw.even_share(n)) * 1000.0).round() as i32;
+        assert_eq!([8, 9, 10, 20].map(tenths), [350, 300, 270, 135]);
+        assert_eq!(fellowship_rules(Some("levistras")), Rules::RETAIL);
+        assert_eq!(fellowship_rules(None), Rules::RETAIL);
+    }
 
     fn list() -> Vec<ServerIdentity> {
         vec![

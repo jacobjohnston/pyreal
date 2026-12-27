@@ -306,6 +306,26 @@ fn select_all(input: &mut InputFrame, text: &str) {
     input.edit.caret = text.chars().count();
 }
 
+/// Give number `key`, shown as `shown`, the keyboard with the whole of it selected, as a click on
+/// it does, from when it is next drawn. Any other number being typed is entered.
+pub fn focus(input: &mut InputFrame, key: u64, shown: &str, now: f64) {
+    if input.number.iter().any(|d| d.key == key) {
+        return;
+    }
+    for d in &mut input.number {
+        d.left = true;
+    }
+    input.number.push(Draft {
+        key,
+        text: shown.to_owned(),
+        was: shown.to_owned(),
+        taking: true,
+        down: input.down[0],
+        at: now,
+        left: false,
+    });
+}
+
 /// What was typed into number `key`, taken from it, for a number whose box was put away (its tab
 /// left) before it was entered: set it as if entered. `None` when it was not being typed or
 /// nothing in it changed.
@@ -453,6 +473,34 @@ mod tests {
         let out = field(&mut face, 1, R, value, range, "", true);
         face.input.down[0] = false;
         out
+    }
+
+    #[test]
+    fn a_number_given_the_keyboard_is_typed_over_and_entered() {
+        let range = Range::new(1.0, 100.0, 1.0);
+        let mut input = InputFrame::default();
+        assert_eq!(frame(&mut input, 100.0, range, None), None);
+        focus(&mut input, 1, "100", 1.0);
+        assert_eq!(frame(&mut input, 100.0, range, None), None);
+        for c in ['2', '5'] {
+            input.next_frame();
+            input.chars.push(c);
+            let mut face = Plain {
+                input: &mut input,
+                time: 1.0,
+                tips: Vec::new(),
+            };
+            assert_eq!(field(&mut face, 1, R, 100.0, range, "", true), None);
+        }
+        input.next_frame();
+        input.keys.push(vk::ENTER);
+        let mut face = Plain {
+            input: &mut input,
+            time: 1.0,
+            tips: Vec::new(),
+        };
+        assert_eq!(field(&mut face, 1, R, 100.0, range, "", true), Some(25.0));
+        assert!(!typing(&input, 1.0));
     }
 
     #[test]

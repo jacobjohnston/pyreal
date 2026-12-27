@@ -1028,7 +1028,7 @@ fn draw_the_monsters_window_for_a_person_to_look_at() {
 #[test]
 fn a_rule_that_casts_no_spells_says_a_caster_only_debuffs_it() {
     let mut r = rule("Olthoi", true, 5);
-    assert!(model::casts_line(&r).starts_with("With no shape chosen, bolts go"));
+    assert!(model::casts_line(&r).starts_with("If no spell shape is selected, only bolts are used"));
     r.spells = false;
     let line = model::casts_line(&r);
     assert!(line.contains("only debuffs"), "{line}");

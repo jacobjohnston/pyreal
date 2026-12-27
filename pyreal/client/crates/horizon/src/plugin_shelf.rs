@@ -32,7 +32,7 @@ impl InstalledRow {
     #[must_use]
     pub fn about(&self) -> String {
         let account = if self.account {
-            "Sees your account name.  "
+            "Can read your account name.  "
         } else {
             ""
         };
@@ -94,11 +94,15 @@ impl InstallQuestion {
             .take(NAME_SHOWN)
             .collect();
         let version: String = self.version.chars().take(NAME_SHOWN).collect();
-        let now = if self.update { "can now also" } else { "can" };
+        let (sites, now) = if self.update {
+            ("requests additional access", "can now also")
+        } else {
+            ("can connect", "can")
+        };
         let mut lines = Vec::new();
         if !self.websites.is_empty() {
             lines.push(format!(
-                "\"{name}\" {version} {now} connect to these websites and any address under them:"
+                "\"{name}\" {version} {sites} to the following websites and all addresses under them:"
             ));
             lines.extend(self.websites.iter().take(WEBSITES_NAMED).cloned());
             match self.websites.len().saturating_sub(WEBSITES_NAMED) {
@@ -109,10 +113,12 @@ impl InstallQuestion {
         }
         if self.account {
             if lines.is_empty() {
-                lines.push(format!("\"{name}\" {version} {now} see your account name."));
+                lines.push(format!(
+                    "\"{name}\" {version} {now} read your account name."
+                ));
             } else {
                 lines.push(String::new());
-                lines.push(format!("It {now} see your account name."));
+                lines.push(format!("This plugin {now} read your account name."));
             }
         }
         lines.join("\n")
@@ -139,9 +145,9 @@ pub struct PluginShelfView {
 #[must_use]
 pub fn sites_said(sites: &[String]) -> String {
     match sites {
-        [] => "Connects to no websites.".to_owned(),
-        [one] => format!("Connects to {one}."),
-        [most @ .., last] => format!("Connects to {} and {last}.", most.join(", ")),
+        [] => "No website access.".to_owned(),
+        [one] => format!("Can connect to {one}."),
+        [most @ .., last] => format!("Can connect to {} and {last}.", most.join(", ")),
     }
 }
 
@@ -196,11 +202,11 @@ mod tests {
     #[test]
     fn every_website_a_plugin_names_is_said() {
         let said = |s: &[&str]| sites_said(&s.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>());
-        assert_eq!(said(&[]), "Connects to no websites.");
-        assert_eq!(said(&["a.org"]), "Connects to a.org.");
+        assert_eq!(said(&[]), "No website access.");
+        assert_eq!(said(&["a.org"]), "Can connect to a.org.");
         assert_eq!(
             said(&["a.org", "b.org", "c.org:8443"]),
-            "Connects to a.org, b.org and c.org:8443."
+            "Can connect to a.org, b.org and c.org:8443."
         );
     }
 }

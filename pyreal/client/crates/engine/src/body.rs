@@ -279,6 +279,7 @@ impl Body {
         self.matter = loader.matter_for(self.setup, self.wcid);
         let matter = self.matter;
         let own = self.driver.translucency_original;
+        let setup = self.driver.part_array.setup.clone();
         let parts: Vec<(DataId, Dress, u32)> = self
             .driver
             .part_array
@@ -289,6 +290,7 @@ impl Body {
                 let mut dress = Dress::of(p.surface_overrides.as_ref());
                 dress.smoke = smoke.get(k).copied().unwrap_or(false);
                 dress.matter = matter;
+                dress.eyes = crate::eye_glow::lights(store, setup.as_deref(), p.gfxobj_id);
                 let word = match matter {
                     Some(_) => part_cell_made(p, cell, own),
                     None => part_cell(p, cell),
@@ -304,7 +306,6 @@ impl Body {
             .enumerate()
             .map(|(k, p)| part_hidden(p) || self.skin_parts.get(k).copied().unwrap_or(false))
             .collect();
-        let setup = self.driver.part_array.setup.clone();
         for (k, (((gfxobj, dress, word), at), &hidden)) in
             parts.iter().zip(pose).zip(&self.hidden).enumerate()
         {
@@ -383,8 +384,10 @@ impl Body {
             .and_then(|b| loader.pack()?.pack.skins.get(b.skin))
             .map(|k| k.model.rig.parts())
             .unwrap_or_default();
+        // A Syrup Elemental's boulders give way to its liquid ([`crate::syrup`]).
+        let syrup = engine.particles.smoke && crate::syrup::is_syrup(&self.driver);
         self.skin_parts = (0..self.driver.part_array.parts.len())
-            .map(|k| u16::try_from(k).is_ok_and(|k| parts.contains(&k)))
+            .map(|k| syrup || u16::try_from(k).is_ok_and(|k| parts.contains(&k)))
             .collect();
     }
 

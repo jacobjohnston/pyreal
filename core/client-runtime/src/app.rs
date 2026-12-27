@@ -33,6 +33,7 @@ mod explore;
 mod frame;
 mod hitch;
 mod hook;
+pub use hook::PlaceMark;
 mod hud;
 mod input;
 mod interaction;
@@ -934,6 +935,8 @@ pub struct App<S: Shell> {
     pub host_state: HostState,
     /// Whether the character's backups are kept, and when it came into the world.
     pub backup: crate::character_backup::Backup,
+    /// The saves of the kept assessments being written.
+    pub kept_saves: crate::background::Queue<pyreal_client_model::appraisal_store::Save>,
     /// DDD events seen since the last `build_host_state`, waiting for the screen.
     pub pending_ddd: Vec<pyreal_client_contract::pregame::DddEvent>,
     /// The patch stream being read, when the server offered one (CD-044).
@@ -947,6 +950,9 @@ pub struct App<S: Shell> {
     /// from parts among them in its turn: each frame applies them for its share of the frame, as
     /// the stream's ([`Self::patch_share`]).
     pub waiting_records: std::collections::VecDeque<WaitingRecord>,
+    /// A log-on asked for while the patch was still running, and whether it is a new character's:
+    /// sent once the patch has ended, as retail's patch screen holds the player until then.
+    pub held_log_on: Option<(pyreal_primitives::ObjectId, bool)>,
     /// The shared asset cache's DDD patch state, and the writers it patches through.
     ///
     /// Aimed at [`crate::config::Config::dat_dir`], which in a normal run is the retail
@@ -1084,6 +1090,9 @@ pub struct App<S: Shell> {
     session_end_refusal: Option<pyreal_transport::conn::NetErrorCode>,
     /// The session failed and is ended at the end of this frame.
     session_end_owed: bool,
+    /// The server's last line about a session's end, and when it came
+    /// ([`pyreal_client_contract::disconnect::about_session_end`]).
+    last_server_line: Option<(f64, String)>,
 
     /// Explore mode while it runs, and the scene the world was to be built from before it.
     explore: Option<crate::explore::Explore>,
@@ -1274,6 +1283,7 @@ fn nav_character(
     world: &pyreal_client_model::world::World,
     spells: Option<&pyreal_assets::tables::SpellTable>,
     features: pyreal_primitives::era::EraFeatures,
+    now: f64,
 ) -> pyreal_navigation::CharacterState {
     /// The character's level.
     const LEVEL: u32 = 25;
@@ -1320,6 +1330,7 @@ fn nav_character(
     if let Some(inv) = world.inventory(player) {
         containers.extend(inv.containers.iter().copied());
     }
+    let dreamweave = world.server_feed.dreamweave;
     for c in containers {
         let Some(inv) = world.inventory(c) else {
             continue;
@@ -1328,6 +1339,16 @@ fn nav_character(
             let Some(w) = world.weenie(*item) else {
                 continue;
             };
+            let gem = pyreal_navigation::hubs::gem(&w.pwd.name).filter(|_| dreamweave);
+            if let Some(recall) = gem {
+                out.recall_gems.push(pyreal_navigation::RecallGem {
+                    item: *item,
+                    recall,
+                    name: w.pwd.name.clone(),
+                    wait: nav_cooldown(world, w.pwd.cooldown_id, now),
+                });
+                continue;
+            }
             if let Some(spell) = w.pwd.spell_id.map(u32::from) {
                 if recall(spell).is_some() {
                     out.recall_items.push((*item, spell, w.pwd.name.clone()));
@@ -1350,6 +1371,12 @@ fn nav_character(
             String::from("marketplace"),
         ));
     }
+    if dreamweave {
+        let hubs = pyreal_navigation::hubs::COMMANDS.iter();
+        out.recall_commands
+            .extend(hubs.map(|(r, name)| (*r, String::from(*name))));
+        out.landings = pyreal_navigation::hubs::landings();
+    }
     // Casting needs the magic stance, which needs a caster in hand or in the pack to take up.
     // (Being busy is a moment's matter: the cast waits it out.)
     let stance = nav_stance(world);
@@ -1357,11 +1384,28 @@ fn nav_character(
     out
 }
 
+/// Seconds until the player can use an item with cooldown `id` again.
+fn nav_cooldown(world: &pyreal_client_model::world::World, id: Option<u32>, now: f64) -> f32 {
+    let left = id.filter(|id| *id != 0).and_then(|id| {
+        world
+            .player_qualities()?
+            .enchantments
+            .cooldown_held(id + 0x8000, pyreal_primitives::LocalTime(now))
+    });
+    #[allow(clippy::cast_possible_truncation)]
+    left.map_or(0.0, |s| s.max(0.0) as f32)
+}
+
 /// The character's stance and caster, for the travel's casting.
 fn nav_stance(world: &pyreal_client_model::world::World) -> crate::travel::Stance {
     use pyreal_rules::weenie::item_type::CASTER;
     let mut out = crate::travel::Stance {
         magic: world.combat.combat_mode == pyreal_client_model::combat::CombatMode::Magic,
+        combat: !matches!(
+            world.combat.combat_mode,
+            pyreal_client_model::combat::CombatMode::Undef
+                | pyreal_client_model::combat::CombatMode::NonCombat
+        ),
         busy: world.magic.busy_count != 0,
         ..crate::travel::Stance::default()
     };
@@ -1489,11 +1533,13 @@ fn nav_held(
         .find(|i| world.weenie(*i).is_some_and(|w| w.pwd.name == name))
 }
 
-/// The portals in sight, for the travel; an object of class `also` counts as one whatever its kind.
+/// The portals in sight, for the travel; an object of class `also` counts as one whatever its
+/// kind, and so do the people of `senders`.
 fn nav_portals(
     world: &pyreal_client_model::world::World,
     character: Option<&crate::character::Character>,
     also: Option<u32>,
+    senders: &[&pyreal_navigation::PortalEdge],
 ) -> Vec<crate::travel::PortalSeen> {
     let Some(character) = character else {
         return Vec::new();
@@ -1502,25 +1548,44 @@ fn nav_portals(
         .tables
         .physics
         .iter()
-        .filter_map(|(id, _)| nav_portal(world, character, id, also))
+        .filter_map(|(id, _)| nav_portal(world, character, id, also, senders))
         .collect()
 }
 
-/// Object `id` as a portal the character can see, when it is one ([`counts_as_portal`]).
+/// Object `id` as a portal the character can see, when it is one ([`counts_as_portal`]) or one of
+/// `senders`: the one of its name listed nearest where it stands. A world may number its people its
+/// own way, so the sighting has the listed one's class and place.
 fn nav_portal(
     world: &pyreal_client_model::world::World,
     character: &crate::character::Character,
     id: pyreal_primitives::ObjectId,
     also: Option<u32>,
+    senders: &[&pyreal_navigation::PortalEdge],
 ) -> Option<crate::travel::PortalSeen> {
     let w = world.weenie(id)?;
-    if !counts_as_portal(w.pwd.bitfield, w.pwd.wcid, also) {
+    let portal = counts_as_portal(w.pwd.bitfield, w.pwd.wcid, also);
+    if !portal && senders.is_empty() {
         return None;
     }
     let o = character
         .world
         .by_object_id(id)
         .and_then(|h| character.world.get(h))?;
+    if let Some(e) = crate::travel::sender_at(senders, &w.pwd.name, &o.position) {
+        return Some(crate::travel::PortalSeen {
+            id,
+            no_recall: true,
+            sender: true,
+            sighting: pyreal_navigation::PortalSighting {
+                wcid: e.wcid,
+                name: e.name.clone(),
+                position: e.from,
+            },
+        });
+    }
+    if !portal {
+        return None;
+    }
     let no_recall = world.appraisal.get(id).is_some_and(|p| {
         pyreal_client_model::appraisal_model::inq::int(
             p,
@@ -1531,6 +1596,7 @@ fn nav_portal(
     Some(crate::travel::PortalSeen {
         id,
         no_recall,
+        sender: false,
         sighting: pyreal_navigation::PortalSighting {
             wcid: (w.pwd.wcid != 0).then_some(w.pwd.wcid),
             name: w.pwd.name.clone(),

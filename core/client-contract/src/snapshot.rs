@@ -208,6 +208,8 @@ pub struct GameSnapshot {
     pub pk_status: PkStatus,
     /// [`GameView::luminance`].
     pub luminance: (i64, i64),
+    /// [`GameView::luminance_earned`].
+    pub luminance_earned: Option<i64>,
     /// [`GameView::skill_credits`].
     pub skill_credits: i64,
     /// [`GameView::available_experience`].
@@ -476,6 +478,7 @@ impl GameSnapshot {
             character_titles: view.character_titles(),
             pk_status: view.pk_status(),
             luminance: view.luminance(),
+            luminance_earned: view.luminance_earned(),
             skill_credits: view.skill_credits(),
             available_experience: view.available_experience(),
             examine_request: view.examine_request(),
@@ -715,6 +718,9 @@ impl GameView for GameSnapshot {
     }
     fn luminance(&self) -> (i64, i64) {
         self.luminance
+    }
+    fn luminance_earned(&self) -> Option<i64> {
+        self.luminance_earned
     }
     fn skill_credits(&self) -> i64 {
         self.skill_credits

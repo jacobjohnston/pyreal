@@ -647,3 +647,61 @@ fn a_right_click_opens_the_menu_by_the_pointer() {
         "{menu:?} hangs from the pointer at {at:?}"
     );
 }
+
+/// Sell on the item menu takes the open splitter's amount of its own stack, as a drag to the
+/// Sell list does; another stack, or the splitter at the whole of it, is listed whole.
+#[test]
+fn the_menu_s_sell_takes_the_open_splitter_s_amount_of_its_own_stack() {
+    let gems = ObjectId(0x8000_0303);
+    let notes = ObjectId(0x8000_0304);
+    let sold = |typed: Option<char>, slot_at: u32| {
+        let mut state = carrying();
+        for (id, name, n) in [(gems, "Gem", 9), (notes, "Trade Note (250)", 3)] {
+            state.pack.push(Item {
+                stack: Some(n),
+                ..item(id, name, item_type::GEM)
+            });
+        }
+        state.shop = Some(pyreal_client_contract::view::ShopView {
+            open: true,
+            sell_mode: true,
+            ..Default::default()
+        });
+        let state = selecting(&state, gems);
+        let mut h = open(&state);
+        h.input.actions.push(pyreal_horizon::ui::hud::ACTION_SPLIT);
+        h.frame(&state);
+        h.input.chars.extend(typed);
+        h.frame(&state);
+        let r = slot(&h, slot_at);
+        right_click(&mut h, &state, r);
+        let menu = h.ui.windows.item_menu.clone().expect("the menu is open");
+        let at = Situation {
+            shop: true,
+            ..Situation::default()
+        };
+        let index = pad_items::acts(&state, &menu.item, at)
+            .iter()
+            .position(|(act, enabled)| *act == ItemAct::Sell && *enabled)
+            .expect("a Sell row");
+        let row = menu_rows(&h)[index];
+        choose(&mut h, &state, row)
+    };
+    let part = UiRequest::VendorSplitToSell {
+        item: gems,
+        split: 4,
+        max: 9,
+    };
+    let requests = sold(Some('4'), 2);
+    assert!(requests.contains(&part), "{requests:?}");
+    let requests = sold(None, 2);
+    assert!(
+        requests.contains(&UiRequest::VendorAddToSell { item: gems }),
+        "{requests:?}"
+    );
+    let requests = sold(Some('4'), 3);
+    assert!(
+        requests.contains(&UiRequest::VendorAddToSell { item: notes }),
+        "{requests:?}"
+    );
+}

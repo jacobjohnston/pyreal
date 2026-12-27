@@ -71,6 +71,23 @@ impl Harness {
         self.input.mouse = (x, y);
     }
 
+    /// The middle of the HUD Layout window's button `label`.
+    pub fn layout_button(&self, label: &str) -> (f32, f32) {
+        let r = self.layout_control(label);
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    /// The middle of the plus box of the HUD Layout window's row count `label`.
+    pub fn layout_plus(&self, label: &str) -> (f32, f32) {
+        let r = self.layout_control(label);
+        (r.right() - r.h / 2.0, r.y + r.h / 2.0)
+    }
+
+    fn layout_control(&self, label: &str) -> Rect {
+        let r = self.ui.hud.layout_control(label);
+        r.unwrap_or_else(|| panic!("no {label:?} in HUD Layout"))
+    }
+
     pub fn press(&mut self) {
         self.input.down[0] = true;
         self.input.pressed[0] = true;

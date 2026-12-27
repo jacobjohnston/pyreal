@@ -147,7 +147,10 @@ impl WindowId {
     /// Whether the world's era has what the window shows.
     #[must_use]
     pub fn offered(self, features: &EraFeatures) -> bool {
-        self.surface().is_none_or(|s| s.offered(*features))
+        match self {
+            Self::Augmentations => features.augmentations,
+            _ => self.surface().is_none_or(|s| s.offered(*features)),
+        }
     }
 }
 

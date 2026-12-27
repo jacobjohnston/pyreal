@@ -7,9 +7,12 @@ use std::sync::Arc;
 
 use pyreal_automation::{Route, RouteKind, Waypoint};
 use pyreal_client_contract::overlay::NavMark;
+use pyreal_client_runtime::app::PlaceMark;
+use pyreal_horizon::nav_marks::ways::{Walker, Ways};
 use pyreal_horizon::nav_marks::{self, Frame, Kind, NavPoint, NavRoute, Shape, Sight};
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::inventory::position_of;
+use pyreal_plugin_host::overlay::Walk;
 use pyreal_plugin_host::places;
 
 use super::plugins::host_mut;
@@ -79,6 +82,7 @@ pub(crate) fn nav_point(w: &Waypoint, recalls: &[(u32, String)]) -> NavPoint {
             ),
             false,
         ),
+        Waypoint::UseItem { name, .. } => (Kind::Item(name.clone()), false),
         Waypoint::Pause(d) => (Kind::Pause(d.as_secs_f32()), false),
         Waypoint::Chat(line) => (Kind::Chat(line.clone()), false),
         Waypoint::Vendor { name, .. } => (Kind::Vendor(name.clone()), false),
@@ -109,6 +113,7 @@ pub(crate) fn nav_route(route: &Route, recalls: &[(u32, String)]) -> NavRoute {
         },
         active: None,
         to_waypoint: false,
+        ways: Ways::default(),
     }
 }
 
@@ -124,6 +129,16 @@ pub(crate) fn patrol_route(rooms: &[pyreal_automation::Place]) -> NavRoute {
         shape: Shape::Once,
         active: (!rooms.is_empty()).then_some(0),
         to_waypoint: false,
+        ways: Ways::default(),
+    }
+}
+
+/// What the engine's own walk does, as the legs' ways read it.
+fn walker(walk: Option<&Walk>) -> Walker<'_> {
+    match walk {
+        Some(Walk::Straight(to)) => Walker::Straight(to),
+        Some(Walk::Round { way, goal }) => Walker::Round { way, goal },
+        None => Walker::Resting,
     }
 }
 
@@ -147,12 +162,17 @@ impl<H: Host> ClientShell<H> {
         if let Some(settings) = shown {
             if let Some(host) = host_mut(cx) {
                 let here = host.overlays().player;
+                let walker = walker(host.overlays().walk.as_ref());
                 if let (Some(n), Some(here)) = (host.automation(), here) {
                     if let Some(route) = n.hunt.route() {
                         let key = Key::Route(route);
                         if surface.key.as_ref() != Some(&key) || surface.route.is_none() {
                             let Key::Route(r) = &key;
-                            surface.route = Some(nav_route(r, &n.nav_recalls));
+                            let ways = surface.route.take().map(|r| r.ways).unwrap_or_default();
+                            surface.route = Some(NavRoute {
+                                ways,
+                                ..nav_route(r, &n.nav_recalls)
+                            });
                             surface.key = Some(key);
                         }
                         if let Some(r) = surface.route.as_mut() {
@@ -168,7 +188,15 @@ impl<H: Host> ClientShell<H> {
                         } else {
                             Vec::new()
                         };
-                        surface.route = (!ahead.is_empty()).then(|| patrol_route(&ahead));
+                        let ways = surface.route.take().map(|r| r.ways).unwrap_or_default();
+                        surface.route = (!ahead.is_empty()).then(|| NavRoute {
+                            ways,
+                            ..patrol_route(&ahead)
+                        });
+                    }
+                    if let Some(r) = surface.route.as_mut() {
+                        let (to, before) = r.leg();
+                        r.ways.follow(to, before, walker, &here);
                     }
                     let route = surface.route.as_ref();
                     let target = n.combat.target();
@@ -230,8 +258,10 @@ impl<H: Host> ClientShell<H> {
             .labels
             .iter()
             .filter_map(|(at, text)| {
-                let mut over = *at;
-                over.frame.origin.z += LABEL_RISE;
+                let over = PlaceMark {
+                    over: LABEL_RISE,
+                    ..PlaceMark::at(at)
+                };
                 cx.screen_point(&over).map(|(x, y)| (x, y, text.clone()))
             })
             .collect();
@@ -312,6 +342,7 @@ mod tests {
                 Kind::Point => "Point",
                 Kind::Portal(_) => "Portal",
                 Kind::Recall(_) => "Recall",
+                Kind::Item(_) => "Item",
                 Kind::Jump { .. } => "Jump",
                 Kind::Npc(_) => "NPC",
                 Kind::Chat(_) => "Chat",

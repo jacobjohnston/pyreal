@@ -22,7 +22,7 @@ use super::dun_patrol::Facts;
 pub const DUN_NAV_TO_USAGE: &str = "/ra dunnav-to <object id> [walkonly], or /ra dunnav-to cell <XXXXXXXX> [name] [walkonly], walks to an object or a cell in this dungeon, on any floor. With walkonly there is no fighting, looting, buffing or meta on the way, and they are put back after.";
 
 /// What `/ra dunnav` alone says.
-pub const DUN_NAV_USAGE: &str = "/ra dunnav <north> <east> walks to map coordinates in this dungeon, on the floor you stand on. South and west are written with a minus, as in /ra dunnav 12.5 -34.2.";
+pub const DUN_NAV_USAGE: &str = "Use /ra dunnav <north> <east> to walk to coordinates on your current dungeon floor. Use negative numbers for south and west, as in /ra dunnav 12.5 -34.2.";
 
 /// The word for a walk-only trip (`WalkOnlyWord`).
 pub const WALK_ONLY: &str = "walkonly";
@@ -599,7 +599,7 @@ impl super::Native {
                 self.kept.on.extend(t.features());
                 self.metas.stopped_on |= t.meta;
             }
-            let line = format!("Walk-only trip to {} ended (the run was stopped).", t.label);
+            let line = format!("Walking to {} ended when the macro stopped.", t.label);
             cat_log!(info, "automation", LogCat::Navigation, "{line}");
             self.world.told.push(line);
             return;

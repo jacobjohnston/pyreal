@@ -65,6 +65,8 @@ pub struct HorizonOptions {
     pub assess_looted: bool,
     /// A record of the character and what it carries is written at each log in and log out.
     pub character_backup: bool,
+    /// A lost connection is signed in to again, back to the character.
+    pub reconnect: bool,
     /// A spell bar slot dims when its spell lacks a component or its target is out of range.
     pub spell_dimming: bool,
     /// The ammunition slot shows over the stance button in the missile stance.
@@ -97,6 +99,8 @@ pub struct HorizonOptions {
     pub monster_weaknesses: bool,
     /// A selected corpse's name has an icon that says whether it was opened and what is left.
     pub corpse_loot: bool,
+    /// A learned spell opens the Spellbook with it chosen.
+    pub learned_spell_opens: bool,
     /// Item Counts shows on the HUD.
     pub item_counts: bool,
     /// New loot goes into the packs its rules name.
@@ -113,10 +117,16 @@ pub struct HorizonOptions {
     pub rynthsuite: bool,
     /// How many rows the spell bar shows ([`crate::ui::hud::SPELL_ROWS`]).
     pub spell_rows: usize,
+    /// How many rows the shortcut bar shows ([`crate::ui::hud::ACTION_ROWS`]).
+    pub action_rows: usize,
     /// What the vitals' bars read.
     pub status_style: crate::ui::hud::StatusStyle,
+    /// How large the party list draws its members.
+    pub party_size: crate::ui::hud::party::PartySize,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
+    /// The light that stands at the waypoint outdoors.
+    pub waypoint_beacon: crate::ui::waypoint::BeaconStyle,
     /// Whether distances are told in metres or in feet.
     pub distance_units: crate::ui::waypoint::Units,
     /// Whether a route's points are marked on the ground, and how far from the character.
@@ -177,6 +187,7 @@ impl Default for HorizonOptions {
             assess_on_hover: true,
             assess_looted: true,
             character_backup: true,
+            reconnect: true,
             spell_dimming: true,
             combat_ammo: true,
             bars_locked: false,
@@ -193,6 +204,7 @@ impl Default for HorizonOptions {
             vendor_terms: true,
             monster_weaknesses: true,
             corpse_loot: true,
+            learned_spell_opens: true,
             item_counts: false,
             sort_loot: false,
             effects_ending: crate::ui::hud::effects_ending::EndingSoon::OneMinute,
@@ -201,8 +213,11 @@ impl Default for HorizonOptions {
             death_recap_opens: false,
             rynthsuite: true,
             spell_rows: 1,
+            action_rows: 1,
             status_style: crate::ui::hud::StatusStyle::default(),
+            party_size: crate::ui::hud::party::PartySize::default(),
             waypoint_style: crate::ui::waypoint::WaypointStyle::default(),
+            waypoint_beacon: crate::ui::waypoint::BeaconStyle::default(),
             distance_units: crate::ui::waypoint::Units::default(),
             nav_marks: crate::nav_marks::Settings::default(),
             rynth_colours: crate::rynth_colours::Settings::default(),
@@ -364,6 +379,7 @@ impl HorizonOptions {
                 "assess-on-hover" => o.assess_on_hover = parse_switch(value),
                 "assess-looted" => o.assess_looted = parse_switch(value),
                 CHARACTER_BACKUP_KEY => o.character_backup = parse_switch(value),
+                RECONNECT_KEY => o.reconnect = parse_switch(value),
                 "spell-dimming" => o.spell_dimming = parse_switch(value),
                 "combat-ammo" => o.combat_ammo = parse_switch(value),
                 BARS_LOCKED_KEY | SPELL_BARS_LOCKED_KEY => o.bars_locked = parse_switch(value),
@@ -384,6 +400,7 @@ impl HorizonOptions {
                 VENDOR_TERMS_KEY => o.vendor_terms = parse_switch(value),
                 MONSTER_WEAKNESSES_KEY => o.monster_weaknesses = parse_switch(value),
                 CORPSE_LOOT_KEY => o.corpse_loot = parse_switch(value),
+                LEARNED_SPELL_OPENS_KEY => o.learned_spell_opens = parse_switch(value),
                 "item-counts" => o.item_counts = parse_switch(value),
                 "sort-loot" => o.sort_loot = parse_switch(value),
                 "effects-ending" => {
@@ -409,14 +426,29 @@ impl HorizonOptions {
                         o.spell_rows = n;
                     }
                 }
+                "action-rows" => {
+                    if let Some(n) = parse_action_rows(value) {
+                        o.action_rows = n;
+                    }
+                }
                 "status-bar-style" => {
                     if let Some(s) = crate::ui::hud::StatusStyle::from_word(value) {
                         o.status_style = s;
                     }
                 }
+                "party-list-size" => {
+                    if let Some(s) = crate::ui::hud::party::PartySize::from_word(value) {
+                        o.party_size = s;
+                    }
+                }
                 "waypoints" => {
                     if let Some(s) = crate::ui::waypoint::WaypointStyle::from_word(value) {
                         o.waypoint_style = s;
+                    }
+                }
+                WAYPOINT_BEACON_KEY => {
+                    if let Some(s) = crate::ui::waypoint::BeaconStyle::from_word(value) {
+                        o.waypoint_beacon = s;
                     }
                 }
                 crate::ui::waypoint::UNITS_KEY => {
@@ -502,6 +534,7 @@ minimap-rotates={}
 assess-on-hover={}
 assess-looted={}
 {CHARACTER_BACKUP_KEY}={}
+{RECONNECT_KEY}={}
 spell-dimming={}
 combat-ammo={}
 {BARS_LOCKED_KEY}={}
@@ -518,6 +551,7 @@ compare-worn={}
 {VENDOR_TERMS_KEY}={}
 {MONSTER_WEAKNESSES_KEY}={}
 {CORPSE_LOOT_KEY}={}
+{LEARNED_SPELL_OPENS_KEY}={}
 item-counts={}
 sort-loot={}
 effects-ending={}
@@ -525,8 +559,11 @@ low-health={}
 death-recap-opens={}
 rynthsuite={}
 spell-rows={}
+action-rows={}
 status-bar-style={}
+party-list-size={}
 waypoints={}
+{WAYPOINT_BEACON_KEY}={}
 chat-input={}
 colour-scheme={}
 {POPOUTS_KEY}={}
@@ -555,6 +592,7 @@ key-layout={}
             self.assess_on_hover,
             self.assess_looted,
             self.character_backup,
+            self.reconnect,
             self.spell_dimming,
             self.combat_ammo,
             self.bars_locked,
@@ -571,6 +609,7 @@ key-layout={}
             self.vendor_terms,
             self.monster_weaknesses,
             self.corpse_loot,
+            self.learned_spell_opens,
             self.item_counts,
             self.sort_loot,
             self.effects_ending.word(),
@@ -578,8 +617,11 @@ key-layout={}
             self.death_recap_opens,
             self.rynthsuite,
             self.spell_rows,
+            self.action_rows,
             self.status_style.word(),
+            self.party_size.word(),
             self.waypoint_style.word(),
+            self.waypoint_beacon.word(),
             self.chat_style.word(),
             self.colour_scheme.word(),
             self.allow_popouts,
@@ -700,7 +742,7 @@ pub const CURSOR_SIZE_KEY: &str = "cursor-size";
 
 /// The pointer sizes the Cursor Size offers, as multiples of the size the interface and the
 /// display give it.
-pub const CURSOR_SIZES: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+pub const CURSOR_SIZES: [f32; 7] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 
 /// The Allow Window Pop-Outs switch's key.
 pub const POPOUTS_KEY: &str = "window-pop-outs";
@@ -723,8 +765,21 @@ pub const RARITY_COLOURS_KEY: &str = "rarity-colours";
 /// The Equipment Sets switch's key.
 pub const EQUIPMENT_SETS_KEY: &str = "equipment-sets";
 
-/// The Server-Specific Interfaces switch's key.
+/// The Show DreamWeave Interface switch's key, from when it was Server-Specific Interfaces.
 pub const SERVER_INTERFACES_KEY: &str = "server-interfaces";
+
+/// The keys of the options the Interface tab shows on their own server alone.
+pub const SERVER_KEYS: [&str; 6] = [
+    SERVER_INTERFACES_KEY,
+    crate::ui::awareness::QUEST_MARKERS_KEY,
+    crate::ui::awareness::ALL_DEBUFFS_KEY,
+    crate::ui::awareness::ACTIVITY_CARD_KEY,
+    crate::ui::awareness::EVENT_NOTICES_KEY,
+    crate::ui::awareness::EVENT_SOUND_KEY,
+];
+
+/// The Waypoint Beacon choice's key.
+pub const WAYPOINT_BEACON_KEY: &str = "waypoint-beacon";
 
 /// The Announce Discovered Places switch's key.
 pub const ANNOUNCE_PLACES_KEY: &str = "announce-places";
@@ -738,8 +793,14 @@ pub const MONSTER_WEAKNESSES_KEY: &str = "monster-weaknesses";
 /// The Show Corpse Loot switch's key.
 pub const CORPSE_LOOT_KEY: &str = "corpse-loot";
 
+/// The Open Spellbook for New Spells switch's key.
+pub const LEARNED_SPELL_OPENS_KEY: &str = "learned-spell-opens";
+
 /// The Character Backup switch's key.
 pub const CHARACTER_BACKUP_KEY: &str = "character-backup";
+
+/// The Reconnect After a Lost Connection switch's key.
+pub const RECONNECT_KEY: &str = "reconnect";
 
 /// The Lock Bars switch's key.
 pub const BARS_LOCKED_KEY: &str = "bars-locked";
@@ -755,7 +816,7 @@ pub const RYNTHSUITE_KEY: &str = "rynthsuite";
 
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 31] = [
+pub const INTERFACE_KEYS: [&str; 35] = [
     "scale",
     CURSOR_SIZE_KEY,
     "colour-scheme",
@@ -764,6 +825,7 @@ pub const INTERFACE_KEYS: [&str; 31] = [
     "assess-on-hover",
     "assess-looted",
     CHARACTER_BACKUP_KEY,
+    RECONNECT_KEY,
     crate::ui::panels::xp_tracker::ON_KEY,
     crate::ui::panels::xp_tracker::HIDDEN_KEY,
     "compare-worn",
@@ -775,6 +837,7 @@ pub const INTERFACE_KEYS: [&str; 31] = [
     VENDOR_TERMS_KEY,
     MONSTER_WEAKNESSES_KEY,
     CORPSE_LOOT_KEY,
+    LEARNED_SPELL_OPENS_KEY,
     "item-counts",
     "sort-loot",
     "effects-ending",
@@ -785,7 +848,9 @@ pub const INTERFACE_KEYS: [&str; 31] = [
     crate::ui::death_recap::OPENS_KEY,
     RYNTHSUITE_KEY,
     "status-bar-style",
+    "party-list-size",
     "waypoints",
+    WAYPOINT_BEACON_KEY,
     crate::ui::waypoint::UNITS_KEY,
 ];
 
@@ -793,6 +858,13 @@ pub const INTERFACE_KEYS: [&str; 31] = [
 #[must_use]
 pub fn parse_rows(value: &str) -> Option<usize> {
     let (lo, hi) = crate::ui::hud::SPELL_ROWS;
+    value.trim().parse::<usize>().ok().map(|n| n.clamp(lo, hi))
+}
+
+/// A shortcut bar row count from the settings, held to the rows the bar offers.
+#[must_use]
+pub fn parse_action_rows(value: &str) -> Option<usize> {
+    let (lo, hi) = crate::ui::hud::ACTION_ROWS;
     value.trim().parse::<usize>().ok().map(|n| n.clamp(lo, hi))
 }
 
@@ -927,6 +999,23 @@ mod tests {
     }
 
     #[test]
+    fn action_bar_rows_are_kept_from_one_to_three_beside_the_spell_bar_s() {
+        assert_eq!(HorizonOptions::default().action_rows, 1);
+        let o = HorizonOptions {
+            action_rows: 3,
+            spell_rows: 5,
+            ..HorizonOptions::default()
+        };
+        let back = HorizonOptions::parse(&o.to_text());
+        assert_eq!((back.action_rows, back.spell_rows), (3, 5));
+        // A count out of range is held to the nearest, as the spell bar's is.
+        for (word, actions, spells) in [("0", 1, 1), ("4", 3, 4), ("9", 3, 5), ("two", 1, 1)] {
+            let o = HorizonOptions::parse(&format!("action-rows={word}\nspell-rows={word}\n"));
+            assert_eq!((o.action_rows, o.spell_rows), (actions, spells), "{word}");
+        }
+    }
+
+    #[test]
     fn a_saved_rynthsuite_off_wins_over_the_default() {
         assert!(!HorizonOptions::parse("rynthsuite=false\n").rynthsuite);
         let off = HorizonOptions {
@@ -959,6 +1048,16 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_starts_on_and_saved_off_stays_off() {
+        assert!(HorizonOptions::default().reconnect);
+        assert!(HorizonOptions::parse("rynthsuite=true\nsettings-version=2\n").reconnect);
+        assert!(INTERFACE_KEYS.contains(&RECONNECT_KEY));
+        let off = HorizonOptions::parse("reconnect=false\n");
+        assert!(!off.reconnect);
+        assert!(!HorizonOptions::parse(&off.to_text()).reconnect);
+    }
+
+    #[test]
     fn show_corpse_loot_starts_on_and_saved_off_stays_off() {
         assert!(HorizonOptions::default().corpse_loot);
         assert!(HorizonOptions::parse("rynthsuite=true\nsettings-version=2\n").corpse_loot);
@@ -966,6 +1065,39 @@ mod tests {
         let off = HorizonOptions::parse("corpse-loot=false\n");
         assert!(!off.corpse_loot);
         assert!(!HorizonOptions::parse(&off.to_text()).corpse_loot);
+    }
+
+    #[test]
+    fn open_spellbook_for_new_spells_starts_on_and_saved_off_stays_off() {
+        assert!(HorizonOptions::default().learned_spell_opens);
+        assert!(HorizonOptions::parse("rynthsuite=true\nsettings-version=2\n").learned_spell_opens);
+        assert!(INTERFACE_KEYS.contains(&LEARNED_SPELL_OPENS_KEY));
+        let off = HorizonOptions::parse("learned-spell-opens=false\n");
+        assert!(!off.learned_spell_opens);
+        assert!(!HorizonOptions::parse(&off.to_text()).learned_spell_opens);
+    }
+
+    #[test]
+    fn the_waypoint_beacon_starts_as_the_spiral_and_a_saved_style_is_read() {
+        use crate::ui::waypoint::BeaconStyle;
+        let read = |text: &str| HorizonOptions::parse(text).waypoint_beacon;
+        assert_eq!(
+            HorizonOptions::default().waypoint_beacon,
+            BeaconStyle::Spiral
+        );
+        assert_eq!(read("waypoints=radar\n"), BeaconStyle::Spiral);
+        assert_eq!(read("waypoint-beacon=ladder\n"), BeaconStyle::Spiral);
+        for style in BeaconStyle::ALL {
+            let o = HorizonOptions::parse(&format!("waypoint-beacon={}\n", style.word()));
+            assert_eq!(o.waypoint_beacon, style);
+            assert_eq!(read(&o.to_text()), style);
+            // A bug report's settings name it.
+            let named = (WAYPOINT_BEACON_KEY.to_owned(), style.word().to_owned());
+            assert!(o.interface_settings().contains(&named));
+        }
+        // Defaults brings the spiral back.
+        let spiral = (WAYPOINT_BEACON_KEY.to_owned(), "spiral".to_owned());
+        assert!(HorizonOptions::interface_defaults().contains(&spiral));
     }
 
     #[test]
@@ -1007,6 +1139,36 @@ mod tests {
         for o in [rarity, sets, server] {
             assert_eq!(on(&HorizonOptions::parse(&o.to_text())), on(&o));
         }
+    }
+
+    /// A file from before the options had a section of their own: its choices stay, and the debuffs
+    /// of other players show as they did.
+    #[test]
+    fn dreamweave_s_options_keep_the_choices_of_an_older_file() {
+        let on = |o: &HorizonOptions| {
+            let a = o.awareness;
+            (o.server_interfaces, a.quest_markers, a.all_debuffs)
+        };
+        let old = |server: bool, quests: bool| {
+            HorizonOptions::parse(&format!(
+                "server-interfaces={server}\nhealth-bars=all\nbar-debuffs=true\n\
+                 quest-markers={quests}\nown-bars=true\nsettings-version=2\n"
+            ))
+        };
+        for (server, quests) in [(true, true), (true, false), (false, true), (false, false)] {
+            let read = old(server, quests);
+            assert_eq!(on(&read), (server, quests, true));
+            assert!(read.awareness.own_bars && read.awareness.bar_debuffs);
+            assert_eq!(on(&HorizonOptions::parse(&read.to_text())), on(&read));
+        }
+        // 0.5.7 had the first switch alone.
+        let released = HorizonOptions::parse("server-interfaces=false\nsettings-version=2\n");
+        assert_eq!(on(&released), (false, true, true));
+        let off = HorizonOptions::parse("all-debuffs=false\n");
+        assert_eq!(
+            on(&HorizonOptions::parse(&off.to_text())),
+            (true, true, false)
+        );
     }
 
     #[test]

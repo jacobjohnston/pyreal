@@ -41,6 +41,7 @@ impl HorizonFrontEnd {
                 pixels_per_unit: w.pixels_per_unit,
                 origin: w.origin,
                 screen: w.screen,
+                in_front: w.in_front,
             });
             if let Some(at) = window.filter(|w| w.shown).and_then(|w| w.at) {
                 self.ui.windows.popout_places.insert(*id, at);

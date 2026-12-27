@@ -156,7 +156,11 @@ impl RynthLoot {
         }
         self.wedged = 0;
         if later && self.settings.loot_from == LootFrom::AllCorpses {
-            self.abandon(inv, "the server won't let you loot it yet", now);
+            self.abandon(
+                inv,
+                "the server does not yet allow looting this corpse",
+                now,
+            );
             return;
         }
         if let Some(killer) = corpse
@@ -168,7 +172,7 @@ impl RynthLoot {
         self.done.insert(id, now);
         if let Some(claim) = self.claim.take() {
             self.notes.push(format!(
-                "The {} was left because the server won't let you loot it.",
+                "The server denied permission to loot the {}.",
                 claim.name
             ));
         }

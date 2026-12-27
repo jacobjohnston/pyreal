@@ -126,6 +126,8 @@ pub struct BuffSettings {
     pub skip_unusable: bool,
     /// The least time between two buff casts.
     pub cast_interval: Duration,
+    /// The longest any cast may stay unanswered before the engine breaks it; zero breaks none.
+    pub stuck_cast_break: Duration,
     /// Use the [`BUFF_ITEMS`] carried while their buff isn't on.
     pub use_items: bool,
     /// In a fellowship, cast a buff's fellowship version in the place of the self buff.
@@ -204,6 +206,7 @@ impl Default for BuffSettings {
             recast_dispelled: true,
             skip_unusable: true,
             cast_interval: Duration::from_millis(400),
+            stuck_cast_break: crate::stuck_cast::BREAK_AFTER,
             use_items: true,
             fellowship: false,
             make_rations_below: 5,
@@ -1035,7 +1038,7 @@ impl Lent {
     /// No caster can be held.
     pub fn hold(&mut self, c: &Character, now: Duration) -> Result<Option<Command>, &'static str> {
         let Some(&caster) = c.pack_casters.first() else {
-            return Err("a wand, staff or orb must be equipped or in the pack");
+            return Err("a wand, staff or orb must be equipped or available in your packs");
         };
         if self.putting_back || !self.out {
             *self = Self {
@@ -2541,7 +2544,7 @@ impl AutoBuff {
 
     /// Let the others go for `wait`, with no mana for the next buff.
     fn hold_for_mana(&mut self, now: Duration, wait: Duration) {
-        let line = "Auto-Buff waits for mana to cast the next buff.".to_owned();
+        let line = "Auto-Buff is waiting for enough mana to cast the next buff.".to_owned();
         self.note_once(line.clone());
         self.hold_casting = Some((now + wait, line));
     }
@@ -3944,7 +3947,10 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             // Asked again after 1, 2 and 4 seconds, and then as STANCE_TRIES goes.
             Sent::Stance => {
                 if let Some(why) = failure {
-                    let line = format!("Auto-Buff could not get ready to cast: {why}");
+                    let line = format!(
+                        "Auto-Buff could not prepare to cast ({}).",
+                        why.trim_end_matches('.')
+                    );
                     self.details.push(line.clone());
                     let wait = 1 << self.stance_tries.saturating_sub(1).min(5);
                     self.hold_casting = Some((now + Duration::from_secs(wait), line));
@@ -3956,14 +3962,17 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                     self.bad_casters.held(caster);
                     return After::More;
                 };
-                let line = format!("Auto-Buff could not get ready to cast: {why}");
+                let line = format!(
+                    "Auto-Buff could not prepare to cast ({}).",
+                    why.trim_end_matches('.')
+                );
                 self.notes.push(line.clone());
                 let too_low = code_of(&why) == Some(crate::character::SKILL_TOO_LOW);
                 let left_out = self.bad_casters.failed(caster, now, too_low, WAND_REST);
                 let more = c.pack_casters.iter().any(|id| *id != caster);
                 if left_out && more {
                     self.notes.push(
-                        "That caster is left out for 30 minutes, and the next one is held to buff."
+                        "Auto-Buff will skip this casting weapon for 30 minutes and equip the next available one."
                             .to_owned(),
                     );
                     return After::More;

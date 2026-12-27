@@ -900,13 +900,29 @@ pub fn without_openings<'a>(
     let is_closed = |a: u32, b: u32| {
         closed.contains(&edge_key(a, b)) && !(keep_start && (a == start_cell || b == start_cell))
     };
+    Cow::Owned(cut(graph, is_closed))
+}
+
+/// The graph without the openings of the shut `doors`, the start's too: the character can't walk
+/// through one it stands behind.
+// ORDER-OK: the closed edges are looked up only.
+#[must_use]
+pub fn without_doors<'a>(graph: &'a Graph, doors: &HashSet<u64>) -> Cow<'a, Graph> {
+    if doors.is_empty() {
+        return Cow::Borrowed(graph);
+    }
+    Cow::Owned(cut(graph, |a, b| doors.contains(&edge_key(a, b))))
+}
+
+/// A copy of the graph without the edges `is_closed` names.
+fn cut(graph: &Graph, is_closed: impl Fn(u32, u32) -> bool) -> Graph {
     let mut g = graph.clone();
     for (&id, n) in &mut g {
         if n.neighbors.iter().any(|&nb| is_closed(id, nb)) {
             n.neighbors.retain(|&nb| !is_closed(id, nb));
         }
     }
-    Cow::Owned(g)
+    g
 }
 
 // ── Points and legs ─────────────────────────────────────────────────────────────────────────

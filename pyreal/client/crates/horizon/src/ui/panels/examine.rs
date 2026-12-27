@@ -7,6 +7,7 @@ use pyreal_client_model::cmd::admin::{examined_commands, needs_words, Offer};
 use pyreal_client_model::cmd::admin_1999::{admin_on_1999, lines_on_1999, On1999};
 use pyreal_primitives::ObjectId;
 
+use super::taker_links::TakerLink;
 use super::{WindowId, Windows};
 use crate::art::Family;
 use crate::draw::Rect;
@@ -260,6 +261,13 @@ impl Windows {
         let mut lines: Vec<(String, u32, Option<String>)> = Vec::new();
         // Lines drawn in coloured pieces, by their place in `lines`.
         let mut pieced: Vec<(usize, Vec<(String, u32)>)> = Vec::new();
+        // The names in them that are links to where someone stands.
+        let mut links: Vec<TakerLink> = Vec::new();
+        self.taker_links.clear();
+        // On DreamWeave, a mod's line is drawn in pieces too.
+        let runs = || e.runs.iter().map(|(run, _, _)| run.as_str());
+        let mut pieces = self.mod_pieces(state, runs());
+        pieces.extend(e.pieces.iter().cloned());
         match e.pane {
             ExaminePane::Item => {
                 // A scroll's known spell and untrained school first, right under the rule.
@@ -278,7 +286,7 @@ impl Windows {
                         // Wrapped clear of the scrollbar, which a long text brings.
                         let room = area.w - kit::scrollbar_width(p).map_or(12.0, |w| w + 6.0) * k;
                         let wrapped = p.wrap(&text, para, room);
-                        if let Some(segs) = piece_lines(para, &wrapped, &e.pieces) {
+                        if let Some(segs) = piece_lines(para, &wrapped, &pieces) {
                             for seg in segs {
                                 let seg = seg
                                     .into_iter()
@@ -308,6 +316,25 @@ impl Windows {
                         lines.push((signature.clone(), ctx.colours.dim(), None));
                     }
                 }
+                let aura = self.mod_note(state, e.look.as_ref(), runs());
+                let rumor = e.look.as_ref().and_then(|i| self.item_notes.rumor(i));
+                let turn_in = e.look.as_ref().and_then(|i| self.item_notes.turn_in(i));
+                let who = turn_in.as_ref().map(|t| t.line.clone());
+                for line in aura.into_iter().chain(rumor).chain(who) {
+                    if !lines.is_empty() {
+                        lines.push((String::new(), 0, None));
+                    }
+                    let room = area.w - kit::scrollbar_width(p).map_or(12.0, |w| w + 6.0) * k;
+                    let first = lines.len();
+                    for l in p.wrap(&text, &line, room) {
+                        lines.push((l, ctx.colours.text(), None));
+                    }
+                    if let Some(t) = turn_in.as_ref().filter(|t| t.line == line) {
+                        let wrapped = lines[first..].iter().map(|l| l.0.as_str());
+                        links = self.taker_links(p.art, state, e.look.as_ref(), t, wrapped);
+                        links.iter_mut().for_each(|l| l.line += first);
+                    }
+                }
             }
             ExaminePane::Creature | ExaminePane::Character => {
                 for (label, value) in [
@@ -323,7 +350,10 @@ impl Windows {
                 if lines.iter().any(|l| l.2.is_some()) {
                     lines.push((String::new(), 0, None));
                 }
-                for (label, value, colour) in e.rows.iter().chain(e.misc.iter()) {
+                // DreamWeave's players and pets are compared by the ratings the game leaves out.
+                let all = e.misc_all.as_ref().filter(|_| self.dreamweave_shown(state));
+                let misc = all.unwrap_or(&e.misc);
+                for (label, value, colour) in e.rows.iter().chain(misc.iter()) {
                     lines.push((
                         label.clone(),
                         run_colour(ctx, *colour, self.rarity_colours),
@@ -354,7 +384,8 @@ impl Windows {
                         p.text_pieces(&s, area.x, y, &segs);
                     }
                     None => {
-                        p.text(&s, area.x, y, left);
+                        let linked: Vec<_> = links.iter().filter(|l| l.line == i).collect();
+                        self.taker_line(p, ctx, &s, (area, y), left, &linked);
                     }
                     Some(v) => {
                         p.text(&text.colour(ctx.colours.dim()), area.x, y, left);

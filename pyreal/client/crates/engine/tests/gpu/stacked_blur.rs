@@ -23,6 +23,7 @@ fn quad(r: [u32; 4], colour: u32) -> Vec<Vertex> {
         ],
         colour,
         uv: [0.5, 0.5],
+        grey: 0.0,
     };
     let (a, b, c, d) = (v(r[0], r[1]), v(r[2], r[1]), v(r[2], r[3]), v(r[0], r[3]));
     vec![a, b, c, a, c, d]

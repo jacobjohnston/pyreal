@@ -10,6 +10,9 @@
 //! | `no-recall` | is one Portal Recall does not return to once it is used |
 //! | `stands-among-monsters <low> <high>` | stands in a dungeon where creatures of these levels spawn |
 //! | `leads-among-monsters <low> <high>` | leads into one |
+//! | `sender` | is a person, or a thing used like one, that sends the character on when talked to |
+//! | `stands-in-copy <n>` | stands in copy `n` of the world, one the server keeps beside the ordinary one |
+//! | `leads-to-copy <n>` | leads into one |
 //!
 //! A level of `0` is one not known. A reader keeps a term it does not know as [`Trait::Other`].
 
@@ -28,6 +31,13 @@ pub enum Trait {
     StandsAmongMonsters { low: i32, high: i32 },
     /// It leads into a dungeon where creatures of these levels spawn.
     LeadsAmongMonsters { low: i32, high: i32 },
+    /// It stands in this copy of the world: `DreamWeave` keeps several, in which one cell id is
+    /// different places. One with no such trait stands in the ordinary world, `0`.
+    StandsInCopy(u32),
+    /// It is a person, or a thing used like one, that sends the character on when talked to.
+    Sender,
+    /// It leads into this copy of the world.
+    LeadsToCopy(u32),
     /// A term this reader does not know, as written.
     Other(String),
 }
@@ -42,10 +52,21 @@ impl Trait {
             let high = w.next()?.parse().ok()?;
             w.next().is_none().then_some((low, high))
         };
+        let copy = |w: &mut std::str::Split<'_, char>| {
+            let n = w.next()?.parse().ok()?;
+            w.next().is_none().then_some(n)
+        };
         match words.next() {
+            Some("stands-in-copy") => {
+                copy(&mut words).map_or_else(|| Self::Other(term.to_owned()), Self::StandsInCopy)
+            }
+            Some("leads-to-copy") => {
+                copy(&mut words).map_or_else(|| Self::Other(term.to_owned()), Self::LeadsToCopy)
+            }
             Some("hidden") if term == "hidden" => Self::Hidden,
             Some("spawned") if term == "spawned" => Self::Spawned,
             Some("no-recall") if term == "no-recall" => Self::NoRecall,
+            Some("sender") if term == "sender" => Self::Sender,
             Some("stands-among-monsters") => levels(&mut words).map_or_else(
                 || Self::Other(term.to_owned()),
                 |(low, high)| Self::StandsAmongMonsters { low, high },
@@ -65,12 +86,15 @@ impl fmt::Display for Trait {
             Self::Hidden => f.write_str("hidden"),
             Self::Spawned => f.write_str("spawned"),
             Self::NoRecall => f.write_str("no-recall"),
+            Self::Sender => f.write_str("sender"),
             Self::StandsAmongMonsters { low, high } => {
                 write!(f, "stands-among-monsters {low} {high}")
             }
             Self::LeadsAmongMonsters { low, high } => {
                 write!(f, "leads-among-monsters {low} {high}")
             }
+            Self::StandsInCopy(n) => write!(f, "stands-in-copy {n}"),
+            Self::LeadsToCopy(n) => write!(f, "leads-to-copy {n}"),
             Self::Other(term) => f.write_str(term),
         }
     }
@@ -106,8 +130,11 @@ mod tests {
             Trait::Hidden,
             Trait::Spawned,
             Trait::NoRecall,
+            Trait::Sender,
             Trait::StandsAmongMonsters { low: 5, high: 30 },
             Trait::LeadsAmongMonsters { low: 0, high: 0 },
+            Trait::StandsInCopy(1),
+            Trait::LeadsToCopy(9),
             Trait::Other("tidal".into()),
         ];
         let field = write_field(&all);

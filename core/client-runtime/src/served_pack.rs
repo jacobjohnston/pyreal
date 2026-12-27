@@ -170,8 +170,7 @@ pub fn kept(offer: &ServedPack, folder: &Path) -> Option<PathBuf> {
 #[must_use]
 pub fn question(offer: &ServedPack) -> String {
     format!(
-        "This world offers an art pack of {} MB. Do you want to download it? You can keep playing \
-         while it downloads.",
+        "Download this server's art pack ({} MB)? You can continue playing during the download.",
         offer.bytes.div_ceil(1 << 20)
     )
 }

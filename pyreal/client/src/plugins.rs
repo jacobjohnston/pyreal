@@ -662,7 +662,7 @@ fn public_only(url: &str) -> Result<bool, String> {
     match uri.scheme_str() {
         Some("https" | "http") if here => Ok(false),
         Some("https") => Ok(true),
-        Some("http") => Err(format!("{url} is not an https:// address")),
+        Some("http") => Err(format!("{url} must be an HTTPS URL")),
         _ => Err(format!("{url} is not a web address")),
     }
 }

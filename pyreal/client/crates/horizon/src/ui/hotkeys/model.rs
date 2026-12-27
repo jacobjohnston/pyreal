@@ -636,15 +636,15 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
     )),
     more(tip(
         act("vt:navprio", "NavPrio", Does::Chat("/ra navprio")),
-        "Turn Boost Nav Priority on or off. Same as /ra navprio.",
+        "Toggle Boost Nav Priority. Same as /ra navprio.",
     )),
     more(tip(
         act("vt:lootprio", "LootPrio", Does::Chat("/ra lootprio")),
-        "Turn Boost Loot Priority on or off. Same as /ra lootprio.",
+        "Toggle Boost Loot Priority. Same as /ra lootprio.",
     )),
     more(tip(
         act("vt:navlootprio", "NavLootPrio", Does::Chat("/ra navlootprio")),
-        "Turn both boosts on, or off when both are on. Same as /ra navlootprio.",
+        "Enable both priority boosts. If both are already enabled, disable both. Same as /ra navlootprio.",
     )),
     more(lacks(
         "vt:lootthiscont",

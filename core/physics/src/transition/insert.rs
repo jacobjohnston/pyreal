@@ -698,7 +698,16 @@ pub fn find_transitional_position(
             step = total.mul(f);
         }
 
-        let global_offset = adjust_offset(t, step);
+        let mut global_offset = adjust_offset(t, step);
+        if t.short_steps {
+            let (length, r) = (
+                global_offset.mag2().sqrt(),
+                t.sphere_path.local_sphere[0].radius,
+            );
+            if length > r {
+                global_offset = global_offset.mul(r / length);
+            }
+        }
         t.sphere_path.global_offset = global_offset;
         if !t.object_info.has(ObjectInfoState::IS_VIEWER) && global_offset.mag2() < EPSILON_SQ {
             return if i == 0 {

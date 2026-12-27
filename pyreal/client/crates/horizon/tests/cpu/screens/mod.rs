@@ -7,4 +7,5 @@ mod lobby;
 mod options;
 pub(crate) mod play_several;
 mod plugin_install;
+pub(crate) mod release_notes;
 pub(crate) mod sign_in;

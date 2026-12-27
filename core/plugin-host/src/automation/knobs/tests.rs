@@ -72,6 +72,7 @@ const VALUES: &[(&str, &str)] = &[
     ("combat.attack_settle_ms", "1700"),
     ("combat.spell_delay_ms", "900"),
     ("buff.cast_interval_ms", "650"),
+    ("buff.stuck_cast_break_ms", "6500"),
     ("combat.give_up_seconds", "95"),
     ("combat.swap_gain_percent", "35"),
     ("combat.swaps_per_minute", "9"),
@@ -610,6 +611,44 @@ fn all_six_shapes_ticked_are_saved_by_name_and_found_again_at_the_next_login() {
 }
 
 #[test]
+fn the_void_debuffs_are_the_default_rules_in_the_order_they_are_cast_and_are_kept() {
+    use pyreal_automation::combat::Debuff;
+    let s = Scratch::new();
+    let mut n = s.login();
+    let default = |n: &Native| {
+        n.knob_settings()
+            .combat
+            .rules
+            .default_rule()
+            .debuffs
+            .clone()
+    };
+    let voids = [
+        ("debuff.festering", Debuff::FesteringCurse),
+        ("debuff.weaken", Debuff::Weaken),
+        ("debuff.destructive", Debuff::Destructive),
+        ("debuff.corruption", Debuff::Corruption),
+        ("debuff.corrosion", Debuff::Corrosion),
+    ];
+    for (key, _) in voids {
+        assert_eq!(all(&n)[key], "no", "{key} is off at the start");
+        n.set_knob(key, "yes").expect("taken");
+        n.set_knob(key, "yes").expect("taken twice");
+    }
+    let mut order = voids.map(|(_, d)| d);
+    order.reverse();
+    assert_eq!(default(&n), order);
+    n.set_knob("debuff.weaken", "no").expect("taken");
+    drop(n);
+    let again = s.login();
+    for (key, d) in voids {
+        let on = d != Debuff::Weaken;
+        assert_eq!(all(&again)[key], if on { "yes" } else { "no" }, "{key}");
+        assert_eq!(default(&again).contains(&d), on, "{key}");
+    }
+}
+
+#[test]
 fn ra_healothers_turns_heal_others_on_and_off_and_is_kept() {
     let s = Scratch::new();
     let mut n = s.login();
@@ -651,11 +690,15 @@ fn ra_healothers_turns_heal_others_on_and_off_and_is_kept() {
 }
 
 /// Settings changed at random by three characters in turn, one name on two worlds among them:
-/// each comes back to its own as it left them. (The spells not to cast and the shapes are the
-/// buff profiles' and the monster rules', which a world's characters share.)
+/// each comes back to its own as it left them. (The spells not to cast, the shapes and the
+/// debuffs are the buff profiles' and the monster rules', which a world's characters share.)
 #[test]
 fn settings_changed_at_random_stay_each_characters_own() {
-    let shared = |k: &str| k.starts_with("buff.cast.") || k.starts_with("shape.");
+    let shared = |k: &str| {
+        ["buff.cast.", "shape.", "debuff."]
+            .iter()
+            .any(|p| k.starts_with(p))
+    };
     for seed in 1..=6u64 {
         let mut r = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut pick = move |n: usize| {
@@ -708,7 +751,11 @@ fn settings_changed_at_random_stay_each_characters_own() {
 #[test]
 fn settings_and_profiles_changed_at_random_are_never_lost_or_mixed() {
     use crate::automation::files::named::{Act, Kind};
-    let shared = |k: &str| k.starts_with("buff.cast.") || k.starts_with("shape.");
+    let shared = |k: &str| {
+        ["buff.cast.", "shape.", "debuff."]
+            .iter()
+            .any(|p| k.starts_with(p))
+    };
     for seed in 1..=4u64 {
         let mut r = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut pick = move |n: usize| {

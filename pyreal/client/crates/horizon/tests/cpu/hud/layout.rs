@@ -27,18 +27,6 @@ fn in_world() -> GameState {
     state
 }
 
-/// The middle of the HUD Layout window's button `label`: Default, then Discard and Save.
-fn button(h: &Harness, label: &str) -> (f32, f32) {
-    let (x, y) = h.ui.windows.state(WindowId::Layout).pos.expect("placed");
-    let left = match label {
-        "Default" => 80.0,
-        "Discard" => 256.0,
-        "Save" => 400.0,
-        other => panic!("no button {other}"),
-    };
-    (x + left, y + 207.0)
-}
-
 /// A click at `at`, and what it and the two frames after it asked for.
 fn click_at(h: &mut Harness, state: &GameState, at: (f32, f32)) -> Outcome {
     h.move_to(at.0, at.1);
@@ -110,7 +98,7 @@ fn moving_an_element_lights_save_and_only_save_keeps_it() {
     assert!(h.ui.hud.layout_unsaved(), "Save lights up");
     assert!(!file.exists(), "nothing is kept before Save");
     {
-        let b = button(&h, "Save");
+        let b = h.layout_button("Save");
         click_at(&mut h, &state, b)
     };
     let kept = std::fs::read_to_string(&file).expect("Save keeps the layout");
@@ -128,7 +116,7 @@ fn default_puts_every_element_back_and_leaves_the_editor_open_to_save_it() {
     let mut h = in_world_with(&file, HorizonOptions::default(), &state);
     open_layout(&mut h, &state);
     {
-        let b = button(&h, "Default");
+        let b = h.layout_button("Default");
         click_at(&mut h, &state, b)
     };
     assert!(
@@ -138,7 +126,7 @@ fn default_puts_every_element_back_and_leaves_the_editor_open_to_save_it() {
     assert!(h.ui.hud.layout.placements.is_empty(), "every element back");
     assert!(h.ui.hud.layout_unsaved(), "Save lights up");
     {
-        let b = button(&h, "Save");
+        let b = h.layout_button("Save");
         click_at(&mut h, &state, b)
     };
     let kept = std::fs::read_to_string(&file).expect("Save keeps the layout");
@@ -155,14 +143,14 @@ fn discarding_hud_layout_with_changes_unsaved_puts_back_the_layout_last_kept() {
     let c = minimap_middle(&h);
     drag(&mut h, &state, c, (c.0 - 40.0, c.1 + 30.0));
     {
-        let b = button(&h, "Save");
+        let b = h.layout_button("Save");
         click_at(&mut h, &state, b)
     };
     let c = minimap_middle(&h);
     drag(&mut h, &state, c, (c.0 - 100.0, c.1));
     assert!(h.ui.hud.layout_unsaved());
     {
-        let b = button(&h, "Discard");
+        let b = h.layout_button("Discard");
         click_at(&mut h, &state, b)
     };
     assert!(!h.ui.windows.is_open(WindowId::Layout));
@@ -190,7 +178,7 @@ fn a_chat_window_moved_in_hud_layout_is_kept_by_save_and_put_back_by_discard() {
     assert!(h.ui.hud.layout_unsaved(), "Save lights up");
     // Discard puts it back.
     {
-        let b = button(&h, "Discard");
+        let b = h.layout_button("Discard");
         click_at(&mut h, &state, b)
     };
     h.frame(&state);
@@ -199,7 +187,7 @@ fn a_chat_window_moved_in_hud_layout_is_kept_by_save_and_put_back_by_discard() {
     open_layout(&mut h, &state);
     drag(&mut h, &state, mid, (mid.0 + 50.0, mid.1 + 30.0));
     let out = {
-        let b = button(&h, "Save");
+        let b = h.layout_button("Save");
         click_at(&mut h, &state, b)
     };
     assert!(out.settings.contains(&(
@@ -208,6 +196,110 @@ fn a_chat_window_moved_in_hud_layout_is_kept_by_save_and_put_back_by_discard() {
     )));
     assert!(!h.ui.hud.layout_unsaved());
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// The bars' row counts `out` asked to keep.
+fn rows_kept(out: &Outcome) -> Vec<(&str, &str)> {
+    let all = out.settings.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    all.filter(|(k, _)| k.ends_with("-rows")).collect()
+}
+
+/// The shortcut bar slots on screen.
+fn action_slots(h: &Harness) -> usize {
+    h.ui.hud.drop_slots.len()
+}
+
+#[test]
+fn action_bar_rows_show_at_once_are_kept_by_save_and_put_back_by_discard_and_default() {
+    let state = in_world();
+    let file = layout_file("action-rows");
+    let mut h = in_world_with(&file, HorizonOptions::default(), &state);
+    open_layout(&mut h, &state);
+    assert_eq!(
+        action_slots(&h),
+        12,
+        "one row until the player asks for more"
+    );
+    // The count names itself, and says what it does.
+    let at = h.layout_plus("Action Bar Rows");
+    h.move_to(at.0 - 200.0, at.1);
+    h.frame(&state);
+    let (title, lines) = h.ui.hud.shown_tip().expect("its tooltip");
+    assert_eq!(title, "Action Bar Rows");
+    assert!(lines[0].contains("12 shortcuts"), "{lines:?}");
+    // One more row shows at once, and is only kept by Save.
+    let out = click_at(&mut h, &state, at);
+    assert_eq!(action_slots(&h), 24);
+    assert!(rows_kept(&out).is_empty(), "{:?}", out.settings);
+    assert!(h.ui.hud.layout_unsaved());
+    let discard = h.layout_button("Discard");
+    click_at(&mut h, &state, discard);
+    assert_eq!(action_slots(&h), 12, "put back by Discard");
+    // Three is the most, whatever the spell bar has.
+    open_layout(&mut h, &state);
+    for _ in 0..4 {
+        click_at(&mut h, &state, at);
+    }
+    assert_eq!(action_slots(&h), 36);
+    let spells = h.layout_plus("Spell Bar Rows");
+    click_at(&mut h, &state, spells);
+    let save = h.layout_button("Save");
+    h.move_to(save.0, save.1);
+    h.press();
+    let out = h.frame(&state);
+    assert_eq!(rows_kept(&out), [("spell-rows", "2"), ("action-rows", "3")]);
+    // The client takes the settings into the options before the next frame.
+    (h.ui.options.spell_rows, h.ui.options.action_rows) = (2, 3);
+    h.release();
+    for _ in 0..3 {
+        h.frame(&state);
+        assert_eq!(action_slots(&h), 36);
+    }
+    assert!(!h.ui.hud.layout_unsaved());
+    // Default asks for one row again, for Save to keep.
+    let default = h.layout_button("Default");
+    click_at(&mut h, &state, default);
+    assert_eq!(action_slots(&h), 12);
+    assert!(h.ui.hud.layout_unsaved());
+}
+
+/// HUD Layout's buttons take their presses with an element's box under them: over the bars at
+/// their tallest, and where the player moved the window over the bars.
+#[test]
+fn hud_layout_s_buttons_work_over_an_element_s_box() {
+    let mut state = in_world();
+    state.combat_mode = pyreal_client_contract::combat_mode::MAGIC;
+    for (spells, actions, moved) in [(5, 1, false), (4, 2, false), (1, 1, true)] {
+        let what = format!("{spells} spell and {actions} action rows");
+        let mut h = Harness::with_built_in_art();
+        h.ui.options.scale = Some(1.25);
+        (h.ui.options.spell_rows, h.ui.options.action_rows) = (spells, actions);
+        h.frame(&state);
+        open_layout(&mut h, &state);
+        if moved {
+            let mut at = h.ui.windows.state(WindowId::Layout);
+            at.pos = Some((660.0, 700.0));
+            h.ui.windows.set_state(WindowId::Layout, at);
+            h.frame(&state);
+        }
+        let count = if spells < 5 {
+            "Spell Bar Rows"
+        } else {
+            "Action Bar Rows"
+        };
+        let plus = h.layout_plus(count);
+        click_at(&mut h, &state, plus);
+        assert!(h.ui.hud.layout_unsaved(), "{what}: {count}");
+        let save = h.layout_button("Save");
+        let mut boxes = h.ui.hud.layout.outlines.iter();
+        assert!(
+            boxes.any(|(n, r)| n == "hotbars" && r.contains(save.0, save.1)),
+            "{what}: the bars are under Save"
+        );
+        let out = click_at(&mut h, &state, save);
+        assert_eq!(rows_kept(&out).len(), 1, "{what}: Save");
+        assert!(h.ui.hud.layout.selected_placement().is_none(), "{what}");
+    }
 }
 
 /// In the world at `host`, given port `port`, as Tester.
@@ -248,7 +340,7 @@ fn two_worlds_on_one_host_keep_their_own_layouts_for_characters_of_one_name() {
     let c = minimap_middle(&h);
     drag(&mut h, &one, c, (c.0 - 40.0, c.1 + 30.0));
     {
-        let b = button(&h, "Save");
+        let b = h.layout_button("Save");
         click_at(&mut h, &one, b)
     };
     assert!(
@@ -374,13 +466,13 @@ fn a_plugin_s_hud_is_moved_in_hud_layout_kept_by_save_and_answers_where_it_was_p
     let c = (before.x + before.w / 2.0, before.y + before.h / 2.0);
     drag(&mut h, &state, c, (c.0 + 200.0, c.1 + 100.0));
     {
-        let b = button(&h, "Save");
+        let b = h.layout_button("Save");
         click_at(&mut h, &state, b)
     };
     let kept = std::fs::read_to_string(&file).expect("Save keeps the layout");
     assert_eq!(kept, format!("version 2\n{name} 200.0 100.0 1.00\n"));
     {
-        let b = button(&h, "Discard");
+        let b = h.layout_button("Discard");
         click_at(&mut h, &state, b)
     };
     assert!(!h.ui.windows.is_open(WindowId::Layout));

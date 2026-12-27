@@ -2,14 +2,26 @@
 
 use std::io::{self, Write as _};
 
-/// A zip archive holding `bytes` as `name`, dated `wall` (Unix seconds) in local time.
+/// How much is packed between two rests.
+const CHUNK: usize = 64 << 10;
+
+/// A zip archive holding `bytes` as `name`, dated `wall` (Unix seconds) in local time. `rest` is
+/// called after each [`CHUNK`], for a thread that takes its time.
 ///
 /// # Errors
 /// A file too large for a plain zip (4 GiB), or the compressor's own.
-pub fn one_file(name: &str, bytes: &[u8], wall: u64) -> io::Result<Vec<u8>> {
+pub fn one_file(
+    name: &str,
+    bytes: &[u8],
+    wall: u64,
+    rest: &mut dyn FnMut(),
+) -> io::Result<Vec<u8>> {
     let mut deflate =
         flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-    deflate.write_all(bytes)?;
+    for chunk in bytes.chunks(CHUNK) {
+        deflate.write_all(chunk)?;
+        rest();
+    }
     let packed = deflate.finish()?;
     let mut crc = flate2::Crc::new();
     crc.update(bytes);

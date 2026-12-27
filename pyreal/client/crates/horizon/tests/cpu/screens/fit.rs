@@ -126,7 +126,7 @@ fn account() -> GameState {
 #[test]
 fn every_screen_stands_whole_on_the_smallest_windows_each_scale_is_offered_on() {
     let mut cases = vec![((1920.0, 1080.0), 1.0)];
-    for step in [1.5, 2.0, 3.0] {
+    for step in [1.25, 1.5, 1.75, 2.0, 3.0] {
         cases.extend(windows(step).into_iter().map(|w| (w, step)));
     }
     let pieces = pyreal_horizon::pieces::Pieces::built_in();
@@ -155,6 +155,17 @@ fn every_screen_stands_whole_on_the_smallest_windows_each_scale_is_offered_on() 
             assert!(parts.len() >= 10, "{what}: {parts:?}");
             assert_apart_and_on_screen(&parts, screen, &format!("{what}, the HUD {mode}"));
             assert_all_drawn_on_screen(&h, &format!("{what}, the HUD {mode}"));
+            // The same with every bar at its tallest.
+            h.ui.options.action_rows = 3;
+            h.ui.options.spell_rows = 5;
+            for _ in 0..3 {
+                h.frame(state);
+            }
+            assert_eq!(h.ui.hud.drop_slots.len(), 36, "{what}");
+            let parts: Vec<(String, Rect)> = h.ui.hud.layout.outlines.clone();
+            let what = format!("{what}, the HUD {mode} with the most rows");
+            assert_apart_and_on_screen(&parts, screen, &what);
+            assert_all_drawn_on_screen(&h, &what);
         }
 
         // In gamepad mode, with the left cross hotbar held up: the cross hotbars stand clear of

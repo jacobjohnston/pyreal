@@ -170,6 +170,29 @@ pub fn experience(world: &pyreal_client_model::World) -> Option<(i64, i64)> {
     Some((int64(1)?, int64(2).unwrap_or(0)))
 }
 
+/// The experience the player still needs for its next level; `None` without the experience
+/// table. DreamWeave's levels go on past the table, so there it is the server's own chart's
+/// ([`pyreal_rules::advancement::level_span_past_table`]).
+#[must_use]
+pub fn experience_to_level(
+    world: &pyreal_client_model::World,
+    view: &dyn pyreal_client_contract::GameView,
+) -> Option<i64> {
+    let header = view.experience_header()?;
+    let past = u32::try_from(header.level)
+        .ok()
+        .filter(|_| world.server_feed.dreamweave)
+        .and_then(|level| {
+            pyreal_rules::advancement::level_span_past_table(
+                view.level_totals(),
+                header.total,
+                level,
+            )
+        });
+    let owed = past.map_or(header.to_level, |(into, span)| span.saturating_sub(into));
+    Some(i64::try_from(owed).unwrap_or(i64::MAX))
+}
+
 /// The integer property that counts the character's deaths.
 const NUM_DEATHS: u32 = 43;
 
@@ -869,4 +892,64 @@ fn vendor_digest(shop: &pyreal_client_model::vendor::Shop) -> u64 {
         d = d.rotate_left(7) ^ u64::from(row.iid.0) ^ (u64::from(row.amount as u32) << 32);
     }
     d
+}
+
+#[cfg(test)]
+mod tests {
+    use pyreal_client_contract::statmgmt::XpHeader;
+    use pyreal_client_contract::GameView;
+
+    /// A character whose header the game's own table made: nothing owed past its last level.
+    #[derive(Debug)]
+    struct View {
+        header: XpHeader,
+        totals: Vec<u64>,
+    }
+
+    impl GameView for View {
+        fn experience_header(&self) -> Option<XpHeader> {
+            Some(self.header)
+        }
+        fn level_totals(&self) -> &[u64] {
+            &self.totals
+        }
+    }
+
+    /// Past level 275 a plugin reads what DreamWeave asks for the next level, where the game's
+    /// table says 0; inside the table, and on any other world, the header's number.
+    #[test]
+    fn past_the_table_a_plugin_reads_what_dreamweave_asks_for_the_next_level() {
+        let mut totals = vec![0u64; 273];
+        totals.extend([184_493_669_177, 187_835_858_847, 191_226_310_247]);
+        let at = |level, total, to_level| View {
+            header: XpHeader {
+                total,
+                level,
+                to_level,
+                ..XpHeader::default()
+            },
+            totals: totals.clone(),
+        };
+        let mut world = pyreal_client_model::World::new();
+        let late = at(344, 600_303_541_190, 0);
+        assert_eq!(super::experience_to_level(&world, &late), Some(0));
+        world.server_feed.dreamweave = true;
+        assert_eq!(
+            super::experience_to_level(&world, &late),
+            Some(2_512_986_244)
+        );
+        let last = at(275, 191_226_310_247, 0);
+        assert_eq!(
+            super::experience_to_level(&world, &last),
+            Some(3_439_410_036)
+        );
+        let early = at(200, 5, 777);
+        assert_eq!(super::experience_to_level(&world, &early), Some(777));
+        // Without the table the header is all there is.
+        let bare = View {
+            header: late.header,
+            totals: Vec::new(),
+        };
+        assert_eq!(super::experience_to_level(&world, &bare), Some(0));
+    }
 }

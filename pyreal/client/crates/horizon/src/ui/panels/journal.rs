@@ -332,7 +332,8 @@ impl Windows {
     /// The Journal's tabs, in order: the contracts where the world has them, the notebook, the
     /// timers, the deaths, Sense, the monsters where allowed, and the Exploration Markers where
     /// the world has them.
-    fn journal_tabs(&self) -> Vec<JournalTab> {
+    #[must_use]
+    pub fn journal_tabs(&self) -> Vec<JournalTab> {
         let mut tabs = Vec::with_capacity(7);
         if self.has_contracts() {
             tabs.push(JournalTab::Contracts);
@@ -690,6 +691,8 @@ impl Windows {
         });
         if !answer.gave_up && !refused {
             self.asked_quests = quests;
+            let solved = answer.lines.iter().filter_map(|l| quest_line(l));
+            self.dailies.heard(solved.map(|q| (q.name, q.last)));
         }
     }
 
@@ -1062,10 +1065,6 @@ impl Windows {
                 &format!("{} / {}", info.encumbrance, info.capacity),
             );
             y += 18.0 * k;
-            if self.world.features.is_none_or(|f| f.augmentations) {
-                row(p, y, "Augmentations", &info.augmentations.to_string());
-                y += 18.0 * k;
-            }
             let innate = info
                 .innate
                 .iter()
@@ -1082,6 +1081,7 @@ impl Windows {
             row(p, y, name, &innate);
             y += 26.0 * k;
         }
+        y = self.augmentations_section(p, ctx, state, area, y);
         y = self.enlightenment_section(p, ctx, state, area, y);
         // The titles: the one shown, and a list to choose another from.
         let titles = &state.titles;

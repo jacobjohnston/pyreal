@@ -54,6 +54,7 @@ fn modules() -> Vec<(&'static str, String)> {
         ("air froxels", source::air_froxels()),
         ("air apply", source::air_apply()),
         ("precipitation", source::precipitation()),
+        ("sky bolts", source::sky_bolts()),
         ("portal space", tunnel.to_owned()),
         ("portal space post", tunnel_post.to_owned()),
         ("portal lights", pyreal_engine::drift::source().to_owned()),

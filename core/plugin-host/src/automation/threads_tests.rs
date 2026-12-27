@@ -58,10 +58,22 @@ impl GameView for NoView {}
 
 /// The character in `cell` of a world of this name hears `lines`, in one frame.
 fn hear(n: &mut super::super::Native, world: &str, cell: u32, lines: &[&str]) {
-    let (model, table) = (
+    hear_with(n, world, cell, lines, None);
+}
+
+/// [`hear`], with the server's own word on the Thread, or none.
+fn hear_with(
+    n: &mut super::super::Native,
+    world: &str,
+    cell: u32,
+    lines: &[&str],
+    in_thread: Option<bool>,
+) {
+    let (mut model, table) = (
         pyreal_client_model::World::new(),
         pyreal_client_model::cmd::CommandInterp::new(),
     );
+    model.server_feed.zone.in_thread = in_thread;
     let chat: Vec<ChatMessage> = lines
         .iter()
         .map(|l| ChatMessage {
@@ -101,6 +113,27 @@ fn only_on_dreamweave_a_thread_turns_the_patrols_off() {
     assert_eq!(off(&again), (true, true, true));
     hear(&mut again, "DreamWeave", ELSEWHERE, &[]);
     assert_eq!(off(&again), (false, false, false), "out of the Thread");
+}
+
+/// The server's own word goes over its chat lines, which decide while it has said nothing.
+#[test]
+fn the_server_s_word_on_a_thread_goes_over_its_lines() {
+    let mut n = super::super::Native::open(None, "DreamWeave", "Mira");
+    let mut off = |cell, lines: &[&str], word| {
+        hear_with(&mut n, "DreamWeave", cell, lines, word);
+        n.dun_patrol.patrol_off
+    };
+    assert!(off(THREAD, &[], Some(true)), "no line was seen");
+    assert!(
+        off(ELSEWHERE, &[], Some(true)),
+        "a Thread of two landblocks"
+    );
+    // An instance that is no Thread.
+    assert!(!off(THREAD, &[REALM_THREAD], Some(false)));
+    // From the portal to the next answer the lines decide.
+    assert!(!off(HUB, &[], None));
+    assert!(off(HUB, &[GEM], None) && off(THREAD, &[], None));
+    assert!(!off(THREAD, &[], Some(false)));
 }
 
 /// Hunting an area switched on in a Thread would go round its rooms: it is switched off, and said.

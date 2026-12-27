@@ -362,7 +362,7 @@ fn a_leader_lost_from_view_is_walked_to_where_it_was_last_seen_and_waited_for_th
         Command::Walk { to, .. } => assert!((to.y - 136.0).abs() < 1e-3, "{to:?}"),
         c => panic!("{c:?}"),
     }
-    assert_eq!(doing(&s), "Walking to where Hamar was last seen.");
+    assert_eq!(doing(&s), "Moving to the last known location of Hamar.");
     let n = moves(&s);
     s.sample.serve();
     s.after(5.0);
@@ -471,7 +471,7 @@ fn a_leader_whose_client_goes_quiet_or_leaves_is_waited_for() {
     named.after(0.1);
     assert_eq!(
         doing(&named),
-        "Searching for Corwin. No match was found nearby, among fellowship members or among your characters on other local clients."
+        "Searching for Corwin. No match was found among nearby players, fellowship members or your characters on other local clients."
     );
     assert_eq!(moves(&named), 0);
 }

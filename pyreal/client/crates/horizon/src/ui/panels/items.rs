@@ -261,7 +261,17 @@ impl Windows {
             })?;
             (n > 1).then_some((t.id, n))
         });
-        let (next, request) = split::follow(stack, self.split);
+        let (mut next, mut request) = split::follow(stack, self.split);
+        // A stack on the Sell list has its number there: the splitter lets it go whole.
+        if let Some((id, n, max)) = next.filter(|_| self.split_asked) {
+            if self.sell_listed.iter().any(|(listed, _)| *listed == id) {
+                self.split_asked = false;
+                if n != max {
+                    next = Some((id, max, max));
+                    request = Some(UiRequest::StackSliderChanged { split: max, max });
+                }
+            }
+        }
         if next != self.split {
             self.split = next;
             self.split_asked = false;
@@ -273,8 +283,21 @@ impl Windows {
     }
 
     /// Open the stack splitter on the selected stack and put the keyboard in its number, while
-    /// there is a stack to split: what is typed next is the number, in place of the one shown.
+    /// there is a stack to split: what is typed next is the number, in place of the one shown. A
+    /// stack on the Sell list takes it in its number there instead.
     pub fn focus_splitter(&mut self) {
+        let selected = self.split.map(|(id, _, _)| id);
+        let picked = self.basket_selected.filter(|_| self.vendor_tab == 1);
+        if let Some(id) = selected.or(picked).filter(|id| {
+            self.sell_listed
+                .iter()
+                .any(|(listed, stack)| listed == id && *stack)
+        }) {
+            self.vendor_tab = 1;
+            self.basket_selected = Some(id);
+            self.sell_number_wanted = true;
+            return;
+        }
         if self.split.is_some() {
             self.split_asked = true;
             self.typing_field = split::FIELD;

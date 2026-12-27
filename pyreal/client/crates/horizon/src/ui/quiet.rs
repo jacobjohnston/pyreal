@@ -30,6 +30,8 @@ pub enum Ask {
     Quests,
     /// DreamWeave's bank, with `/b`.
     Bank,
+    /// Whether DreamWeave banks what a vendor pays, with `/b ad`.
+    BankProceeds,
     /// DreamWeave's offline bonus, with `/offlinebonus`.
     OfflineBonus,
     /// One of DreamWeave's leaderboards, by its place in [`boards::BOARDS`].
@@ -80,6 +82,7 @@ impl Ask {
         match self {
             Self::Quests => "/myquests",
             Self::Bank => "/b",
+            Self::BankProceeds => "/b ad",
             Self::OfflineBonus => "/offlinebonus",
             Self::Board(i) => boards::BOARDS.get(i).map_or("/top", |b| b.command),
             Self::AbilityPoints => "/abilities points",
@@ -183,6 +186,7 @@ impl Ask {
     pub fn answers(self, text: &str) -> Option<bool> {
         match self {
             Self::Bank => bank::reply_line(text),
+            Self::BankProceeds => bank::proceeds_line(text).map(|_| true),
             Self::OfflineBonus => xp_bonus::kind(text)
                 .filter(|k| k.answers_command())
                 .map(|_| true),

@@ -180,7 +180,12 @@ fn many_debuffs_shrink_and_wrap_within_the_bar_s_width_at_every_scale() {
         let mut state = ravener();
         h.frame(&state);
         cast(&mut h, &mut state, &known);
-        assert_eq!(on_its_nameplate(&h, &state).len(), 40);
+        let settings = h.ui.hud.awareness;
+        let shown =
+            h.ui.hud
+                .plates
+                .debuffs_on(RAVENER, &state, settings, h.ui.time);
+        assert_eq!(shown.len(), 40);
         let few = h.ui.hud.target_debuff_rects(3, k, h.screen);
         let cells = h.ui.hud.target_debuff_rects(40, k, h.screen);
         assert!(cells[0].w < few[0].w, "smaller past one row at scale {k}");
@@ -285,4 +290,158 @@ fn the_target_bar_s_debuffs_follow_health_bars_creature_debuff_bars_and_the_worl
     h.frame(&state);
     h.frame(&state);
     assert_eq!(h.ui.hud.shown_tip(), None);
+}
+
+/// The times the interface asked DreamWeave for its debuffs in one frame.
+fn asks(h: &mut Harness, state: &GameState) -> usize {
+    use pyreal_client_contract::UiRequest;
+    let whole = [0x12, 0, 0x57, 0x44, 1, 0, 0, 0, 0, 0, 0, 0];
+    h.frame(state)
+        .requests
+        .iter()
+        .filter(|r| matches!(r, UiRequest::DreamWeaveMessage(b) if *b == whole))
+        .count()
+}
+
+#[test]
+fn dreamweave_is_asked_for_its_debuffs_once_each_time_in_the_world() {
+    let mut h = Harness::with_built_in_art();
+    let mut state = ravener();
+    state.player_id = Some(ObjectId(0x5000_0001));
+    // Another world: never.
+    for _ in 0..3 {
+        assert_eq!(asks(&mut h, &state), 0);
+    }
+    // Not with Creature Debuff Bars off, nor on the way in.
+    h.ui.options.awareness.bar_debuffs = false;
+    h.frame(&state);
+    state.server_id = Some("dreamweave".into());
+    assert_eq!(asks(&mut h, &state), 0);
+    state.teleporting = true;
+    h.ui.options.awareness.bar_debuffs = true;
+    h.frame(&state);
+    assert_eq!(asks(&mut h, &state), 0);
+    // Nor with Show Debuffs on All Monsters or Show DreamWeave Interface off.
+    for (all_debuffs, interface) in [(false, true), (true, false)] {
+        h.ui.options.awareness.all_debuffs = all_debuffs;
+        h.ui.options.server_interfaces = interface;
+        state.teleporting = true;
+        h.frame(&state);
+        state.teleporting = false;
+        assert_eq!(asks(&mut h, &state) + asks(&mut h, &state), 0);
+    }
+    h.ui.options.server_interfaces = true;
+    let asked: usize = (0..5).map(|_| asks(&mut h, &state)).sum();
+    assert_eq!(asked, 1);
+    // Out to the characters and in again: once more.
+    state.in_world = false;
+    for _ in 0..3 {
+        assert_eq!(asks(&mut h, &state), 0);
+    }
+    state.in_world = true;
+    let asked: usize = (0..5).map(|_| asks(&mut h, &state)).sum();
+    assert_eq!(asked, 1);
+}
+
+#[test]
+fn a_world_s_own_debuffs_show_in_place_of_the_casts_read_from_the_chat() {
+    let known = spells(9, 60.0);
+    let mut h = harness(1.0, &known);
+    let mut state = ravener();
+    cast(&mut h, &mut state, &known[..1]);
+    assert_eq!(on_its_nameplate(&h, &state).len(), 1);
+    // The world's list has the same cast once, another player's with no end, and one spell the
+    // data does not have.
+    state.debuff_feed = Some([(RAVENER, vec![(1, Some(30.0)), (2, None), (999, None)])].into());
+    h.frame(&state);
+    let names: Vec<String> = on_its_nameplate(&h, &state)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(names, ["Debuff Other 1", "Debuff Other 2"]);
+    let said: Vec<_> = tips(&mut h, &state, 2, 1.0)
+        .into_iter()
+        .map(|t| t.expect("a tooltip").1)
+        .collect();
+    assert_eq!(
+        said,
+        ["It has 30 seconds left.", "This effect does not expire."]
+    );
+    // None on it now: the cast read from the chat does not come back.
+    state.debuff_feed = Some(Default::default());
+    h.frame(&state);
+    assert!(on_its_nameplate(&h, &state).is_empty());
+    // The world stopped sending them: it does.
+    state.debuff_feed = None;
+    h.frame(&state);
+    assert_eq!(on_its_nameplate(&h, &state).len(), 1);
+}
+
+/// With Show Debuffs on All Monsters or Show DreamWeave Interface off, the player's own debuffs
+/// show as in a world that sends none, and no one else's.
+#[test]
+fn only_the_player_s_own_debuffs_show_with_everyone_s_turned_off() {
+    let known = spells(3, 60.0);
+    let mut h = harness(1.0, &known);
+    let mut state = ravener();
+    cast(&mut h, &mut state, &known[..1]);
+    state.debuff_feed = Some([(RAVENER, vec![(2, Some(30.0)), (3, None)])].into());
+    let names = |h: &mut Harness| -> Vec<String> {
+        h.frame(&state);
+        let shown = on_its_nameplate(h, &state).into_iter();
+        shown.map(|(n, _)| n).collect()
+    };
+    let (own, all) = (["Debuff Other 1"], ["Debuff Other 2", "Debuff Other 3"]);
+    assert_eq!(names(&mut h), all);
+    h.ui.options.awareness.all_debuffs = false;
+    assert_eq!(names(&mut h), own);
+    h.ui.options.awareness.all_debuffs = true;
+    h.ui.options.server_interfaces = false;
+    assert_eq!(names(&mut h), own);
+    h.ui.options.server_interfaces = true;
+    assert_eq!(names(&mut h), all);
+    // Creature Debuff Bars off hides them all.
+    h.ui.options.awareness.bar_debuffs = false;
+    assert!(names(&mut h).is_empty());
+}
+
+#[test]
+fn a_name_holds_six_debuffs_and_the_target_bar_all_of_them() {
+    let mut h = harness(1.0, &spells(9, 60.0));
+    let mut state = ravener();
+    let nine: Vec<_> = (1..=9).map(|i| (i, Some(30.0))).collect();
+    state.debuff_feed = Some([(RAVENER, nine)].into());
+    h.frame(&state);
+    let settings = h.ui.hud.awareness;
+    let bar =
+        h.ui.hud
+            .plates
+            .bar(&state.nameplates[0], &state, settings, h.ui.time)
+            .expect("the target's bar");
+    assert_eq!((bar.debuffs.len(), bar.more), (6, 3));
+    assert!(tips(&mut h, &state, 9, 1.0).iter().all(Option::is_some));
+}
+
+#[test]
+fn a_world_s_debuffs_show_over_a_creature_that_has_no_bar() {
+    let mut h = harness(1.0, &spells(1, 60.0));
+    let mut state = ravener();
+    state.target = None;
+    state.nameplates[0].kind = BlipKind::Creature;
+    state.nameplates[0].selected = false;
+    state.debuff_feed = Some([(RAVENER, vec![(1, Some(30.0))])].into());
+    h.frame(&state);
+    let bar = |h: &Harness, health_bars| {
+        let settings = Settings {
+            health_bars,
+            ..Settings::default()
+        };
+        h.ui.hud
+            .plates
+            .bar(&state.nameplates[0], &state, settings, h.ui.time)
+    };
+    let b = bar(&h, HealthBars::Attackers).expect("its debuffs");
+    assert_eq!((b.share, b.level, b.debuffs.len()), (None, None, 1));
+    assert_eq!(bar(&h, HealthBars::Target), None, "the target's alone");
+    assert_eq!(bar(&h, HealthBars::Off), None);
 }

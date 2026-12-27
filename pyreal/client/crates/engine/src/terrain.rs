@@ -123,21 +123,26 @@ fn retail_normal(
 ) -> [f32; 3] {
     let svc = usize::from(land.side_vertex_count);
     // LINT-OK: vertex indices within one block's 9x9 grid.
+    let last = i32::from(land.side_cell_count);
+    // The dats' cells one of the block's covers a side.
+    let step = 8 / last.max(1);
     let (gx, gy) = (
-        bx * 8 + i32::try_from(a).unwrap_or(0),
-        by * 8 + i32::try_from(b).unwrap_or(0),
+        bx * 8 + i32::try_from(a).unwrap_or(0) * step,
+        by * 8 + i32::try_from(b).unwrap_or(0) * step,
     );
     let h = |dx: i32, dy: i32| {
-        heights(gx + dx, gy + dy).unwrap_or_else(|| {
+        heights(gx + dx * step, gy + dy * step).unwrap_or_else(|| {
             let (x, y) = (
-                usize::try_from((i32::try_from(a).unwrap_or(0) + dx).clamp(0, 8)).unwrap_or(0),
-                usize::try_from((i32::try_from(b).unwrap_or(0) + dy).clamp(0, 8)).unwrap_or(0),
+                usize::try_from((i32::try_from(a).unwrap_or(0) + dx).clamp(0, last)).unwrap_or(0),
+                usize::try_from((i32::try_from(b).unwrap_or(0) + dy).clamp(0, last)).unwrap_or(0),
             );
             land.vertices[x * svc + y].z
         })
     };
-    let nx = (h(-1, 0) - h(1, 0)) / (2.0 * CELL_SIZE);
-    let ny = (h(0, -1) - h(0, 1)) / (2.0 * CELL_SIZE);
+    #[allow(clippy::cast_precision_loss)]
+    let across = 2.0 * CELL_SIZE * step as f32;
+    let nx = (h(-1, 0) - h(1, 0)) / across;
+    let ny = (h(0, -1) - h(0, 1)) / across;
     let len = (nx * nx + ny * ny + 1.0).sqrt();
     [nx / len, ny / len, 1.0 / len]
 }
@@ -238,8 +243,40 @@ pub fn build_block(
     textures: &mut dyn GroundTextures,
     drawn: Option<&DrawnGround>,
 ) -> GroundBlock {
-    let land =
-        generate_landblock_with_table(lb, region, table, bx, by, 1, Direction::InViewerBlock);
+    build_ring_block(
+        lb,
+        region,
+        table,
+        bx,
+        by,
+        heights,
+        first_cell,
+        textures,
+        drawn,
+        FULL_DETAIL,
+    )
+}
+
+/// How retail lays a block: its detail divisor and the side it is stitched to a coarser ring on.
+pub type Ring = (u8, Direction);
+/// The block at its full 8 by 8 cells.
+pub const FULL_DETAIL: Ring = (1, Direction::InViewerBlock);
+
+/// [`build_block`] as retail lays it on detail ring `ring`; `drawn` is a full block's alone.
+#[allow(clippy::too_many_arguments)]
+pub fn build_ring_block(
+    lb: &CellLandblock,
+    region: &Region,
+    table: &[f32; 256],
+    bx: i32,
+    by: i32,
+    heights: Heights<'_>,
+    first_cell: u32,
+    textures: &mut dyn GroundTextures,
+    drawn: Option<&DrawnGround>,
+    ring: Ring,
+) -> GroundBlock {
+    let land = generate_landblock_with_table(lb, region, table, bx, by, ring.0, ring.1);
     let side = usize::from(land.side_cell_count);
     let svc = usize::from(land.side_vertex_count);
     let mut mesh = MeshData::default();

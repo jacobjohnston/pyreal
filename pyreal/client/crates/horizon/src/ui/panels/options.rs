@@ -30,6 +30,7 @@ use pyreal_client_contract::options::auto_quality;
 use pyreal_client_contract::options::fidelity;
 use pyreal_client_contract::options::names;
 use pyreal_client_contract::options::performance;
+use pyreal_client_contract::options::render_scale;
 use pyreal_client_contract::options::sheet::{self, Impact, PageId, Row, Value};
 use pyreal_client_contract::options::store;
 use pyreal_client_contract::view::PrefValue;
@@ -93,14 +94,20 @@ const CURSOR_SIZE_NOTE: &str =
     "At 100%, the cursor follows your interface and display scaling. Adjust this to make it larger \
      or smaller.";
 
-/// Which of `steps` the list shows for `chosen`: the nearest, for a value a settings file holds
-/// that the list does not offer.
-fn nearest_step(steps: &[f32], chosen: f32) -> usize {
-    steps
-        .iter()
-        .enumerate()
-        .min_by(|a, b| (a.1 - chosen).abs().total_cmp(&(b.1 - chosen).abs()))
-        .map_or(0, |(i, _)| i)
+/// `steps` as the list names them, and which it shows for `chosen`: a value a settings file holds
+/// that is none of them stands last, as itself.
+fn steps_with(steps: &[f32], chosen: Option<f32>) -> (Vec<f32>, Option<usize>) {
+    let mut listed = steps.to_vec();
+    let at = chosen.map(|chosen| {
+        steps
+            .iter()
+            .position(|s| (s - chosen).abs() < 0.005)
+            .unwrap_or_else(|| {
+                listed.push(chosen);
+                steps.len()
+            })
+    });
+    (listed, at)
 }
 
 /// The caption of the colour scheme's row, under the interface scale, and what it does.
@@ -120,10 +127,17 @@ const REMEMBER_WINDOWS_NOTE: &str = "Save open windows and their positions for e
 const STATUS_STYLE_CAPTION: &str = "Status Bar Style";
 const STATUS_STYLE_NOTE: &str = "Choose what appears on your health, stamina and mana bars.";
 
+/// The caption of the party list size's row, under the status bar style, and what it does.
+pub const PARTY_SIZE_CAPTION: &str = "Party List Size";
+const PARTY_SIZE_NOTE: &str = "Automatic makes the Party List smaller above 5 members and smaller again above 10. Small and Smallest show each member as one bar, with stamina and mana as thin lines under their health.";
+
 /// The captions of the navigation arrows' rows, under the status bar style, and what they do.
 pub const NAV_CHARACTER_CAPTION: &str = "Show Navigation Arrow on Ground";
 const NAV_CHARACTER_NOTE: &str = "Outside dungeons, an arrow at your feet points to the next macro nav point, journey stop or waypoint, in that order. It matches the Navigation compass.";
 pub const NAV_RADAR_CAPTION: &str = "Show Navigation Arrow on Radar";
+/// The caption of the waypoint beacon's row, under them, and what it does.
+pub const BEACON_CAPTION: &str = "Waypoint Beacon";
+const BEACON_NOTE: &str = "Mark your outdoor waypoint with a spiral or pillar of light that fades as you approach. The beacon stays at the waypoint while you follow a route or journey.";
 /// The caption of the units' row, last under Navigation, and what it does.
 pub const UNITS_CAPTION: &str = "Distance Units";
 const UNITS_NOTE: &str = "Use meters and kilometers or feet and miles on the map, radar, range rings, route labels and Navigation card.";
@@ -137,12 +151,20 @@ const ASSESS_ON_HOVER_NOTE: &str =
 /// The caption of the assess looted items row, under assess on hover, and what it does.
 const ASSESS_LOOTED_CAPTION: &str = "Automatically Identify Loot";
 const ASSESS_LOOTED_NOTE: &str =
-    "Identify new items in your packs and all items on a corpse when it is opened. Previously identified items are skipped until they change. For example, a spell on your armor or the mana left in it may change.";
+    "Identify new items in your packs and items on a corpse when you open it. Previously identified items are checked again only after a change, such as a new spell or a change in remaining mana.";
 
 /// The caption of the character backup row, under assess looted items, and what it does.
 const CHARACTER_BACKUP_CAPTION: &str = "Character Backup";
 const CHARACTER_BACKUP_NOTE: &str =
-    "At login and logout, replace this character's ZIP backup in Character Backups under the server name, next to your settings. The backup includes your character and inventory, with full details for identified items and names for the rest.";
+    "Update this character's ZIP backup at login, every minute during play and at logout. The backup includes character data and inventory, with full details for identified items and names for the rest. Find it in the server's folder under Character Backups, beside your settings.";
+
+/// The key a world's policy turns reconnecting off by.
+pub const RECONNECT_FEATURE: &str = "reconnect";
+
+/// The caption of the reconnect row, under character backup, and what it does.
+const RECONNECT_CAPTION: &str = "Reconnect After a Lost Connection";
+const RECONNECT_NOTE: &str =
+    "Sign in again and return to your character when the connection to the server is lost, the server restarts or the computer wakes from sleep. Pyreal tries up to nine times over about ten minutes, and you can cancel at any time. You stay signed out when the server logs you off or refuses the sign-in. Turning this on takes effect the next time you sign in.";
 
 /// The caption of the Experience Tracker's row, under the HUD heading, and what it does.
 const XP_TRACKER_CAPTION: &str = "Experience Tracker";
@@ -179,10 +201,12 @@ pub const EQUIPMENT_SETS_CAPTION: &str = "Equipment Sets";
 const EQUIPMENT_SETS_NOTE: &str =
     "Show the Sets tab and equipment shortcuts. Turning this off keeps your sets and reserves their shortcut slots until you put something else there.";
 
-/// The caption of the server interfaces' row, under the death recap, and what it does.
-pub const SERVER_INTERFACES_CAPTION: &str = "Server-Specific Interfaces";
-const SERVER_INTERFACES_NOTE: &str =
-    "Show windows specific to the current server. On DreamWeave, these include quests, banking, the mule vault and leaderboards. Disabling this option closes the windows and stops requests for their data.";
+/// The heading over the options of the server the session is on.
+pub const SERVER_HEADING: &str = "Server Specific Interfaces";
+/// The caption of DreamWeave's row under it, and what it does.
+pub const DREAMWEAVE_CAPTION: &str = "Show DreamWeave Interface";
+const DREAMWEAVE_NOTE: &str =
+    "Show the DreamWeave window, your DreamWeave map pins, quest markers and other players' debuffs on monsters. The window has quests, banking, the mule vault and leaderboards. Turning this off closes it, hides the rest and stops requests for their data.";
 
 /// The caption of the discovered places' row, under the distance units, and what it does.
 pub const ANNOUNCE_PLACES_CAPTION: &str = "Announce Discovered Places";
@@ -202,7 +226,7 @@ const MONSTER_WEAKNESSES_NOTE: &str =
 /// The caption of the corpse loot's row, under the monster weaknesses, and what it does.
 pub const CORPSE_LOOT_CAPTION: &str = "Show Corpse Loot";
 const CORPSE_LOOT_NOTE: &str =
-    "Show a bag beside a selected corpse's name. It is tied until you open the corpse, then shows how many items were left when you last looked.";
+    "Show a bag beside the selected corpse's name. A tied bag indicates an unopened corpse. After opening, the icon shows whether items remained at the last check.";
 
 /// The caption of the spell dimming row, under loot sorting, and what it does.
 const SPELL_DIMMING_CAPTION: &str = "Dim Unready Spells";
@@ -231,7 +255,12 @@ const LOW_HEALTH_NOTE: &str =
 /// The caption of the death recap's row, under the low health warning, and what it does.
 const DEATH_RECAP_CAPTION: &str = "Open Journal on Death";
 const DEATH_RECAP_NOTE: &str =
-    "Open Deaths in the Journal when you die. See what killed you and the last hits you took. The journal keeps your last 10 deaths until logout.";
+    "Open Deaths in the Journal when you die. See what killed you and the last hits you took. The Journal keeps your deaths until you remove them.";
+
+/// The caption of the learned spells' row, under the death recap, and what it does.
+pub const LEARNED_SPELL_CAPTION: &str = "Open Spellbook for New Spells";
+const LEARNED_SPELL_NOTE: &str =
+    "Open the Spellbook to a spell when you learn it. New spells are added to your Spellbook even when this is off.";
 
 /// The Interface tab's experimental heading, its warning and its rows; none are drawn while it has
 /// no rows.
@@ -269,6 +298,9 @@ const ALERT_SOUND_NOTE: &str =
 
 /// The Chat page's switch for the rule under the player's target's death line.
 const TARGET_DEATH_LINE: &str = "Draw a Line After My Target's Death";
+
+/// The Chat page's switch for the commands listed over the chat line.
+const COMMAND_SUGGESTIONS: &str = "Suggest Commands as I Type";
 
 const CHAT_INPUT_CAPTION: &str = "Chat Input";
 const CHAT_INPUT_NOTE: &str =
@@ -319,6 +351,8 @@ pub struct OptionsState {
     pub assess_looted: bool,
     /// Whether a record of the character is written at each log in and log out.
     pub character_backup: bool,
+    /// Whether a lost connection is signed in to again.
+    pub reconnect: bool,
     /// Whether the Experience Tracker shows on the HUD.
     pub experience_tracker: bool,
     /// Whether item details show what is worn in the same place without Shift held.
@@ -339,6 +373,8 @@ pub struct OptionsState {
     pub monster_weaknesses: bool,
     /// Whether a selected corpse's name has its loot icon.
     pub corpse_loot: bool,
+    /// Whether a learned spell opens the Spellbook.
+    pub learned_spell_opens: bool,
     /// Whether windows can be popped out, and whether the host offers it at all.
     pub allow_popouts: bool,
     pub popouts_host: bool,
@@ -366,12 +402,16 @@ pub struct OptionsState {
     pub rynthsuite: bool,
     /// What the vitals' bars read.
     pub status_style: crate::ui::hud::StatusStyle,
+    /// How large the party list draws its members.
+    pub party_size: crate::ui::hud::party::PartySize,
     /// The interface's colours.
     pub colour_scheme: crate::ui::scheme::ColourScheme,
     /// The radar's rings, markers and land.
     pub awareness: crate::ui::awareness::Settings,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
+    /// The light that stands at the waypoint.
+    pub waypoint_beacon: crate::ui::waypoint::BeaconStyle,
     /// Whether distances are told in metres or in feet.
     pub distance_units: crate::ui::waypoint::Units,
     /// Whether a route's points are marked on the ground, and how far from the character.
@@ -1001,7 +1041,7 @@ impl Windows {
         let dim = label.colour(ctx.colours.dim());
         let refusal = state.feature_refusal("chat_settings");
         let row_h = 34.0 * k;
-        let rows = 19 + usize::from(refusal.is_some());
+        let rows = 20 + usize::from(refusal.is_some());
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * rows as f32 + 8.0 * k;
         self.mark("list", inner);
@@ -1051,6 +1091,19 @@ impl Windows {
                 out.settings
                     .push(("chat-input".into(), ChatStyle::ALL[i].word().into()));
             }
+        }
+        y += row_h;
+        self.mark(COMMAND_SUGGESTIONS, Rect::new(x, y, 20.0 * k, row_h));
+        if let Some(now) = kit::check_row(
+            p,
+            ctx,
+            Rect::new(x, y, w, row_h),
+            look.command_suggestions,
+            &label,
+            COMMAND_SUGGESTIONS,
+        ) {
+            out.settings
+                .push(("chat-command-suggestions".into(), now.to_string()));
         }
         y += row_h;
         for active in [true, false] {
@@ -1947,6 +2000,16 @@ impl Windows {
         if !self.options_page.awareness.custom() {
             rows.retain(|l| !matches!(l, Line::RadarShow(Some(_))));
         }
+        // A server's own rows under its switch, only while that is on.
+        if page_tab == tab::INTERFACE && self.options_page.server_interfaces {
+            let heading = |l: &Line| matches!(l, Line::Heading(t) if *t == SERVER_HEADING);
+            if let (Some((_, under)), Some(at)) =
+                (server_options(state), rows.iter().position(heading))
+            {
+                let under = under.iter().flat_map(|r| awareness_lines(*r, state));
+                rows.splice(at + 2..at + 2, under);
+            }
+        }
         // The art pack heads Surfaces & Detail while the library holds one.
         if page_tab == tab::GRAPHICS
             && self
@@ -2024,10 +2087,11 @@ impl Windows {
                     }
                     Line::Awareness(row) => {
                         let allowed = state.allows_feature(row.feature());
+                        let indent = if row.nested() { 32.0 } else { 16.0 } * k;
                         self.caption(
                             p,
                             ctx,
-                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            Rect::new(list.x + indent, y, list.w * 0.5, row_h),
                             list,
                             row.caption(),
                             Some(row.note()),
@@ -2077,6 +2141,13 @@ impl Windows {
                                 {
                                     p.sprite(&stone, at, crate::draw::WHITE);
                                 }
+                            }
+                            Some(v @ (Visible::YourPets | Visible::OtherPets)) => {
+                                let shapes = self.options_page.awareness.shapes(state);
+                                if v == Visible::YourPets {
+                                    aw::own_ring(p, centre, 1.5 * k);
+                                }
+                                aw::draw_sample(p, aw::Mark::Person, centre, 1.5 * k, shapes);
                             }
                             Some(Visible::Stairs) => {
                                 aw::stair_sign(p, centre, k, true, (0.0, -1.0));
@@ -2255,8 +2326,9 @@ impl Windows {
                         // tooltip says what it needs, and chosen it is drawn at the largest that
                         // fits.
                         let window = self.options_page.window;
-                        let steps = crate::scale::STEPS;
-                        let labels = steps.map(crate::scale::label);
+                        let (steps, at) = steps_with(&crate::scale::STEPS, self.options_page.scale);
+                        let labels: Vec<String> =
+                            steps.iter().copied().map(crate::scale::label).collect();
                         let names: Vec<&str> = std::iter::once(AUTOMATIC_SCALE)
                             .chain(labels.iter().map(String::as_str))
                             .collect();
@@ -2267,10 +2339,7 @@ impl Windows {
                                     .map(|s| crate::scale::withheld_because(*s, window)),
                             )
                             .collect();
-                        let at = self
-                            .options_page
-                            .scale
-                            .map_or(0, |chosen| nearest_step(&steps, chosen) + 1);
+                        let at = at.map_or(0, |at| at + 1);
                         if let Some(i) = self.dropdown_with_tips(
                             p,
                             ctx,
@@ -2302,14 +2371,17 @@ impl Windows {
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
                         self.mark(CURSOR_SIZE_CAPTION, control);
-                        let labels = CURSOR_SIZES.map(crate::scale::label);
+                        let (sizes, at) =
+                            steps_with(&CURSOR_SIZES, Some(self.options_page.cursor_size));
+                        let labels: Vec<String> =
+                            sizes.iter().copied().map(crate::scale::label).collect();
                         let names: Vec<&str> = labels.iter().map(String::as_str).collect();
-                        let at = nearest_step(&CURSOR_SIZES, self.options_page.cursor_size);
+                        let at = at.unwrap_or(0);
                         if let Some(i) =
                             self.dropdown(p, ctx, CURSOR_SIZE_CAPTION, control, &names, at)
                         {
                             out.settings
-                                .push((CURSOR_SIZE_KEY.into(), format!("{:.2}", CURSOR_SIZES[i])));
+                                .push((CURSOR_SIZE_KEY.into(), format!("{:.2}", sizes[i])));
                         }
                     }
                     Line::ColourScheme => {
@@ -2412,6 +2484,33 @@ impl Windows {
                             ));
                         }
                     }
+                    Line::PartySize => {
+                        use crate::ui::hud::party::PartySize;
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            PARTY_SIZE_CAPTION,
+                            Some(PARTY_SIZE_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(PARTY_SIZE_CAPTION, control);
+                        let names = PartySize::ALL.map(PartySize::name);
+                        let at = PartySize::ALL
+                            .iter()
+                            .position(|s| *s == self.options_page.party_size)
+                            .unwrap_or(0);
+                        if let Some(i) =
+                            self.dropdown(p, ctx, PARTY_SIZE_CAPTION, control, &names, at)
+                        {
+                            out.settings
+                                .push(("party-list-size".into(), PartySize::ALL[i].word().into()));
+                        }
+                    }
                     Line::NavOnCharacter | Line::NavOnRadar => {
                         use crate::ui::waypoint::WaypointStyle;
                         let style = self.options_page.waypoint_style;
@@ -2446,6 +2545,35 @@ impl Windows {
                             };
                             self.options_page.waypoint_style = style;
                             out.settings.push(("waypoints".into(), style.word().into()));
+                        }
+                    }
+                    Line::WaypointBeacon => {
+                        use crate::ui::waypoint::BeaconStyle;
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            BEACON_CAPTION,
+                            Some(BEACON_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(BEACON_CAPTION, control);
+                        let names = BeaconStyle::ALL.map(BeaconStyle::name);
+                        let at = BeaconStyle::ALL
+                            .iter()
+                            .position(|s| *s == self.options_page.waypoint_beacon)
+                            .unwrap_or(0);
+                        if let Some(i) = self.dropdown(p, ctx, BEACON_CAPTION, control, &names, at)
+                        {
+                            self.options_page.waypoint_beacon = BeaconStyle::ALL[i];
+                            out.settings.push((
+                                crate::options::WAYPOINT_BEACON_KEY.into(),
+                                BeaconStyle::ALL[i].word().into(),
+                            ));
                         }
                     }
                     Line::DistanceUnits => {
@@ -2539,6 +2667,32 @@ impl Windows {
                                 on.to_string(),
                             ));
                         }
+                    }
+                    Line::Reconnect => {
+                        let refusal = state.feature_refusal(RECONNECT_FEATURE);
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            RECONNECT_CAPTION,
+                            Some(refusal.as_deref().unwrap_or(RECONNECT_NOTE)),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(RECONNECT_CAPTION, control);
+                        self.feature_check(
+                            p,
+                            ctx,
+                            state,
+                            control,
+                            RECONNECT_FEATURE,
+                            self.options_page.reconnect,
+                            crate::options::RECONNECT_KEY,
+                            out,
+                        );
                     }
                     Line::ExperienceTracker => {
                         self.caption(
@@ -2730,11 +2884,12 @@ impl Windows {
                     }
                     Line::RarityColours
                     | Line::EquipmentSets
-                    | Line::ServerInterfaces
+                    | Line::DreamWeaveInterface
                     | Line::AnnouncePlaces
                     | Line::VendorTerms
                     | Line::MonsterWeaknesses
-                    | Line::CorpseLoot => {
+                    | Line::CorpseLoot
+                    | Line::LearnedSpell => {
                         let page = &self.options_page;
                         let (caption, note, key, was) = match line {
                             Line::RarityColours => (
@@ -2773,9 +2928,15 @@ impl Windows {
                                 crate::options::CORPSE_LOOT_KEY,
                                 page.corpse_loot,
                             ),
+                            Line::LearnedSpell => (
+                                LEARNED_SPELL_CAPTION,
+                                LEARNED_SPELL_NOTE,
+                                crate::options::LEARNED_SPELL_OPENS_KEY,
+                                page.learned_spell_opens,
+                            ),
                             _ => (
-                                SERVER_INTERFACES_CAPTION,
-                                SERVER_INTERFACES_NOTE,
+                                DREAMWEAVE_CAPTION,
+                                DREAMWEAVE_NOTE,
                                 crate::options::SERVER_INTERFACES_KEY,
                                 page.server_interfaces,
                             ),
@@ -2936,8 +3097,15 @@ impl Windows {
                 }
             }
             if page_tab == tab::INTERFACE {
-                out.settings
-                    .extend(crate::options::HorizonOptions::interface_defaults());
+                // A server's own options stay as they are while the page does not show them.
+                let shown = server_options(state).is_some();
+                out.settings.extend(
+                    crate::options::HorizonOptions::interface_defaults()
+                        .into_iter()
+                        .filter(|(k, _)| {
+                            shown || !crate::options::SERVER_KEYS.contains(&k.as_str())
+                        }),
+                );
             }
         }
     }
@@ -3022,13 +3190,14 @@ impl Windows {
                 if choices.is_empty() {
                     return;
                 }
+                let own = render_scale::off_menu_label(name, v);
                 let mut names: Vec<&str> = choices.iter().map(|(_, n)| n.as_str()).collect();
-                // A value saved off the menu's choices shows as Custom.
+                // A value saved off the menu's choices shows as Custom, a render scale as itself.
                 let at = choices
                     .iter()
                     .position(|(cv, _)| *cv == v)
                     .unwrap_or_else(|| {
-                        names.push(fidelity::CUSTOM_PRESET);
+                        names.push(own.as_deref().unwrap_or(fidelity::CUSTOM_PRESET));
                         names.len() - 1
                     });
                 // An effect whose prerequisite is off shows its choice, greyed.
@@ -3592,10 +3761,14 @@ enum Line {
     RememberWindows,
     /// What the vitals' bars read.
     StatusStyle,
+    /// How large the party list draws its members.
+    PartySize,
     /// Whether the ring with the navigation arrow lies round the character.
     NavOnCharacter,
     /// Whether the radar carries the navigation arrow.
     NavOnRadar,
+    /// The light that stands at the waypoint.
+    WaypointBeacon,
     /// Whether distances are told in metres or in feet.
     DistanceUnits,
     /// Whether resting the pointer on an item assesses it.
@@ -3604,6 +3777,8 @@ enum Line {
     AssessLooted,
     /// Whether the character is backed up at each log in and log out.
     CharacterBackup,
+    /// Whether a lost connection is signed in to again.
+    Reconnect,
     /// Whether item details compare with what is worn without Shift held.
     CompareWorn,
     /// Whether a skill's tooltip shows its formula.
@@ -3612,8 +3787,8 @@ enum Line {
     RarityColours,
     /// Whether the Sets tab and the sets on the bar are shown.
     EquipmentSets,
-    /// Whether a server's own windows and readings are shown.
-    ServerInterfaces,
+    /// Whether DreamWeave's own windows and readings are shown.
+    DreamWeaveInterface,
     /// Whether the chat tells of a notable place joining the map.
     AnnouncePlaces,
     /// Whether the Vendor window shows the vendor's terms.
@@ -3622,6 +3797,8 @@ enum Line {
     MonsterWeaknesses,
     /// Whether a selected corpse's name has its loot icon.
     CorpseLoot,
+    /// Whether a learned spell opens the Spellbook.
+    LearnedSpell,
     /// Whether spell bar slots dim when a spell cannot be cast.
     SpellDimming,
     /// Whether the ammunition slot shows over the stance button.
@@ -3809,10 +3986,16 @@ enum AwarenessRow {
     MiniMap,
     HealthBars,
     BarDebuffs,
+    QuestMarkers,
+    AllDebuffs,
     OwnBars,
+    ActivityCard,
+    EventNotices,
+    EventSound,
 }
 
 impl AwarenessRow {
+    /// The rows of every server; a server's own are in [`server_options`].
     const ALL: [Self; 6] = [
         Self::RadarRings,
         Self::RadarMarkers,
@@ -3831,16 +4014,33 @@ impl AwarenessRow {
         }
     }
 
+    /// Whether the row stands under a server's own switch.
+    const fn nested(self) -> bool {
+        matches!(
+            self,
+            Self::QuestMarkers
+                | Self::AllDebuffs
+                | Self::ActivityCard
+                | Self::EventNotices
+                | Self::EventSound
+        )
+    }
+
     /// Whether the row is a box to tick, rather than a list of choices.
     const fn ticks(self) -> bool {
-        matches!(self, Self::BarDebuffs | Self::OwnBars)
+        matches!(self, Self::BarDebuffs | Self::OwnBars) || self.nested()
     }
 
     /// Whether its box is ticked.
     const fn ticked(self, s: crate::ui::awareness::Settings) -> bool {
         match self {
             Self::BarDebuffs => s.bar_debuffs,
+            Self::QuestMarkers => s.quest_markers,
+            Self::AllDebuffs => s.all_debuffs,
             Self::OwnBars => s.own_bars,
+            Self::ActivityCard => s.activity_card,
+            Self::EventNotices => s.event_notices,
+            Self::EventSound => s.event_sound,
             _ => false,
         }
     }
@@ -3852,7 +4052,12 @@ impl AwarenessRow {
             Self::MiniMap => "Mini Map",
             Self::HealthBars => "Health Bars",
             Self::BarDebuffs => "Creature Debuff Bars",
+            Self::QuestMarkers => "Show Quest Markers on NPCs",
+            Self::AllDebuffs => "Show Debuffs on All Monsters",
             Self::OwnBars => "Player Vitality Bars",
+            Self::ActivityCard => "Show Activity Card",
+            Self::EventNotices => "Show World Event Notices",
+            Self::EventSound => "Play a Sound for World Events",
         }
     }
 
@@ -3862,13 +4067,24 @@ impl AwarenessRow {
             Self::RadarMarkers => "How the markers on the radar are stylized.",
             Self::MiniMap => "Draws the land under the radar's markers as it looks from above, with buildings and trees, and lets the radar zoom out to four times its reach.",
             Self::HealthBars => "Shows a health bar under the names of creatures. Most worlds send the health of your selection alone, so other creatures show their name and level.",
-            Self::BarDebuffs => "Shows the debuffs you cast on a creature over its name and under the target bar, with the time left under each. It needs Health Bars on.",
+            Self::BarDebuffs => "Show your debuffs and their remaining durations above the creature's name and below the target bar. Requires Health Bars.",
+            Self::QuestMarkers => "Mark nearby quest givers with a gold ! for available quests, a silver ? for active quests and a check mark for quests ready to turn in.",
+            Self::AllDebuffs => "Shows the debuffs other players put on the monsters near you as well as your own, with the time left under each. Turn this off to see only the ones you cast. It needs Health Bars and Creature Debuff Bars on.",
             Self::OwnBars => "Shows your health, stamina and mana as three thin bars under the middle of the screen.",
+            Self::ActivityCard => "Shows a card under the radar with where your Thread or a World Event stands: monsters killed, the boss, entries left on your gem, the time left and the reward to claim.",
+            Self::EventNotices => "Shows a notice when a World Event is announced, with its town on the Activity card as a link that sets your waypoint. The daily World Event is counted down to in its last 30 minutes.",
+            Self::EventSound => "Plays the chat alert chime when a World Event is announced. It needs Show World Event Notices on, and Enable Chat Alerts on under Sound.",
         }
     }
 
     const fn key(self) -> &'static str {
-        crate::ui::awareness::KEYS[self as usize]
+        use crate::ui::awareness as a;
+        match self {
+            Self::ActivityCard => a::ACTIVITY_CARD_KEY,
+            Self::EventNotices => a::EVENT_NOTICES_KEY,
+            Self::EventSound => a::EVENT_SOUND_KEY,
+            _ => a::KEYS[self as usize],
+        }
     }
 
     const fn feature(self) -> &'static str {
@@ -3877,7 +4093,14 @@ impl AwarenessRow {
             Self::RadarRings => a::RINGS_FEATURE,
             Self::RadarMarkers => a::MARKERS_FEATURE,
             Self::MiniMap => a::LAND_FEATURE,
-            Self::HealthBars | Self::BarDebuffs | Self::OwnBars => a::PLATES_FEATURE,
+            Self::HealthBars
+            | Self::BarDebuffs
+            | Self::QuestMarkers
+            | Self::AllDebuffs
+            | Self::OwnBars => a::PLATES_FEATURE,
+            Self::ActivityCard | Self::EventNotices | Self::EventSound => {
+                crate::ui::activity::FEATURE
+            }
         }
     }
 
@@ -3904,7 +4127,13 @@ impl AwarenessRow {
             Self::RadarMarkers => of(s.radar_markers),
             Self::MiniMap => of(s.mini_map),
             Self::HealthBars => of(s.health_bars),
-            Self::BarDebuffs | Self::OwnBars => (Vec::new(), 0),
+            Self::BarDebuffs
+            | Self::QuestMarkers
+            | Self::AllDebuffs
+            | Self::OwnBars
+            | Self::ActivityCard
+            | Self::EventNotices
+            | Self::EventSound => (Vec::new(), 0),
         }
     }
 
@@ -3919,7 +4148,13 @@ impl AwarenessRow {
             Self::RadarMarkers => of::<RadarMarkers>(i),
             Self::MiniMap => of::<MiniMap>(i),
             Self::HealthBars => of::<HealthBars>(i),
-            Self::BarDebuffs | Self::OwnBars => "",
+            Self::BarDebuffs
+            | Self::QuestMarkers
+            | Self::AllDebuffs
+            | Self::OwnBars
+            | Self::ActivityCard
+            | Self::EventNotices
+            | Self::EventSound => "",
         }
     }
 }
@@ -3994,6 +4229,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::AssessOnHover,
                 Line::AssessLooted,
                 Line::CharacterBackup,
+                Line::Reconnect,
                 Line::CompareWorn,
                 Line::RarityColours,
                 Line::VendorTerms,
@@ -4002,9 +4238,10 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::CorpseLoot,
                 Line::EquipmentSets,
                 Line::DeathRecap,
-                Line::ServerInterfaces,
+                Line::LearnedSpell,
                 Line::Heading(HUD_HEADING),
                 Line::StatusStyle,
+                Line::PartySize,
                 Line::ExperienceTracker,
                 Line::EffectsEnding,
                 Line::LowHealth,
@@ -4036,6 +4273,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::Heading(NAV_HEADING),
                 Line::NavOnCharacter,
                 Line::NavOnRadar,
+                Line::WaypointBeacon,
                 Line::DistanceUnits,
                 Line::AnnouncePlaces,
             ] {
@@ -4045,10 +4283,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 if let Some(heading) = row.heading() {
                     push(Line::Heading(heading));
                 }
-                push(Line::Awareness(row));
-                if state.feature_refusal(row.feature()).is_some() {
-                    push(Line::Refused(row.feature()));
-                }
+                awareness_lines(row, state).for_each(&mut push);
                 if row == AwarenessRow::RadarMarkers {
                     push(Line::RadarShow(None));
                     for v in crate::ui::awareness::Visible::ALL {
@@ -4059,11 +4294,39 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
         }
     }
     if page == PageId::Client {
+        if let Some((switch, _)) = server_options(state) {
+            out.push((tab::INTERFACE, Line::Heading(SERVER_HEADING)));
+            out.push((tab::INTERFACE, switch));
+        }
         out.extend(experimental_lines(EXPERIMENTAL_ROWS).map(|l| (tab::INTERFACE, l)));
         out.push((tab::INTERFACE, Line::Heading(BUILT_IN_HEADING)));
         out.push((tab::INTERFACE, Line::RynthSuite));
     }
     out
+}
+
+/// The options only the server the session is on has: its switch, and the rows under it while that
+/// is on. `None` off a server, and on one with none. Another server's go here.
+fn server_options(state: &GameState) -> Option<(Line, &'static [AwarenessRow])> {
+    match state.server_id.as_deref().filter(|_| state.connected)? {
+        super::dreamweave::ID => Some((
+            Line::DreamWeaveInterface,
+            &[
+                AwarenessRow::QuestMarkers,
+                AwarenessRow::AllDebuffs,
+                AwarenessRow::ActivityCard,
+                AwarenessRow::EventNotices,
+                AwarenessRow::EventSound,
+            ],
+        )),
+        _ => None,
+    }
+}
+
+/// `row`, and under it why the world turns its feature off, where it does.
+fn awareness_lines(row: AwarenessRow, state: &GameState) -> impl Iterator<Item = Line> {
+    let refused = state.feature_refusal(row.feature()).is_some();
+    std::iter::once(Line::Awareness(row)).chain(refused.then_some(Line::Refused(row.feature())))
 }
 
 /// The experimental heading and its warning over `rows`; nothing where there are none.

@@ -48,8 +48,18 @@ pub struct ItemRecord {
     /// Its gear ratings by property id, known once it was assessed.
     pub ratings: Vec<(u32, i32)>,
     pub spells: Vec<String>,
+    /// On DreamWeave, its mods as assessed, each "Precision [88%]: +21.9% critical chance".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<String>,
     /// The client had its assessment when it was recorded.
     pub identified: bool,
+}
+
+/// A recorded mod's name: what stands before its roll or its colon.
+#[must_use]
+pub fn mod_name(m: &str) -> &str {
+    let name = m.split_once(": ").map_or(m, |(name, _)| name);
+    name.rsplit_once(" [").map_or(name, |(name, _)| name)
 }
 
 /// A container outside the character (house storage, a chest named as storage) as last seen

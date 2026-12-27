@@ -6,6 +6,10 @@ pub const SUMMARY: &str = "A PvE server built on end-of-retail Throne of Destiny
                            far as it goes, led by its lore, with class abilities, a crafting \
                            system of its own and a wiki kept up to date.";
 
+/// Who hands out the tokens of Nalicana's auras (its patch notes of 2026-09-08, which keep the
+/// auras' retail prices).
+pub const NALICANA_S_TOKENS: &str = "Token-Steward Ilsaneth beside her sells the tokens.";
+
 /// What the server has.
 pub const FACTS: [&str; 15] = [
     "Class abilities: trainers sell ability tokens for class ability points.",
@@ -26,9 +30,10 @@ pub const FACTS: [&str; 15] = [
 ];
 
 /// The player commands, each with what it does.
-pub const COMMANDS: [(&str, &str); 30] = [
+pub const COMMANDS: [(&str, &str); 31] = [
     ("/bank", "Deposits, withdraws, moves and shows banked money. /b d deposits everything."),
     ("/mule", "Calls your mule. In town it opens your storage, and elsewhere it fights beside you. Also sets who can use it."),
+    ("/mk", "Resumes mule duels after a loss. /mk off suspends them for the rest of the hour after the loss."),
     ("/market", "Browses, lists and buys items on the market."),
     ("/abilities", "Manages your class abilities."),
     ("/cavoucher", "Buys a class ability token with ability points, or refunds an unused one."),

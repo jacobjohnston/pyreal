@@ -1,4 +1,4 @@
-//! Wider View on Ultrawide Screens: whether a screen wider than 16:9 keeps the height of the view
+//! Expand View on Ultrawide Displays: whether a screen wider than 16:9 keeps the height of the view
 //! a 16:9 one has, so it shows more to the sides. This client's own box, off by default, which
 //! leaves the client's own rule ([`crate::camera::fov_y_from_preference`]) as it is.
 
@@ -8,11 +8,10 @@ use crate::view::PrefValue;
 pub const WIDE_SCREEN_VIEW: &str = crate::options::names::WIDE_SCREEN_VIEW;
 
 /// The box's caption.
-pub const CAPTION: &str = "Wider View on Ultrawide Screens";
+pub const CAPTION: &str = "Expand View on Ultrawide Displays";
 
 /// What the box does, for the row's tooltip.
-pub const NOTE: &str = "On a screen wider than 16:9, show more to the sides and keep the view as \
-     tall as on a 16:9 screen. Things near the sides look stretched when the field of view is wide.";
+pub const NOTE: &str = "On displays wider than 16:9, extend the horizontal view while preserving the vertical view. A wide field of view can stretch objects near the edges.";
 
 /// Whether the box starts ticked.
 pub const DEFAULT: bool = false;

@@ -839,7 +839,7 @@ pub fn parse(text: &str) -> Result<Value, String> {
             .filter(|(_, _, t)| !t.is_empty() && !t.starts_with("~~"))
             .collect();
         if cond_lines.is_empty() {
-            return Err(format!("line {}: an IF: with no condition", line.no));
+            return Err(format!("line {}: missing condition after IF:", line.no));
         }
         let mut at = 0;
         let cond = cond_tree(&cond_lines, &mut at, 0)?;
@@ -874,7 +874,7 @@ pub fn parse(text: &str) -> Result<Value, String> {
                 .filter(|(_, _, t)| !t.is_empty() && !t.starts_with("~~"))
                 .collect();
         if act_lines.is_empty() {
-            return Err(format!("line {}: a DO: with no action", do_line.no));
+            return Err(format!("line {}: missing action after DO:", do_line.no));
         }
         let mut at = 0;
         let act = act_tree(&act_lines, &mut at, 0, &navs)?;

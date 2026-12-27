@@ -9,6 +9,9 @@
 //! On the first run (no `worlds.json`) the old launcher's worlds, accounts and data folders are
 //! imported from its folder, which is only read ([`pyreal_launch::state::import_launcher`]).
 //!
+//! A session that is lost is signed in to again after a wait, back to its character
+//! ([`pyreal_launch::reconnect`], carried out in `front_door/reconnecting.rs`).
+//!
 //! A world whose wire is not known yet is probed on Play ([`pyreal_wire1999::probe`]), and the
 //! answer is kept with it: a 1999 world signs in with `--wire 1999`, which picks the client's 1999
 //! driver.
@@ -32,6 +35,9 @@ use pyreal_launch::LaunchPlan;
 use pyreal_plugin_host::clients::{ClientRecord, Phase, Wish};
 use pyreal_transport::status_ping::StatusReply;
 use pyreal_wire1999::probe::Answer;
+
+mod reconnecting;
+pub use reconnecting::Connector;
 
 /// Seconds since the epoch.
 fn now() -> u64 {
@@ -73,6 +79,8 @@ pub struct FrontDoor {
     preparing: bool,
     /// Whether a newer Pyreal is out, and whether the player lets the client check.
     updates: crate::update_check::UpdateCheck,
+    /// What the releases changed, for the Release Notes window.
+    release_notes: crate::release_notes::ReleaseNotes,
     /// Play Several: the characters waiting for their worlds' rules or their turn to start.
     several: crate::several::Several,
     /// What starts a client for a character; none where no other window can be started.
@@ -92,6 +100,10 @@ pub struct FrontDoor {
     clients: ClientsView,
     clients_heard: Vec<ClientRecord>,
     started_at: std::time::Instant,
+    /// Reconnecting after a lost connection.
+    resume: reconnecting::Resume,
+    /// How a test begins sessions, in place of the network.
+    connector: Option<Connector>,
 }
 
 /// What one check of a world's address found.
@@ -203,6 +215,7 @@ impl FrontDoor {
                 crate::update_check::SOURCE_URL,
                 crate::update_check::VERSION,
             ),
+            release_notes: crate::release_notes::ReleaseNotes::new(crate::update_check::VERSION),
             several: crate::several::Several::default(),
             spawner: None,
             play_as: None,
@@ -214,6 +227,8 @@ impl FrontDoor {
             clients: ClientsView::default(),
             clients_heard: Vec::new(),
             started_at: std::time::Instant::now(),
+            resume: reconnecting::Resume::default(),
+            connector: None,
         };
         if save {
             me.save();
@@ -409,6 +424,7 @@ impl FrontDoor {
             can_browse: cfg!(any(target_os = "macos", windows)),
             directory: self.directory.view(&self.state.worlds, now()),
             update: self.updates.notice(),
+            release_notes: self.release_notes.view(),
             characters: self.character_rows(),
             several: SeveralView {
                 checking: !self.several.pending.is_empty(),
@@ -421,6 +437,7 @@ impl FrontDoor {
                 held: self.several.held.clone(),
             },
             clients: self.clients.clone(),
+            reconnect: self.reconnect_box(),
         }
     }
 
@@ -469,7 +486,9 @@ impl FrontDoor {
         // The character list (0xF658) comes only once the server has taken the login.
         let taken = app.host_state().received_set;
         self.note_refusal(app, ended.as_deref(), refusal);
+        let failed = ended.clone();
         self.follow_session(ended, up, taken);
+        self.reconnect_step(app, failed.as_deref(), refusal);
         self.keep_characters(app);
         self.begin_play_as(app);
         let mut running = crate::plugins::host_mut(app)
@@ -484,6 +503,7 @@ impl FrontDoor {
         self.directory.poll();
         self.updates.start();
         self.updates.poll();
+        self.release_notes.poll();
         self.collect_pings();
         self.preparing = app.preparing_shaders();
         if let Some((slug, account, typed, remember)) = self.waiting.take() {
@@ -577,6 +597,16 @@ impl FrontDoor {
     }
 
     fn apply(&mut self, app: &mut crate::app::App, r: FrontDoorRequest) -> Result<(), String> {
+        // Under the reconnect box nothing starts a session of its own.
+        let starts = matches!(
+            r,
+            FrontDoorRequest::SignIn { .. }
+                | FrontDoorRequest::Explore { .. }
+                | FrontDoorRequest::PlaySeveral { .. }
+        );
+        if starts && self.resume.active() {
+            return Ok(());
+        }
         match r {
             FrontDoorRequest::SaveWorld {
                 slug,
@@ -648,9 +678,11 @@ impl FrontDoor {
                 remember,
             } => self.sign_in(app, &slug, &account, &password, remember)?,
             FrontDoorRequest::LogOut => {
+                self.reconnect_forget(app);
                 app.end_session();
                 self.session = None;
             }
+            FrontDoorRequest::Reconnect(ask) => self.reconnect_ask(app, ask),
             FrontDoorRequest::Explore { folder } => {
                 let start = self.explore_start(folder)?;
                 app.begin_explore(&start).map_err(|e| e.to_string())?;
@@ -669,10 +701,15 @@ impl FrontDoor {
             }
             FrontDoorRequest::Clients(r) => self.clients_request(app, r),
             FrontDoorRequest::OpenUpdate => {
-                if let Some(url) = self.updates.page() {
-                    if !pyreal_client_runtime::app::open_in_browser(url) {
-                        return Err("The release page could not be opened.".to_owned());
-                    }
+                if !pyreal_client_runtime::app::open_in_browser(crate::release_notes::DOWNLOAD_PAGE)
+                {
+                    return Err("The download page could not be opened.".to_owned());
+                }
+            }
+            FrontDoorRequest::ReadReleaseNotes => self.release_notes.read(),
+            FrontDoorRequest::OpenWebsite => {
+                if !pyreal_client_runtime::app::open_in_browser(crate::release_notes::WEBSITE) {
+                    return Err("The website could not be opened.".to_owned());
                 }
             }
         }
@@ -960,8 +997,8 @@ impl FrontDoor {
         self.last_sign_in = Some((slug.to_owned(), account.to_owned()));
         self.last_address = format!("{}:{}", plan.host, plan.port);
         self.refused = None;
-        app.begin_session(&session_start(&plan, &password))
-            .map_err(|e| e.to_string())?;
+        self.begin(app, &session_start(&plan, &password))?;
+        self.reconnect_keep(app, &plan, &password);
         self.session_begun(plan, slug, account, typed, remember);
         Ok(())
     }
@@ -1231,7 +1268,11 @@ impl FrontDoor {
             Phase::Refused
         } else if up && hs.received_set {
             Phase::CharacterSelect
-        } else if up || self.waiting.is_some() || (self.play_as.is_some() && !self.play_begun) {
+        } else if up
+            || self.waiting.is_some()
+            || (self.play_as.is_some() && !self.play_begun)
+            || self.resume.trying()
+        {
             Phase::SigningIn
         } else {
             Phase::FrontDoor
@@ -1263,6 +1304,7 @@ impl FrontDoor {
         let doing = match phase {
             Phase::InWorld => doing_auto.unwrap_or_else(|| "Playing".to_owned()),
             Phase::CharacterSelect => "At character select".to_owned(),
+            Phase::SigningIn if self.resume.trying() => "Reconnecting".to_owned(),
             Phase::SigningIn => "Signing in".to_owned(),
             Phase::FrontDoor | Phase::Refused => String::new(),
         };
@@ -1305,7 +1347,10 @@ impl FrontDoor {
             Wish::Show => app.bring_to_front(),
             Wish::LowPower => app.low_power_now(),
             Wish::LogOut => {
-                if !app.in_session() {
+                // A reconnect under way is called off with it.
+                let reconnecting = self.resume.trying();
+                self.reconnect_forget(app);
+                if !app.in_session() && !(reconnecting && self.play_as.is_some()) {
                     return;
                 }
                 if self.play_as.is_some() {
@@ -1317,9 +1362,14 @@ impl FrontDoor {
                 }
             }
             Wish::Retry => {
+                if self.resume.trying() {
+                    self.reconnect_ask(app, pyreal_horizon::front_door::ReconnectAsk::TryNow);
+                    return;
+                }
                 if app.in_session() {
                     return;
                 }
+                self.reconnect_forget(app);
                 if self.play_as.is_some() {
                     self.refused = None;
                     self.play_begun = false;

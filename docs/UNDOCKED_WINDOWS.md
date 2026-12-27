@@ -104,7 +104,10 @@ open on the panel and then the panel.
 
 An item can be dragged between windows: from a popped-out pack into the world or a slot of the
 game's, and back. `Panes::carry` hands the drag to the window it is let go over, by where each
-window stands on the desktop.
+window stands on the desktop. On Windows a popped-out window stands in front of the game's
+(`PopoutWindow::in_front`), so what is let go over it is never the world's behind it. Elsewhere the
+game's window is on top of the others for a drag that began in it. Of two popped-out windows, the
+one last made or used is on top.
 
 The application counts as focused while any of its windows is. Leaving the game window still lets
 go of held keys; moving to a popped-out window does not slow the game as an inactive one is.
@@ -128,7 +131,6 @@ as many pixels wide and stands the same size to the eye. The player cannot resiz
 - They show the system's pointer, not the game's.
 - Asking for a window that is already out (its button on another panel) does not bring it forward.
 - Windows reopened at login may take the focus from the game.
-- A drag between windows cannot tell which window is on top where two overlap.
 - In Low-Power Mode a popped-out window is drawn with the card, once a second. Taking the focus, a
   key, a click, the wheel or a close in it ends the mode, as in the game window.
 

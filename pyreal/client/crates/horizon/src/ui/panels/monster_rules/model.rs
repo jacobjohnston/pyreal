@@ -389,7 +389,7 @@ pub fn casts_line(rule: &RuleView) -> String {
             .to_owned();
     }
     if rule.shapes.is_empty() {
-        return "With no shape chosen, bolts go.".to_owned();
+        return "If no spell shape is selected, only bolts are used.".to_owned();
     }
     let on = |k: &str| rule.shapes.iter().any(|s| s == k);
     let names = |keys: &[&str]| -> Vec<&'static str> {

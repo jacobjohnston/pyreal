@@ -409,8 +409,8 @@ impl<'a, S: Shell> UiContext<'a, S> {
     /// Where a place in the world falls on the screen this frame, in back-buffer pixels. See
     /// [`App::screen_point`].
     #[must_use]
-    pub fn screen_point(&self, pos: &pyreal_primitives::Position) -> Option<(f32, f32)> {
-        self.app.screen_point(pos)
+    pub fn screen_point(&self, at: &crate::app::PlaceMark<'_>) -> Option<(f32, f32)> {
+        self.app.screen_point(at)
     }
 
     /// [`Self::screen_point`] with the place's depth as the world's drawing stores it. See
@@ -418,17 +418,17 @@ impl<'a, S: Shell> UiContext<'a, S> {
     #[must_use]
     pub fn screen_point_depth(
         &self,
-        pos: &pyreal_primitives::Position,
+        at: &crate::app::PlaceMark<'_>,
         toward: f32,
     ) -> Option<(f32, f32, f32)> {
-        self.app.screen_point_depth(pos, toward)
+        self.app.screen_point_depth(at, toward)
     }
 
     /// Where a place in the world falls in the world's own drawing space this frame. See
     /// [`App::render_point`].
     #[must_use]
-    pub fn render_point(&self, pos: &pyreal_primitives::Position) -> Option<[f32; 3]> {
-        self.app.render_point(pos)
+    pub fn render_point(&self, at: &crate::app::PlaceMark<'_>) -> Option<[f32; 3]> {
+        self.app.render_point(at)
     }
 
     /// The trap zones Show Terrain Passability colours round the character: the ones the travel's
@@ -856,8 +856,46 @@ impl<'a, S: Shell> UiContext<'a, S> {
 
     /// The shortcut slots this interface holds for its own buttons, as a mask of slot numbers:
     /// the make-shortcut key and a shortcut pushed along by a drop pass over them.
-    pub fn set_held_shortcut_slots(&mut self, mask: u32) {
+    pub fn set_held_shortcut_slots(&mut self, mask: u64) {
         self.app.interaction.held_shortcut_slots = mask;
+    }
+
+    /// How many shortcut slots this interface's bar shows. Those past the game's eighteen are
+    /// kept on this computer, and no server hears of them.
+    pub fn show_shortcut_slots(&mut self, slots: usize) {
+        self.app.interaction.show_shortcut_slots(slots);
+    }
+
+    /// The object in shortcut slot `slot`, the game's or one past them.
+    #[must_use]
+    pub fn shortcut_at(&self, slot: usize) -> Option<ObjectId> {
+        self.app
+            .interaction
+            .shortcut_at(slot, &self.app.objects.world)
+    }
+
+    /// Whether the character's own shortcuts have come from the server and those this computer
+    /// keeps for them are still to be put back, with [`Self::restore_shortcuts`].
+    #[must_use]
+    pub fn wants_kept_shortcuts(&self) -> bool {
+        self.app.hud.player_module.is_some() && !self.app.interaction.shortcuts_restored()
+    }
+
+    /// Put back the shortcuts this computer kept for the character in the world, by slot.
+    pub fn restore_shortcuts(&mut self, kept: &std::collections::BTreeMap<usize, ObjectId>) {
+        self.app.interaction.wire_1999 = self.app.hud.era.wire_1999;
+        let game = &mut self.app.objects.world;
+        self.app.interaction.restore_shortcuts(kept, game);
+    }
+
+    /// The shortcuts this computer keeps for the character in the world, by slot; `None` until
+    /// they were put back.
+    #[must_use]
+    pub fn kept_shortcuts(&self) -> Option<std::collections::BTreeMap<usize, ObjectId>> {
+        let game = &self.app.objects.world;
+        let ours =
+            self.app.hud.player_module.is_some() && self.app.interaction.shortcuts_restored();
+        ours.then(|| self.app.interaction.kept_shortcuts(game))
     }
 
     /// What a right-click in the world asked this interface's menu for, once.

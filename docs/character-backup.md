@@ -4,24 +4,41 @@
 and Empyrean spell them where the two differ.
 
 Pyreal writes a record of the character in the world, and of everything it carries, each time the
-character logs in and each time it leaves. The client makes it alone, from what the server has
-told it, so it works on any server: a player keeps it as a backup, and an import tool for another
-server can read it. The code is `core/client-runtime/src/character_backup/`.
+character logs in, every minute it stays, and each time it leaves. The client makes it alone, from
+what the server has told it, so it works on any server: a player keeps it as a backup, and an
+import tool for another server can read it. The code is `core/client-runtime/src/character_backup/`.
 
 ## When a record is made
 
 | Occasion | When |
 |---|---|
 | `log-in` | 10 seconds after the character comes into the world ([`SETTLE`]), once the descriptions of what it carries have arrived. |
+| `periodic` | Every minute after that ([`PERIOD`]) while the character stays, so a crash or a power cut loses no more. The first comes up to 20 seconds sooner, by the character's id, so clients started together don't write together. One that would say nothing new is not written, and the record before it stays. |
 | `log-out` | As the character leaves, before the client clears its world: the server's answer to Log Out, the return to the character list, a lost connection, the next character's entry finding this one still there, the front end ending the session, or the client closing (Exit Game, or closing the window). |
 
-The log-out record is made in the same step that clears the world, so it holds the world as it was.
-The record is built at once and written on a thread of its own, so leaving does not wait for the
-disk; the client waits for every write under way before it closes, so a record made as the client
-quits is not lost. Each record replaces the character's last: the file is written whole to a
+A `log-in` or `periodic` record waits while the character is in portal space and for 5 seconds after
+([`CALM`]).
+
+The game never waits for a record. Its thread only copies what the record needs, at most 8 items a
+frame ([`gather.rs`]), so a character with 700 items is copied over about two seconds. Once
+everything is copied, each item is looked at again, 64 a frame, to see that it is where it was
+copied and as many. What changed is copied again and the look starts over, so a record has each
+item once, where it was at the end of the copy, though items moved meanwhile. If something changes
+all the time, the copy is taken as it is after 50 rounds: each item is still there once, and only
+the count in a stack may be a moment old. The JSON, the zip and the file are made on a thread of
+their own ([`writer.rs`]), which rests often so a computer with few cores has them for the game.
+
+The log-out record is copied whole in the same step that clears the world, so it holds the world as
+it was. It drops a periodic record still being copied, and is written after one still being
+written. The client waits for every write under way before it closes, so a record made as the
+client quits is not lost. Each record replaces the character's last: the file is written whole to a
 temporary file and renamed into place, so the old record stays until the new one is complete.
 
 [`SETTLE`]: ../core/client-runtime/src/character_backup/mod.rs
+[`PERIOD`]: ../core/client-runtime/src/character_backup/mod.rs
+[`CALM`]: ../core/client-runtime/src/character_backup/mod.rs
+[`gather.rs`]: ../core/client-runtime/src/character_backup/gather.rs
+[`writer.rs`]: ../core/client-runtime/src/character_backup/writer.rs
 
 ## Where the record goes
 
@@ -85,7 +102,7 @@ client does not know is `null`. A reader should ignore fields it does not know: 
 ```
 
 `server_data` is there only on a server whose own window keeps something of the character, and
-only while Server-Specific Interfaces is on.
+only while Show DreamWeave Interface is on.
 
 `occasion.left_by` (log-out only) is one of `logged-off`, `character-select`, `disconnected`,
 `next-character`, `session-ended` and `exit`. `world.era` is `launch`, `infiltration` or `eor`;

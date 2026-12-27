@@ -252,7 +252,7 @@ fn a_recall_is_set_off_by_its_command_its_spell_or_an_item_in_the_pack_that_cast
     let recall_spell = |s: u32| s == LIFESTONE_RECALL || s == PORTAL_RECALL;
     let gem = ObjectId(0x8000_0001);
     let item_spell = |id: ObjectId| (id == gem).then_some(PORTAL_RECALL);
-    let set_off = |r: &R| recall_set_off(r, &recall_spell, &item_spell);
+    let set_off = |r: &R| recall_set_off(r, &recall_spell, &item_spell, &|_| None);
     assert_eq!(
         set_off(&R::TeleToLifestone(CharacterTeleToLifestone)),
         Some(Recall::Lifestone)
@@ -321,6 +321,7 @@ fn seen(wcid: u32, name: &str, position: Position) -> PortalSeen {
     PortalSeen {
         id: ObjectId(0x7000_0001),
         no_recall: false,
+        sender: false,
         sighting: PortalSighting {
             wcid: Some(wcid),
             name: name.to_owned(),

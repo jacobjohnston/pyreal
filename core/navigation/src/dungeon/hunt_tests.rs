@@ -1249,6 +1249,7 @@ fn the_travel_closes_a_shut_door_and_lays_the_walk_to_a_goal() {
             x: 0.0,
             y: 25.0,
             z: 0.0,
+            facing: None,
             open: false,
             puzzle: false,
             usable: -1,
@@ -1307,6 +1308,38 @@ fn the_travel_closes_a_shut_door_and_lays_the_walk_to_a_goal() {
         matches!(&answer_of(&o).lay, Some(Err(_))),
         "behind the shut door: no walk"
     );
+}
+
+#[test]
+fn a_shut_door_that_is_the_only_way_out_is_walked_at_only_where_its_lock_is_tried() {
+    let d = Sample::new();
+    let m = d.map();
+    let shut = BTreeSet::from([edge_key(d.west, d.w1)]);
+    let ask = |closed: &BTreeSet<u64>, doors: Option<&BTreeSet<u64>>| {
+        let h = HuntAsk {
+            closed: closed.clone(),
+            doors: doors.cloned(),
+            lay: Some((45.0, 5.0, 0.0)),
+            ..HuntAsk::default()
+        };
+        let ask = hunt_ask(d.west, d.mid(d.west), h);
+        super::super::patrol::try_build_dun_patrol(&ask, Some(&m), None)
+    };
+    let open = ask(&BTreeSet::new(), Some(&BTreeSet::new()));
+    assert!(matches!(&answer_of(&open).lay, Some(Ok(_))), "no door shut");
+    let tried = ask(&shut, None);
+    assert!(
+        matches!(&answer_of(&tried).lay, Some(Ok(_))),
+        "Auto-Unlock Doors on: up to the door again"
+    );
+    let left = ask(&shut, Some(&shut));
+    let a = answer_of(&left);
+    assert!(
+        a.walk.contains_key(&d.west) && !a.walk.contains_key(&d.w1),
+        "only its own room is walked: {:?}",
+        a.walk
+    );
+    assert!(matches!(&a.lay, Some(Err(_))), "no walk through the door");
 }
 
 #[test]

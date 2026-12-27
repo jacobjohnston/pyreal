@@ -52,6 +52,44 @@ fn names(h: &Harness) -> Vec<String> {
         .collect()
 }
 
+/// Every bar at its tallest, in each stance: the most shortcut bar rows, with the fewest and the
+/// most spell bar rows.
+#[test]
+fn no_two_hud_elements_overlap_with_three_action_bar_rows() {
+    use pyreal_client_contract::combat_mode::{MAGIC, MELEE, MISSILE};
+    const PEACE: u32 = 1;
+    for screen in SCREENS {
+        for step in pyreal_horizon::scale::ladder(screen) {
+            for (mode, spell_rows) in [(PEACE, 1), (MELEE, 1), (MISSILE, 1), (MAGIC, 1), (MAGIC, 5)]
+            {
+                let state = GameState {
+                    combat_mode: mode,
+                    ..busy()
+                };
+                let what = format!("{screen:?} {step}, stance {mode}, {spell_rows} spell rows");
+                let mut h = Harness::with_built_in_art();
+                h.ui.options.scale = Some(step);
+                h.ui.options.action_rows = 3;
+                h.ui.options.spell_rows = spell_rows;
+                h.screen = screen;
+                for laid_out in [false, true] {
+                    if laid_out {
+                        h.ui.windows.open(WindowId::Layout, 0.0);
+                    }
+                    h.frame(&state);
+                    h.frame(&state);
+                    let bad = overlaps(&h);
+                    assert!(bad.is_empty(), "{what}, laid out {laid_out}: {bad:#?}");
+                    for (name, r) in &h.ui.hud.layout.outlines {
+                        assert!(r.y >= 0.0 && r.bottom() <= screen.1, "{what}: {name} {r:?}");
+                    }
+                }
+                assert_eq!(h.ui.hud.drop_slots.len(), 36, "{what}");
+            }
+        }
+    }
+}
+
 /// The interface on `screen` at interface scale `step`, with RynthSuite's Navigate offered.
 fn on(screen: (f32, f32), step: f32, state: &GameState) -> Harness {
     let mut h = Harness::with_built_in_art();
@@ -104,6 +142,6 @@ fn no_two_hud_elements_default_places_overlap_at_common_sizes_and_scales() {
             checked += 1;
         }
     }
-    // 1280x720 and 1920x1080 at 100%, 2560x1440 to 150%, 3840x2160 to 200%.
-    assert_eq!(checked, 7);
+    // 1280x720 at 100%, 1920x1080 to 125%, 2560x1440 to 150%, 3840x2160 to 200%.
+    assert_eq!(checked, 11);
 }

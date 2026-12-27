@@ -483,6 +483,7 @@ fn a_shut_door_closes_its_opening_and_the_lap_is_laid_round_it() {
         x: dw.x,
         y: dw.y,
         z: 0.0,
+        facing: None,
         open: false,
         puzzle: false,
         usable: -1,

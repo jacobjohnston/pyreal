@@ -378,6 +378,19 @@ mod imp {
             self.device.set_ground_markers(markers);
         }
 
+        fn eye_lift(&self) -> f32 {
+            self.device.eye_lift()
+        }
+
+        fn drawn_lift(
+            &self,
+            world: &WorldState,
+            at: &pyreal_primitives::Position,
+            of: Option<pyreal_primitives::ObjectId>,
+        ) -> f32 {
+            self.device.drawn_lift(world, at, of)
+        }
+
         fn set_ground_marks(&mut self, marks: &[pyreal_client_contract::overlay::GroundMark]) {
             self.device.set_ground_marks(marks);
         }
@@ -391,6 +404,16 @@ mod imp {
             ring: Option<pyreal_client_contract::overlay::WaypointRing>,
         ) {
             self.device.set_waypoint_ring(ring);
+        }
+
+        fn set_waypoint_beacon(
+            &mut self,
+            beacon: Option<pyreal_client_contract::overlay::WaypointBeacon>,
+        ) {
+            self.device.set_waypoint_beacon(beacon);
+        }
+        fn set_awake(&mut self, places: &[pyreal_client_contract::overlay::AwakePlace]) {
+            self.device.set_awake(places);
         }
 
         fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
@@ -531,6 +554,15 @@ mod imp {
             if let Some(s) = self.device.previews.get_mut(id) {
                 s.set_scale(index, scale);
             }
+        }
+
+        fn preview_reach(
+            &mut self,
+            id: PreviewId,
+            index: usize,
+            store: &pyreal_dat::RetailDatStore,
+        ) -> Option<pyreal_client_contract::overlay::PreviewReach> {
+            self.device.previews.get_mut(id)?.reach(index, store)
         }
 
         fn preview_set_sequence_animation(

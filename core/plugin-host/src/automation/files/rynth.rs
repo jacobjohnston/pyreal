@@ -556,7 +556,7 @@ enum Conv {
     Environment,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 183] = [
+const OPTIONS: [(&str, &str, &str, Conv); 184] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -586,6 +586,12 @@ const OPTIONS: [(&str, &str, &str, Conv); 183] = [
         "auto_buff",
         "cast_interval_ms",
         Conv::Whole(100, 1_500),
+    ),
+    (
+        "StuckCastBreakMs",
+        "auto_buff",
+        "stuck_cast_break_ms",
+        Conv::Whole(0, 20_000),
     ),
     (
         "UseFellowshipBuffs",
@@ -1813,16 +1819,15 @@ const ELSEWHERE: [(&str, &str); 9] = [
     ("TargetFPSBackground", FRAME_RATE),
     (
         "TrackMobLocations",
-        "Pyreal notes where monsters are for every character, with one switch in the RynthSuite \
-         Settings window",
+        "One RynthSuite setting controls monster location tracking for all characters",
     ),
-    ("EnableMeta", "An import never turns a meta on"),
+    ("EnableMeta", "Importing a profile does not enable a meta"),
     (
         "CurrentBuffProfilePath",
-        "Pyreal's buff profiles are made in the RynthSuite window",
+        "Create buff profiles in RynthSuite",
     ),
 ];
-const FRAME_RATE: &str = "The frame rate is set in Pyreal's own options";
+const FRAME_RATE: &str = "Set the frame rate in Pyreal's Settings window";
 
 /// RynthAi's Heal Others lines, which a RynthAi without the switch kept but never acted on.
 const HELPER_LINES: [&str; 3] = ["HealOthersAt", "RestamOthersAt", "InfuseOthersAt"];
@@ -1908,8 +1913,8 @@ fn buff_lists(b: &mut Bundle, o: &serde_json::Map<String, Json>, names: &dyn Wor
         let found = names.families_of_category(id);
         if found.is_empty() {
             b.leave_out(
-                format!("Family {id} of BlacklistedBuffFamilies"),
-                "This world has no buff of that family",
+                format!("Family {id} in BlacklistedBuffFamilies"),
+                "This buff family is unavailable on this server",
             );
         }
         skip.extend(found);
@@ -1921,8 +1926,8 @@ fn buff_lists(b: &mut Bundle, o: &serde_json::Map<String, Json>, names: &dyn Wor
             Some(f) if skip.contains(&f) || extra.contains(&f) => {}
             Some(f) => extra.push(f),
             None => b.leave_out(
-                format!("Spell {id} of ExtraBuffSpellIds"),
-                "This world has no buff of that number",
+                format!("Spell {id} in ExtraBuffSpellIds"),
+                "This buff ID is unavailable on this server",
             ),
         }
     }
@@ -1949,7 +1954,7 @@ fn blacklist(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
     if words.len() > MAX_BLACKLIST {
         b.leave_out(
             "MonsterNameBlacklist",
-            format!("It has more than {MAX_BLACKLIST} names"),
+            format!("The list exceeds the limit of {MAX_BLACKLIST} names"),
         );
         return;
     }
@@ -2152,8 +2157,7 @@ fn loaded(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
         {
             b.leave_out(
                 "MetaRules",
-                "The meta loaded there has no file of its own; export it in RynthAi and copy it \
-                 into the Meta folder",
+                "Export the embedded meta from RynthAi and copy it to the Meta folder",
             );
         }
     }
@@ -2474,8 +2478,8 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                         .filter(|n| !n.is_empty())
                     {
                         b.leave_out(
-                            format!("{name} of CustomBuffItems"),
-                            "Use Buff Items tries its own three items here",
+                            format!("{name} in CustomBuffItems"),
+                            "Use Buff Items supports only its three predefined items",
                         );
                     }
                 } else if let Some((n, f)) =
@@ -2529,13 +2533,13 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                     && !LISTS.iter().any(|l| l.eq_ignore_ascii_case(k))
                     && !starts(k, &PRIVATE)
                 {
-                    b.leave_out(k, "Pyreal has no setting for this RynthAi option");
+                    b.leave_out(k, "Pyreal does not support this RynthAi option");
                 }
             }
             if windows {
                 b.leave_out(
-                    "RynthAi's own windows, map, radar and chat",
-                    "Pyreal's windows keep their own places and looks",
+                    "RynthAi window, map, radar and chat settings",
+                    "Pyreal manages window positions and appearance separately",
                 );
             }
             idle_rebuff(&mut b, o);

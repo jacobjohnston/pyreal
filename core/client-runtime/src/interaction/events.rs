@@ -152,6 +152,7 @@ pub fn apply_events_at_boundary(
                 let Ok(m) = pyreal_protocol::objects::ItemServerSaysContainId::read(&mut r) else {
                     continue;
                 };
+                game.note_bought_item(m.item, m.container);
                 // **The arm's second branch.** The client's `0x22` handling looks
                 // the item up first and only moves an item it
                 // already has; when it has none it pre-places the id in the container instead, so
@@ -1496,6 +1497,28 @@ pub fn apply_events_at_boundary(
                 inter.pending_pop_up_strings.push(m.message);
                 inter.stats.pop_up_strings += 1;
             }
+            // DreamWeave's debuffs on creatures.
+            op if op.0 == pyreal_client_model::server_feed::DEBUFFS_UPDATE => {
+                game.server_feed
+                    .debuffs
+                    .receive(body, inter.last_use_time.0);
+            }
+            // DreamWeave's marks for its quest givers.
+            op if op.0 == pyreal_client_model::server_feed::quest_givers::UPDATE => {
+                game.server_feed
+                    .quest_givers
+                    .receive(body, inter.last_use_time.0);
+            }
+            // And its word on whether the character is in a Thread.
+            op if op.0 == pyreal_client_model::server_feed::zone::UPDATE => {
+                game.server_feed.zone.receive(body);
+            }
+            // And on whether it allows automation.
+            op if op.0 == pyreal_client_model::server_feed::rynth::UPDATE => {
+                game.server_feed.rynth.receive(body);
+            }
+            // What it says of the characters is read before the world, by the session.
+            op if op.0 == crate::dreamweave_characters::REPLY => {}
             // A server's own family the interface reads (DreamWeave's quest tracker).
             op if pyreal_client_model::server_feed::is_dreamweave(op.0) => {
                 game.server_feed.push(op.0, body);

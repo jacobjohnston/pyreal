@@ -33,6 +33,8 @@ pub struct SessionRates {
     last_lum: Option<i64>,
     /// The luminance a server keeps in its bank (DreamWeave's), at its last reading.
     last_banked: Option<i64>,
+    /// The server's own count of luminance earned this login, at its last reading.
+    last_earned: Option<i64>,
     last_deaths: Option<i32>,
     /// Experience from the player's own kills, and the rest.
     own_xp: u64,
@@ -80,9 +82,12 @@ impl SessionRates {
     /// Begin again at `now`, from the character's numbers as they stand.
     pub fn reset(&mut self, now: f64) {
         let who = self.who.take();
+        // The server's count goes on: the next rise is measured from where it stands.
+        let last_earned = self.last_earned;
         *self = Self {
             who,
             began: now,
+            last_earned,
             ..Self::default()
         };
     }
@@ -97,6 +102,7 @@ impl SessionRates {
         if self.who.as_deref() != Some(who.as_str()) {
             self.who = Some(who);
             self.reset(now);
+            self.last_earned = None;
         }
         for name in kills {
             self.kills += 1;
@@ -123,6 +129,15 @@ impl SessionRates {
             }
         }
         self.last_lum = Some(lum);
+        // The server's count of what was earned this login: its first reading is where it stood.
+        if let Some(total) = state.luminance_earned {
+            if let Some(last) = self.last_earned.filter(|last| total > *last) {
+                let gained = u64::try_from(total - last).unwrap_or(0);
+                self.luminance += gained;
+                self.recent_lum.push_back((now, gained));
+            }
+            self.last_earned = Some(total);
+        }
         if let Some(d) = state.deaths {
             if let Some(last) = self.last_deaths {
                 self.deaths += u32::try_from(d - last).unwrap_or(0);
@@ -150,7 +165,8 @@ impl SessionRates {
     /// A reading at `now` of the luminance a server banks for the character, where the character's
     /// own never rises: what it gained since the last reading counts as earned.
     pub fn banked_luminance(&mut self, value: i64, now: f64) {
-        if self.who.is_none() {
+        // Where the server counts what was earned, that count is the one used.
+        if self.who.is_none() || self.last_earned.is_some() {
             return;
         }
         if let Some(last) = self.last_banked.filter(|last| value > *last) {
@@ -501,6 +517,34 @@ mod tests {
         r.banked_luminance(1_200, 3.0);
         r.banked_luminance(1_300, 4.0);
         assert_eq!(r.rates(&at(0), 4.0).luminance, 600, "rises only");
+    }
+
+    #[test]
+    fn luminance_the_server_counts_is_used_in_place_of_the_bank() {
+        let mut r = SessionRates::default();
+        let mut s = at(0);
+        s.luminance_earned = Some(0);
+        r.follow(&s, 0.0, &[]);
+        s.luminance_earned = Some(400);
+        r.follow(&s, 1.0, &[]);
+        // The bank's readings no longer count, or each gain would count twice.
+        r.banked_luminance(1_000, 1.5);
+        r.banked_luminance(9_000, 2.0);
+        s.luminance_earned = Some(650);
+        r.follow(&s, 3.0, &[]);
+        assert_eq!(r.rates(&s, 3.0).luminance, 650);
+        // Begun again, the count goes on from where it stands.
+        r.reset(4.0);
+        s.luminance_earned = Some(700);
+        r.follow(&s, 5.0, &[]);
+        assert_eq!(r.rates(&s, 5.0).luminance, 50);
+        // A new login starts the server's count at 0 again.
+        r.left_world();
+        s.luminance_earned = Some(0);
+        r.follow(&s, 6.0, &[]);
+        s.luminance_earned = Some(30);
+        r.follow(&s, 7.0, &[]);
+        assert_eq!(r.rates(&s, 7.0).luminance, 30);
     }
 
     #[test]

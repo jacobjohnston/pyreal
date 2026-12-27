@@ -1,12 +1,16 @@
 //! The Journal's Deaths tab: the deaths kept, the newest first, and the chosen one's recap: who
 //! killed the player over the game's own death line, their health over the seconds before, and
-//! the hits they took, newest first; then the items the death cost and the vitae penalty. For the
-//! newest death outside a dungeon, Set Waypoint to Corpse stands at its foot.
+//! the hits they took, newest first; then the items the death cost, what became of the corpse and
+//! the vitae penalty. Remove Death stands at its foot, with Set Waypoint to Corpse for the death
+//! whose corpse is marked outside a dungeon, and Clear All under the list.
 
 use super::{JournalTab, WindowId, Windows};
 use crate::art::Family;
 use crate::draw::{with_alpha, Rect, WHITE};
-use crate::ui::death_recap::{before_words, Kind, Recap, HEALTH_STEP, KEEP_SECONDS};
+use crate::ui::death_recap::{
+    before_words, Asked, CorpseState, DeathRecap, Kind, Recap, HEALTH_STEP, KEEP_SECONDS,
+    LOSS_SECONDS,
+};
 use crate::ui::game::GameState;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
@@ -36,21 +40,36 @@ pub fn vitae_words(vitae: Option<f32>) -> String {
     }
 }
 
-/// What the tab says before any death.
-pub const NO_DEATH: &str = "You have not died since you entered the world.";
+/// What the tab says with no death to list.
+pub const NO_DEATH: &str = "There are no deaths to show.";
+
+/// The button that removes the chosen death, and the one that removes them all.
+pub const REMOVE_DEATH: &str = "Remove Death";
+pub const CLEAR_ALL: &str = "Clear All";
 
 /// How long ago a death `seconds` back came, as the list of deaths says it.
 #[must_use]
-pub fn ago_words(seconds: f64) -> String {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: whole minutes.
-    let minutes = (seconds.max(0.0) / 60.0).floor() as u64;
+pub fn ago_words(seconds: u64) -> String {
+    let minutes = seconds / 60;
     let hours = minutes / 60;
-    match (hours, minutes) {
-        (0, 0) => "Just now".to_owned(),
-        (0, 1) => "1 minute ago".to_owned(),
-        (0, m) => format!("{m} minutes ago"),
-        (1, _) => "1 hour ago".to_owned(),
-        (h, _) => format!("{h} hours ago"),
+    match (hours / 24, hours, minutes) {
+        (0, 0, 0) => "Just now".to_owned(),
+        (0, 0, 1) => "1 minute ago".to_owned(),
+        (0, 0, m) => format!("{m} minutes ago"),
+        (0, 1, _) => "1 hour ago".to_owned(),
+        (0, h, _) => format!("{h} hours ago"),
+        (1, ..) => "1 day ago".to_owned(),
+        (d, ..) => format!("{d} days ago"),
+    }
+}
+
+/// What became of a death's corpse, for the list's row and for the recap, once it is known.
+#[must_use]
+pub const fn corpse_words(corpse: Option<CorpseState>) -> Option<(&'static str, &'static str)> {
+    match corpse {
+        Some(CorpseState::Opened) => Some(("corpse opened", "You opened your corpse.")),
+        Some(CorpseState::Gone) => Some(("corpse gone", "Your corpse is gone.")),
+        Some(CorpseState::Marked) | None => None,
     }
 }
 
@@ -85,6 +104,49 @@ impl Windows {
         }
     }
 
+    /// Read the deaths of the character in `state`; the newest is chosen when they are another's.
+    pub(crate) fn load_deaths(&mut self, dir: Option<&std::path::Path>, state: &GameState) {
+        if self.death_recap.load_for(dir, &state.address, &state.name) {
+            self.death_selected = 0;
+            self.deaths_scroll = 0.0;
+            self.death_recap_scroll = 0.0;
+        }
+    }
+
+    /// The question before one death or all of them are removed.
+    pub(super) fn deaths_question(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
+        let Some(asked) = self.death_recap.asked else {
+            return;
+        };
+        let (title, text, yes) = match asked {
+            Asked::One(number) => {
+                let death = self.death_recap.deaths().find(|r| r.number == number);
+                let Some(heading) = death.map(Recap::heading) else {
+                    self.death_recap.asked = None;
+                    return;
+                };
+                (
+                    REMOVE_DEATH,
+                    format!("Remove \"{heading}\" from your journal? This can't be undone."),
+                    "Remove",
+                )
+            }
+            Asked::All => (
+                "Clear All Deaths",
+                "Remove all your deaths from your journal? This can't be undone.".to_owned(),
+                CLEAR_ALL,
+            ),
+        };
+        let answer = crate::ui::pregame::dialog_box(p, ctx, title, &text, &[yes, "Keep"], true, 0);
+        if let Some(b) = answer {
+            self.death_recap.asked = None;
+            if b == 0 {
+                self.death_recap.remove(asked);
+                self.death_recap_scroll = 0.0;
+            }
+        }
+    }
+
     /// The Deaths tab: the deaths kept on the left, the newest first, and the chosen one's recap
     /// on the right.
     pub(super) fn journal_deaths(
@@ -94,18 +156,37 @@ impl Windows {
         state: &GameState,
         body: Rect,
     ) {
+        // Out of the way of the windows while they are drawn, rather than copied each frame.
+        let mut kept = std::mem::take(&mut self.death_recap);
+        self.deaths_page(p, ctx, state, body, &mut kept);
+        self.death_recap = kept;
+    }
+
+    fn deaths_page(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        body: Rect,
+        kept: &mut DeathRecap,
+    ) {
         let k = p.scale;
-        let deaths: Vec<Recap> = self.death_recap.deaths().cloned().collect();
-        if deaths.is_empty() {
+        let count = kept.deaths().count();
+        self.death_selected = self.death_selected.min(count.saturating_sub(1));
+        let mut asked = None;
+        let Some(recap) = kept.deaths().nth(self.death_selected) else {
             let dim =
                 TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
             p.fill(body, 0x6010_0C08);
             p.text_in(&dim, body, Align::Centre, NO_DEATH);
             return;
+        };
+        let foot_h = 40.0 * k;
+        let list = Rect::new(body.x, body.y, body.w * 0.3, body.h - foot_h);
+        let clear = Rect::new(list.x, list.bottom() + 7.0 * k, list.w, 26.0 * k);
+        if kit::button(p, ctx, clear, CLEAR_ALL, true) {
+            asked = Some(Asked::All);
         }
-        self.death_selected = self.death_selected.min(deaths.len() - 1);
-        let list = Rect::new(body.x, body.y, body.w * 0.3, body.h);
-        self.death_list(p, ctx, list, &deaths);
         let pane = Rect::new(
             list.right() + 12.0 * k,
             body.y,
@@ -113,15 +194,11 @@ impl Windows {
             body.h,
         );
         kit::panel(p, pane, 0.5);
-        let recap = &deaths[self.death_selected];
         let newest = self.death_selected == 0;
-        let foot_h = if self.corpse_waypoint(state, recap, newest).is_some() {
-            40.0 * k
-        } else {
-            4.0 * k
-        };
         let foot = Rect::new(pane.x, pane.bottom() - foot_h, pane.w, foot_h);
-        self.death_recap_buttons(p, ctx, state, recap, newest, foot);
+        if self.death_recap_buttons(p, ctx, state, recap, foot) {
+            asked = Some(Asked::One(recap.number));
+        }
         let mut y = death_head(p, ctx, pane, recap);
         y = health_graph(p, ctx, pane, y, recap);
         let after = Rect::new(
@@ -137,24 +214,29 @@ impl Windows {
             after.y - y - 2.0 * k,
         );
         self.death_recap_list(p, ctx, hits, recap);
-        self.death_recap_cost(p, ctx, state, recap, newest, after);
+        let waits = newest && kept.fresh(ctx.time, LOSS_SECONDS).is_some();
+        self.death_recap_cost(p, ctx, state, recap, (newest, waits), after);
+        self.death_list(p, ctx, state, list, kept, count);
+        kept.asked = kept.asked.or(asked);
     }
 
-    /// The deaths kept, the newest first: who killed the player, and how long ago.
-    fn death_list(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, list: Rect, deaths: &[Recap]) {
+    /// The deaths kept, the newest first: who killed the player, how long ago, and what became of
+    /// the corpse.
+    fn death_list(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        list: Rect,
+        kept: &DeathRecap,
+        count: usize,
+    ) {
         let k = p.scale;
         let name = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         p.fill(list, 0x6010_0C08);
-        let rows = kit::ScrollList::begin(
-            p,
-            ctx,
-            list,
-            deaths.len(),
-            42.0 * k,
-            &mut self.deaths_scroll,
-        );
-        for (i, r) in deaths.iter().enumerate() {
+        let rows = kit::ScrollList::begin(p, ctx, list, count, 42.0 * k, &mut self.deaths_scroll);
+        for (i, r) in kept.deaths().enumerate() {
             let Some(row) = rows.row(i, 40.0 * k) else {
                 continue;
             };
@@ -169,14 +251,14 @@ impl Windows {
                 row.y + 3.0 * k,
                 &p.fit(&name, &r.heading(), w),
             );
-            p.text(
-                &dim,
-                row.x + 8.0 * k,
-                row.y + 21.0 * k,
-                &ago_words(ctx.time - r.at),
-            );
+            let mut when = ago_words(state.wall.saturating_sub(r.wall));
+            if let Some((corpse, _)) = corpse_words(r.corpse) {
+                when = format!("{when}, {corpse}");
+            }
+            let line = p.fit(&dim, &when, w);
+            p.text(&dim, row.x + 8.0 * k, row.y + 21.0 * k, &line);
             if ctx.input.hover(&row) {
-                self.tip = Some((r.heading(), vec![r.detail()]));
+                self.tip = Some((r.heading(), vec![r.detail(), when]));
             }
             if ctx.over(&row) && ctx.input.clicked(&row) && !on {
                 self.death_selected = i;
@@ -186,15 +268,15 @@ impl Windows {
         rows.end(p, ctx);
     }
 
-    /// The items the death cost, once the game has said, and for the newest death the vitae
-    /// penalty now.
+    /// The items the death cost, once the game has said, what became of the corpse, and for the
+    /// newest death the vitae penalty now. `waits` while the game may still say the cost.
     fn death_recap_cost(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &Ctx<'_>,
         state: &GameState,
         recap: &Recap,
-        newest: bool,
+        (newest, waits): (bool, bool),
         r: Rect,
     ) {
         let text = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
@@ -211,13 +293,22 @@ impl Windows {
                     self.tip = Some(("Items lost".to_owned(), loss.items.clone()));
                 }
             }
-            None if ctx.time - recap.at <= crate::ui::death_recap::LOSS_SECONDS => {
+            None if waits => {
                 p.text_in(&dim, rows[0], Align::Left, WAITING);
             }
             None => {}
         }
+        let corpse = corpse_words(recap.corpse);
+        if let Some((_, words)) = corpse {
+            p.text_in(&dim, rows[1], Align::Left, words);
+        }
         if newest {
-            p.text_in(&dim, rows[1], Align::Left, &vitae_words(state.vitae));
+            let side = if corpse.is_some() {
+                Align::Right
+            } else {
+                Align::Left
+            };
+            p.text_in(&dim, rows[1], side, &vitae_words(state.vitae));
         }
     }
 
@@ -291,42 +382,43 @@ impl Windows {
         rows.end(p, ctx);
     }
 
-    /// The waypoint to the corpse of `recap`, while it is the newest death, outside a dungeon,
-    /// and the corpse is marked.
+    /// The waypoint to the corpse of `recap`, while it is marked outside a dungeon.
     fn corpse_waypoint(
         &self,
         state: &GameState,
         recap: &Recap,
-        newest: bool,
     ) -> Option<crate::ui::waypoint::Waypoint> {
-        if !newest || recap.in_dungeon {
+        if recap.corpse != Some(CorpseState::Marked) || recap.in_dungeon {
             return None;
         }
-        self.waypoints.corpse.waypoint(&state.name)
+        let mark = self.waypoints.corpse.get(recap.mark?)?;
+        mark.corpse.waypoint(&state.name)
     }
 
-    /// Set Waypoint to Corpse, at the right of the foot, while the newest death's corpse is
-    /// marked outside a dungeon.
+    /// The foot: Remove Death at the left, whether it was pressed, and Set Waypoint to Corpse at
+    /// the right while this death's corpse is marked outside a dungeon.
     fn death_recap_buttons(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
         recap: &Recap,
-        newest: bool,
         foot: Rect,
-    ) {
-        let Some(w) = self.corpse_waypoint(state, recap, newest) else {
-            return;
-        };
+    ) -> bool {
         let k = p.scale;
         let h = 26.0 * k;
         let y = foot.y + (foot.h - h) / 2.0;
+        let rw = kit::button_label_width(p, REMOVE_DEATH) + 32.0 * k;
+        let remove = Rect::new(foot.x + 12.0 * k, y, rw, h);
+        let removed = kit::button(p, ctx, remove, REMOVE_DEATH, true);
+        let Some(w) = self.corpse_waypoint(state, recap) else {
+            return removed;
+        };
         let label = super::map::SET_WAYPOINT_TO_CORPSE;
-        let followed = self
-            .waypoints
-            .corpse
-            .is_followed(self.waypoints.active.as_ref());
+        let followed = recap
+            .mark
+            .and_then(|id| self.waypoints.corpse.get(id))
+            .is_some_and(|m| m.corpse.is_followed(self.waypoints.active.as_ref()));
         let bw = kit::button_label_width(p, label) + 32.0 * k;
         let set = Rect::new(foot.right() - 12.0 * k - bw, y, bw, h);
         if ctx.input.hover(&set) {
@@ -338,6 +430,7 @@ impl Windows {
         if kit::button(p, ctx, set, label, !followed) {
             self.waypoints.set(w);
         }
+        removed
     }
 }
 
@@ -390,7 +483,7 @@ fn health_graph(p: &mut Painter<'_>, ctx: &Ctx<'_>, body: Rect, y: f32, recap: &
     let x = body.x + 14.0 * k;
     let w = body.w - 28.0 * k;
     let label = Rect::new(x, y, w, 18.0 * k);
-    p.text_in(&dim, label, Align::Left, "Health");
+    p.text_in(&dim, label, Align::Left, &recap.health_words());
     let total = recap.damage_total();
     if total > 0 {
         let words = format!("{total} damage taken");

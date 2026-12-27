@@ -374,6 +374,92 @@ pub const ACTIONS: &[DerethAction] = {
             class::INTERFACE,
             "Spell Slot 60",
         ),
+        one_shot(a::USE_SHORTCUT_19, class::INTERFACE, "Shortcut 19"),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 1),
+            class::INTERFACE,
+            "Shortcut 20",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 2),
+            class::INTERFACE,
+            "Shortcut 21",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 3),
+            class::INTERFACE,
+            "Shortcut 22",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 4),
+            class::INTERFACE,
+            "Shortcut 23",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 5),
+            class::INTERFACE,
+            "Shortcut 24",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 6),
+            class::INTERFACE,
+            "Shortcut 25",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 7),
+            class::INTERFACE,
+            "Shortcut 26",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 8),
+            class::INTERFACE,
+            "Shortcut 27",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 9),
+            class::INTERFACE,
+            "Shortcut 28",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 10),
+            class::INTERFACE,
+            "Shortcut 29",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 11),
+            class::INTERFACE,
+            "Shortcut 30",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 12),
+            class::INTERFACE,
+            "Shortcut 31",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 13),
+            class::INTERFACE,
+            "Shortcut 32",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 14),
+            class::INTERFACE,
+            "Shortcut 33",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 15),
+            class::INTERFACE,
+            "Shortcut 34",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 16),
+            class::INTERFACE,
+            "Shortcut 35",
+        ),
+        one_shot(
+            ActionId(a::USE_SHORTCUT_19.0 + 17),
+            class::INTERFACE,
+            "Shortcut 36",
+        ),
     ]
 };
 

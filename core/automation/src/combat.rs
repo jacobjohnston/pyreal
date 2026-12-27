@@ -175,7 +175,8 @@ pub enum OffHand {
     /// A second listed one-handed weapon, of the main one's damage type first, with Dual Wield
     /// trained; otherwise as Auto.
     Weapon,
-    /// The fight never takes anything off the off hand or puts anything on it.
+    /// The fight puts nothing in the off hand but the shield it took off for a two-handed weapon,
+    /// a launcher or a caster.
     None,
 }
 
@@ -1068,8 +1069,10 @@ const DEBUFF_LEAD: Duration = Duration::from_secs(5);
 const PASS_PAUSE: Duration = Duration::from_secs(4);
 /// Six yards.
 const PASS_NEAR: f32 = 5.49;
-/// A resisted debuff is tried again after this long.
+/// A debuff the server refused is tried again after this long; a resisted one is at once.
 const DEBUFF_RETRY: Duration = Duration::from_secs(5);
+/// A debuff no line tells of is taken as landed this long after the cast, as in RynthAi.
+const DEBUFF_UNTOLD: Duration = Duration::from_secs(3);
 /// A monster its rule only debuffs, or that nothing known can be cast at, is left alone this
 /// long; one out of sight that the attacks or the walk failed at, at most.
 const LEAVE_FOR: Duration = Duration::from_secs(300);
@@ -1182,6 +1185,10 @@ const NOT_ACQUIRED: u32 = 0x042C;
 const SWAP_GAIN_PERCENT: u32 = 20;
 /// A weapon swapped away from is not taken up again within this long on the same monster.
 const SWAP_DWELL: Duration = Duration::from_secs(20);
+/// ...and one picked by name not within this long, so rules by range can't flip the hands.
+const SWAP_DWELL_PICKED: Duration = Duration::from_secs(3);
+/// A picked weapon not seen in the packs for this long is not carried.
+const PICK_GONE: Duration = Duration::from_secs(5);
 /// Weapon Swaps Per Minute's default, as RynthAi's.
 pub const SWAPS_PER_MINUTE: u32 = 4;
 /// Fast Weapon Swap waits this long for peace before the swap goes on in the stance it is in.
@@ -1269,6 +1276,11 @@ const SWING_ANSWER: Duration = Duration::from_secs(2);
 const DISENGAGE: f32 = 3.0;
 /// A monster being fought that is out of sight or out of view is kept this long.
 const GRACE: Duration = Duration::from_millis(1500);
+/// How long behind a wall or a closed door ends the server's melee attack: a door jamb passing
+/// between does not (RynthAi's `WalledCancelMs`). A shot ends at the first look that finds a wall.
+const WALLED_CANCEL: Duration = Duration::from_millis(400);
+/// Why a monster only melee reaches gets no debuff.
+const WALL_STOPS_SPELLS: &str = "a wall stops spells";
 /// A monster that hit the character this recently is hitting it.
 const HITTING: Duration = Duration::from_secs(3);
 /// With the target lock and the nearest first, a monster this near takes a locked target's
@@ -1510,14 +1522,14 @@ enum Aimed {
 // A way to turn a live character: nothing replays it, and this crate may depend on the plugin
 // interface alone, which has no portable maths.
 #[allow(clippy::disallowed_methods)]
-fn bearing(from: Place, to: Place) -> f32 {
+pub(crate) fn bearing(from: Place, to: Place) -> f32 {
     let (fx, fy, _) = from.global();
     let (tx, ty, _) = to.global();
     (tx - fx).atan2(ty - fy).to_degrees().rem_euclid(360.0)
 }
 
 /// How far apart two headings are, degrees, 0 to 180.
-fn off_by(a: f32, b: f32) -> f32 {
+pub(crate) fn off_by(a: f32, b: f32) -> f32 {
     ((a - b + 540.0).rem_euclid(360.0) - 180.0).abs()
 }
 
@@ -1727,8 +1739,11 @@ struct State {
     debuffed: BTreeMap<u32, BTreeMap<Debuff, Duration>>,
     /// Debuffs resisted or failed on each monster, to cast again.
     retry: BTreeSet<(u32, Debuff)>,
-    /// Resists and failures of each debuff on each monster.
+    /// Resists and failures of each debuff on each monster since it last landed.
     resisted: BTreeMap<(u32, Debuff), u32>,
+    /// The spell last cast as each debuff on each monster, and once it is answered, when it is
+    /// taken as landed with no line of it.
+    debuff_casts: BTreeMap<(u32, Debuff), (String, Option<Duration>)>,
     /// Spells the server refused for their components, passed over until then.
     no_components: BTreeMap<u32, Duration>,
     /// When each monster last hurt the character.
@@ -1770,6 +1785,11 @@ struct State {
     fresh: Vec<String>,
     /// What each line said was about, by object id (0 for none) and kind: each is said once.
     noted: BTreeSet<(u32, String)>,
+    /// Lines for the chat not yet taken, and the picked weapon and reason of each said.
+    told: Vec<String>,
+    told_of: BTreeSet<(String, &'static str)>,
+    /// The picked weapon that is not in the packs, and since when.
+    pick_gone: Option<(String, Duration)>,
     /// Routine lines for the log not yet taken, and what each was about.
     details: Vec<String>,
     detailed: BTreeSet<(u32, String)>,
@@ -1806,6 +1826,10 @@ struct State {
     now: Duration,
     /// The monster the last swing or shot went at, whose attack the server may still run.
     swung: Option<u32>,
+    /// Since when `swung` has been behind a wall.
+    swung_walled: Option<Duration>,
+    /// The monster whose attack a cancel beside the turn lets go of, till it is answered.
+    letting_go: Option<u32>,
     /// When the attack or attack spell in flight was sent.
     attack_sent: Option<Duration>,
     /// When the power bar of the attack sent last is full, a second for the whole bar.
@@ -2009,6 +2033,7 @@ pub fn auto_combat<C: From<Command> + 'static>(
         debuffed: BTreeMap::new(),
         retry: BTreeSet::new(),
         resisted: BTreeMap::new(),
+        debuff_casts: BTreeMap::new(),
         no_components: BTreeMap::new(),
         hurt_by: BTreeMap::new(),
         skipped: None,
@@ -2031,6 +2056,9 @@ pub fn auto_combat<C: From<Command> + 'static>(
         notes: Vec::new(),
         fresh: Vec::new(),
         noted: BTreeSet::new(),
+        told: Vec::new(),
+        told_of: BTreeSet::new(),
+        pick_gone: None,
         details: Vec::new(),
         detailed: BTreeSet::new(),
         attackers: BTreeMap::new(),
@@ -2050,6 +2078,8 @@ pub fn auto_combat<C: From<Command> + 'static>(
         peace_next: Duration::ZERO,
         now: Duration::ZERO,
         swung: None,
+        swung_walled: None,
+        letting_go: None,
         attack_sent: None,
         bar_full: Duration::ZERO,
         fought: None,
@@ -2142,6 +2172,34 @@ impl CombatHandle {
     pub fn kept_range(&self) -> f32 {
         let s = &self.s.borrow().settings;
         s.range + s.kept_past()
+    }
+
+    /// The monsters whose line of sight is looked at anew each time the field is read: the one
+    /// fought, and the one the server may still attack.
+    #[must_use]
+    pub fn watched(&self) -> [Option<u32>; 2] {
+        let s = self.s.borrow();
+        [s.target.as_ref().map(|t| t.id), s.swung]
+    }
+
+    /// How high up each monster's body a missile would be aimed now, as a share of its height, with
+    /// a missile weapon in hand.
+    #[must_use]
+    pub fn missile_aims(&self, field: &Field, c: Option<&Character>) -> BTreeMap<u32, f32> {
+        let s = self.s.borrow();
+        let missile = |w: &&Weapon| matches!(w.arm, Arm::Missile | Arm::Thrown);
+        let Some(held) = field.held().filter(missile) else {
+            return BTreeMap::new();
+        };
+        let aim = |m: &Monster| {
+            let rule = s.settings.rules.rule_of(m, &s.matching);
+            match s.blow(m.id, rule, Some(held), c, s.now).0 {
+                Height::High => 1.0,
+                Height::Medium => 0.5,
+                Height::Low => 1.0 / 3.0,
+            }
+        };
+        field.monsters.iter().map(|m| (m.id, aim(m))).collect()
     }
 
     /// Attack Through Doors: while `on`, the door opener has the fight's turn: nothing is
@@ -2738,10 +2796,20 @@ impl State {
                     other: Some(id),
                     ..
                 } => {
+                    for ((m, _), (_, untold)) in &mut self.debuff_casts {
+                        if m == id {
+                            *untold = None;
+                        }
+                    }
                     if let Some((m, d)) = self.last_debuff.take_if(|(m, _)| m == id) {
-                        self.debuff_missed(m, d, now);
+                        self.debuff_missed(m, d, now, Duration::ZERO);
                     }
                 }
+                CombatEvent::Landed {
+                    other: Some(id),
+                    spell,
+                    ..
+                } => self.debuffs_landed(|m, name, _| m == *id && name == spell),
                 CombatEvent::Damage {
                     side: Side::Taken,
                     other,
@@ -2813,7 +2881,7 @@ impl State {
             let m = w.field.as_deref()?.monster(id)?;
             (w.fight_lines.iter().any(|l| refused_at(l, &m.name))).then(|| (id, m.name.clone()))
         }) {
-            let why = "the server says spells can't be cast on it.";
+            let why = "the server does not allow spells on this target.";
             self.leave_for(id, &name, now, NO_SPELLS_FOR, why);
         }
         // A missile that struck a wall or an object counts against the monster it was sent at.
@@ -2834,6 +2902,7 @@ impl State {
                 }
             }
         }
+        self.debuffs_landed(|_, _, untold| untold.is_some_and(|t| now >= t));
         // A monster gone from sight is forgotten, save that it died.
         if let Some(f) = &w.field {
             let seen: BTreeSet<u32> = f.monsters.iter().map(|m| m.id).collect();
@@ -2842,6 +2911,7 @@ impl State {
             self.debuffed.retain(|id, _| seen.contains(id));
             self.retry.retain(|(id, _)| seen.contains(id));
             self.resisted.retain(|(id, _), _| seen.contains(id));
+            self.debuff_casts.retain(|(id, _), _| seen.contains(id));
             self.hurt_by
                 .retain(|id, t| seen.contains(id) && now.saturating_sub(*t) < HURT_WITHIN);
             let unreached = &self.unreached;
@@ -3253,7 +3323,7 @@ impl State {
             Bar::Bounds => "it is outside the area hunted".into(),
             Bar::Hurt => "the path crosses a hazardous floor".into(),
             Bar::Door => "a closed door stands between".into(),
-            Bar::Window => "a building's wall stands between".into(),
+            Bar::Window => "a building wall blocks the target".into(),
             Bar::InHurt => "it stands on a floor that hurts".into(),
             Bar::Predicted => "it should be dead of the cast in the air".into(),
             Bar::Hidden => "it is out of sight".into(),
@@ -4059,6 +4129,66 @@ impl State {
                 .any(|r| matches!(&r.weapon, WeaponChoice::Named(n) if same(n)))
     }
 
+    /// The weapon picked by name for `rule`: by the rule, or for a rule that names none by the
+    /// rule for anything else or as the fight's weapon.
+    fn pick_of<'r>(&'r self, rule: &'r MonsterRule) -> Option<&'r str> {
+        match &rule.weapon {
+            WeaponChoice::Named(n) => Some(n.trim()),
+            WeaponChoice::Auto => None,
+            WeaponChoice::Default => match &self.settings.rules.default_rule().weapon {
+                WeaponChoice::Named(n) => Some(n.trim()),
+                _ => self.settings.weapon.as_deref().map(str::trim),
+            },
+        }
+    }
+
+    /// Whether `rule` fights with weapon `name` because it was picked by name.
+    fn picked_for(&self, rule: &MonsterRule, name: &str) -> bool {
+        self.pick_of(rule)
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    /// Say `line` in chat about the picked weapon `name`, once for each `why`.
+    fn tell_of_pick(&mut self, name: &str, why: &'static str, line: String) {
+        if self.told_of.insert((name.to_ascii_lowercase(), why)) {
+            self.told.push(line);
+        }
+    }
+
+    /// Tell the player of a weapon picked for `monster` that is not carried or has nothing to
+    /// shoot, as RynthAi does: otherwise the pick seems ignored.
+    fn check_pick(&mut self, monster: &str, rule: &MonsterRule, field: &Field, now: Duration) {
+        let Some(name) = self.pick_of(rule).filter(|n| !n.is_empty()) else {
+            return;
+        };
+        let name = name.to_owned();
+        let of_name = |w: &&Weapon| w.name.eq_ignore_ascii_case(&name);
+        let Some(w) = field.weapons.iter().find(of_name) else {
+            let since = match &self.pick_gone {
+                Some((n, at)) if *n == name => *at,
+                _ => {
+                    self.pick_gone = Some((name, now));
+                    return;
+                }
+            };
+            if now.saturating_sub(since) >= PICK_GONE {
+                let line = format!(
+                    "The {name} selected for {monster} is missing from your packs. Switching weapons."
+                );
+                self.tell_of_pick(&name, "gone", line);
+            }
+            return;
+        };
+        self.pick_gone = None;
+        if !w.held && !self.resting.contains_key(&w.id) && !self.loaded(w, field) {
+            let line = format!(
+                "No ammunition is available for the {} selected for {monster}. Switching weapons.",
+                w.name
+            );
+            self.tell_of_pick(&name, "ammunition", line);
+        }
+    }
+
     /// The weapon of `pool` that strikes with `damage`, as RynthAi's BestOf: one with its rending
     /// first, then the one held, then the order they are listed in.
     fn of_element<'f>(
@@ -4720,13 +4850,14 @@ impl State {
         let on = self.debuffed.get(&monster.id);
         // The vulnerability is of the element the spells go out in.
         let damage = self.cast_element(monster, rule, field, c, damage);
+        let vuln = self.vuln_element(monster, rule, field, c, damage);
         // The vulnerability goes first when the table's best type is clearly better.
         let mut order = rule.debuffs.clone();
         if let Some(i) = order.iter().position(|d| *d == Debuff::Vulnerability) {
             if i > 0
                 && self
                     .by_row(monster, rule, field, c)
-                    .is_some_and(|p| p.clearly && Some(p.damage) == damage)
+                    .is_some_and(|p| p.clearly && Some(p.damage) == vuln)
             {
                 let v = order.remove(i);
                 order.insert(0, v);
@@ -4736,7 +4867,7 @@ impl State {
         let first = order.iter().position(|d| *d == Debuff::Vulnerability);
         let second = rule
             .second_vulnerability
-            .filter(|t| first.is_none() || damage != Some(*t));
+            .filter(|t| first.is_none() || vuln != Some(*t));
         if second.is_some() {
             order.insert(
                 first.map_or(order.len(), |i| i + 1),
@@ -4758,6 +4889,7 @@ impl State {
                         let sp = self.own_debuff(own.get(usize::from(*i))?, *d, c)?;
                         return Some((*d, sp));
                     }
+                    Debuff::Vulnerability => (*d, vuln?),
                     d => (*d, damage.unwrap_or(DamageType::Fire)),
                 };
                 // By its kind, since a seventh level has a name of its own (Gossamer Flesh).
@@ -4773,6 +4905,33 @@ impl State {
                 Some((*d, sp.clone()))
             })
             .collect()
+    }
+
+    /// The element of the vulnerability cast on `monster` in a fight with `damage`: its own. Nether
+    /// has none, so it is the one the monster takes best, unless the rule names a second.
+    fn vuln_element(
+        &self,
+        monster: &Monster,
+        rule: &MonsterRule,
+        field: &Field,
+        c: Option<&Character>,
+        damage: Option<DamageType>,
+    ) -> Option<DamageType> {
+        if damage != Some(DamageType::Nether) {
+            return Some(damage.unwrap_or(DamageType::Fire));
+        }
+        if rule.second_vulnerability.is_some() {
+            return None;
+        }
+        let castable = |t: &DamageType| {
+            field.spells.iter().any(|sp| {
+                sp.kind == SpellKind::Debuff(Debuff::Vulnerability, Some(*t))
+                    && self.castable(sp, c)
+            })
+        };
+        self.cast_order(monster, rule, None, damage)
+            .into_iter()
+            .find(castable)
     }
 
     /// The spell a debuff of the player's own named `name` casts, as RynthAi reads it: a spell
@@ -4896,8 +5055,8 @@ impl State {
     }
 
     /// Leave `id` alone a while, and why.
-    /// A debuff resisted or failed on `m`: cast again after a moment, a few times at most.
-    fn debuff_missed(&mut self, m: u32, d: Debuff, now: Duration) {
+    /// A debuff resisted or failed on `m`: cast again after `wait`, a few times at most.
+    fn debuff_missed(&mut self, m: u32, d: Debuff, now: Duration, wait: Duration) {
         let n = self.resisted.entry((m, d)).or_insert(0);
         *n += 1;
         if *n >= DEBUFF_TRIES {
@@ -4908,11 +5067,20 @@ impl State {
                 .insert(d, now + LEAVE_FOR);
             return;
         }
-        self.debuffed
-            .entry(m)
-            .or_default()
-            .insert(d, now + DEBUFF_RETRY);
+        self.debuffed.entry(m).or_default().insert(d, now + wait);
+        self.passed.remove(&(m, d));
         self.retry.insert((m, d));
+    }
+
+    /// The debuffs cast that `which` picks, by monster, spell and time, landed: as in RynthAi, the
+    /// next cast of each gets its own tries.
+    fn debuffs_landed(&mut self, which: impl Fn(u32, &str, Option<Duration>) -> bool) {
+        for (key, (spell, untold)) in &mut self.debuff_casts {
+            if which(key.0, spell, *untold) {
+                *untold = None;
+                self.resisted.remove(key);
+            }
+        }
     }
 
     /// An attack or a walk to `id` failed for a reason of its own: after a few in a row it is
@@ -5360,8 +5528,7 @@ impl State {
 
     fn off_back_due(&self, field: &Field) -> Option<(u32, String)> {
         let mode = self.off_hand_mode();
-        if mode == OffHand::None
-            || self.off_wanted(field).is_some()
+        if self.off_wanted(field).is_some()
             || field.off_hand().is_some()
             || field.held().is_some_and(|w| !w.shares_hands())
         {
@@ -5370,7 +5537,11 @@ impl State {
         let ok = |sh: &&Shield| sh.unmet.is_none() && !self.resting.contains_key(&sh.id);
         self.off_back
             .and_then(|id| field.shields.iter().filter(ok).find(|sh| sh.id == id))
+            // With None only what the fight took off goes back.
             .or_else(|| {
+                if mode == OffHand::None {
+                    return None;
+                }
                 // The first shield on the weapons list, else the first carried.
                 let listed = || {
                     self.settings.weapons.iter().find_map(|n| {
@@ -5544,14 +5715,14 @@ impl State {
     }
 
     /// Before taking up `w`, which has no room beside it: what is in the off hand goes to the
-    /// pack, a shield to be put back after.
+    /// pack, a shield to be put back after, whatever Off Hand says.
     fn clear_off_hand<C: From<Command>>(
         &mut self,
         w: &Weapon,
         field: &Field,
         c: Option<&Character>,
     ) -> Option<Step<C>> {
-        if w.shares_hands() || self.off_hand_mode() == OffHand::None {
+        if w.shares_hands() {
             return None;
         }
         let (id, name) = field.off_hand()?;
@@ -5632,10 +5803,23 @@ impl State {
             && self.caster(field).is_some_and(|w| !w.held)
     }
 
+    /// Whether the weapon a detour put away is a melee one that reaches `m` through a wall.
+    fn reached_by_the_weapon_away(&self, m: &Monster, field: &Field) -> bool {
+        self.settings.sight.melee_through_walls
+            && m.distance <= SightRules::MELEE_THROUGH
+            && self
+                .put_back
+                .and_then(|id| field.weapons.iter().find(|w| w.id == id))
+                .is_some_and(|w| w.arm == Arm::Melee)
+    }
+
     /// Why no detour to the caster may begin for monster `key` now, or `None`.
     fn detour_refusal(&mut self, key: u32, field: &Field, now: Duration) -> Option<String> {
         if !self.settings.debuff_swap {
             return Some("Swap to a Casting Weapon for Debuffs is disabled".into());
+        }
+        if field.through_walls.contains(&key) {
+            return Some(format!("{WALL_STOPS_SPELLS} to it"));
         }
         let hit = self.settings.debuff_swap_unhit && self.hit_near(field, now);
         self.detour.why_not(key, hit, now)
@@ -5652,7 +5836,8 @@ impl State {
         self.wield_fails.remove(&id);
         let weapon = field.weapons.iter().find(|w| w.id == id);
         let unmet = weapon.and_then(|w| w.unmet.as_deref());
-        let rest = match weapon.is_some_and(|w| self.picked(&w.name)) {
+        let picked = weapon.is_some_and(|w| self.picked(&w.name));
+        let rest = match picked {
             true if unmet.is_some() => WIELD_REST_UNMET,
             true => WIELD_REST_PICKED,
             false if low => WIELD_REST_SKILL,
@@ -5678,18 +5863,21 @@ impl State {
             .map_or("item", |(_, n)| n);
         let why = match unmet {
             Some(why) => format!(": {}", why.trim_end_matches('.')),
-            None if low => ": the server says your skill is too low to wield it".to_owned(),
-            None => format!(" after {WIELD_TRIES} tries"),
+            None if low => {
+                " because the server requires a higher skill level to wield it".to_owned()
+            }
+            None => format!(" after {WIELD_TRIES} attempts"),
         };
         let long = match rest.as_secs() / 60 {
             1 => "a minute".to_owned(),
             n => format!("{n} minutes"),
         };
-        self.note_on(
-            id,
-            "wield",
-            format!("The {name} did not come to hand{why}, so it is left in the pack for {long}."),
-        );
+        let line =
+            format!("The {name} could not be equipped{why}. Auto-Combat will skip it for {long}.");
+        if picked {
+            self.tell_of_pick(name, "wield", line.clone());
+        }
+        self.note_on(id, "wield", line);
     }
 
     /// One environment hit on `id`, the older ones out of the window forgotten.
@@ -5726,7 +5914,7 @@ impl State {
         self.blank_casts.clear();
         self.sent = Some(Sent::Sidestep);
         self.details.push(format!(
-            "{blank} casts in a row landed nothing, so one step aside brings the server up to date."
+            "Moving one step to the side to update the server after {blank} consecutive casts without a hit."
         ));
         let left = self.resync_left;
         self.resync_left = !left;
@@ -5984,6 +6172,45 @@ impl State {
             Command::Fight(false),
             "to peace, with nothing to fight",
         )
+    }
+}
+
+impl State {
+    /// The server shoots or swings on at a monster by itself, with no look for a wall: the attack
+    /// is let go of once one stands between, whatever has the turn meanwhile (RynthAi's
+    /// `StopShotsIntoWalls`).
+    fn walled_attack<C: From<Command>>(
+        &mut self,
+        view: &View<'_>,
+        now: Duration,
+    ) -> Option<Action<C>> {
+        let walled = self
+            .swung
+            .filter(|id| !self.dead.contains(id))
+            .and_then(|id| {
+                let field = view.world.field.as_ref()?;
+                let m = field.monster(id).filter(|m| m.in_sight == Some(false))?;
+                let arm = field.held().map_or(Arm::Melee, |w| w.arm);
+                Some((id, m.name.clone(), arm))
+            });
+        let Some((id, name, arm)) = walled else {
+            self.swung_walled = None;
+            return None;
+        };
+        let since = *self.swung_walled.get_or_insert(now);
+        let shot = matches!(arm, Arm::Missile | Arm::Thrown);
+        if !shot && now.saturating_sub(since) < WALLED_CANCEL {
+            return None;
+        }
+        self.swung = None;
+        self.swung_walled = None;
+        self.letting_go = Some(id);
+        Some(act(
+            ActionKind::Attack,
+            AutoDomain::Combat,
+            Command::CancelAttack,
+            &format!("stopping the attack on {name}, which is behind a wall"),
+        ))
     }
 }
 
@@ -6265,11 +6492,18 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         s.kits_see(view.world, view.now);
     }
 
-    // The Pets tab's presses, the healing pet and the cosmetic pet, then the pet summoner, go
+    // An attack the server repeats into a wall is let go of first, whatever has the turn. Then
+    // the Pets tab's presses, the healing pet and the cosmetic pet, then the pet summoner, go
     // beside the turn ahead of the fight, as RynthAi's heartbeat runs them before the fight's
     // step. They are asked every tick and never take the fight's turn.
     fn background_now(&mut self, view: &View<'_>) -> Option<Action<C>> {
         let mut s = self.s.borrow_mut();
+        s.letting_go = None;
+        if let Some(a) = s.walled_attack(view, view.now) {
+            s.summons.sent = false;
+            s.summons.care.sent = false;
+            return Some(a);
+        }
         s.summons.care.sent = false;
         if let Some(a) = s.care_due(view.world, view.now, true) {
             s.summons.sent = false;
@@ -6350,7 +6584,12 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
     // One not sent is no try that didn't take.
     fn background_answered(&mut self, answer: &Answer, _view: &View<'_>) {
         let mut s = self.s.borrow_mut();
-        if std::mem::take(&mut s.summons.sent) {
+        if let Some(id) = s.letting_go.take() {
+            // Not sent: the attack runs on, unless another has gone out since.
+            if matches!(answer, Answer::Refused(_)) {
+                s.swung.get_or_insert(id);
+            }
+        } else if std::mem::take(&mut s.summons.sent) {
             s.summon_answered(answer);
         } else if std::mem::take(&mut s.summons.care.sent) {
             // The server answers a use of an essence the same whether it worked or not, so what
@@ -6369,10 +6608,31 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 ActionKind::Use,
                 Some(AutoDomain::Combat),
                 C::from(Command::Appraise(id)),
-                "appraising a pet essence to see what it summons".to_owned(),
+                "assessing a pet essence to see what it summons".to_owned(),
             )
             .routine(),
         )
+    }
+
+    // An attack or a spell held back a moment is looked at once more: a wall that has come between
+    // since stops it (RynthAi's last look, `WallStopsAttack`).
+    fn still_fits(&self, view: &View<'_>) -> bool {
+        let target = match self.s.borrow().sent {
+            Some(
+                Sent::Attack(id)
+                | Sent::Debuff { target: id, .. }
+                | Sent::Bolt {
+                    target: id,
+                    ring: false,
+                    ..
+                },
+            ) => id,
+            _ => return true,
+        };
+        let field = view.world.field.as_ref();
+        field
+            .and_then(|f| f.monster(target))
+            .is_none_or(Monster::seen)
     }
 
     // One Auto-Combat would not fight now, though it hits the character: out of sight, out of
@@ -6489,7 +6749,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 let d = match (field.monsters.is_empty(), hidden) {
                     (true, _) => "No monsters in sight.".to_owned(),
                     (false, 0) => "No monster in range to fight.".to_owned(),
-                    (false, 1) => "A monster in range is out of sight.".to_owned(),
+                    (false, 1) => "One monster in range is out of sight.".to_owned(),
                     (false, n) => format!("{n} monsters in range are out of sight."),
                 };
                 s.say(d, false);
@@ -6903,7 +7163,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         }
         if let (true, Some(place)) = (s.blocked.remove(&m.id), m.place) {
             s.sent = Some(Sent::Approach(m.id));
-            s.say(format!("Stepping up to {}.", m.name), false);
+            s.say(format!("Approaching {}.", m.name), false);
             return Step::Act(act(
                 ActionKind::Move,
                 AutoDomain::Nav,
@@ -6911,12 +7171,17 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     to: place,
                     within: BLOCKED_WITHIN,
                 },
-                &format!("stepping up to {}", m.name),
+                &format!("approaching {}", m.name),
             ));
         }
         // The one fought went out of sight: nothing is sent at it for the moment it is kept, as
         // in RynthAi's scan grace.
         if m.in_sight == Some(false) {
+            // Melee may reach it through the wall, so the weapon put away to debuff comes back.
+            if s.detour.wants_caster() && s.reached_by_the_weapon_away(&m, &field) {
+                s.target = None;
+                return Step::Done(format!("{WALL_STOPS_SPELLS} to {}", m.name));
+            }
             return Step::Working;
         }
         let rule = s.settings.rules.fought_of(&m, &s.matching).into_owned();
@@ -6942,6 +7207,9 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 )
                 .routine(),
             );
+        }
+        if c.is_none_or(|c| c.items_ready) {
+            s.check_pick(&m.name, &rule, &field, now);
         }
         // A listed weapon or ammunition for one whose damage is not known yet is appraised once,
         // so the rule's damage type or the table can choose among them.
@@ -7020,13 +7288,19 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             }
             s.note("Mana ran short for a debuff, so the monster is fought without it.".into());
         }
-        // The monster's own debuffs, else with the pass on another's first.
+        // The monster's own debuffs, else with the pass on another's first. A short void spell that
+        // landed on it is not renewed until the pass has been round, or the others never get theirs.
+        let pass = rule
+            .attack
+            .then(|| s.debuff_pass(m.id, &field, c, now))
+            .flatten();
+        let spreading = pass.is_some() && !s.debuffs_only(&field);
         let own = due
-            .first()
+            .iter()
             .filter(|_| !short)
+            .find(|(d, _)| !(spreading && d.short_void() && s.passed.contains(&(m.id, *d))))
             .map(|(d, sp)| (m.clone(), *d, sp.clone()));
-        let pass = || s.debuff_pass(m.id, &field, c, now);
-        let pick = own.or_else(|| if rule.attack { pass() } else { None });
+        let pick = own.or(pass);
         // With a weapon in hand the debuffs are a detour to the caster, which Swap to a wand for
         // debuffs and its limits allow; the weapon goes back once the detour wants no caster.
         // A rule that only debuffs takes the caster up whatever they say.
@@ -7110,6 +7384,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                         lasts: sp.duration,
                     });
                     s.last_debuff = Some((dm.id, d));
+                    s.debuff_casts.insert((dm.id, d), (sp.name.clone(), None));
                     return Step::Act(act(
                         ActionKind::Cast,
                         AutoDomain::Combat,
@@ -7149,7 +7424,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         }
         if only {
             s.say(
-                "Every monster in range has its debuffs. Waiting for one to run out.".into(),
+                "All monsters in range have their assigned debuffs. Waiting for a debuff to expire.".into(),
                 false,
             );
             return Step::Working;
@@ -7164,8 +7439,13 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             .and_then(|id| field.weapons.iter().find(|w| w.id == id).cloned())
             .filter(|_| rule.weapon == WeaponChoice::Default && !rule.style.casts());
         let swapped_back = |w: &Weapon| {
+            let dwell = if s.picked_for(&rule, &w.name) {
+                SWAP_DWELL_PICKED
+            } else {
+                SWAP_DWELL
+            };
             s.swapped.is_some_and(|(from, on, at)| {
-                from == w.id && on == m.id && now.saturating_sub(at) < SWAP_DWELL
+                from == w.id && on == m.id && now.saturating_sub(at) < dwell
             })
         };
         let want = back
@@ -7182,11 +7462,12 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 held.as_ref()
                     .is_none_or(|h| s.picked(&w.name) || !s.finishes_with(h, w, &m, &field))
             });
-        // Weapon Swaps Per Minute: past it the weapon in hand fights on, unless it can't.
+        // Weapon Swaps Per Minute: past it the weapon in hand fights on, unless it can't or the
+        // other was picked by name.
         let own_pick = matches!(rule.weapon, WeaponChoice::Named(_)) || rule.damage.is_some();
         let capped = want
             .as_ref()
-            .filter(|w| !w.held && s.put_back != Some(w.id))
+            .filter(|w| !w.held && s.put_back != Some(w.id) && !s.picked_for(&rule, &w.name))
             .zip(held.as_ref().filter(|h| s.usable(h, &field)))
             .filter(|_| {
                 s.swaps
@@ -7358,11 +7639,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                         &m.name,
                         now,
                         RETAKE_AFTER,
-                        "an arc spell would hit a wall or a ceiling on its way, and you have no \
-                         bolt to cast instead.",
+                        "a wall or ceiling blocks the arc spell and no bolt spell is available.",
                     );
                     s.nothing_to_cast.insert(m.id, now + RETAKE_AFTER);
-                    return Step::Done("the arc is walled".into());
+                    return Step::Done("the arc is blocked".into());
                 }
                 s.leave_for(
                     m.id,
@@ -7604,6 +7884,11 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 }),
                 Answer::Done,
             ) => {
+                s.detour.cast();
+                // The server tells of a resist before it answers the cast.
+                if s.last_debuff != Some((target, debuff)) {
+                    return After::More;
+                }
                 let lasts = lasts
                     .or_else(|| {
                         field
@@ -7612,6 +7897,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                             .find(|sp| sp.id == spell)
                             .and_then(|sp| sp.duration)
                     })
+                    .or_else(|| debuff.lasts())
                     .unwrap_or(DEBUFF_LASTS);
                 // Renewed a little before it runs out, so no gap opens.
                 let lead = (lasts / 5).min(DEBUFF_LEAD);
@@ -7619,7 +7905,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     .entry(target)
                     .or_default()
                     .insert(debuff, now + lasts - lead);
-                s.detour.cast();
+                let cast = s.last_spell.map_or(now, |(at, _)| at);
+                if let Some((_, untold)) = s.debuff_casts.get_mut(&(target, debuff)) {
+                    *untold = Some(now.max(cast + DEBUFF_UNTOLD));
+                }
                 s.passed.insert((target, debuff));
                 s.retry.remove(&(target, debuff));
                 After::More
@@ -7633,7 +7922,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 }),
                 Answer::Failed(_) | Answer::TimedOut,
             ) => {
-                s.last_debuff = None;
+                let resisted = s.last_debuff.take().is_none();
                 if answer.code() == Some(NO_COMPONENTS) {
                     s.no_components.insert(spell, now + NO_COMPONENTS_FOR);
                 }
@@ -7643,8 +7932,8 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                         .or_default()
                         .insert(debuff, now + DEBUFF_RETRY);
                     s.retry.insert((target, debuff));
-                } else {
-                    s.debuff_missed(target, debuff, now);
+                } else if !resisted {
+                    s.debuff_missed(target, debuff, now, DEBUFF_RETRY);
                 }
                 After::More
             }
@@ -7736,7 +8025,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     &name,
                     now,
                     leave,
-                    "the game answered none of the attacks at it.",
+                    "the server did not respond to any attacks against this target.",
                 );
                 s.unreached.insert(id, now + LEAVE_FOR);
                 After::Done("the monster can't be reached".into())

@@ -12,7 +12,7 @@ use super::recall::{Seen, Tries, TryStep, GIVE_UP_AFTER, LIFESTONE_RETRY, SPELL_
 
 /// Said in place of a recall where the world's policy refuses automated travel.
 pub const NOT_ALLOWED: &str =
-    "This world does not allow automated travel, so the character stays here.";
+    "This server does not allow automated travel. Your character will remain here.";
 
 /// The recall after a stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -378,40 +378,39 @@ impl EndWatch {
         let looks = [
             (
                 rules.burden,
-                f.burden.map(|b| {
-                    (
-                        b >= rules.burden.at,
-                        format!("Too encumbered ({b} percent burden)"),
-                    )
-                }),
+                f.burden
+                    .map(|b| (b >= rules.burden.at, format!("Burden limit reached ({b}%)"))),
                 HOLD,
             ),
             (
                 rules.kits,
-                f.kits
-                    .map(|n| (n <= rules.kits.at, format!("Low healing kits ({n} left)"))),
-                HOLD,
-            ),
-            (
-                rules.ammo,
-                f.ammo
-                    .map(|(_, n)| (n <= rules.ammo.at, format!("Low ammunition ({n} left)"))),
-                AMMO_HOLD,
-            ),
-            (
-                rules.vitae,
-                f.vitae.map(|v| {
+                f.kits.map(|n| {
                     (
-                        v >= rules.vitae.at,
-                        format!("High vitae ({v} percent penalty)"),
+                        n <= rules.kits.at,
+                        format!("Low healing kit supply ({n} remaining)"),
                     )
                 }),
                 HOLD,
             ),
             (
+                rules.ammo,
+                f.ammo.map(|(_, n)| {
+                    (
+                        n <= rules.ammo.at,
+                        format!("Low ammunition ({n} remaining)"),
+                    )
+                }),
+                AMMO_HOLD,
+            ),
+            (
+                rules.vitae,
+                f.vitae
+                    .map(|v| (v >= rules.vitae.at, format!("High Vitae Penalty ({v}%)"))),
+                HOLD,
+            ),
+            (
                 rules.route,
-                f.route_done
-                    .map(|done| (done, "The route is finished".to_owned())),
+                f.route_done.map(|done| (done, "Route complete".to_owned())),
                 0.0,
             ),
         ];
@@ -427,7 +426,7 @@ impl EndWatch {
             // A route finished before the start is said by the route walk itself.
             if began_so && i < 4 {
                 note = Ended::Note(format!(
-                    "{why} already at the start. The macro stops for this only after it has been better and turns bad again."
+                    "{why} at startup. The macro will stop for this reason only if it clears and then returns."
                 ));
             }
         }
@@ -466,8 +465,8 @@ pub enum Go {
 }
 
 /// Why a spell has not gone yet.
-const LOW_MANA: &str = "you have too little mana";
-const NO_COMPS: &str = "spell components are missing";
+const LOW_MANA: &str = "insufficient mana is available";
+const NO_COMPS: &str = "required spell components are missing";
 
 /// Between tries to take up a caster or switch to magic mode, seconds.
 const READY_RETRY: f64 = 2.0;
@@ -507,7 +506,7 @@ impl Recall {
     }
 
     fn over(&self, why: &str) -> Go {
-        Go::Over(format!("{why} The character stays here."))
+        Go::Over(format!("{why} Your character will remain here."))
     }
 
     fn gave_up(&self, n: u32) -> Go {
@@ -516,11 +515,11 @@ impl Recall {
         }
         if self.home == Home::Lifestone {
             return Go::Over(format!(
-                "The recall to the lifestone did not take the character anywhere in {n} tries."
+                "The lifestone recall command failed to teleport your character after {n} attempts."
             ));
         }
         self.over(&format!(
-            "{} did not take the character anywhere in {n} tries.",
+            "{} failed to teleport your character after {n} attempts.",
             self.home.name()
         ))
     }
@@ -533,13 +532,17 @@ impl Recall {
         let name = self.home.name();
         match code {
             NO_LIFESTONE_TIE => Some(self.over(&format!(
-                "{name} needs a lifestone you tied to with Lifestone Tie."
+                "{name} requires a lifestone linked with Lifestone Tie."
             ))),
             NO_PORTAL_TIE => Some(self.over(&match self.home {
                 Home::Spell(PORTAL_RECALL) => {
-                    format!("{name} needs a portal you went through, and there is none yet.")
+                    format!(
+                        "{name} requires a previously used portal. No destination is available."
+                    )
                 }
-                _ => format!("{name} needs a portal you tied to with its Portal Tie spell."),
+                _ => format!(
+                    "{name} requires a portal linked with the corresponding Portal Tie spell."
+                ),
             })),
             pyreal_automation::activity::NO_COMPONENTS => {
                 self.trouble = Some(NO_COMPS);
@@ -565,7 +568,7 @@ impl Recall {
             };
         };
         if !s.alive {
-            return Go::Over("You died, so the recall was called off.".to_owned());
+            return Go::Over("Recall canceled on death.".to_owned());
         }
         if s.now - self.began >= GIVE_UP_AFTER {
             return self.gave_up(self.tries.fires());
@@ -578,15 +581,15 @@ impl Recall {
         };
         let name = self.home.name();
         if !c.knows {
-            return self.over(&format!("You don't know {name}."));
+            return self.over(&format!("You have not learned {name}."));
         }
         if !c.trained {
-            return self.over(&format!("{name} needs the Item Enchantment skill."));
+            return self.over(&format!("{name} requires Item Enchantment."));
         }
         if !c.held {
             if c.in_pack == 0 || self.wields >= 2 * c.in_pack {
                 return self.over(&format!(
-                    "{name} needs a wand, staff or orb that you can hold."
+                    "{name} requires a wand, staff or orb you can equip."
                 ));
             }
             self.ready_at = s.now + READY_RETRY;

@@ -177,6 +177,16 @@ pub mod source {
             + include_str!("shaders/vapour.wgsl")
     }
 
+    /// [`forward`] where the device tests depth early: a liquid ball's surface is never nearer than
+    /// its card, so its card's depth tells whether it can be seen.
+    #[must_use]
+    pub fn forward_early() -> String {
+        forward().replace(
+            "@fragment\nfn fs_blob(",
+            "@fragment @early_depth_test(less_equal)\nfn fs_blob(",
+        )
+    }
+
     #[must_use]
     pub fn oit() -> String {
         format!(
@@ -312,6 +322,12 @@ pub mod source {
     #[must_use]
     pub fn air_apply() -> String {
         format!("{COMMON}\n{FULLSCREEN}\n{}", crate::air::sources()[1])
+    }
+
+    /// A storm's bolts.
+    #[must_use]
+    pub fn sky_bolts() -> String {
+        format!("{COMMON}\n{}", crate::sky_bolts::WGSL)
     }
 
     /// The rain and snow.
@@ -955,13 +971,13 @@ pub fn lamps_held(lamps: f32, own: f32, ceiling: f32) -> f32 {
 }
 
 /// The frame uniform's bytes.
-pub const FRAME_SIZE: u64 = 6704;
+pub const FRAME_SIZE: u64 = 9040;
 /// Where the waypoint's ring lies in the frame uniform: after the shadows' pools of darkness.
 const WAYPOINT_AT: usize = 1216;
 /// Where the navigation marks lie in the frame uniform: after the pictures' mip bias.
 const NAV_AT: usize = 1456;
 /// Where the land's passability lies in the frame uniform: last, after the navigation marks.
-const LAND_AT: usize = 3520;
+const LAND_AT: usize = NAV_AT + 16 + NAV_MARKS * 32 + NAV_MARKS / NAV_GROUP * 16;
 /// The most shadows' pools of darkness a frame lays.
 pub const UMBRAE: usize = 8;
 /// A shadow's pool of darkness's radius, metres.
@@ -1204,7 +1220,12 @@ pub struct WaypointMark {
 }
 
 /// The most navigation marks a frame lays: the frame uniform holds this many.
-pub const NAV_MARKS: usize = 64;
+pub const NAV_MARKS: usize = 128;
+/// How many marks in a row the tone map passes over at once where none of them comes near.
+pub const NAV_GROUP: usize = 8;
+
+/// How long a trail's dash and the gap after it are, metres (`tonemap.wgsl`'s `NAV_DASH`).
+pub const NAV_DASH: f32 = 1.2;
 
 /// The picture inside a navigation mark's ring, by what its route point does there
 /// (`tonemap.wgsl`'s `NAV_GLYPH_` codes).
@@ -1246,6 +1267,8 @@ pub struct NavMarkDraw {
     pub joined: bool,
     /// That trail lies on the drawn land under it rather than along the line between its ends.
     pub draped: bool,
+    /// How far along its line that trail starts, metres: its dashes run on from the trail before.
+    pub along: f32,
     /// How thick its ring's lines and the trail to it are, as a share of the usual; 0 for the
     /// usual.
     pub ring_weight: f32,
@@ -1257,6 +1280,13 @@ pub struct NavMarkDraw {
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn nav_weight(share: f32) -> u32 {
     (share.clamp(0.0, 16.0) * 64.0).round() as u32
+}
+
+/// Where in its dash a trail starting `along` metres along its line begins, in 256ths.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn nav_phase(along: f32) -> u32 {
+    ((along / NAV_DASH).rem_euclid(1.0) * 256.0) as u32 & 0xFF
 }
 
 /// The navigation marks laid this frame: the first `count` of `marks`, in the route's order.
@@ -1318,13 +1348,40 @@ impl NavMarks {
                 (m.glyph & 0xFF)
                     | (u32::from(m.next) << 8)
                     | (u32::from(m.joined) << 9)
-                    | (u32::from(m.draped) << 10),
+                    | (u32::from(m.draped) << 10)
+                    | (nav_phase(m.along) << 16),
                 m.heading.to_bits(),
                 nav_weight(m.ring_weight) | nav_weight(m.trail_weight) << 16,
             ];
         }
         #[allow(clippy::cast_possible_truncation)] // at most NAV_MARKS
         ([laid.len() as u32, 0, 0, 0], places, styles)
+    }
+
+    /// The circle each [`NAV_GROUP`] of the marks lies in with the trails to them, from the
+    /// `places` [`Self::frame_rows`] gives: its middle, z its radius and w its marks' largest.
+    #[must_use]
+    pub fn groups(&self, places: &[[f32; 4]; NAV_MARKS]) -> [[f32; 4]; NAV_MARKS / NAV_GROUP] {
+        let mut groups = [[0.0; 4]; NAV_MARKS / NAV_GROUP];
+        let laid = self.laid();
+        for (g, marks) in laid.chunks(NAV_GROUP).enumerate() {
+            let first = g * NAV_GROUP;
+            // A trail into the group starts at the last mark of the one before.
+            let from = first - usize::from(first > 0 && marks[0].joined);
+            let of = &places[from..first + marks.len()];
+            let at = |p: &[f32; 4]| glam::Vec2::new(p[0], p[1]);
+            let (low, high) = of.iter().fold((at(&of[0]), at(&of[0])), |(l, h), p| {
+                (l.min(at(p)), h.max(at(p)))
+            });
+            let middle = (low + high) * 0.5;
+            let out = of
+                .iter()
+                .map(|p| at(p).distance(middle))
+                .fold(0.0, f32::max);
+            let widest = of.iter().map(|p| p[3]).fold(0.0, f32::max);
+            groups[g] = [middle.x, middle.y, out, widest];
+        }
+        groups
     }
 }
 
@@ -1734,6 +1791,8 @@ pub struct Renderer {
     pub air: crate::air::Air,
     /// Rain, snow, wet ground and lightning.
     pub weather: crate::weather::Weather,
+    /// How overcast the day of the cloud deck drawn is, 0 to 1 ([`crate::turning::Turning::overcast`]).
+    pub deck_overcast: f32,
     /// The prints in the snow.
     pub trails: crate::snow::Trails,
     /// How far from the eye lamps light the world, metres (the Light Draw Distance).
@@ -1746,6 +1805,9 @@ pub struct Renderer {
     pub foliage_wind: f32,
     /// Cobwebs drawn as silk, and the bodies that stir them (Silk Cobwebs).
     pub webs: crate::webs::Stir,
+    /// The slot of a picture of the whole view drawn in the sky's place, the land fogged and cut
+    /// off before it as retail's was (the retail calibration only).
+    pub backdrop: Option<u32>,
     /// Whether the water is drawn as water (the physical calibration only).
     pub water_on: bool,
     /// Whether fountains and basins are drawn as water while the water is ([`crate::fountains`]).
@@ -1866,6 +1928,8 @@ pub struct Renderer {
     pub selection: Selection,
     /// The waypoint's ring round the player, when a waypoint is followed.
     pub waypoint: Option<WaypointMark>,
+    /// The waypoint's beacon, when a waypoint outdoors is followed.
+    pub beacon: Option<crate::waypoint_beacon::WaypointBeacon>,
     /// The teleport aim's mark, while an administrator aims one.
     pub tele: Option<TeleMark>,
     /// The navigation marks: rings on the ground at a route's points, while one is shown.
@@ -2163,6 +2227,12 @@ impl Renderer {
     #[must_use]
     pub fn particle_bytes(&self) -> u64 {
         self.particle_buffer.size()
+    }
+
+    /// Whether the soft vapour is summed ([`crate::vapour`]), not marched.
+    #[must_use]
+    pub fn sums_vapour(&self) -> bool {
+        !self.oit && !self.vapour_pipelines.is_empty()
     }
 
     /// What animated effects' reaches (particles, flames) are scaled by: Object Detail's share
@@ -2520,7 +2590,14 @@ impl Renderer {
             jobs.run(move || g.shader(label, &src))
         };
         let gbuffer_module = module("gbuffer", source::gbuffer());
-        let forward_module = module("forward", source::forward());
+        let forward_module = module(
+            "forward",
+            if gpu.has(wgpu::Features::SHADER_EARLY_DEPTH_TEST) {
+                source::forward_early()
+            } else {
+                source::forward()
+            },
+        );
         let shadow_module = module("shadow casters", source::shadow_cast());
         let (gbuffer_module, forward_module, shadow_module) = (
             gbuffer_module.wait(),
@@ -4608,6 +4685,7 @@ impl Renderer {
             terrain_material: u32::MAX,
             air: air.wait(),
             weather: weather.wait(),
+            deck_overcast: 0.0,
             trails: trails.wait(),
             lamp_reach: crate::lamps::LAMP_DISTANCE,
             flicker: true,
@@ -4615,6 +4693,7 @@ impl Renderer {
             webs: crate::webs::Stir::new(device),
             headroom: 1.0,
             water: water.wait(),
+            backdrop: None,
             water_on: true,
             fountains_on: true,
             magma_on: true,
@@ -4695,6 +4774,7 @@ impl Renderer {
             output_size: (0, 0),
             selection: Selection::default(),
             waypoint: None,
+            beacon: None,
             tele: None,
             nav: NavMarks::default(),
             land_shade: LandShade::default(),
@@ -5511,6 +5591,21 @@ impl Renderer {
 
         self.weather
             .step(self.clock, crate::wind::wind(light.time, self.clock));
+        // An ambience's own clouds, which stand in for the weather's, and the overcast of the day
+        // or asked for.
+        let veiled = self.ambience.map_or(0.0, |a| a.frame_words()[3][3]);
+        let (cover, own) = self
+            .ambience
+            .and_then(|a| a.own_clouds())
+            .unwrap_or_default();
+        let asked = self.atmosphere.storm;
+        let overcast = (self.deck_overcast * 0.5).max(asked);
+        let heavy = self.weather.heavy().max(asked);
+        let base = crate::clouds::base_over_eye(
+            &self.atmosphere.cloud_knobs,
+            heavy + (cover - heavy) * own,
+        );
+        self.weather.prepare_bolts(gpu, base);
         self.atmosphere.snowfall = self.weather.snow * (0.7 + 1.3 * self.weather.storminess());
         self.trails.on = self.weather.on;
         self.trails.prepare(
@@ -5526,14 +5621,19 @@ impl Renderer {
         let p = camera.position;
         #[allow(clippy::cast_precision_loss)]
         let size = [width as f32, height as f32];
-        let (fog_start, fog_end) = if light.weather.holds_fog() {
-            crate::atmosphere::haze_range(light, camera.far, self.atmosphere.fog_density)
+        let (fog_start, fog_end) = if self.backdrop.is_some() {
+            // Retail's look: the day's fog as the dats give it.
+            (light.fog_start, light.fog_end)
         } else if self.atmosphere.fog_density > 0.0 {
             let end = crate::atmosphere::fog_end_for(light.fog_end, camera.far).min(camera.far);
             let start = light.fog_start.min(end * 0.6);
-            (
-                start,
-                start + (end - start) / self.atmosphere.fog_density.max(1.0),
+            crate::atmosphere::toward_held(
+                (
+                    start,
+                    start + (end - start) / self.atmosphere.fog_density.max(1.0),
+                ),
+                crate::atmosphere::held_range(light, camera.far),
+                light.air().held,
             )
         } else {
             (1.0e9, 2.0e9)
@@ -5585,18 +5685,24 @@ impl Renderer {
             let clouds = crate::clouds::CloudFrame {
                 on: clouds_on,
                 world_origin: self.world_origin,
-                storm: crate::clouds::storm(
-                    self.weather.rain,
-                    self.weather.storm,
-                    light.weather.haze().1,
-                    self.atmosphere.storm,
-                )
-                .max(self.ambience.map_or(0.0, |a| a.frame_words()[3][3])),
+                closed: self.weather.closed.max(crate::clouds::shut(asked)),
+                storm: heavy,
+                overcast,
                 flash: self.weather.flash,
-                close: self.weather.rain.max(self.weather.snow),
+                struck: camera.position.truncate()
+                    + self.weather.strike.map_or(glam::Vec2::ZERO, |s| s.origin),
+                close: self.weather.thickened,
+                own: 0.0,
+                eye: glam::Vec2::ZERO,
                 height: (height * 2).div_ceil(3).max(1),
                 history: if clouds_on { self.cloud_history } else { 0 },
-            };
+            }
+            .under(
+                cover,
+                own,
+                self.ambience
+                    .map_or(glam::Vec2::ZERO, |a| a.centre - self.world_origin),
+            );
             self.cloud_history = if clouds_on {
                 self.cloud_history.wrapping_add(1).max(1)
             } else {
@@ -5765,20 +5871,21 @@ impl Renderer {
         #[allow(clippy::cast_possible_truncation)]
         let clock = (self.clock % 86_400.0) as f32;
         // Under the rain's closed sky the sun is mostly hidden; a storm's darkens the sky too.
-        let storm = self.weather.storminess();
-        let close = self.weather.rain.max(self.weather.snow);
+        let storm = self.weather.brooding();
+        let close = self.weather.gathered;
         // Falling snow's cloud is thicker still: the sun's shadows all but go.
         // An ambience's closed cloud hides the sun as a storm's does.
-        let veiled = self.ambience.map_or(0.0, |a| a.frame_words()[3][3]);
         let sun_light = light.sun_light
             * (1.0 - 0.55 * close)
             * (1.0 - 0.35 * storm)
-            * (1.0 - 0.35 * self.weather.snow)
+            * (1.0 - 0.35 * self.weather.snowy_cloud())
             * (1.0 - 0.8 * veiled);
-        let sky_light = light.sky_light
-            * (1.0 - 0.2 * close)
-            * (1.0 - 0.25 * storm)
-            * (1.0 + 12.0 * self.weather.flash);
+        let sky_light = light.sky_light * (1.0 - 0.2 * close) * (1.0 - 0.25 * storm);
+        let sky_light = sky_light
+            + crate::weather::FLASH_HUE
+                * (crate::ambience::luma(sky_light)
+                    * crate::weather::FLASH_SKY
+                    * self.weather.flash);
         let ceiling = lamp_ceiling(light, sun_light, sky_light);
         let (seen_sun, seen_sky) = outdoor_light(
             (sun_light, sky_light),
@@ -6091,7 +6198,7 @@ impl Renderer {
             &[
                 f32::from_bits(self.weather.hard_types),
                 self.weather.lie,
-                0.0,
+                f32::from_bits(self.backdrop.map_or(0, |slot| slot + 1)),
                 0.0,
             ],
         );
@@ -6126,6 +6233,9 @@ impl Renderer {
         for word in styles.iter().flatten() {
             frame.extend_from_slice(&word.to_le_bytes());
         }
+        for row in self.nav.groups(&places) {
+            f32s(&mut frame, &row);
+        }
         // The land's passability: where its grid lies, its colours, its cells.
         let (place, colours, cells) = self.land_shade.frame_rows();
         frame.resize(LAND_AT, 0);
@@ -6152,6 +6262,13 @@ impl Renderer {
         for row in self.land_shade.floor_rows() {
             f32s(&mut frame, &row);
         }
+        // The waypoint's beacon: its foot and glow, then its height, strength and light.
+        let beacon = self.beacon.map_or([[0.0; 4]; 2], |b| {
+            b.frame_rows(camera.position, camera.fov_y)
+        });
+        for row in beacon {
+            f32s(&mut frame, &row);
+        }
         frame.resize(usize::try_from(FRAME_SIZE).unwrap_or(0), 0);
         gpu.queue.write_buffer(&self.frame_buffer, 0, &frame);
 
@@ -6166,8 +6283,8 @@ impl Renderer {
             // Falling snow's bright overcast reads white, not grey.
             // An ambience darkens what the eye adapts to by its own stops.
             (true, Exposure::Auto { compensation }) if view.outside => Exposure::Auto {
-                compensation: compensation - 0.6 * self.weather.storminess()
-                    + 0.5 * self.weather.snow
+                compensation: compensation - 0.6 * self.weather.brooding()
+                    + 0.5 * self.weather.snowy_cloud()
                     + self.ambience.map_or(0.0, |a| a.stops()),
             },
             (_, e) => e,
@@ -6399,7 +6516,16 @@ impl Renderer {
             gpu.queue
                 .write_buffer(&scene.visible, u64::from(sorted_base) * 8, &bytes);
         }
-        let batches: &[crate::particles::Batch] = view.particles.map_or(&[], |p| &p.batches);
+        // Under `oit` nothing is drawn among them.
+        let mut between: Vec<f32> = Vec::new();
+        if !self.oit {
+            between.extend(sorted.iter().map(|s| s.2));
+            between.extend(puff_runs.iter().map(|r| r.2));
+            between.extend(view.fall_distances);
+        }
+        let (batches, moved) =
+            crate::particles::joined(view.particles.map_or(&[], |p| &p.batches), &mut between);
+        let batches = batches.as_slice();
         // Each translucent draw named in Direct3D's removal record ([`crate::gpu::labelled`]).
         let labelled = crate::gpu::labelled();
         self.particle_draws = batches.len();
@@ -6445,7 +6571,8 @@ impl Renderer {
                 .iter()
                 .map(|&run| {
                     let n = u32::try_from(p.run_balls(run).len()).unwrap_or(0);
-                    let summed = n == run.1 && crate::vapour::soft(p.run_kind(run));
+                    let summed =
+                        n == run.1 && (crate::vapour::soft(p.run_kind(run)) || p.run_eased(run));
                     if summed {
                         n
                     } else {
@@ -6502,6 +6629,7 @@ impl Renderer {
             !batches.is_empty() || blobs.1 > 0 || hazes.1 > 0 || puffs.1 > 0 || bolts.1 > 0
         }) {
             let mut bytes = p.bytes();
+            crate::particles::move_joined(&mut bytes, &moved);
             crate::particles::mark_halves(&mut bytes, &half_runs);
             gpu.queue.write_buffer(&self.particle_buffer, 0, &bytes);
         }

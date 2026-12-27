@@ -198,7 +198,7 @@ impl Settings {
             Some("Chat Translate is disabled.".into())
         } else if self.key_unread() {
             Some(if self.key_problem.is_empty() {
-                "Pyreal is reading your saved API key.".into()
+                "Retrieving the saved API key.".into()
             } else {
                 self.key_problem.clone()
             })

@@ -1422,6 +1422,205 @@ fn the_make_shortcut_key_and_a_pushed_shortcut_pass_over_held_slots() {
     assert!(!(0..all).any(|n| game.player_system.shortcut_at(n) == Some(COAT)));
 }
 
+/// A world with the player and an item in their pack for each of `items`.
+fn world_carrying(items: &[ObjectId]) -> pyreal_client_model::World {
+    const PLAYER: ObjectId = ObjectId(0x5000_0001);
+    let mut game = pyreal_client_model::World::new();
+    game.player = Some(PLAYER);
+    game.tables
+        .weenies
+        .insert(PLAYER, pyreal_client_model::weenie::Weenie::new(PLAYER));
+    for id in items {
+        let mut w = pyreal_client_model::weenie::Weenie::new(*id);
+        w.pwd.name = format!("Item {:X}", id.0);
+        w.pwd.container_id = Some(PLAYER);
+        game.tables.weenies.insert(*id, w);
+    }
+    game
+}
+
+/// The slots past the game's eighteen fill, move, swap and empty as the game's do, and nothing is
+/// sent for them; the game's own slots are sent as ever.
+#[test]
+fn shortcuts_past_the_game_s_slots_are_kept_here_and_never_sent() {
+    use pyreal_client_contract::view::DropTarget;
+    const COAT: ObjectId = ObjectId(0x8000_0010);
+    const HAT: ObjectId = ObjectId(0x8000_0011);
+    let mut game = world_carrying(&[COAT, HAT]);
+    let mut inter = Interaction::new();
+    let mut ask = |inter: &mut Interaction, requests: Vec<UiRequest>| {
+        inter.queue(Vec::new(), requests);
+        inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+        [18, 24, 35, 2].map(|n| inter.shortcut_at(n, &game))
+    };
+    let drop = |item, n| UiRequest::DragDrop {
+        item,
+        target: DropTarget::ShortcutSlot(n),
+    };
+    let alias = |item, slot, from| {
+        vec![
+            UiRequest::RemoveShortcut(item),
+            UiRequest::DragDrop {
+                item,
+                target: DropTarget::ShortcutAlias { slot, from },
+            },
+        ]
+    };
+    inter.show_shortcut_slots(36);
+    // Filled, and a drop on one that is full pushes what was there to the right.
+    let now = ask(&mut inter, vec![drop(COAT, 24)]);
+    assert_eq!(now, [None, Some(COAT), None, None]);
+    ask(&mut inter, vec![drop(HAT, 24)]);
+    // Swapped with one dragged from another slot.
+    let now = ask(&mut inter, alias(HAT, 35, 24));
+    assert_eq!(now, [None, None, Some(HAT), None]);
+    let now = ask(&mut inter, alias(COAT, 35, 25));
+    assert_eq!(now, [None, None, Some(COAT), None]);
+    // Emptied.
+    let now = ask(&mut inter, vec![UiRequest::RemoveShortcut(COAT)]);
+    assert_eq!(now, [None; 4]);
+    let now = ask(&mut inter, vec![drop(HAT, 18)]);
+    assert_eq!(now, [Some(HAT), None, None, None]);
+    assert!(
+        inter.pending_requests().is_empty(),
+        "{:?}",
+        inter.pending_requests()
+    );
+    // One moved into the game's slots leaves its own, and only the add is sent.
+    let now = ask(&mut inter, vec![drop(HAT, 2)]);
+    assert_eq!(now, [None, None, None, Some(HAT)]);
+    assert!(
+        matches!(
+            inter.pending_requests(),
+            [Request::AddShortCut(m)] if m.shortcut.index == 2 && m.shortcut.object_id == HAT
+        ),
+        "{:?}",
+        inter.pending_requests()
+    );
+}
+
+/// With no longer bar asked for, there is no slot past the eighteenth; with one, the make-shortcut
+/// key reaches those past it only once the game's are full.
+#[test]
+fn the_make_shortcut_key_fills_the_game_s_slots_before_those_past_them() {
+    const COAT: ObjectId = ObjectId(0x8000_0010);
+    let game_slots = pyreal_client_model::player::SHORTCUT_SLOTS;
+    for (shown, want) in [(0, None), (12, None), (24, Some(18))] {
+        let mut game = world_carrying(&[COAT]);
+        for n in 0..game_slots {
+            game.player_system
+                .add_shortcut(pyreal_protocol::login::ShortCutData {
+                    index: i32::try_from(n).unwrap(),
+                    object_id: ObjectId(0x8000_0100 + u32::try_from(n).unwrap()),
+                    spell_id: 0,
+                });
+        }
+        let mut inter = Interaction::new();
+        inter.show_shortcut_slots(shown);
+        inter.queue(Vec::new(), vec![UiRequest::CreateShortcut(COAT)]);
+        inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+        assert_eq!(inter.shortcut_slot_of(COAT, &game), want, "{shown} shown");
+        assert!(inter.pending_requests().is_empty());
+        // In a slot no longer shown, it is moved to one that is, and never held twice.
+        if want.is_some() {
+            inter.show_shortcut_slots(12);
+            game.player_system.remove_shortcut(4);
+            inter.queue(Vec::new(), vec![UiRequest::CreateShortcut(COAT)]);
+            inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+            assert_eq!(game.player_system.shortcut_at(4), Some(COAT));
+            assert_eq!(inter.shortcut_at(18, &game), None);
+        }
+    }
+}
+
+/// The shortcuts kept on this computer go back where they were, behind the server's own; a 1999
+/// server's ninth is its last, so those after it are kept here too. Leaving the world ends them.
+#[test]
+fn shortcuts_kept_on_this_computer_are_put_back_behind_the_server_s() {
+    const COAT: ObjectId = ObjectId(0x8000_0010);
+    const HAT: ObjectId = ObjectId(0x8000_0011);
+    const RING: ObjectId = ObjectId(0x8000_0012);
+    let kept = std::collections::BTreeMap::from([(10, HAT), (20, COAT), (30, RING)]);
+    for wire_1999 in [false, true] {
+        let mut game = world_carrying(&[COAT, HAT, RING]);
+        // The server has the ring in its own slot 3.
+        game.player_system
+            .add_shortcut(pyreal_protocol::login::ShortCutData {
+                index: 3,
+                object_id: RING,
+                spell_id: 0,
+            });
+        let mut inter = Interaction::new();
+        inter.wire_1999 = wire_1999;
+        assert!(!inter.shortcuts_restored());
+        inter.restore_shortcuts(&kept, &mut game);
+        assert!(inter.shortcuts_restored());
+        assert_eq!(inter.shortcut_at(3, &game), Some(RING));
+        assert_eq!(inter.shortcut_at(30, &game), None, "held by the server");
+        assert_eq!(inter.shortcut_at(20, &game), Some(COAT));
+        assert_eq!(inter.shortcut_at(10, &game), wire_1999.then_some(HAT));
+        let now = inter.kept_shortcuts(&game);
+        let slots: Vec<usize> = now.keys().copied().collect();
+        assert_eq!(slots, if wire_1999 { vec![10, 20] } else { vec![20] });
+        assert!(inter.pending_requests().is_empty(), "nothing is sent");
+        inter.on_end_character_session();
+        assert!(!inter.shortcuts_restored());
+        assert_eq!(inter.shortcut_at(20, &game), None);
+    }
+}
+
+/// A drop on somebody the interface names goes to them without a pick, and one they cannot take
+/// stays in the pack with a line; neither goes on the ground.
+#[test]
+fn a_drop_on_a_named_object_is_never_a_drop_on_the_ground() {
+    use pyreal_client_contract::view::DropTarget;
+    const PLAYER: ObjectId = ObjectId(0x5000_0001);
+    const COAT: ObjectId = ObjectId(0x8000_0010);
+    const KEEPER: ObjectId = ObjectId(0x8000_0020);
+    const LAMP: ObjectId = ObjectId(0x8000_0021);
+    let mut game = pyreal_client_model::World::new();
+    game.player = Some(PLAYER);
+    for (id, name) in [
+        (PLAYER, "Tester"),
+        (COAT, "Coat"),
+        (KEEPER, "Vault"),
+        (LAMP, "Lamp"),
+    ] {
+        let mut w = pyreal_client_model::weenie::Weenie::new(id);
+        w.pwd.name = name.to_owned();
+        w.pwd.container_id = (id == COAT).then_some(PLAYER);
+        if id == KEEPER {
+            w.pwd.obj_type = pyreal_rules::weenie::item_type::CREATURE;
+            w.pwd.bitfield = pyreal_rules::weenie::bitfield::VENDOR;
+        }
+        game.tables.weenies.insert(id, w);
+    }
+    for onto in [LAMP, KEEPER] {
+        let mut inter = Interaction::new();
+        inter.player_on_ground = Some(true);
+        let target = DropTarget::Object(onto);
+        inter.queue(Vec::new(), vec![UiRequest::DragDrop { item: COAT, target }]);
+        inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+        assert!(!inter.pick.looking_for_object(), "nothing to pick");
+        let sent = inter.pending_requests();
+        assert!(
+            !sent.iter().any(|r| matches!(r, Request::DropItem(_))),
+            "{sent:?}"
+        );
+        assert!(!game.weenie(COAT).expect("held").waiting, "not left greyed");
+    }
+    assert_eq!(
+        game.shop.attempt_sale_object,
+        Some(COAT),
+        "the shop is asked"
+    );
+    let said: Vec<String> = game.scroll.drain().into_iter().map(|l| l.body).collect();
+    assert!(
+        said.iter().any(|l| l.contains("Cannot give Coat to Lamp")),
+        "{said:?}"
+    );
+}
+
 /// Every `PlayerOption_*` row names the option its action spells, no action or option twice.
 #[test]
 fn the_player_option_actions_name_their_own_options() {
@@ -1652,6 +1851,36 @@ fn the_select_self_give_drop_and_main_pack_keys_act_on_the_selection() {
     game.selected = Some(ROCK);
     assert!(press(&mut game, action::SELECTION_DROP.0).is_empty());
     assert!(said(&game, "You must pick that up first"));
+}
+
+/// DreamWeave's debuffs are read as they come, and never fill the messages kept for its quests.
+#[test]
+fn dreamweave_s_debuffs_are_read_apart_from_its_other_messages() {
+    use pyreal_client_net::client_session::SessionEvent;
+    let event = |op: u32, body: &[u8]| {
+        let mut blob = op.to_le_bytes().to_vec();
+        blob.extend(body);
+        SessionEvent::UiEvent {
+            opcode: pyreal_protocol::Opcode(op),
+            blob,
+        }
+    };
+    let mut inter = Interaction::new();
+    inter.last_use_time = pyreal_primitives::LocalTime(100.0);
+    let mut game = pyreal_client_model::World::new();
+    // A snapshot: one creature, spell 1234 with 30 seconds left.
+    let mut debuffs = vec![1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0x80, 1, 0];
+    debuffs.extend(1234u32.to_le_bytes());
+    debuffs.extend(30.0f32.to_le_bytes());
+    let mut events = vec![event(0x4457_000D, &[6])];
+    events.extend((0..100).map(|_| event(0x4457_0013, &debuffs)));
+    apply_events(&mut inter, &events, &mut game);
+    let feed = &game.server_feed;
+    assert!(feed.debuffs.sent());
+    let on: Vec<_> = feed.debuffs.on(ObjectId(0x8000_0007), 110.0).collect();
+    assert_eq!(on, [(1234, Some(20.0))]);
+    let kept: Vec<u32> = feed.after(0).map(|m| m.opcode).collect();
+    assert_eq!(kept, [0x4457_000D], "the quest message is still there");
 }
 
 /// Event `0x0318` queues its one string for a message box, exactly as `0x0004` does.

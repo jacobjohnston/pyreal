@@ -24,6 +24,7 @@ use crate::chat_rules::{ChatRules, Compiled, Verdict};
 use crate::chat_settings::ChatSettings;
 use crate::chat_tabs::{ChatTabs, Tab};
 use crate::ui::colours::{chat_colour, line_colour};
+use crate::ui::command_suggestions::{self, filled, own, suggest, Command};
 use crate::ui::game::{BlipKind, ChatLine, ChatWindow, GameState, Relation};
 use crate::ui::hud::{chat_links, Link, LinkTarget};
 use crate::ui::input::vk;
@@ -710,6 +711,10 @@ type Bar = (u32, Rect, Vec<(u32, Rect)>);
 /// Where each window was moved and how large it was made this session, by window number.
 type Places = (BTreeMap<u32, (f32, f32)>, BTreeMap<u32, (f32, f32)>);
 
+/// The world the client's own commands are listed for: its features, and whether it speaks 1999's
+/// protocol.
+type OwnOn = (Option<pyreal_primitives::EraFeatures>, bool);
+
 /// The log window's state across frames.
 #[derive(Debug, Default)]
 pub struct ChatLog {
@@ -812,6 +817,17 @@ pub struct ChatLog {
     last_bars: Vec<Bar>,
     /// Where the open menu was drawn last.
     menu_rect: Option<Rect>,
+    /// The server's own commands, for the suggestions.
+    pub server_commands: std::sync::Arc<Vec<Command>>,
+    /// The client's own commands, with the world they were listed for.
+    own_commands: Option<(OwnOn, Vec<Command>)>,
+    /// The commands suggested this frame, over the input line; where the list was drawn last.
+    suggested: Option<(Rect, Vec<Command>)>,
+    suggested_rect: Option<Rect>,
+    /// The names of the commands suggested, as drawn last.
+    shown_commands: Vec<String>,
+    /// The line Tab began to fill with suggestions, the line it made, and the one it is on.
+    filling: Option<(String, String, usize)>,
     /// HUD Layout's Default put the windows back where they start: the places and sizes kept in
     /// the settings are not shown until the layout is saved or put back.
     forgotten: bool,
@@ -1445,6 +1461,18 @@ impl ChatLog {
     #[must_use]
     pub fn menu_rect(&self) -> Option<Rect> {
         self.menu.as_ref().and(self.menu_rect)
+    }
+
+    /// The commands suggested over the input line, as they were last drawn.
+    #[must_use]
+    pub fn suggested_rect(&self) -> Option<Rect> {
+        self.suggested_rect
+    }
+
+    /// The names of the commands suggested this frame.
+    #[must_use]
+    pub fn suggested_names(&self) -> Vec<&str> {
+        self.shown_commands.iter().map(String::as_str).collect()
     }
 
     /// The windows other than the docked one as they were last drawn: what is under them does
@@ -2244,6 +2272,7 @@ impl ChatLog {
         }
         ctx.input.occluders.truncate(occluders);
         self.drag_tab(p, ctx, out);
+        self.suggestions(p, ctx);
         self.menus(p, ctx, state, r, out);
         // Control-C (or Control-Insert) copies what is selected in the lines, when no text being
         // edited took the key for its own selection.
@@ -3016,7 +3045,18 @@ impl ChatLog {
                 }
             }
         }
-        if ctx.input.take_key(vk::TAB) {
+        let listed = self.suggest(state, &text);
+        if !listed.is_empty() && ctx.input.take_key(vk::TAB) {
+            // Tab fills in the first command suggested, then each next one.
+            let n = listed.len();
+            let (from, at) = match self.filling.take() {
+                Some((from, _, at)) if ctx.input.shift => (from, (at + n - 1) % n),
+                Some((from, _, at)) => (from, (at + 1) % n),
+                None => (text.clone(), 0),
+            };
+            text = filled(&from, &listed[at]);
+            self.filling = Some((from, text.clone(), at));
+        } else if ctx.input.take_key(vk::TAB) {
             let back = ctx.input.shift;
             let names = || EntryAction::Complete {
                 names: tell_names(state),
@@ -3055,7 +3095,10 @@ impl ChatLog {
         // The menu can stand above a short window, and a row chosen there keeps the line open to
         // type to it. An Alt-click (Paste to Chat) leaves the line open.
         let (mx, my) = ctx.input.mouse;
-        let on_menu = self.menu_rect().is_some_and(|m| m.contains(mx, my));
+        let on_menu = [self.menu_rect(), self.suggested_rect]
+            .into_iter()
+            .flatten()
+            .any(|m| m.contains(mx, my));
         let pressed_away = (ctx.input.pressed[0] || ctx.input.pressed[1])
             && !r.contains(mx, my)
             && !on_menu
@@ -3088,6 +3131,10 @@ impl ChatLog {
             blink,
         );
         if send {
+            // The space a suggestion leaves after a command's name is not sent.
+            if text.starts_with(['/', '@']) && !text.trim_end().contains(' ') {
+                text.truncate(text.trim_end().len());
+            }
             // A channel's command sent alone (`/cg`) chooses that channel and sends nothing.
             let alone = focus_command(&format!("{} ", text.trim()))
                 .filter(|(_, rest)| rest.is_empty())
@@ -3148,7 +3195,51 @@ impl ChatLog {
             ctx.input.text_focus = other_keys;
             return;
         }
+        if !listed.is_empty() {
+            self.suggested = Some((input, listed));
+        }
         self.typing = Some(text);
+    }
+
+    /// The commands to suggest for `text`, or for the line Tab began with while `text` is what it
+    /// made of it. None while a line sent before is recalled or a menu is open.
+    fn suggest(&mut self, state: &GameState, text: &str) -> Vec<Command> {
+        if self.filling.as_ref().is_some_and(|f| f.1 != text) {
+            self.filling = None;
+        }
+        let on = self.look.command_suggestions && !self.recalling && self.menu.is_none();
+        if !on || !text.starts_with(['/', '@']) || name_slot(text).is_some() {
+            return Vec::new();
+        }
+        let on = (state.era, state.wire_1999);
+        if self.own_commands.as_ref().is_none_or(|o| o.0 != on) {
+            self.own_commands = Some((on, own(on.0.as_ref(), on.1)));
+        }
+        let own = self.own_commands.as_ref().map_or(&[][..], |o| &o.1);
+        let line = self.filling.as_ref().map_or(text, |f| &f.0);
+        suggest(line, &self.server_commands, own)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    /// The commands suggested, over the input line; a click fills one in.
+    fn suggestions(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
+        self.suggested_rect = None;
+        self.shown_commands.clear();
+        let Some((input, listed)) = self.suggested.take() else {
+            return;
+        };
+        let marked = self.filling.as_ref().map(|f| f.2);
+        let (r, clicked) = command_suggestions::draw(p, ctx, input, &listed, marked);
+        self.suggested_rect = Some(r);
+        if let Some(i) = clicked {
+            if let Some(line) = &mut self.typing {
+                *line = filled(line, &listed[i]);
+                self.filling = None;
+            }
+        }
+        self.shown_commands = listed.into_iter().map(|c| c.name).collect();
     }
 
     /// Where the line goes, at the left of the bar `input`: the tell's person, or the channel,

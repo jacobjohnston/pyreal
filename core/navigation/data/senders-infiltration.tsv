@@ -1,0 +1,59 @@
+dereth-navigation-store	4
+# February 2005: empyrean-world v0.1.2 (2005-02-infiltration).
+# Written by tools/sender-lists: the people and things that send a character on when talked to or used.
+portal	hint	29721	Guardian	0x00F90730 84.481 -154.897 6.005	0x016001DC 20.000 -100.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29753	Portal Gateway	0x00FA06F4 90.000 -154.308 7.530	0x016001EB 50.000 -40.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29747	Portal Gateway	0x00FB06DC 90.000 -154.308 7.530	0x0160027D 80.000 -50.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29741	Portal Gateway	0x00FC06B7 90.000 -154.308 7.530	0x01600307 120.411 -36.550 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29735	Portal Gateway	0x00FD06D4 90.000 -154.308 7.530	0x01600313 140.000 -90.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29708	Portal Gateway	0x00FE0739 90.000 -154.308 7.530	0x016002A5 80.000 -160.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29721	Guardian	0x01600103 20.000 -120.000 -23.995	0x016001DC 20.000 -100.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29746	Portal Gateway	0x016A0101 80.000 -170.000 -11.995	0x00F50153 30.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29740	Portal Gateway	0x016B0271 250.000 -130.000 -17.995	0x00F60153 30.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29041	Guardian	0x016D0101 60.000 -5.250 -5.995	0x017001FB 70.000 -80.000 0.005	0	0	0	100	-	-	-	no-recall;sender
+portal	hint	29040	Guardian	0x016D010A 70.000 -5.250 -5.995	0x016F01FB 70.000 -80.000 0.005	0	0	0	80	109	-	-	no-recall;sender
+portal	hint	29039	Guardian	0x016D0122 80.000 -5.225 -5.995	0x016E01FB 70.000 -80.000 0.005	0	0	0	60	89	-	-	no-recall;sender
+portal	hint	29036	Guardian	0x016E0103 90.000 -51.774 -59.995	0x017102C1 70.000 -120.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29037	Guardian	0x016F0103 90.000 -51.774 -59.995	0x017202C1 70.000 -120.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29038	Guardian	0x01700103 90.000 -51.774 -59.995	0x017302C1 70.000 -120.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29734	Portal Gateway	0x01F00271 250.000 -130.000 -17.995	0x00F70153 30.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29752	Portal Gateway	0x01F20101 80.000 -170.000 -11.995	0x00F40153 30.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	28424	Guardian	0x0272012A 50.000 -170.000 0.005	0x027502C0 80.000 -110.000 0.005	0	0	0	100	-	-	-	no-recall;sender
+portal	hint	28423	Guardian	0x02720158 60.000 -170.000 0.005	0x027402C0 80.000 -110.000 0.005	0	0	0	80	99	-	-	no-recall;sender
+portal	hint	28422	Guardian	0x02720173 70.000 -170.000 0.005	0x027302C0 80.000 -110.000 0.005	0	0	0	60	79	-	-	no-recall;sender
+portal	hint	28429	Conveyor of the Arena	0x0276027D 97.500 -70.000 -5.995	0x02760372 200.000 -110.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	28429	Conveyor of the Arena	0x02760287 97.500 -110.000 -5.995	0x02760372 200.000 -110.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	28429	Conveyor of the Arena	0x02760291 97.500 -150.000 -5.995	0x02760372 200.000 -110.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29707	Portal Gateway	0x02D90101 80.000 -170.000 -11.995	0x00F80153 30.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	11406	Aun Firanauri the Gate Keeper	0x1DB6001E 76.621 134.649 90.006	0x1DB60025 98.500 98.100 120.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29217	Guardian	0x356F010A 155.000 76.000 13.805	0x016D0132 60.000 -70.000 0.005	0	0	0	60	-	-	-	no-recall;sender
+portal	hint	28095	King Toad Idol	0x3F4E0022 112.751 43.991 -0.100	0x017C02AE 130.000 -120.000 0.005	0	0	0	-	-	-	quest BurunIngressDirelands	no-recall;sender
+portal	hint	28430	Odd Looking Vine	0x444F010A 27.564 147.482 -22.195	0x02720136 60.000 -80.000 0.005	0	0	0	60	-	-	-	no-recall;sender
+portal	hint	22641	Tusker Shrine Statue	0x5C4A017F 199.987 3.057 -17.987	0xF6820033 145.700 49.855 58.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	22641	Tusker Shrine Statue	0x5D43017F 199.987 3.057 -17.987	0xF6820033 145.700 49.855 58.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	22641	Tusker Shrine Statue	0x5D44017F 199.987 3.057 -17.987	0xF6820033 145.700 49.855 58.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	25719	Graven Idol	0x5E4C0103 20.000 3.500 -35.995	0x5E4D01C4 166.970 -90.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27954	Guardian	0x5F4C0331 90.000 -3.750 36.005	0x5F4F01B1 70.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27953	Guardian	0x5F4D0331 90.000 -3.750 36.005	0x5F5001B1 70.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27959	Guardian	0x5F4E0331 90.000 -3.750 36.005	0x5F5101B1 70.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27239	Guardian	0x62430126 14.900 -20.000 -29.995	0x624407E4 40.000 -190.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27240	Guardian of the High Matriarch	0x6243016B 14.900 -200.000 -29.995	0x62440889 220.000 -210.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27241	Guardian	0x6243021A 254.900 -40.000 -29.995	0x624507E4 40.000 -190.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27238	Guardian	0x6243025F 255.000 -190.000 -29.995	0x62450889 220.000 -210.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27161	Guardian	0x624305A6 130.000 -34.947 -5.995	0x624407BF 40.000 -100.000 0.000	0	0	0	40	59	-	-	no-recall;sender
+portal	hint	27162	Guardian	0x624305B3 130.000 -45.133 -5.995	0x62440864 220.000 -110.000 0.000	0	0	0	60	79	-	-	no-recall;sender
+portal	hint	27163	Guardian	0x624305C0 150.000 -34.909 -5.995	0x624507BF 40.000 -100.000 0.000	0	0	0	80	99	-	-	no-recall;sender
+portal	hint	27164	Guardian	0x624305CD 150.000 -45.100 -5.995	0x62450864 220.000 -110.000 0.000	0	0	0	99	-	-	-	no-recall;sender
+portal	hint	27165	Guardian	0x62440105 80.000 -143.945 -35.995	0x62430653 10.000 -110.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27166	Guardian of the High Matriarch	0x6244010E 260.000 -153.997 -35.995	0x6243065D 10.000 -290.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27167	Guardian	0x62450105 80.000 -143.900 -35.995	0x624306B7 250.000 -130.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27168	Guardian	0x6245010E 260.000 -153.900 -35.995	0x624306C1 250.000 -280.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	26562	Guardian of the Crypt	0x65470100 60.000 -170.000 0.005	0x6547036F 60.000 -150.000 30.000	0	0	0	40	69	-	-	no-recall;sender
+portal	hint	26558	Guardian of the Crypt	0x65470102 70.000 -170.000 0.005	0x65470373 70.000 -140.000 30.000	0	0	0	70	99	-	-	no-recall;sender
+portal	hint	26560	Guardian of the Crypt	0x65470104 80.000 -170.000 0.005	0x6547037A 80.000 -150.000 30.000	0	0	0	100	-	-	-	no-recall;sender
+portal	hint	26563	Guardian of the Crypt	0x6547013C 70.000 -284.684 6.005	0x65450223 180.000 -210.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	26561	Guardian of the Crypt	0x6547016C 155.881 -140.000 6.005	0x6546031B 180.000 -290.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	26559	Guardian of the Crypt	0x65470231 160.000 -15.585 12.005	0x6546032B 200.000 -110.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27174	Odd Looking Vine	0x8E4C0100 58.670 83.187 10.005	0x624306AD 140.000 -100.000 0.050	0	0	0	40	-	-	-	no-recall;sender
+portal	hint	26587	Odd Looking Vine	0xBB64010D 2.217 85.641 1.205	0x65450287 310.000 -190.000 10.000	0	0	0	40	-	-	-	no-recall;sender
+portal	hint	25720	Tree	0xE744002C 130.590 73.282 32.112	0xF2220127 109.750 89.800 18.005	0	0	0	-	-	-	quest DameNoir1	no-recall;sender

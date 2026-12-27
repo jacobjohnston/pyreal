@@ -329,6 +329,13 @@ impl<S: Shell> App<S> {
         let account = link.net.characters().account.clone();
         for a in actions {
             match a {
+                CharacterAction::LogOn(gid) if !self.host_state.patch_finished => {
+                    tracing::info!(
+                        "the log-on as {:#010X} waits for the data update to end",
+                        gid.0
+                    );
+                    self.held_log_on = Some((gid, false));
+                }
                 CharacterAction::LogOn(gid) => {
                     let name = link
                         .net
@@ -398,6 +405,13 @@ impl<S: Shell> App<S> {
                         msg.slot
                     );
                     link.net.session.create_character(msg);
+                }
+                CharGenAction::LogOn(gid) if !self.host_state.patch_finished => {
+                    tracing::info!(
+                        "the log-on as the new {:#010X} waits for the data update to end",
+                        gid.0
+                    );
+                    self.held_log_on = Some((gid, true));
                 }
                 CharGenAction::LogOn(gid) => {
                     let account = link.net.characters().account.clone();
@@ -509,6 +523,7 @@ impl<S: Shell> App<S> {
                 self.log_on_character_communication_clears();
             }
             if matches!(e, SessionEvent::LoggedOff) {
+                self.note_server_log_off();
                 // This client's own rule (client divergence CD-032): the world is torn down when
                 // the server answers the log-off, not when the next character enters, so nothing
                 // of it -- its scene, its objects, its sounds -- goes on behind the character
@@ -614,6 +629,8 @@ impl<S: Shell> App<S> {
         }
 
         let mut tables_stale = false;
+        // The character list or the world's name has come: DreamWeave is asked of the characters.
+        let mut ask_characters = false;
         for e in events {
             // Every record that came before another of the patch's messages is applied before
             // it, as each was when it came: the patch's messages keep their order.
@@ -675,6 +692,7 @@ impl<S: Shell> App<S> {
                     // The account's Throne of Destiny flag gates one heritage and one start area
                     // in the character-generation wizard.
                     self.host_state.account_has_tod = set.has_throne_of_destiny != 0;
+                    ask_characters = true;
                     self.hud.era.account_has_throne_of_destiny = self.host_state.account_has_tod;
                     tracing::info!(
                         "account {:?}, {} character(s): {}",
@@ -702,13 +720,18 @@ impl<S: Shell> App<S> {
                     // The restore response flows through the character-generation response notice
                     // and updates the character row that the UI then reads back.
                     self.host_state.world_name = Some(name);
-                    // DreamWeave's own messages go only to DreamWeave.
-                    self.objects.world.server_feed.dreamweave = crate::known_servers::identify(
+                    // DreamWeave's own messages go only to DreamWeave, and its fellowship rules.
+                    let server = crate::known_servers::identify(
                         &self.cfg.known_servers,
                         &self.cfg.host,
                         self.host_state.world_name.as_deref(),
                     )
-                    .is_some_and(|s| s.id == "dreamweave");
+                    .map(|s| s.id.clone());
+                    self.objects.world.server_feed.dreamweave =
+                        server.as_deref() == Some(crate::known_servers::DREAMWEAVE);
+                    self.objects.world.fellowship_rules =
+                        crate::known_servers::fellowship_rules(server.as_deref());
+                    ask_characters |= self.host_state.received_set;
                 }
                 SessionEvent::CharacterScreenMessage(text) => {
                     tracing::info!(
@@ -716,6 +739,16 @@ impl<S: Shell> App<S> {
                         text.len()
                     );
                     self.host_state.character_screen_message = Some(text);
+                }
+                SessionEvent::UiEvent { opcode, blob }
+                    if opcode.0 == crate::dreamweave_characters::REPLY
+                        && self.objects.world.server_feed.dreamweave =>
+                {
+                    let read = blob.get(4..).and_then(crate::dreamweave_characters::read);
+                    if let Some((looks, details)) = read {
+                        self.host_state.served_looks = looks;
+                        self.host_state.served_details = details;
+                    }
                 }
                 SessionEvent::EnterWorldReady => tracing::info!("0xF7DF server ready"),
                 SessionEvent::CharGenResponse(r) => {
@@ -1129,9 +1162,27 @@ impl<S: Shell> App<S> {
                 return;
             }
         }
+        // A log-on asked for during the patch goes out now it has ended and the files are read
+        // again: a server takes `0xF7EA` only before world entry, so none is answered after it.
+        if self.host_state.patch_finished {
+            match self.held_log_on.take() {
+                Some((gid, false)) => self.run_character_actions(vec![
+                    pyreal_client_contract::pregame::CharacterAction::LogOn(gid),
+                ]),
+                Some((gid, true)) => self.run_chargen_actions(vec![
+                    pyreal_client_contract::pregame::CharGenAction::LogOn(gid),
+                ]),
+                None => {}
+            }
+        }
         let Some(link) = self.link.as_mut() else {
             return;
         };
+        if ask_characters && self.objects.world.server_feed.dreamweave {
+            link.net
+                .session
+                .send_dreamweave(&crate::dreamweave_characters::ASK.to_le_bytes());
+        }
         // A front end whose pre-game drive ([`Shell::drive_pregame_screens`]) presses its screens'
         // own buttons does the rest itself. For every other one -- `--no-ui` included -- the
         // runtime logs the character on here, once the character list has arrived and the server
@@ -1577,8 +1628,10 @@ impl<S: Shell> App<S> {
     /// the `StringInfo` untouched and **never queues a mode**" — so a code with no token shows
     /// nothing at all, rather than an empty screen.
     ///
-    /// The latch is first-notice-wins because there is no reconnect path: once the client is on
-    /// the disconnected screen the only way off it is the OK button.
+    /// The latch is first-notice-wins because the runtime has no reconnect path of its own: the
+    /// ways off the disconnected screen are its OK button, the session ended and begun again by
+    /// the screens before the world, and [`Self::enter_world_again`] for a character still in the
+    /// world.
     ///
     /// **`0xF7DC` and `0xF7C1` are the two edges that carry their own sentence.**
     /// Account-booted and account-banned handling raises no character error and looks no token up:
@@ -1642,7 +1695,39 @@ impl<S: Shell> App<S> {
             tracing::info!("the disconnected screen, showing {id}");
             self.host_state.error = Some(id);
             self.host_state.disconnect = Some(notice);
+            self.host_state.disconnect_line = self.recent_server_line();
         }
+    }
+
+    /// Keep the last of `lines` that may be the server's word about the session's end.
+    fn keep_server_line(&mut self, lines: &[pyreal_client_contract::chat::interface::ChatMessage]) {
+        use pyreal_client_contract::disconnect::about_session_end;
+        if let Some(m) = lines
+            .iter()
+            .rev()
+            .find(|m| about_session_end(m.ty, &m.body))
+        {
+            self.last_server_line = Some((self.timer.cur_time, m.body.trim().to_owned()));
+        }
+    }
+
+    /// The server's last line about a session's end, while it is fresh.
+    fn recent_server_line(&self) -> Option<String> {
+        let (at, line) = self.last_server_line.as_ref()?;
+        (self.timer.cur_time - at <= pyreal_client_contract::disconnect::LAST_LINE_SECONDS)
+            .then(|| line.clone())
+    }
+
+    /// The server's `0xF653` with no request of the client's behind it: the character was logged
+    /// off, and character select says so with the server's last line.
+    fn note_server_log_off(&mut self) {
+        let asked = self.duties.leaving_world || self.script == EnterWorldScript::LoggingOff;
+        if asked || !self.host_state.in_world {
+            return;
+        }
+        tracing::info!("the server logged the character off unasked");
+        self.host_state.server_log_offs = self.host_state.server_log_offs.wrapping_add(1);
+        self.host_state.server_log_off_line = self.recent_server_line();
     }
 
     /// Whether the next message waits. Once a teleport begins, nothing more is taken until portal
@@ -1772,6 +1857,7 @@ impl<S: Shell> App<S> {
             // is what reads in retail.
             self.hud.now = now;
             let lines = self.apply_hud_events(shell, events);
+            self.keep_server_line(&lines);
             // What a tie or a lifestone said took, for the travel to learn the recall it sets.
             self.travel_recall_answers(events, &lines);
             self.gather_hook_chat(lines);
@@ -1818,13 +1904,19 @@ impl<S: Shell> App<S> {
             }
             self.answer_plugin_audit(&event);
             self.interaction.last_use_time = now;
-            let (geometry, radius) = self.current_selection_geometry();
+            // Only an interface message reads it.
+            let geometry = event
+                .ui_body()
+                .is_some()
+                .then(|| self.current_selection_geometry());
             let hud = &mut self.hud;
             crate::interaction::apply_events_at_boundary(
                 &mut self.interaction,
                 events,
                 &mut self.objects.world,
-                Some((&geometry, radius)),
+                geometry
+                    .as_ref()
+                    .map(|(geometry, radius)| (geometry, *radius)),
                 &mut |inter, world, notice| object_panel_notice(shell, hud, inter, world, notice),
             );
             // Defender handlers stamp/AutoTarget first; their synchronously raised selection
@@ -1858,7 +1950,7 @@ impl<S: Shell> App<S> {
                 // movement and physical/state projections now, so two accepted commands cannot
                 // overwrite Presence.pending_movement before the first callback runs. The local
                 // journal above has already removed its matching snapshot to avoid double apply.
-                self.sync_objects();
+                self.sync_objects_after_message();
             }
             self.process_logon_event_queue(shell, vec![event]);
             for (id, instance) in arrived {

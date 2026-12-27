@@ -42,9 +42,10 @@
       "weather": "clear",
       "exposure": 0.64,
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "d31e93f4",
+        "base_pack": "0.6.5.62",
+        "retail_commit": "bc54f80b"
       }
     },
     {
@@ -127,9 +128,10 @@
         ]
       },
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "d31e93f4",
+        "base_pack": "0.6.5.62",
+        "retail_commit": "bc54f80b"
       }
     },
     {
@@ -169,9 +171,10 @@
       "weather": "clear",
       "exposure": 0.86,
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "d31e93f4",
+        "base_pack": "0.6.5.62",
+        "retail_commit": "bc54f80b"
       }
     },
     {
@@ -211,9 +214,10 @@
       "weather": "clear",
       "exposure": 0.4,
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "d31e93f4",
+        "base_pack": "0.6.5.62",
+        "retail_commit": "bc54f80b"
       }
     },
     {
@@ -253,9 +257,10 @@
         ]
       },
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "d31e93f4",
+        "base_pack": "0.6.5.62",
+        "retail_commit": "bc54f80b"
       }
     },
     {
@@ -295,9 +300,10 @@
       "weather": "clear",
       "exposure": 0.165,
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "d31e93f4",
+        "base_pack": "0.6.5.62",
+        "retail_commit": "bc54f80b"
       }
     },
     {
@@ -374,9 +380,10 @@
         ]
       },
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "d31e93f4",
+        "base_pack": "0.6.5.62",
+        "retail_commit": "bc54f80b"
       }
     },
     {
@@ -430,9 +437,10 @@
         ]
       },
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "d31e93f4",
+        "base_pack": "0.6.5.62",
+        "retail_commit": "bc54f80b"
       }
     },
     {
@@ -521,9 +529,10 @@
         ]
       },
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "d31e93f4",
+        "base_pack": "0.6.5.62",
+        "retail_commit": "bc54f80b"
       }
     },
     {
@@ -625,9 +634,10 @@
         ]
       },
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "d31e93f4",
+        "base_pack": "0.6.5.62",
+        "retail_commit": "bc54f80b"
       }
     },
     {
@@ -655,9 +665,10 @@
       "weather": "clear",
       "exposure": 0.28,
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "d31e93f4",
+        "base_pack": "0.6.5.62",
+        "retail_commit": "bc54f80b"
       }
     },
     {
@@ -771,9 +782,10 @@
         ]
       },
       "captured": {
-        "date": "2026-11-28",
-        "commit": "1a615869",
-        "base_pack": "0.5.5.41"
+        "date": "2026-12-26",
+        "commit": "c7fec493",
+        "base_pack": "0.7.0",
+        "retail_commit": "bc54f80b"
       }
     }
   ]

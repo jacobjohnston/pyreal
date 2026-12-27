@@ -205,6 +205,7 @@ struct Rig {
     finished: bool,
     busy: bool,
     deaths: u32,
+    unlock: bool,
     monsters: Vec<HuntMonster>,
     asked: u64,
     last_ask: Option<PatrolAsk>,
@@ -225,6 +226,7 @@ impl Rig {
             finished: false,
             busy: false,
             deaths: 0,
+            unlock: false,
             monsters: Vec::new(),
             asked: 0,
             last_ask: None,
@@ -255,6 +257,7 @@ impl Rig {
             portal_radius: 3.0,
             deaths: self.deaths,
             keep_after_death: false,
+            unlock_doors: self.unlock,
             given_up: Vec::new(),
             world,
         }
@@ -765,6 +768,7 @@ fn a_shut_door_is_placed_and_said() {
         x: 15.0,
         y: -20.0,
         z: 0.0,
+        facing: None,
         open: false,
         puzzle: false,
         usable: 1,
@@ -1192,6 +1196,7 @@ fn a_door_the_opener_gives_up_on_is_closed_for_the_rounds() {
         x: 15.0,
         y: -20.0,
         z: 0.0,
+        facing: None,
         open: false,
         puzzle: false,
         usable: 0x20,
@@ -1221,6 +1226,22 @@ fn a_door_the_opener_gives_up_on_is_closed_for_the_rounds() {
     r.now += 2_000;
     r.tick();
     assert!(r.hunt_ask().closed.contains(&DOOR_EDGE));
+    // As the only way out too, unless Auto-Unlock Doors tries its lock or it only wouldn't open.
+    let left = |r: &mut Rig| {
+        r.hunt.pending = None;
+        r.now += 2_000;
+        r.tick();
+        r.hunt_ask().doors
+    };
+    let edge = BTreeSet::from([DOOR_EDGE]);
+    assert_eq!(left(&mut r), Some(edge.clone()));
+    r.unlock = true;
+    assert_eq!(left(&mut r), None);
+    r.unlock = false;
+    r.hunt.refused.insert(DOOR, WOULD_NOT_OPEN.to_owned());
+    assert_eq!(left(&mut r), Some(BTreeSet::new()));
+    r.hunt.refused.insert(DOOR, "is locked".to_owned());
+    assert_eq!(left(&mut r), Some(edge));
 }
 
 fn native() -> super::super::Native {
@@ -1354,4 +1375,60 @@ fn the_hunts_monsters_are_gathered_only_while_it_is_on_or_being_started() {
     assert_eq!(n.hunt_facts(&frame).monsters.len(), 1, "being started");
     n.dun_hunt = on_its_rounds(&row(LB, 3, true)).hunt;
     assert_eq!(n.hunt_facts(&frame).monsters.len(), 1, "on");
+    // One that fell through its room's floor is no goal, one down its room's shaft is.
+    for (under, len) in [(24.0, 1), (90.0, 0)] {
+        let mut field = n.world.obs.field.as_deref().cloned().expect("set above");
+        let at = mid(cell(1));
+        field.monsters[0].place = Some(Place {
+            z: at.z - under,
+            ..at
+        });
+        n.world.obs.field = Some(Arc::new(field));
+        assert_eq!(n.hunt_facts(&frame).monsters.len(), len, "{under}");
+    }
+}
+
+#[test]
+fn the_hunt_looks_400_metres_out_and_a_monster_past_that_is_only_out_of_sight() {
+    use pyreal_client_runtime::frame_hook::{HookFrame, Places};
+    use pyreal_primitives::{CellId, Frame, ObjectId, Position, Quat, Vec3};
+
+    #[derive(Debug)]
+    struct NoView;
+    impl pyreal_client_contract::GameView for NoView {}
+    /// The character at the start of a hall, the monster `0` metres along it.
+    struct Along(f32);
+    impl Along {
+        fn at(x: f32) -> Position {
+            let origin = Vec3::new(x, 0.0, 0.0);
+            let rotation = Quat::IDENTITY;
+            Position::new(CellId(cell(0)), Frame { origin, rotation })
+        }
+    }
+    impl Places for Along {
+        fn player(&self) -> Option<Position> {
+            Some(Self::at(0.0))
+        }
+        fn object(&self, _id: ObjectId) -> Option<Position> {
+            Some(Self::at(self.0))
+        }
+        fn autorun(&self) -> bool {
+            false
+        }
+    }
+    let (view, world, table) = (
+        NoView,
+        pyreal_client_model::World::new(),
+        pyreal_client_model::cmd::CommandInterp::new(),
+    );
+    assert_eq!(native().field_look(), super::super::combat::LOOK_RANGE);
+    let mut n = native_on_its_rounds();
+    assert_eq!(f64::from(n.field_look()), RANGE_YD);
+    n.fighting.set_reach(n.field_look(), 20.0);
+    assert_eq!(n.dun_hunt.hunt().watched(), [MOB]);
+    for (metres, known) in [(100.0, true), (390.0, true), (410.0, false)] {
+        let at = Along(metres);
+        let frame = HookFrame::new(&view, &world, &table, 1.0, 1.0, &[], &[]).with_places(&at);
+        assert_eq!(n.hunt_facts(&frame).known.contains(&MOB), known, "{metres}");
+    }
 }

@@ -135,6 +135,9 @@ pub enum Waypoint {
     /// Cast this recall spell, and wait to land; where the route file put the point, when it
     /// did.
     Recall { spell: u32, at: Option<Place> },
+    /// Use this item from the pack at peace (a gem, a recall item), and wait to land. Read from no
+    /// route file: Navigate makes it.
+    UseItem { name: String, at: Option<Place> },
     /// Say this line in chat.
     Chat(String),
     /// Walk to `at`, face `heading` (degrees clockwise from north) and jump, charged `hold`
@@ -169,7 +172,10 @@ impl Waypoint {
             | Self::Portal { at: p, .. }
             | Self::Vendor { at: p, .. }
             | Self::Npc { at: p, .. } => Some(p),
-            Self::Jump { at, .. } | Self::Other { at, .. } | Self::Recall { at, .. } => at.as_ref(),
+            Self::Jump { at, .. }
+            | Self::Other { at, .. }
+            | Self::Recall { at, .. }
+            | Self::UseItem { at, .. } => at.as_ref(),
             Self::Pause(_) | Self::Chat(_) | Self::Follow { .. } => None,
         }
     }
@@ -1113,6 +1119,8 @@ enum Sent {
     /// The door itself, its lock opened.
     Door,
     Recall,
+    /// A point's item used from the pack.
+    Item,
     Point,
     /// A caster taken up or the magic stance asked for, for a recall point.
     Ready,
@@ -1629,6 +1637,13 @@ impl HuntHandle {
             .map(|(_, id)| id)
     }
 
+    /// Whether the portal point walked to now was used and its teleport is waited for.
+    #[must_use]
+    pub fn waits_for_portal(&self) -> bool {
+        let s = self.s.borrow();
+        s.pts.waits_for_portal() && s.route.is_some()
+    }
+
     /// What Hunting a route says it is doing while it walks, and whether that is a warning, as
     /// its report gives it: the Nav HUD's status line (RynthAi's `NavStatusLine`).
     #[must_use]
@@ -2039,7 +2054,7 @@ impl State {
         });
         if tries == KEPT_SAID {
             self.note(format!(
-                "Point {} of {n} can't be walked to from here. The route goes on trying.",
+                "No path to point {} of {n} from the current location. Retrying.",
                 i + 1
             ));
         }
@@ -2208,7 +2223,7 @@ impl State {
         if at.indoors() {
             self.hunt_cell_skips.push((at.cell, now + CELL_SKIP));
             self.details
-                .push("The monsters in the same room are left alone for ten minutes.".to_owned());
+                .push("Monsters in that room will be skipped for 10 minutes.".to_owned());
         }
     }
 
@@ -2262,7 +2277,7 @@ impl State {
         self.step_backs += 1;
         self.walks = None;
         self.last_search = None;
-        self.note("No walk leads anywhere from here, so the hunt steps back the way it came.");
+        self.note("No path forward. Retracing the previous steps.");
         Some(back)
     }
 
@@ -3427,7 +3442,10 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
         }
         if s.fails >= s.settings.tries {
             // A portal or recall that did not take leaves the points after it somewhere else.
-            let teleport = matches!(point, Waypoint::Portal { .. } | Waypoint::Recall { .. });
+            let teleport = matches!(
+                point,
+                Waypoint::Portal { .. } | Waypoint::Recall { .. } | Waypoint::UseItem { .. }
+            );
             if teleport && s.next_walk_far(w.position) {
                 s.stop_route(format!(
                     "Point {} of {} did not take you anywhere and the route goes on far from here, so it stopped.",
@@ -3466,7 +3484,10 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
         }
         let here = w.position;
         let tight = matches!(point, Waypoint::Doorway(_));
-        if !matches!(point, Waypoint::Portal { .. } | Waypoint::Recall { .. }) {
+        if !matches!(
+            point,
+            Waypoint::Portal { .. } | Waypoint::Recall { .. } | Waypoint::UseItem { .. }
+        ) {
             s.on_other_point(&route, i);
         }
         let vendor_point = matches!(point, Waypoint::Vendor { .. });
@@ -3521,7 +3542,7 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 Step::Working
             }
             // No walk first: the use walks the character over (RynthAi's dispatch).
-            Waypoint::Portal { .. } | Waypoint::Recall { .. } => {
+            Waypoint::Portal { .. } | Waypoint::Recall { .. } | Waypoint::UseItem { .. } => {
                 s.portal_or_recall(&route, i, w, now)
             }
             Waypoint::Chat(line) => {
@@ -3736,7 +3757,7 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
             }
             // A portal's use, a recall's cast and a person's or vendor's use are tried again by
             // their point, never counted as failed tries.
-            (Some(sent @ (Sent::Portal | Sent::StepBack | Sent::Recall)), a) => {
+            (Some(sent @ (Sent::Portal | Sent::StepBack | Sent::Recall | Sent::Item)), a) => {
                 s.teleport_answered(&sent, a, view.now);
                 After::More
             }
@@ -4452,7 +4473,7 @@ impl AreaHunt {
         s.fails = 0;
         s.sent = Some(Sent::Walk);
         s.hunt_walk = None;
-        s.say("Stepping back the way it came.", false);
+        s.say("Retracing the previous steps.", false);
         s.walk_to(to, 1.0, here.distance(&to), "stepping back")
     }
 
@@ -5022,7 +5043,7 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                 s.roam = None;
                 s.walks = None;
                 s.roam_seen.clear();
-                s.note("The fence round the hunt is lifted: it was for another place.");
+                s.note("The hunting boundary was removed because it applied to a different area.");
             }
         }
         s.watch_area_move(view.world, view.now);

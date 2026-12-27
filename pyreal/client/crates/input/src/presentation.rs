@@ -7,7 +7,7 @@
 //! The rows are the user-bindable entries of the shipped action map (an action and the input map
 //! it is allowed in), this client's own actions, and Disable Most Weather Effects, which the
 //! shipped action map has but does not let a player bind. Two kinds of shipped row are not
-//! listed: the quickslots 10 to 18, which no shortcut bar shows, and the quest detail panel's
+//! rows here: the quickslots 10 to 18, which only the page lists, and the quest detail panel's
 //! toggle, which opens no window.
 
 use crate::{ActionId, InputMapId};
@@ -179,12 +179,37 @@ impl Row {
 }
 
 /// The rows only the page lists, after the ninth shortcut: the shortcut bar's tenth to twelfth
-/// slots, which the game binds to 0, `-` and `=`.
+/// slots, which the layouts bind to 0, `-` and `=`, and those of its second and third rows, which
+/// have no key until the player gives them one.
 #[rustfmt::skip]
 pub const EXTRA_ROWS: &[Row] = &[
     row(M::QUICKSLOTS, "UseQuickSlot_10", G::Shortcuts, "Use Shortcut 10"),
     row(M::QUICKSLOTS, "UseQuickSlot_11", G::Shortcuts, "Use Shortcut 11"),
     row(M::QUICKSLOTS, "UseQuickSlot_12", G::Shortcuts, "Use Shortcut 12"),
+    row(M::QUICKSLOTS, "UseQuickSlot_13", G::Shortcuts, "Use Shortcut 13"),
+    row(M::QUICKSLOTS, "UseQuickSlot_14", G::Shortcuts, "Use Shortcut 14"),
+    row(M::QUICKSLOTS, "UseQuickSlot_15", G::Shortcuts, "Use Shortcut 15"),
+    row(M::QUICKSLOTS, "UseQuickSlot_16", G::Shortcuts, "Use Shortcut 16"),
+    row(M::QUICKSLOTS, "UseQuickSlot_17", G::Shortcuts, "Use Shortcut 17"),
+    row(M::QUICKSLOTS, "UseQuickSlot_18", G::Shortcuts, "Use Shortcut 18"),
+    row(M::OWN, "UseShortcutSlot_19", G::Shortcuts, "Use Shortcut 19"),
+    row(M::OWN, "UseShortcutSlot_20", G::Shortcuts, "Use Shortcut 20"),
+    row(M::OWN, "UseShortcutSlot_21", G::Shortcuts, "Use Shortcut 21"),
+    row(M::OWN, "UseShortcutSlot_22", G::Shortcuts, "Use Shortcut 22"),
+    row(M::OWN, "UseShortcutSlot_23", G::Shortcuts, "Use Shortcut 23"),
+    row(M::OWN, "UseShortcutSlot_24", G::Shortcuts, "Use Shortcut 24"),
+    row(M::OWN, "UseShortcutSlot_25", G::Shortcuts, "Use Shortcut 25"),
+    row(M::OWN, "UseShortcutSlot_26", G::Shortcuts, "Use Shortcut 26"),
+    row(M::OWN, "UseShortcutSlot_27", G::Shortcuts, "Use Shortcut 27"),
+    row(M::OWN, "UseShortcutSlot_28", G::Shortcuts, "Use Shortcut 28"),
+    row(M::OWN, "UseShortcutSlot_29", G::Shortcuts, "Use Shortcut 29"),
+    row(M::OWN, "UseShortcutSlot_30", G::Shortcuts, "Use Shortcut 30"),
+    row(M::OWN, "UseShortcutSlot_31", G::Shortcuts, "Use Shortcut 31"),
+    row(M::OWN, "UseShortcutSlot_32", G::Shortcuts, "Use Shortcut 32"),
+    row(M::OWN, "UseShortcutSlot_33", G::Shortcuts, "Use Shortcut 33"),
+    row(M::OWN, "UseShortcutSlot_34", G::Shortcuts, "Use Shortcut 34"),
+    row(M::OWN, "UseShortcutSlot_35", G::Shortcuts, "Use Shortcut 35"),
+    row(M::OWN, "UseShortcutSlot_36", G::Shortcuts, "Use Shortcut 36"),
 ];
 
 /// The page, in order: the rows it shows, with its own after the ninth shortcut.
@@ -774,13 +799,16 @@ mod tests {
         }
         assert!(page.contains(&(map::CAMERA, "CameraMoveToward")));
         assert!(page.contains(&(map::CHAT, "EnterChatMode")));
-        // The shortcut bar's last three slots: on the page only, after the ninth.
+        // The shortcut bar's slots after the ninth: on the page only, in order.
         let page: Vec<&str> = page_rows().map(|r| r.action_name).collect();
         let ninth = page.iter().position(|n| *n == "UseQuickSlot_9").unwrap();
-        assert_eq!(
-            page[ninth + 1..ninth + 4],
-            ["UseQuickSlot_10", "UseQuickSlot_11", "UseQuickSlot_12"]
-        );
+        let after: Vec<String> = (10..=36)
+            .map(|n| match n {
+                ..=18 => format!("UseQuickSlot_{n}"),
+                _ => format!("UseShortcutSlot_{n}"),
+            })
+            .collect();
+        assert_eq!(page[ninth + 1..ninth + 28], after);
         for r in EXTRA_ROWS {
             let _ = r.action();
             assert!(!ROWS.iter().any(|x| x.action_name == r.action_name));

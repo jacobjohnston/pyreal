@@ -551,3 +551,179 @@ fn show_vendor_terms_off_leaves_the_terms_line_out() {
     h.frame(&state);
     assert!(terms_tip(&mut h, &state));
 }
+
+/// DreamWeave's purse counts the bank, and pointing at the Shop window's purse says so there. A
+/// purse in a vendor's own currency says nothing.
+#[test]
+fn the_shop_s_purse_says_it_counts_the_bank_on_dreamweave() {
+    use pyreal_client_contract::view::ShopCurrency;
+    let tip = |server: Option<&str>, currency: Option<ShopCurrency>| {
+        let mut h = Harness::with_built_in_art();
+        let mut state = in_world();
+        state.server_id = server.map(Into::into);
+        state.shop = Some(ShopView {
+            open: true,
+            total_value: 1_250_000,
+            currency,
+            ..ShopView::default()
+        });
+        h.frame(&state);
+        h.frame(&state);
+        let window =
+            h.ui.windows
+                .rects(1.0)
+                .into_iter()
+                .find(|(id, _)| *id == WindowId::Vendor)
+                .map(|(_, r)| r)
+                .expect("the Shop window");
+        // Down the window's right side, where the purse stands on the tabs' row.
+        let mut found = None;
+        for dy in (20..110).step_by(4) {
+            for dx in (20..120).step_by(20) {
+                #[allow(clippy::cast_precision_loss)]
+                h.move_to(window.right() - dx as f32, window.y + dy as f32);
+                h.frame(&state);
+                if let Some(t) = h.ui.windows.tip().cloned().filter(|t| t.0 == "Pyreals") {
+                    found = Some(t.1);
+                }
+            }
+        }
+        found
+    };
+    assert_eq!(
+        tip(Some("dreamweave"), None),
+        Some(vec![pyreal_horizon::ui::game::PYREALS_WITH_BANK.to_owned()])
+    );
+    assert_eq!(tip(None, None), None);
+    let marks = ShopCurrency {
+        held: 12,
+        ..ShopCurrency::default()
+    };
+    assert_eq!(tip(Some("dreamweave"), Some(marks)), None);
+}
+
+fn tapers(part: Option<u32>) -> ShopRow {
+    ShopRow {
+        stack_size: 100,
+        max_stack_size: 100,
+        sell_part: part,
+        plural_name: "Prismatic Tapers".into(),
+        ..row(BREAD, "Prismatic Taper")
+    }
+}
+
+/// The amount asked for the tapers in `requests`.
+fn amount_set(requests: &[UiRequest]) -> Option<u32> {
+    requests.iter().find_map(|r| match r {
+        UiRequest::VendorSetSellAmount { item, amount } if *item == BREAD => Some(*amount),
+        _ => None,
+    })
+}
+
+/// The Sell tab with a sword listed, then a stack of tapers put on it.
+fn tapers_just_listed(part: Option<u32>) -> (Harness, GameState) {
+    let before = shopping(true, Vec::new(), vec![row(SWORD, "Sword")]);
+    let mut h = Harness::with_built_in_art();
+    h.frame(&before);
+    h.frame(&before);
+    assert!(h.ui.windows.sell_number.is_none(), "a sword has no number");
+    let state = shopping(true, Vec::new(), vec![row(SWORD, "Sword"), tapers(part)]);
+    h.frame(&state);
+    (h, state)
+}
+
+/// A press and its release at the middle of `r`, and what both asked for.
+fn press_at(h: &mut Harness, state: &GameState, r: Rect) -> Vec<UiRequest> {
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.press();
+    let mut requests = h.frame(state).requests;
+    h.release();
+    requests.extend(h.frame(state).requests);
+    requests
+}
+
+/// A stack put on the Sell list is its picked row, its number under the list without the
+/// keyboard; the boxes at its ends step it and All takes it back to the whole stack.
+#[test]
+fn a_stack_put_on_the_sell_list_has_its_number_to_sell() {
+    let (mut h, state) = tapers_just_listed(Some(10));
+    let number = h.ui.windows.sell_number.expect("its number is drawn");
+    assert!(!h.input.text_focus, "a drop takes no keyboard");
+    let beside = |dx: f32| Rect::new(number.x + dx, number.y, number.h, number.h);
+    let minus = press_at(&mut h, &state, beside(-number.h));
+    assert_eq!(amount_set(&minus), Some(9));
+    let plus = press_at(&mut h, &state, beside(number.w));
+    assert_eq!(amount_set(&plus), Some(11));
+    let all = press_at(&mut h, &state, beside(number.w + number.h + 20.0));
+    assert_eq!(amount_set(&all), Some(100));
+}
+
+/// Split Selected puts the keyboard in the picked stack's number, and what is typed is entered
+/// for that stack by a click on another row.
+#[test]
+fn split_selected_types_the_number_to_sell() {
+    let (mut h, state) = tapers_just_listed(None);
+    h.input.actions.push(pyreal_horizon::ui::hud::ACTION_SPLIT);
+    h.input.chars.push('t');
+    h.frame(&state);
+    h.frame(&state);
+    for c in ['2', '5'] {
+        h.input.chars.push(c);
+        let out = h.frame(&state);
+        assert_eq!(amount_set(&out.requests), None);
+    }
+    let sword = rows(&h)[0];
+    let requests = press_at(&mut h, &state, sword);
+    assert_eq!(amount_set(&requests), Some(25), "{requests:?}");
+}
+
+/// With the pad, confirming on a stack's row moves the focus to its number, which the d-pad and
+/// the shoulders change, kept within the stack.
+#[test]
+fn the_pad_goes_from_a_stack_to_its_number() {
+    let (mut h, state) = tapers_just_listed(Some(10));
+    h.input.pad.mode = Some(pyreal_horizon::ui::input::PadHints::Cursor);
+    h.frame(&state);
+    let stack = rows(&h)[1];
+    h.move_to(stack.x + 40.0, stack.y + 10.0);
+    h.press();
+    h.frame(&state);
+    let mut wanted = h.input.nav.last.want;
+    h.release();
+    h.frame(&state);
+    wanted = wanted.or(h.input.nav.last.want);
+    let number = h.ui.windows.sell_number.expect("its number is drawn");
+    assert_eq!(wanted, Some(number));
+    assert!(
+        h.input.nav.last.targets.iter().any(|t| t.rect == number),
+        "the focus can rest on it"
+    );
+    h.input.pad.focus = Some(number);
+    for (by, to) in [(1, 11), (-1, 9), (10, 20), (-10, 1)] {
+        h.input.pad.nudge = by;
+        let out = h.frame(&state);
+        assert_eq!(amount_set(&out.requests), Some(to));
+        assert_eq!(h.input.pad.nudge, 0);
+    }
+}
+
+/// While a sale splits its stacks nothing on the tab is changed.
+#[test]
+fn the_sell_tab_waits_while_stacks_are_split() {
+    let (mut h, mut state) = tapers_just_listed(Some(10));
+    let shop = state.shop.as_mut().expect("open");
+    shop.sale_splitting = true;
+    shop.splitting = Some(BREAD);
+    h.frame(&state);
+    let number = h.ui.windows.sell_number.expect("its number is drawn");
+    let plus = Rect::new(number.right(), number.y, number.h, number.h);
+    assert_eq!(amount_set(&press_at(&mut h, &state, plus)), None);
+    let stack = rows(&h)[1];
+    let requests = right_click(&mut h, &state, stack);
+    assert!(
+        !requests
+            .iter()
+            .any(|r| matches!(r, UiRequest::VendorClearList { .. })),
+        "{requests:?}"
+    );
+}

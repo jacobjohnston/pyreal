@@ -5,10 +5,13 @@ mod beacons;
 mod beams;
 mod bodies;
 mod drawn;
+mod eye_glow;
+mod face_cover;
 mod falls;
 mod far;
 mod fountains;
 mod gates;
+mod hood_skin;
 mod lamps;
 mod landmarks;
 mod later_models;
@@ -21,6 +24,7 @@ mod scroll;
 mod snowed;
 mod sun_steps;
 mod variants;
+mod waypoint_beacon;
 mod wet;
 
 use glam::Vec3;
@@ -32,7 +36,7 @@ use pyreal_engine::asset::object::{degrade_chain, object_affine, object_parts};
 use pyreal_engine::asset::texture::{PaletteSwap, PixelLayout, TextureSource};
 use pyreal_engine::camera::Camera;
 use pyreal_engine::cells::{self, CellGraph};
-use pyreal_engine::terrain::{build_block, GroundTextures};
+use pyreal_engine::terrain::{build_block, build_ring_block, GroundTextures};
 use pyreal_engine::world::{ground_height, room_cell};
 use pyreal_primitives::num::math::atan2f;
 use pyreal_primitives::DataId;
@@ -205,6 +209,36 @@ fn holtburgs_ground_is_the_retail_mesh_with_layered_cells() {
                 .iter()
                 .all(|v| v.extra[0] == 10 + u32::try_from(n).unwrap_or(0)));
         }
+    }
+}
+
+/// Past its full-detail blocks retail laid the land in coarser cells: four a side on the second
+/// ring, two on the third and fourth, one beyond.
+#[test]
+fn retails_outer_rings_lay_coarser_cells() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = load_region(&store).expect("the region");
+    let lb: CellLandblock =
+        decode(&store, DbType::LandBlock, landblock_did(0xA9B4)).expect("Holtburg");
+    let table = height_table(&region);
+    for (away, side) in [(1, 8), (2, 4), (3, 2), (4, 2), (5, 1), (25, 1)] {
+        let g = build_ring_block(
+            &lb,
+            &region,
+            &table,
+            0xA9,
+            0xB4,
+            &|_, _| None,
+            0,
+            &mut Requests::default(),
+            None,
+            pyreal_landscape::block_orient(away, 0),
+        );
+        assert_eq!(g.cells.len(), side * side, "{away} blocks away");
+        assert_eq!(g.mesh.triangle_count(), 2 * side * side);
+        let east = g.mesh.vertices.iter().map(|v| v.position[0]);
+        assert_eq!(east.fold(0.0, f32::max), 192.0);
+        assert!(g.mesh.vertices.iter().all(|v| v.normal[2] > 0.0));
     }
 }
 

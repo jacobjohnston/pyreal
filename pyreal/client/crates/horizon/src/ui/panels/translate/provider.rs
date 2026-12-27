@@ -55,7 +55,7 @@ fn free_key(key: &str) -> bool {
 
 /// What is said of an address [`address_ok`] refuses.
 pub const NOT_SECURE: &str =
-    "The address must start with https:// unless the server is on this computer.";
+    "The address must begin with https:// unless the service runs on this computer.";
 
 /// A request to send: where, its headers and its body (JSON).
 #[derive(Debug, Clone, PartialEq, Eq)]

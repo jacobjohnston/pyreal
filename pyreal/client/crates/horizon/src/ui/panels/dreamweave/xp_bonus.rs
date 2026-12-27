@@ -45,8 +45,8 @@ static SUMMARY_NONE: LazyLock<Regex> =
 static DURATION: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:(\d+)h (\d+)m|(\d+)m (\d+)s|(\d+)([hms]))$"));
 
-/// The server's default cap, a day; a reading above it raises it.
-pub const DEFAULT_CAP: f64 = 86_400.0;
+/// The most the server banks, 12 hours as its wiki gives it; a reading above it raises it.
+pub const DEFAULT_CAP: f64 = 43_200.0;
 /// Two bank or summary readings this far apart (seconds) can tell spending from banking.
 const INFER_AFTER: f64 = 50.0;
 /// ...by a change of at least this many seconds.
@@ -309,12 +309,14 @@ impl XpBonus {
         self.state == State::Active && self.remaining(now) > 0.0
     }
 
-    /// Its name: "Double XP" while the bonus is +100% or not known yet, else "XP bonus +50%".
+    /// Its name: "Double XP" at +100%, "XP bonus +75%" at another size, and "XP bonus" until
+    /// the server has said its size.
     #[must_use]
     pub fn title(&self) -> String {
         match self.percent {
-            Some(p) if p != 100 => format!("XP bonus +{p}%"),
-            _ => "Double XP".to_owned(),
+            Some(100) => "Double XP".to_owned(),
+            Some(p) => format!("XP bonus +{p}%"),
+            None => "XP bonus".to_owned(),
         }
     }
 
@@ -431,5 +433,18 @@ mod tests {
         ] {
             assert_eq!(kind(not), None, "{not}");
         }
+    }
+    #[test]
+    fn the_bonus_is_named_by_its_size_once_the_server_has_said_it() {
+        let mut b = XpBonus::default();
+        assert_eq!(b.title(), "XP bonus", "not said yet");
+        assert!(
+            (b.cap - 43_200.0).abs() < f64::EPSILON,
+            "12 hours until a reading says more"
+        );
+        b.percent = Some(75);
+        assert_eq!(b.title(), "XP bonus +75%");
+        b.percent = Some(100);
+        assert_eq!(b.title(), "Double XP");
     }
 }

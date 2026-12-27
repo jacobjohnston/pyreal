@@ -1,12 +1,12 @@
 //! The game keys the interface answers itself: Tab through the monsters by distance, the use key,
-//! F1 to F9 for the fellowship, T for the stack splitter and Escape to close, let go of the
+//! F1 to F9 for the fellowship, Split Selected for the stack splitter and Escape to close, let go of the
 //! selection and log out.
 
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::ui::game::{Blip, BlipKind, GameState, Item, Relation, Target};
 use pyreal_horizon::ui::hud::{
     escape_deselects, escape_logs_out, fellow_in_reach, tab_target, ACTION_CLOSEST_THING,
-    ACTION_NEXT_MONSTER, ACTION_PICK_UP, ACTION_PREVIOUS_MONSTER, ACTION_USE,
+    ACTION_NEXT_MONSTER, ACTION_PICK_UP, ACTION_PREVIOUS_MONSTER, ACTION_SPLIT, ACTION_USE,
 };
 use pyreal_primitives::ObjectId;
 
@@ -377,8 +377,10 @@ fn escape_closes_the_top_window_then_lets_go_of_the_selection_then_asks_to_log_o
     assert!(h.ui.hud.log_out_asked(), "asked");
 }
 
+/// Whatever key it is bound to; the T key itself does nothing.
 #[test]
-fn t_puts_the_keyboard_in_the_stack_splitter_s_number() {
+fn split_selected_puts_the_keyboard_in_the_stack_splitter_s_number() {
+    assert!(pyreal_horizon::ui::takes_action(ACTION_SPLIT));
     let mut state = world();
     selecting(&mut state, ObjectId(0x8000_0070), Relation::Object);
     state.target.as_mut().unwrap().look = Some(Item {
@@ -390,6 +392,10 @@ fn t_puts_the_keyboard_in_the_stack_splitter_s_number() {
     h.frame(&state);
     h.frame(&state);
     h.input.keys.push(0x54);
+    h.frame(&state);
+    assert!(h.ui.windows.part_of_stack().is_none(), "the T key alone");
+    h.input.actions.push(ACTION_SPLIT);
+    h.input.chars = vec!['4'];
     h.frame(&state);
     h.input.chars = vec!['7'];
     let typed = h.frame(&state).requests;

@@ -30,6 +30,8 @@ pub struct FellowEntry {
     ///
     /// \[measured\]
     pub xp_percent: i32,
+    /// The same share in tenths of a percent, rounded: what a server with its own shares shows.
+    pub xp_permille: i32,
     pub current_health: u32,
     pub max_health: u32,
     pub current_stamina: u32,

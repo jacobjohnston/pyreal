@@ -288,6 +288,7 @@ pub fn prepare_object_dispatch<H: ObjectAppearance>(
         // is the only body there is.
         let is_player = stream.player() == Some(id);
         let is_creature = stream.world.weenie(id).is_some_and(|w| w.is_creature());
+        let is_corpse = stream.world.weenie(id).is_some_and(|w| w.is_corpse());
         let is_door = stream.world.weenie(id).is_some_and(|w| w.is_door());
         let selectable = stream.world.found_object_accepted(id);
         let wcid = stream.world.weenie(id).map_or(0, |w| w.pwd.wcid);
@@ -325,6 +326,7 @@ pub fn prepare_object_dispatch<H: ObjectAppearance>(
                 },
                 is_player,
                 is_creature,
+                is_corpse,
                 is_door,
                 selectable,
                 wcid,
@@ -490,7 +492,10 @@ pub fn sync_objects<H: ObjectAppearance>(
         // The parent travels with the position: a position event clears the parent and a
         // parent event clears the position. `server_position` is the wire's edge; the achieved
         // position comes off the body.
-        if let Some((pos, par)) = stream.presence(id).map(|p| (p.server_position, p.parent)) {
+        let mut waiting = false;
+        if let Some(p) = stream.presence(id) {
+            let (pos, par) = (p.server_position, p.parent);
+            waiting = p.update_waiting();
             let mut was: Option<Option<(ObjectId, u32)>> = None;
             if let Some(o) = ws.objects.get_mut(&id) {
                 // The interface flag can change after the create.
@@ -521,7 +526,7 @@ pub fn sync_objects<H: ObjectAppearance>(
         }
         // A new placement re-poses an object, except under a playing animation (the placement is
         // only what the sequence falls back to).
-        if let Some(pid) = stream.take_pending_placement(id) {
+        if let Some(pid) = waiting.then(|| stream.take_pending_placement(id)).flatten() {
             if let Some(o) = ws.objects.get_mut(&id) {
                 if !o.sim.driver.borrow().sequence.has_anims() && o.placement != pid {
                     o.placement = pid;
@@ -537,7 +542,7 @@ pub fn sync_objects<H: ObjectAppearance>(
             }
         }
         // Movement unpacking for a remote object resolves ids against the whole object table.
-        if let Some(buf) = stream.take_movement(id) {
+        if let Some(buf) = waiting.then(|| stream.take_movement(id)).flatten() {
             if ws.objects.contains_key(&id) {
                 apply_movement(ws, counters, id, &buf, stream, player == Some(id));
             }
@@ -551,7 +556,7 @@ pub fn sync_objects<H: ObjectAppearance>(
             }
         }
         // Velocity, then angular velocity, unconditionally on each other.
-        if let Some((velocity, omega)) = stream.take_vector_update(id) {
+        if let Some((velocity, omega)) = waiting.then(|| stream.take_vector_update(id)).flatten() {
             let now = ws.last_object_time;
             let body = ws
                 .character

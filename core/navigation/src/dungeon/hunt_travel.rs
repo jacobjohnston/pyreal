@@ -16,11 +16,10 @@
 //! are walked round like a portal's circle. A walk is laid by the route maker
 //! ([`super::route_maker::try_build_route`], the floor's way first) to the goal's spot.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::explore::{door_openings, doorway_at};
-use super::explore_run::BLOCKER_IN_DOORWAY_METERS;
+use super::explore_run::{BLOCKER_IN_DOORWAY_METERS, WOULD_NOT_OPEN};
 use super::explore_travel::{BlockerCandidate, BlockerDoorway, DoorCandidate};
 use super::floor_map::Avoid;
 use super::floor_patrol::floor_graph;
@@ -28,7 +27,7 @@ use super::graph::Graph;
 use super::map::DungeonMap;
 use super::pathfinder::{cell_at, LaidRoute};
 use super::patrol::{try_get_dun_world, DunBuildRefusal, DunRouteWorld, PatrolAsk, PatrolOutcome};
-use super::portals::{portal_closed_openings, without_openings};
+use super::portals::{portal_closed_openings, without_doors, without_openings};
 use super::route_maker::{
     try_build_route, walk_distances_from, DunTarget, RouteAnswer, RouteExtras, RouteWorld,
 };
@@ -45,6 +44,9 @@ pub struct HuntAsk {
     pub want_graph: bool,
     /// The openings of the shut doors and of the things in doorways known, closed for the walk.
     pub closed: BTreeSet<u64>,
+    /// The locked and unusable doors' among them with Auto-Unlock Doors off: closed even where the
+    /// character's cell has no other. `None` with it on, as a key or lockpick may open one yet.
+    pub doors: Option<BTreeSet<u64>>,
     /// Doors seen shut since, to be placed in their openings (`ScanShutDoorsInto`).
     pub door_candidates: Vec<DoorCandidate>,
     /// Things seen that may stand in a doorway (`ScanBlockersInto`).
@@ -122,15 +124,24 @@ pub fn hunt_outcome(
     };
 
     // The doors shut to the character and the things in doorways, placed on the map.
+    let mut doors = h.doors.clone();
     let mut closed: BTreeSet<u64> = h.closed.clone();
     closed.extend(ask.stuck_edges.iter().copied());
     for c in &h.door_candidates {
         let s = &c.sighting;
-        let edges: BTreeSet<u64> =
-            door_openings(&m.graph, Some(&m.geometry), s.cell, s.x, s.y, s.z)
-                .into_iter()
-                .collect();
+        let edges: BTreeSet<u64> = door_openings(
+            &m.graph,
+            Some(&m.geometry),
+            s.cell,
+            (s.x, s.y, s.z),
+            s.facing,
+        )
+        .into_iter()
+        .collect();
         closed.extend(edges.iter().copied());
+        if let Some(d) = doors.as_mut().filter(|_| c.why != WOULD_NOT_OPEN) {
+            d.extend(edges.iter().copied());
+        }
         answer.doors_placed.push((s.id, edges));
     }
     for b in &h.blocker_candidates {
@@ -196,11 +207,10 @@ pub fn hunt_outcome(
             None,
         ));
     }
-    let graph: Cow<'_, Graph> = if shut.is_empty() {
-        Cow::Borrowed(w.graph)
-    } else {
-        Cow::Owned(without_openings(w.graph, &shut, w.start_cell).into_owned())
-    };
+    // ORDER-OK: lookup only.
+    let doors: HashSet<u64> = doors.unwrap_or_default().into_iter().collect();
+    let no_doors = without_doors(w.graph, &doors);
+    let graph = without_openings(&no_doors, &shut, w.start_cell);
     let mut portals = w.portals.clone();
     portals.extend(stuck_spots);
     portals.extend(ask.hazard_spots.iter().cloned());

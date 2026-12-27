@@ -272,6 +272,12 @@ pub struct Fight {
     pub cleaves: Vec<u32>,
     /// Debuff casts the monster resists, in order.
     pub resists: VecDeque<bool>,
+    /// A debuff's line comes a second before its cast's answer, as ACE sends them.
+    pub line_first: bool,
+    /// The debuff cast whose line went out, answered after this many more ticks.
+    told: Option<(crate::ActionId, u32)>,
+    /// No line tells of a debuff that lands, as when a bolt meets a wall.
+    pub untold: bool,
     /// Attacks the server refuses, with why.
     pub refuse: VecDeque<String>,
     /// Casts the server refuses, with why.
@@ -373,6 +379,9 @@ impl Fight {
             blow: 40,
             cleaves: Vec::new(),
             resists: VecDeque::new(),
+            line_first: false,
+            told: None,
+            untold: false,
             refuse: VecDeque::new(),
             refuse_casts: VecDeque::new(),
             refuse_walks: None,
@@ -478,6 +487,16 @@ impl Fight {
             .spells
             .iter()
             .any(|s| s.id == spell && matches!(s.kind, SpellKind::Attack(..)))
+    }
+
+    fn is_debuff(&self, cmd: &Command) -> bool {
+        let Command::Cast { spell, .. } = cmd else {
+            return false;
+        };
+        self.field
+            .spells
+            .iter()
+            .any(|s| s.id == *spell && matches!(s.kind, SpellKind::Debuff(..)))
     }
 
     /// Give `id` `hp` points of health.
@@ -590,6 +609,17 @@ impl Fight {
                 continue;
             };
             if matches!(&cmd, Command::Attack { target, .. } if self.unanswered.contains(target)) {
+                continue;
+            }
+            if self.line_first && self.is_debuff(&cmd) {
+                match self.told {
+                    Some((told, 0)) if told == id => self.world.answer(id, Ok(())),
+                    Some((told, left)) if told == id => self.told = Some((id, left - 1)),
+                    _ => match self.carry_out(&cmd) {
+                        Ok(()) => self.told = Some((id, 9)),
+                        r => self.world.answer(id, r),
+                    },
+                }
                 continue;
             }
             let r = self.carry_out(&cmd);
@@ -790,7 +820,7 @@ impl Fight {
                 self.combine(*item, *target);
             }
             Command::Take { .. } if self.no_room => {
-                return Err("Your packs have no room for it.".into());
+                return Err("No free pack space is available.".into());
             }
             Command::Take { item, .. } => {
                 for w in self.field.weapons.iter_mut().filter(|w| w.id == *item) {
@@ -928,7 +958,7 @@ impl Fight {
                                 other: Some(t),
                                 name,
                             });
-                        } else {
+                        } else if !self.untold {
                             self.events.push(CombatEvent::Landed {
                                 other: Some(t),
                                 name,

@@ -90,18 +90,20 @@ pub fn archer() -> Vec<Ability> {
             max_rank: 3,
             cost: &[1],
             skill: Some("Assess Creature"),
-            summary: "Missile volleys and spell hits have a chance to pin a monster in place for a few seconds. It can still attack and cast, and is slowed after the pin ends.",
+            summary: "Missile volleys and spell hits have a chance to pin a monster in place for a few seconds. It can still attack and cast, but it hits for less, and it is slowed after the pin ends.",
             rows: vec![
                 add_cap("Chance to pin (once per volley)", "%", 20.0, &[10.0, 20.0, 30.0]),
                 fixed("Pin holds the target", "s", &[5.0]),
                 fixed("Immune to another pin for", "s", &[8.0]),
                 fixed("Then movement speed is cut to (of normal)", "%", &[20.0]),
                 fixed("Slow lasts", "s", &[10.0]),
+                add_cap("Damage it deals while pinned or slowed is cut by (any rank)", "%", 20.0, &[30.0]),
             ],
             notes: &[
                 "One roll per missile volley: every arrow of a winning volley pins. Each damaging spell projectile rolls on its own.",
                 "The skill can add at most 20 points of chance (rank 3 reaches that around Assess Creature 476 Specialized or 741 Trained).",
                 "Monsters only. The 8 s immunity and the 10 s slow start when the pin ends. The slow is not in the in-game description.",
+                "The damage cut covers the monster's melee, missile and spell hits on players and combat pets, never its damage over time. The skill can add at most 20 points to it, for 50% (near Assess Creature 741 Trained or 476 Specialized).",
             ],
         },
         Ability {
@@ -139,6 +141,26 @@ pub fn archer() -> Vec<Ability> {
                 "The second volley is a full volley, with Multishot arrows too. A Double Volley gear mod adds points on top.",
             ],
         },
+        Ability {
+            name: "Hunter's Echo",
+            class: Class::Archer,
+            tier: 3,
+            max_rank: 1,
+            cost: &[3],
+            skill: Some("Assess Creature"),
+            summary: "While you hold a missile weapon, an Aetheria surge or your cloak's spell proc calls a copy of you for a few seconds. It draws the monsters attacking you onto itself and shoots them with your own bow and arrows.",
+            rows: vec![
+                add_cap("Echo lasts", "s", 2.0, &[6.0]),
+                fixed("Echoes out at once", "", &[1.0]),
+            ],
+            notes: &[
+                "The skill can add at most 2 seconds, for 8 in all (near Assess Creature 370 Trained or 238 Specialized). A new trigger while the Echo lives renews its health and time. It has no cooldown.",
+                "It shoots at your pace and accuracy, Multishot and Double Volley included. Its arrows deal your damage and its kills are yours. It keeps the bow you held when it appeared, even if you switch weapons.",
+                "It has your level, attributes, health and defenses, and players cannot harm it. When your cloak is the trigger, the Echo takes the hit that fired the proc in your place.",
+                "The triggers are Taunt's: an Aetheria surge or a cloak spell-proc roll. With /summonaggro on, it also starts fights with monsters that have not engaged you.",
+                "Costs 3 points for its single rank. Monsters only (PvE).",
+            ],
+        },
     ]
 }
 
@@ -169,7 +191,7 @@ pub fn rogue() -> Vec<Ability> {
             summary: "You and your fellowship deal extra damage to a target carrying a debuff or crowd-control effect that one of you applied.",
             rows: vec![mult("Extra damage against a debuffed target", "%", &[2.0, 4.0, 6.0, 8.0, 10.0])],
             notes: &[
-                "Counts Weakened Blood, a taunt, Pocket Sand blindness, Hunter's Mark, Imperil and any elemental Vulnerability.",
+                "Counts Weakened Blood, a taunt (the Taunt ability's taunt on a hit does not count), Pocket Sand blindness, Hunter's Mark, Imperil and any elemental Vulnerability.",
                 "The debuff can be yours or a fellowship member's. Monsters only; no cap on the skill's gain.",
             ],
         },
@@ -186,7 +208,7 @@ pub fn rogue() -> Vec<Ability> {
                 fixed("Cap on Parry + Shield Block together", "%", &[50.0]),
             ],
             notes: &[
-                "Melee only, and only against monsters. A parry does not trigger Thorns.",
+                "Melee only, and only against monsters. By the patch notes of 2026-12-18 a parry triggers Thorns when you have a shield equipped; the code snapshot, which is older, has a parry reflect nothing.",
                 "Pooled with Shield Block: if the two together pass 50%, both are scaled down in proportion until they total 50%.",
                 "The skill's gain on Parry has no cap of its own; the pooled 50% is the only ceiling.",
             ],
@@ -209,7 +231,7 @@ pub fn rogue() -> Vec<Ability> {
         Ability {
             name: "Acid Proc",
             class: Class::Rogue,
-            tier: 2,
+            tier: 3,
             max_rank: 3,
             cost: &[2],
             skill: Some("Alchemy"),
@@ -243,7 +265,7 @@ pub fn rogue() -> Vec<Ability> {
         Ability {
             name: "Killer Instinct",
             class: Class::Rogue,
-            tier: 3,
+            tier: 2,
             max_rank: 3,
             cost: &[2],
             skill: Some("Sneak Attack"),

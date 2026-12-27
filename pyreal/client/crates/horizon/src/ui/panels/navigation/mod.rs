@@ -57,6 +57,8 @@ pub enum NavKind {
     Checkpoint,
     Portal,
     Recall,
+    /// A carried item used, which sends the character somewhere.
+    Item,
     Pause,
     Chat,
     Vendor,
@@ -369,14 +371,22 @@ pub type PlannedStep = (NavPlanned, MapSpot, Option<u32>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavPlanned {
     Point,
-    /// Use the portal of this name; it lets out at `exit`.
+    /// Use the portal of this name, or talk to the person of it who sends the character on
+    /// (`sender`); it lets out at `exit`.
     Portal {
         name: String,
         exit: MapSpot,
+        sender: bool,
     },
     /// Cast this recall spell; it lands at `lands`.
     Recall {
         spell: u32,
+        lands: MapSpot,
+    },
+    /// Use this carried item, which sends the character by `recall`; it lands at `lands`.
+    Item {
+        name: String,
+        recall: pyreal_navigation::Recall,
         lands: MapSpot,
     },
     Chat(String),

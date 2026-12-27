@@ -15,6 +15,7 @@ fn whole(distance: f32, colour: u32) -> Vec<Vertex> {
         position: [x, y, distance],
         colour,
         uv: [0.5, 0.5],
+        grey: 0.0,
     };
     vec![
         v(-1.0, 1.0),
@@ -129,4 +130,28 @@ fn marks_in_the_world_hide_behind_it() {
         o.push_world(WHITE, Blend::Image, s, &both, None);
     });
     assert!(red > 0.99, "the later triangles are on top: {red}");
+}
+
+#[test]
+fn a_greyed_picture_and_text_lose_their_colour_and_keep_their_alpha() {
+    let engine = super::engine();
+    let mut overlay = Overlay::new(&engine.gpu);
+    overlay.upload(&engine.gpu, WHITE, 1, 1, &[vec![255, 255, 255, 255]]);
+    let mut drawn = |blend, grey: f32| {
+        let mut quad = whole(0.0, 0x80FF_0000);
+        for v in &mut quad {
+            v.grey = grey;
+        }
+        overlay.begin();
+        overlay.push(WHITE, blend, Sampling::default(), &quad, None);
+        let _ = overlay.finish(&engine.gpu, (16, 16));
+        let px = pyreal_engine::read_texture(&engine.gpu, overlay.texture().expect("drawn"), 4);
+        [px[0], px[1], px[2], px[3]]
+    };
+    for blend in [Blend::Image, Blend::Text] {
+        assert_eq!(drawn(blend, 0.0), [128, 0, 0, 128]);
+        let [r, g, b, a] = drawn(blend, 1.0);
+        assert!(r == g && g == b && (37..=39).contains(&r), "{r} {g} {b}");
+        assert_eq!(a, 128);
+    }
 }

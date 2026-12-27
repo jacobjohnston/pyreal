@@ -12,8 +12,7 @@ pub const CAPTION: &str = "Portal Style";
 
 /// What the menu does, for the row's tooltip.
 pub const NOTE: &str =
-    "Original uses AC's portal swirl. Enhanced draws a more modern take on in-world and loading \
-     screen portals.";
+    "Original uses the classic AC portal swirl. Enhanced changes the appearance of portals in the world and on loading screens.";
 
 /// The original swirl.
 pub const ORIGINAL: i32 = 0;

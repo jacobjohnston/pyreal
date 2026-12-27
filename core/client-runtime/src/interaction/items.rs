@@ -138,6 +138,28 @@ impl Interaction {
             && !game.is_owned_by_player(id)
     }
 
+    /// The first empty shortcut slot, passing over the slots the interface holds.
+    fn first_free_shortcut(&self, game: &pyreal_client_model::World) -> Option<usize> {
+        (0..self.shortcut_slots()).find(|i| self.shortcut_free(*i, game))
+    }
+
+    /// The first empty shortcut slot to the right of `index`, passing over the slots the
+    /// interface holds: the game's slots wrap round before any past them, and one of those looks
+    /// on to the last before it starts from the first.
+    fn first_free_shortcut_right_of(
+        &self,
+        index: usize,
+        game: &pyreal_client_model::World,
+    ) -> Option<usize> {
+        let game_slots = pyreal_client_model::player::SHORTCUT_SLOTS;
+        let all = self.shortcut_slots();
+        let turn = if index < game_slots { game_slots } else { all };
+        (index + 1..turn)
+            .chain(0..=index.min(turn - 1))
+            .chain(turn..all)
+            .find(|i| self.shortcut_free(*i, game))
+    }
+
     /// The toolbar-drop shortcut arm, past the ancestor sweep
     /// (which `ShortcutBar::slot_under` has already run to produce `slot`).
     ///
@@ -149,31 +171,9 @@ impl Interaction {
     /// removed rather than a bool: dropping onto an occupied slot pushes its occupant rightwards
     /// instead of destroying the shortcut.
     ///
-    /// The search runs to the last of all eighteen slots before it wraps, so when the visible row
-    /// is full to the right of `n` the occupant lands in the hidden second row: it stays a
+    /// The search runs to the last of the game's eighteen slots before it wraps, so with one row
+    /// shown and full to the right of `n` the occupant lands in the hidden second row: it stays a
     /// shortcut, and its picture keeps the second row's plate, which has no figure on it.
-    /// The player module's first empty shortcut slot, passing over the slots the interface
-    /// holds.
-    fn first_free_shortcut(&self, game: &pyreal_client_model::World) -> Option<usize> {
-        let held = self.held_shortcut_slots;
-        (0..pyreal_client_model::player::SHORTCUT_SLOTS)
-            .find(|i| game.player_system.shortcut_empty(*i) && held & (1 << i) == 0)
-    }
-
-    /// The player module's first empty shortcut slot to the right of `index`, wrapping round,
-    /// passing over the slots the interface holds.
-    fn first_free_shortcut_right_of(
-        &self,
-        index: usize,
-        game: &pyreal_client_model::World,
-    ) -> Option<usize> {
-        let held = self.held_shortcut_slots;
-        let last = pyreal_client_model::player::SHORTCUT_SLOTS;
-        (index + 1..last)
-            .chain(0..=index.min(last - 1))
-            .find(|i| game.player_system.shortcut_empty(*i) && held & (1 << i) == 0)
-    }
-
     pub(super) fn shortcut_drop(
         &mut self,
         item: ObjectId,
@@ -256,7 +256,11 @@ impl Interaction {
         let slot = match slot {
             Some(n) => n,
             None => {
-                if game.player_system.shortcut_slot_of(item).is_some() {
+                // One in a slot the interface no longer shows is moved to one it does.
+                if self
+                    .shortcut_slot_of(item, game)
+                    .is_some_and(|n| n < self.shortcut_slots())
+                {
                     return refuse(
                         out,
                         format!("There is already a shortcut to the {}", name(game)),
@@ -266,7 +270,7 @@ impl Interaction {
                     return refuse(out, "There are no free shortcut slots".to_owned());
                 }
                 // Past the last slot, which `add_shortcut` reads as "the first empty one".
-                pyreal_client_model::player::SHORTCUT_SLOTS
+                usize::MAX
             }
         };
         // Remove the item's existing shortcut, then add it at the slot, both with server
@@ -291,7 +295,7 @@ impl Interaction {
     ) -> bool {
         // A slot outside the shortcut slots takes the first empty one instead and
         // gives up when there is none. A zero id is a no-op.
-        let slot = if slot < pyreal_client_model::player::SHORTCUT_SLOTS {
+        let slot = if slot < self.shortcut_slots() {
             slot
         } else {
             match self.first_free_shortcut(game) {
@@ -301,6 +305,12 @@ impl Interaction {
         };
         if item.0 == 0 {
             return false;
+        }
+        // A slot past the game's is this computer's: nothing is sent.
+        if slot >= pyreal_client_model::player::SHORTCUT_SLOTS {
+            self.put_more_shortcut(slot, item);
+            self.stats.shortcuts_added += 1;
+            return true;
         }
         let sc = pyreal_protocol::login::ShortCutData {
             index: i32::try_from(slot).unwrap_or(-1),
@@ -333,7 +343,11 @@ impl Interaction {
         game: &mut pyreal_client_model::World,
         req: &mut RecordingRequests,
     ) -> Option<usize> {
-        let slot = game.player_system.shortcut_slot_of(item)?;
+        let past = self.drop_more_shortcut(item);
+        let Some(slot) = game.player_system.shortcut_slot_of(item) else {
+            self.stats.shortcuts_removed += u64::from(past.is_some());
+            return past;
+        };
         game.player_system.remove_shortcut(slot);
         pyreal_client_model::RequestSink::send(
             req,
@@ -355,7 +369,7 @@ impl Interaction {
         game: &mut pyreal_client_model::World,
         req: &mut RecordingRequests,
     ) -> Option<ObjectId> {
-        let id = game.player_system.shortcut_at(slot)?;
+        let id = self.shortcut_at(slot, game)?;
         self.remove_shortcut(id, game, req);
         Some(id)
     }

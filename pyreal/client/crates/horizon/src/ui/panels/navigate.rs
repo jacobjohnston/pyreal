@@ -138,14 +138,16 @@ impl Windows {
         });
     }
 
-    /// Where `to` stands, in its cell and at its height, when it is the corpse marked on the land
+    /// Where `to` stands, in its cell and at its height, when it is a corpse marked on the land
     /// or one of the world's places: the one of its name, else the nearest.
     fn stands_at(&self, to: &Destination) -> Option<Position> {
         let off = |ns: f64, ew: f64| {
             pyreal_primitives::num::math::hypot(ns - to.ns, ew - to.ew)
                 * crate::ui::waypoint::METRES_PER_UNIT
         };
-        if let Some(c) = self.waypoints.corpse.active {
+        let marker = &self.waypoints.corpse;
+        let corpses = marker.record().into_iter();
+        for c in corpses.chain(marker.shown().rev().map(|m| m.corpse)) {
             if let (false, Some(cell), Some(z)) = (c.in_dungeon, c.cell, c.z) {
                 if off(c.ns, c.ew) <= SAME_SPOT {
                     let (x, y) = super::map::local_in(cell, c.ns, c.ew);
@@ -226,7 +228,7 @@ impl Windows {
         if replans >= MAX_REPLANS {
             let why = &self.automation.view.combat.hunt.trip_again.1;
             let said = format!(
-                "Navigate stopped: {why} The way was planned again {MAX_REPLANS} times already."
+                "Navigation stopped. {why} The route has already been recalculated {MAX_REPLANS} times."
             );
             self.navigate_said(said, now);
             return;
@@ -278,7 +280,13 @@ impl Windows {
         let legs = match &state.travel.plan {
             Some(Ok(legs)) => legs,
             Some(Err(why)) => {
-                self.navigate_said(format!("No route to {name}. {why}"), now);
+                let mut said = format!("No route to {name}. {why}");
+                // Planned again: what stopped the trip says more than what is left without it.
+                if self.navigate.replans > 0 {
+                    let stopped = &self.automation.view.combat.hunt.trip_again.1;
+                    said = format!("{stopped} {said}");
+                }
+                self.navigate_said(said, now);
                 return;
             }
             None => return,

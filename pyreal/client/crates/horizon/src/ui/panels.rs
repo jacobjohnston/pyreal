@@ -24,6 +24,7 @@ use pyreal_client_contract::view::ItemRunKind;
 
 pub mod admin;
 mod art_packs;
+mod augments;
 pub mod automation;
 pub mod away_report;
 pub mod bug_report;
@@ -37,8 +38,10 @@ mod enlighten;
 pub mod equipment_sets;
 mod examine;
 pub mod exploration_tab;
+pub mod fellowship_tools;
 pub mod file_exchange;
 pub mod find_feature;
+pub mod gear_mods;
 pub mod global_inventory;
 pub mod group;
 pub(crate) mod hotkey_actions;
@@ -52,6 +55,7 @@ pub mod timed_commands;
 pub mod trade_shop;
 pub mod translate;
 pub use items::loot_all_request;
+pub mod dailies;
 mod journal;
 pub use journal::{timer_rows, timer_rows_with, JournalTab, TimerAction, TimerRow};
 pub use reading::{
@@ -62,6 +66,7 @@ pub use spells::{
 };
 pub mod loot_editor;
 pub mod map;
+pub mod map_pins;
 mod map_spawns;
 pub mod map_teleport;
 pub mod marks;
@@ -91,6 +96,7 @@ pub mod sort;
 mod spells;
 mod split;
 mod stats;
+mod taker_links;
 pub mod tidy;
 pub mod titles;
 pub mod tracker;
@@ -180,13 +186,15 @@ pub enum WindowId {
     Translate,
     /// RynthSuite's Trade Shop: the player's own shop run from tells.
     TradeShop,
+    /// The luminance auras and augmentations the character has.
+    Augmentations,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -235,6 +243,7 @@ impl WindowId {
         Self::GlobalInventory,
         Self::Translate,
         Self::TradeShop,
+        Self::Augmentations,
     ];
 
     /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
@@ -280,6 +289,7 @@ impl WindowId {
             "admin" => Self::Admin,
             "bug-report" | "report-a-bug" => Self::BugReport,
             "enlightenment" => Self::Enlightenment,
+            "augmentations" => Self::Augmentations,
             "rynthai" | "rynth" => Self::RynthAi,
             "monsters" | "monster-rules" => Self::Monsters,
             "navigation" | "nav" | "routes" => Self::Navigation,
@@ -333,6 +343,7 @@ impl WindowId {
             Self::Admin => "Admin",
             Self::BugReport => "Report a Bug",
             Self::Enlightenment => "Enlightenment",
+            Self::Augmentations => "Augmentations",
             Self::AwayReport => "While You Were Away",
             Self::PlayerShop => "Player Shop",
             Self::RynthAi => "RynthAi",
@@ -395,6 +406,8 @@ impl WindowId {
             Self::Admin => ((880.0, 654.0), (300.0, 100.0)),
             Self::BugReport => ((600.0, 494.0), (420.0, 130.0)),
             Self::Enlightenment => ((520.0, 520.0), (660.0, 120.0)),
+            // Tall enough for the auras without a scrollbar.
+            Self::Augmentations => ((600.0, 440.0), (640.0, 140.0)),
             Self::AwayReport => ((600.0, 580.0), (20.0, 150.0)),
             Self::PlayerShop => ((520.0, 420.0), (300.0, 160.0)),
             // Sized by its panel and drawers: [`Windows::geometry_of`].
@@ -435,7 +448,7 @@ impl WindowId {
             Self::Meta => ((560.0, 560.0), (600.0, 120.0)),
             // RynthSuite's Edit Meta Rule window's size, beside the Meta panel.
             Self::MetaRule => ((480.0, 420.0), (640.0, 180.0)),
-            // The card's commands with their words beside them, and room for its seven tabs.
+            // The card's commands with their words beside them, and room for its nine tabs.
             Self::DreamWeave => ((900.0, 620.0), (500.0, 110.0)),
             // Sized by its nodes and placed in turn: [`Windows::geometry_of`].
             Self::Plugin(n) => {
@@ -568,6 +581,14 @@ pub fn slot_drop(mask: u32, places: u32) -> Option<pyreal_client_contract::view:
         .find(|(_, m, _)| *m == mask)
         .map_or(0, |(_, _, s)| *s as u32);
     Some(pyreal_client_contract::view::DropTarget::EquipLocation { mask, side })
+}
+
+/// The slots the inventory draws for a pack: its capacity, and everything in one holding more. A
+/// pack that says no number, or no limit, is filled out to whole rows of `cols`.
+fn pack_slots(capacity: Option<u32>, items: usize, cols: usize) -> usize {
+    capacity.map_or(items.div_ceil(cols).max(1) * cols, |c| {
+        (c as usize).max(items)
+    })
 }
 
 /// The space between the Character window's figure and its slots and the sheet beside them.
@@ -703,6 +724,8 @@ pub struct Windows {
     /// Where the Character window shows the paper doll this frame, and how many quads of the
     /// draw list are under it.
     pub doll: Option<(Rect, usize)>,
+    /// How far the player has turned the paper doll.
+    pub doll_turn: crate::ui::turn::Turn,
     /// The settings the Options window offers.
     pub options: Vec<OptionRow>,
     /// The character's own options, the server keeps: each section's heading and its switches,
@@ -752,6 +775,12 @@ pub struct Windows {
     vendor_scroll: f32,
     basket_selected: Option<pyreal_primitives::ObjectId>,
     basket_scroll: f32,
+    /// The items on the Sell list as last seen, and whether each is a stack; whether the picked
+    /// stack's number to sell takes the keyboard (or the pad's focus) when it is next drawn; and
+    /// where that number was drawn this frame.
+    sell_listed: Vec<(pyreal_primitives::ObjectId, bool)>,
+    sell_number_wanted: bool,
+    pub sell_number: Option<Rect>,
     /// The trade window: whether it is up for the game's trade, and its two lists' scrolls.
     trade_shown: bool,
     trade_scroll: (f32, f32),
@@ -770,6 +799,8 @@ pub struct Windows {
     /// date, what is being typed for a new fellowship and a new friend, which text box has the
     /// keyboard, and the rows chosen.
     fellowship_updates: bool,
+    /// DreamWeave's fellowship finder and its leader's tools.
+    pub fellowship_tools: fellowship_tools::Tools,
     /// Whether the HUD shows its party bars, which need the fellowship's updates.
     pub party_bars: bool,
     allegiance_updates: bool,
@@ -812,6 +843,9 @@ pub struct Windows {
     contract_selected: Option<u32>,
     abandon_asked: Option<(u32, String)>,
     titles_scroll: f32,
+    /// The Augmentations window's tab, and how far its list is scrolled.
+    augments_tab: usize,
+    augments_scroll: f32,
     /// The Titles tab's search, sort, the title chosen in it, and when each title came.
     title_search: String,
     title_sort: titles::TitleSort,
@@ -892,6 +926,12 @@ pub struct Windows {
     item_details: Vec<item_tip::DetailPanel>,
     /// Details kept from an earlier assessment of an item not in view, to draw this frame.
     kept_detail: Option<item_tip::DetailPanel>,
+    /// What an item is good for and who takes it, for the end of its details.
+    item_notes: crate::ui::item_notes::ItemNotes,
+    /// The ways to the people named in the examine window's item, and the names drawn as links
+    /// this frame, for tests.
+    taker_ways: crate::ui::item_notes::takers::TakerWays,
+    pub taker_links: Vec<(Rect, crate::ui::waypoint::Waypoint)>,
     /// An item Paste to Chat waits on the assess of, and since when.
     paste_waiting: Option<(Item, f64)>,
     /// Resting the pointer on an item asks the game to assess it.
@@ -907,7 +947,7 @@ pub struct Windows {
     pub rarity_colours: bool,
     /// Equipment Sets: the Sets tab and the sets on the shortcut bar are shown.
     pub sets_shown: bool,
-    /// Server-Specific Interfaces: a server's own window and readings, such as DreamWeave's.
+    /// Show DreamWeave Interface: a server's own window and readings, such as DreamWeave's.
     pub server_interfaces: bool,
     /// Show Vendor Terms: the Vendor window's line of the vendor's terms.
     pub vendor_terms: bool,
@@ -915,6 +955,8 @@ pub struct Windows {
     pub monster_weaknesses: bool,
     /// Show Corpse Loot: the loot icon beside a selected corpse's name.
     pub corpse_loot: bool,
+    /// Open Spellbook for New Spells: a learned spell opens the Spellbook with it chosen.
+    pub learned_spell_opens: bool,
     /// The items on Item Counts, whether the setting shows it, and where the Quest Tracker's
     /// foot was last drawn, which it stands under.
     pub item_counts: item_counts::ItemCounts,
@@ -968,6 +1010,8 @@ pub struct Windows {
     /// the set being edited.
     pub equipment_sets: equipment_sets::EquipmentSets,
     set_name_typed: String,
+    /// The DreamWeave window's Mods page.
+    gear_mods: gear_mods::GearMods,
     /// The DreamWeave window and what DreamWeave has said this login.
     pub dreamweave: dreamweave::DreamWeave,
     /// The session is on DreamWeave, in the world: its window is offered.
@@ -1037,6 +1081,8 @@ pub struct Windows {
     /// The Journal's tab; whether the game has been told the notebook is on screen; what is
     /// typed into its search, the tag it is narrowed to, how it is sorted and scrolled.
     journal_tab: usize,
+    /// The DreamWeave window's Dailies view.
+    pub dailies: dailies::View,
     notebook_shown: bool,
     notebook_search: String,
     notebook_tag: Option<String>,
@@ -1619,6 +1665,7 @@ impl Windows {
         self.follow_social(state, out);
         self.follow_reading(ctx, state, out);
         self.follow_notebook(out);
+        self.follow_dailies(ctx.time, state, out);
         self.follow_world(ctx, state, out);
         self.follow_learned_spells(ctx, state);
         self.follow_admin(ctx, state);
@@ -1635,6 +1682,7 @@ impl Windows {
         self.tip = None;
         self.tip_alert = None;
         self.world_teleport(ctx, state, out);
+        self.item_notes.follow(p.art, state.era_id);
         self.begin_item_hover();
         if let Some(item) = self.shortcut_item.take() {
             self.hover_item(ctx, &item);
@@ -1867,6 +1915,7 @@ impl Windows {
                     self.tip = Some(("Pop Out".to_owned(), Vec::new()));
                 }
             }
+            self.whole_window_drop(ctx, state, id, win.rect);
             self.window_body(p, ctx, state, id, win.body, out);
             if win.pop_out {
                 self.pop_out(id);
@@ -1874,6 +1923,39 @@ impl Windows {
         }
         ctx.input.occluders.clear();
         ctx.input.surface = surface::OVER_WINDOWS;
+    }
+
+    /// What an item of the player's let go anywhere on window `id`, `rect` big, does, under what
+    /// the places in it take themselves: on the shop's, and on the DreamWeave window's Mule page
+    /// while a mule is open, it goes on the sell list, which is turned to.
+    fn whole_window_drop(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        id: WindowId,
+        rect: Rect,
+    ) {
+        let own = |d: &crate::ui::Drag| {
+            d.lands_in_world()
+                && !state
+                    .shop
+                    .iter()
+                    .flat_map(|s| &s.stock)
+                    .any(|r| r.item == d.item)
+        };
+        if !ctx.drag.as_ref().is_some_and(own) {
+            return;
+        }
+        let onto = match id {
+            WindowId::Vendor => kit::Drop::Sell,
+            WindowId::DreamWeave => self.dreamweave.drop_on(state),
+            _ => return,
+        };
+        if onto == kit::Drop::Sell && self.vendor_tab != 1 && ctx.over(&rect) {
+            self.vendor_tab = 1;
+            self.vendor_filter_menu = None;
+        }
+        ctx.drops.push((rect, Some(onto)));
     }
 
     /// Window `id`'s contents in `body`, on the game's window or its own.
@@ -1915,6 +1997,7 @@ impl Windows {
             WindowId::LootSorting => self.loot_sorting_window(p, ctx, state, body, out),
             WindowId::FilterItems => self.filter_items_window(p, ctx, state, body),
             WindowId::Enlightenment => self.enlightenment_window(p, ctx, state, body),
+            WindowId::Augmentations => self.augmentations_window(p, ctx, state, body),
             WindowId::AwayReport => self.away_report_window(p, ctx, body),
             WindowId::PlayerShop => self.player_shop_window(p, ctx, body),
             WindowId::RynthAi => {
@@ -1933,7 +2016,7 @@ impl Windows {
             WindowId::CommandButtons => self.command_buttons_window(p, ctx, state, body),
             WindowId::TimedCommands => self.timed_commands_window(p, ctx, body),
             WindowId::Crafting => self.crafting_window(p, ctx, body),
-            WindowId::FindFeature => self.find_feature_window(p, ctx, body),
+            WindowId::FindFeature => self.find_feature_window(p, ctx, state, body),
             WindowId::GlobalInventory => self.global_inventory_window(p, ctx, state, body),
             WindowId::Translate => self.translate_window(p, ctx, body),
             WindowId::TradeShop => self.trade_shop_window(p, ctx, body),
@@ -2034,6 +2117,20 @@ impl Windows {
     // Character
     // -----------------------------------------------------------------------------------------
 
+    /// The Character window's tabs, in their order: Titles where the character holds some, and
+    /// Sets unless Equipment Sets is turned off.
+    #[must_use]
+    pub fn character_tabs(&self, state: &GameState) -> Vec<&'static str> {
+        let mut labels = vec!["Attributes", "Skills", "Profile"];
+        if self.titles_tab_shown(state) {
+            labels.push("Titles");
+        }
+        if self.sets_shown {
+            labels.push("Sets");
+        }
+        labels
+    }
+
     fn character(
         &mut self,
         p: &mut Painter<'_>,
@@ -2091,7 +2188,15 @@ impl Windows {
         kit::figure_ground(p, figure);
         // The doll stands on the window, under whatever is drawn over it, and is seen only
         // inside the frame's bars.
-        self.doll = Some((kit::figure_inside(p, figure), p.list.mark()));
+        let inside = kit::figure_inside(p, figure);
+        self.doll = Some((inside, p.list.mark()));
+        // Dragging the figure turns it; with an item in hand the press is the item's, which a
+        // release here wears.
+        let free = ctx.drag.is_none();
+        let turning = self.doll_turn.step(ctx, k, inside, 0, free);
+        if !turning && free && ctx.over_quiet(&inside) {
+            self.tip = Some((crate::ui::turn::HINT.to_owned(), Vec::new()));
+        }
         let features = state.world_services.features;
         let mut tiles: Vec<(Rect, &(&str, u32))> = Vec::new();
         // The cloak and the trinket only where the world has them.
@@ -2246,14 +2351,9 @@ impl Windows {
         );
         // The tabs keep as far from the panel's sides as its lists do; the tabs overlap each
         // other by a little, which the row's width makes up so the last ends on the margin.
-        let mut labels = vec!["Attributes", "Skills", "Profile"];
-        if self.titles_tab_shown(state) {
-            labels.push("Titles");
-        }
-        // Equipment Sets turned off leaves the Sets tab out.
-        let sets_tab = self.sets_shown.then_some(labels.len());
+        let labels = self.character_tabs(state);
+        let sets_tab = labels.iter().position(|l| *l == "Sets");
         if let Some(t) = sets_tab {
-            labels.push("Sets");
             if std::mem::take(&mut self.equipment_sets.show_tab) {
                 self.character_tab = t;
             }
@@ -2321,6 +2421,10 @@ impl Windows {
                 );
                 y += 20.0 * k;
                 row(p, y, "Pyreals", crate::ui::hud::grouped(state.pyreals));
+                let coins = Rect::new(mid.x, y - 3.0 * k, mid.w, 20.0 * k);
+                if let Some(note) = state.pyreals_note().filter(|_| ctx.input.hover(&coins)) {
+                    self.tip = Some(("Pyreals".to_owned(), vec![note.to_owned()]));
+                }
                 y += 20.0 * k;
                 if let Some(b) = state.burden {
                     #[allow(clippy::cast_possible_truncation)]
@@ -2501,15 +2605,9 @@ impl Windows {
         let grid_w = cols as f32 * pitch;
         let x0 = grid_x + ((body.right() - grid_x) - grid_w).max(0.0) / 2.0;
         let y0 = body.y + 30.0 * k;
-        let slots = capacity
-            .map_or(items.len(), |c| c as usize)
-            .max(items.len());
+        let slots = pack_slots(capacity, items.len(), cols);
         // A pack with no room (a focus) draws no slots, and says so.
-        let rows = if capacity == Some(0) && items.is_empty() {
-            0
-        } else {
-            slots.div_ceil(cols).max(1)
-        };
+        let rows = slots.div_ceil(cols);
         if rows == 0 {
             let note =
                 TextStyle::new(Family::Body, 13.0, ctx.colours.dim()).edge(ctx.colours.edge());
@@ -2552,7 +2650,7 @@ impl Windows {
             area.w + 2.0 * margin,
             area.h + 2.0 * margin,
         ));
-        for i in 0..rows * cols {
+        for i in 0..slots {
             let (c, r) = (i % cols, i / cols);
             #[allow(clippy::cast_precision_loss)]
             let rect = Rect::new(

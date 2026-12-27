@@ -586,7 +586,7 @@ pub fn open_folder(dir: &std::path::Path) -> bool {
 }
 
 /// Whether a frame `interval` seconds long spent most of it in its pace, `paced` seconds: one
-/// slowed on purpose by Slow Down in the Background or Low-Power Mode, which is not a hitch.
+/// slowed on purpose by Limit Background FPS or Low-Power Mode, which is not a hitch.
 #[must_use]
 pub fn paced_on_purpose(interval: f32, paced: f32) -> bool {
     paced > interval * 0.5

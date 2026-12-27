@@ -1,12 +1,16 @@
 //! The DreamWeave window in the client's own look: a header with the character and when it was
-//! read, and eight pages (Overview, Quests, Abilities, Bank, Mule, Market, Leaderboards, Server) of cards,
-//! lists and buttons that act, each sending DreamWeave's own command.
+//! read, and nine pages (Overview, Quests, Abilities, Mods, Bank, Mule, Market, Leaderboards,
+//! Server) of cards, lists and buttons that act, each sending DreamWeave's own command. The Mods
+//! page is drawn by the windows ([`crate::ui::panels::gear_mods`]), which hold the assessments.
 
 pub mod guide_page;
 pub mod market_page;
+pub mod mule_fighting;
 pub mod mule_page;
+pub mod pins_page;
 
-use super::{abilities, boards, guide, quests, server, web, xp_bonus, DreamWeave};
+use super::bank::Takes;
+use super::{abilities, boards, catalog, guide, quests, server, web, xp_bonus, DreamWeave};
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::game::GameState;
@@ -16,10 +20,11 @@ use crate::ui::quiet::Ask;
 use crate::ui::Outcome;
 
 /// The pages, in their tabs' order.
-pub const PAGES: [&str; 8] = [
+pub const PAGES: [&str; 9] = [
     "Overview",
     "Quests",
     "Abilities",
+    "Mods",
     "Bank",
     "Mule",
     "Market",
@@ -28,10 +33,11 @@ pub const PAGES: [&str; 8] = [
 ];
 
 /// Each page's mark on its tab: one of the interface's own pieces.
-const PAGE_MARKS: [&str; 8] = [
+const PAGE_MARKS: [&str; 9] = [
     "menu.character",
     "menu.journal",
     "menu.spellbook",
+    "icon.cuirass",
     "icon.coins",
     "icon.chest",
     "icon.bag",
@@ -39,11 +45,27 @@ const PAGE_MARKS: [&str; 8] = [
     "menu.settings",
 ];
 
-/// The Quests, Mule, Market and Leaderboards pages' places among the pages.
+/// The pages' places among [`PAGES`].
+pub const OVERVIEW_PAGE: usize = 0;
 pub const QUESTS_PAGE: usize = 1;
-pub const MULE_PAGE: usize = 4;
-pub const MARKET_PAGE: usize = 5;
-pub const BOARDS_PAGE: usize = 6;
+/// The Quests page's views, in their tabs' order, and those of the dailies and the map pins.
+pub const QUEST_VIEWS: [&str; 6] = [
+    "Tracked",
+    "Quest Log",
+    "Find Quests",
+    "Dailies",
+    "Quest Stamps",
+    "Map Pins",
+];
+pub const DAILIES_VIEW: usize = 3;
+pub const PINS_VIEW: usize = 5;
+pub const ABILITIES_PAGE: usize = 2;
+pub const MODS_PAGE: usize = 3;
+pub const BANK_PAGE: usize = 4;
+pub const MULE_PAGE: usize = 5;
+pub const MARKET_PAGE: usize = 6;
+pub const BOARDS_PAGE: usize = 7;
+pub const SERVER_PAGE: usize = 8;
 
 /// The Bank page's amount and character boxes.
 pub const AMOUNT_FIELD: u32 = 0x0D57_0001;
@@ -54,13 +76,14 @@ const GOLD: u32 = 0xFFFF_CF6A;
 const BLUE: u32 = 0xFF6A_A8E8;
 
 /// The bank's currencies: their names, and their letters in `/b`.
-pub const CURRENCIES: [(&str, &str); 6] = [
+pub const CURRENCIES: [(&str, &str); 7] = [
     ("Pyreals", "p"),
     ("Luminance", "l"),
     ("Legendary Keys", "k"),
     ("Promissory Notes", "pn"),
     ("Trade Notes", "n"),
     ("Marks of the Hopeslayer", "m"),
+    ("Peas", "pea"),
 ];
 
 struct Styles {
@@ -116,6 +139,7 @@ impl DreamWeave {
     fn reads(&self, ask: Ask) -> String {
         match ask {
             Ask::Bank => "Reading your bank".to_owned(),
+            Ask::BankProceeds => "Reading where sale proceeds go".to_owned(),
             Ask::OfflineBonus => "Reading your offline bonus".to_owned(),
             Ask::Board(i) => boards::BOARDS.get(i).map_or_else(
                 || "Reading a leaderboard".to_owned(),
@@ -175,7 +199,8 @@ impl DreamWeave {
         self.busy_at(p, ctx, style, r, align, "", tip);
     }
 
-    /// The window's body in the client's look.
+    /// The window's body in the client's look. Gives the Mods page's place while it is shown,
+    /// for the windows to draw it there.
     pub fn native(
         &mut self,
         p: &mut Painter<'_>,
@@ -183,13 +208,20 @@ impl DreamWeave {
         body: Rect,
         mut pg: Page<'_>,
         out: &mut Outcome,
-    ) {
+    ) -> Option<Rect> {
         let k = p.scale;
         let st = Styles::of(ctx);
         self.links.clear();
+        // A page number that names no page shows the Overview.
+        if self.page >= PAGES.len() {
+            self.page = OVERVIEW_PAGE;
+        }
         let head = Rect::new(body.x, body.y, body.w, 58.0 * k);
         self.header(p, ctx, head, &pg, &st);
-        let tabs = Rect::new(body.x, head.bottom(), body.w, 26.0 * k);
+        // The tabs overlap each other a little, which the row's width makes up.
+        #[allow(clippy::cast_precision_loss)]
+        let overlap = 4.0 * k * (PAGES.len() - 1) as f32;
+        let tabs = Rect::new(body.x, head.bottom(), body.w + overlap, 26.0 * k);
         let page = Rect::new(body.x, tabs.bottom(), body.w, body.bottom() - tabs.bottom());
         let before = self.page;
         let mut mark = |p: &mut Painter<'_>, i: usize, r: Rect, colour: u32| {
@@ -197,7 +229,8 @@ impl DreamWeave {
                 p.sprite(&s, r, colour);
             }
         };
-        kit::tabs_on_marked(
+        // The nine names share the row: at their own widths they do not fit it.
+        kit::tabs_filling_on_marked(
             p,
             ctx,
             tabs,
@@ -216,37 +249,74 @@ impl DreamWeave {
             page.h - 18.0 * k,
         );
         match self.page {
-            0 => self.overview(p, ctx, inner, &pg, &st, out),
-            1 => self.quests_page(p, ctx, inner, &pg, &st, out),
-            2 => self.abilities_page(p, ctx, inner, &mut pg, &st, out),
-            3 => self.bank_page(p, ctx, inner, pg, &st, out),
+            QUESTS_PAGE => self.quests_page(p, ctx, inner, &mut pg, &st, out),
+            ABILITIES_PAGE => self.abilities_page(p, ctx, inner, &mut pg, &st, out),
+            MODS_PAGE => return Some(inner),
+            BANK_PAGE => self.bank_page(p, ctx, inner, pg, &st, out),
             MULE_PAGE => self.mule_page(p, ctx, inner, &mut pg, &st, out),
             MARKET_PAGE => self.market_page(p, ctx, inner, &mut pg, &st),
             BOARDS_PAGE => self.boards_page(p, ctx, inner, &pg, &st),
-            _ => self.server_page(p, ctx, inner, &st, out),
+            SERVER_PAGE => self.server_page(p, ctx, inner, &st, out),
+            _ => self.overview(p, ctx, inner, &pg, &st, out),
         }
+        None
     }
 
     /// The page shown: what it shows is read again.
     pub fn page_shown(&mut self, page: usize) {
         match page {
-            0 => {
+            OVERVIEW_PAGE => {
                 self.want(Ask::Bank);
                 self.want(Ask::OfflineBonus);
                 self.want(Ask::AbilityPoints);
             }
-            1 => {}
-            2 => {
+            ABILITIES_PAGE => {
                 self.want(Ask::AbilityPoints);
                 self.want(Ask::AbilityList);
                 self.want(Ask::AbilityEnhanced);
                 self.want(Ask::Bank);
             }
-            3 => self.want(Ask::Bank),
+            // The ranks say which mods work.
+            MODS_PAGE => self.want(Ask::AbilityList),
+            BANK_PAGE => {
+                self.want(Ask::Bank);
+                if self.proceeds_to_bank.is_none() {
+                    self.want(Ask::BankProceeds);
+                }
+            }
             MULE_PAGE => self.mule_shown(),
             MARKET_PAGE => self.market_shown(),
             BOARDS_PAGE => self.want(Ask::Board(self.board)),
+            // The Server page lists the server's own commands.
+            SERVER_PAGE => self.commands_wanted = true,
             _ => {}
+        }
+    }
+
+    /// Refresh pressed: the page shown is read again, and on the mule's Form and Fighting views
+    /// its status too, though this login read it.
+    pub fn refresh_shown(&mut self) {
+        if self.page == MULE_PAGE && matches!(self.mule.view, 4 | 5) {
+            self.mule.status_live = false;
+        }
+        self.page_shown(self.page);
+    }
+
+    /// When what the page shown holds was read, on the interface's clock. `None` for a page
+    /// whose parts are read apart (quests, mods, mule, market) or not at all (server).
+    #[must_use]
+    pub fn page_read_at(&self) -> Option<Option<f64>> {
+        match self.page {
+            OVERVIEW_PAGE => Some(self.bank.read_at.or(self.bonus.read_at)),
+            ABILITIES_PAGE => Some(self.abilities.read_at),
+            BANK_PAGE => Some(self.bank.read_at),
+            BOARDS_PAGE => Some(
+                boards::BOARDS
+                    .get(self.board)
+                    .and_then(|b| self.boards.read.get(b.key))
+                    .map(|(_, at)| *at),
+            ),
+            _ => None,
         }
     }
 
@@ -276,7 +346,8 @@ impl DreamWeave {
         // While a read is out, the button holds the busy mark in place of its label.
         let busy = self.busy();
         if kit::button(p, ctx, b, if busy { "" } else { "Refresh" }, !busy) {
-            self.page_shown(self.page);
+            self.refresh_shown();
+            self.dailies_refresh = (self.page, self.quest_view) == (QUESTS_PAGE, DAILIES_VIEW);
         }
         let mut fine = st.dim;
         fine.points = 11.0;
@@ -284,7 +355,11 @@ impl DreamWeave {
             let tip = self.reading_now();
             self.busy_at(p, ctx, &fine, b, Align::Centre, "Reading", tip);
         }
-        let read = match (self.bank.read_at.or(self.bonus.read_at), self.kept_from()) {
+        // The age is that of what this page shows; a page with no one reading says nothing.
+        let Some(read_at) = self.page_read_at() else {
+            return;
+        };
+        let read = match (read_at, self.kept_from()) {
             (Some(at), _) if pg.now - at < 60.0 => "Updated just now".to_owned(),
             (Some(at), _) => format!("Updated {} min ago", ((pg.now - at) / 60.0).floor()),
             (None, Some(at)) => kept_words(pg.state.wall.saturating_sub(at)),
@@ -450,8 +525,8 @@ impl DreamWeave {
             24.0 * k,
         );
         if kit::button(p, ctx, b, "Manage Abilities", true) {
-            self.page = 2;
-            self.page_shown(2);
+            self.page = ABILITIES_PAGE;
+            self.page_shown(ABILITIES_PAGE);
         }
         // Leaderboards.
         let c = pad(cards[3], k);
@@ -674,25 +749,48 @@ impl DreamWeave {
             self.bank_act = i;
         }
         p.text(&st.dim, fx, r.y + 62.0 * k, "Currency");
-        let names: Vec<&str> = CURRENCIES.iter().map(|(n, _)| *n).collect();
+        // Only what the action takes is offered.
+        let offered: Vec<usize> = (0..CURRENCIES.len())
+            .filter(|i| super::bank::takes(self.bank_act, CURRENCIES[*i].1) != Takes::No)
+            .collect();
+        if !offered.contains(&self.bank_cur) {
+            self.bank_cur = offered.first().copied().unwrap_or(0);
+        }
+        let names: Vec<&str> = offered.iter().map(|i| CURRENCIES[*i].0).collect();
+        let at = offered
+            .iter()
+            .position(|i| *i == self.bank_cur)
+            .unwrap_or(0);
         if let Some(i) = kit::stepper(
             p,
             ctx,
             Rect::new(fx, r.y + 80.0 * k, fw, 24.0 * k),
             &names,
-            self.bank_cur,
+            at,
         ) {
-            self.bank_cur = i;
+            self.bank_cur = offered.get(i).copied().unwrap_or(self.bank_cur);
         }
-        p.text(&st.dim, fx, r.y + 114.0 * k, "Amount");
-        kit::text_box(
-            p,
-            ctx,
-            Rect::new(fx, r.y + 132.0 * k, fw, 24.0 * k),
-            &mut self.amount,
-            pg.typing,
-            AMOUNT_FIELD,
-        );
+        let letter = CURRENCIES[self.bank_cur].1;
+        let whole = super::bank::takes(self.bank_act, letter) == Takes::All;
+        if whole {
+            let note = "The bank takes all of these that you carry.";
+            p.text(&st.dim, fx, r.y + 136.0 * k, note);
+        } else {
+            let label = match (self.bank_act, letter) {
+                (1, "k") => "Amount, in key uses",
+                (1, "n") => "Number of notes",
+                _ => "Amount",
+            };
+            p.text(&st.dim, fx, r.y + 114.0 * k, label);
+            kit::text_box(
+                p,
+                ctx,
+                Rect::new(fx, r.y + 132.0 * k, fw, 24.0 * k),
+                &mut self.amount,
+                pg.typing,
+                AMOUNT_FIELD,
+            );
+        }
         let mut y = r.y + 166.0 * k;
         if self.bank_act == 2 {
             p.text(&st.dim, fx, y, "To character");
@@ -706,20 +804,15 @@ impl DreamWeave {
             );
             y += 52.0 * k;
         }
-        let verb = acts[self.bank_act];
+        let verb = if whole {
+            "Deposit All"
+        } else {
+            acts[self.bank_act]
+        };
         let b = Rect::new(fx, y, 110.0 * k, 26.0 * k);
-        let can =
-            !self.amount.trim().is_empty() && (self.bank_act != 2 || !self.to.trim().is_empty());
-        if kit::button(p, ctx, b, verb, can) {
-            let letter = CURRENCIES[self.bank_cur].1;
-            let first = ["d", "w", "t"][self.bank_act];
-            let to = if self.bank_act == 2 {
-                format!(" {}", self.to.trim())
-            } else {
-                String::new()
-            };
-            out.chat
-                .push(format!("/b {first} {letter} {}{to}", self.amount.trim()));
+        let command = super::bank::form_command(self.bank_act, letter, &self.amount, &self.to);
+        if kit::button(p, ctx, b, verb, command.is_some()) {
+            out.chat.extend(command);
             self.want(Ask::Bank);
         }
         let all = Rect::new(b.right() + 8.0 * k, y, fw - 118.0 * k, 26.0 * k);
@@ -733,17 +826,32 @@ impl DreamWeave {
             y += 16.0 * k;
         }
         y += 10.0 * k;
-        if let Some(on) = kit::check_row(
-            p,
-            ctx,
-            Rect::new(fx, y, fw, 22.0 * k),
-            self.proceeds_to_bank,
-            &st.text,
-            "Put sale proceeds in the bank",
-        ) {
-            self.proceeds_to_bank = on;
-            out.chat
-                .push(format!("/b ad {}", if on { "on" } else { "off" }));
+        // The switch shows what the server says, so it waits until that is read.
+        let row = Rect::new(fx, y, fw, 22.0 * k);
+        let label = "Put sale proceeds in the bank";
+        match self.proceeds_to_bank {
+            Some(now_on) => {
+                if let Some(on) = kit::check_row(p, ctx, row, now_on, &st.text, label) {
+                    self.proceeds_to_bank = Some(on);
+                    out.chat
+                        .push(format!("/b ad {}", if on { "on" } else { "off" }));
+                }
+            }
+            None if self.reading(Ask::BankProceeds) => {
+                self.value_busy(p, ctx, &st.dim, row, Align::Left, Ask::BankProceeds);
+            }
+            None => {
+                p.text(
+                    &st.dim,
+                    row.x,
+                    row.y + 3.0 * k,
+                    "Sale proceeds: not read yet.",
+                );
+            }
+        }
+        if ctx.over(&row) {
+            let tip = "On, what a vendor pays you goes to your bank. Off, it comes as coins in your pack.";
+            self.tip = Some((label.to_owned(), vec![tip.to_owned()]));
         }
     }
 
@@ -771,7 +879,9 @@ impl DreamWeave {
             }
             if ctx.input.clicked(&row) {
                 self.board = i;
-                if !self.boards.read.contains_key(b.key) {
+                // A board read over a minute ago is read again when it is chosen.
+                let fresh = self.boards.read.get(b.key);
+                if fresh.is_none_or(|(_, at)| pg.now - at > 60.0) {
                     self.want(Ask::Board(i));
                 }
             }
@@ -855,7 +965,7 @@ impl DreamWeave {
                 break;
             }
             let rr = Rect::new(table.x + 4.0 * k, y, table.w - 8.0 * k, 20.0 * k);
-            let mine = row.marked || (!you.is_empty() && row.name.eq_ignore_ascii_case(you));
+            let mine = boards::yours(row, b.key, you);
             if mine {
                 p.fill(rr, 0x40C8_A862);
             }
@@ -891,22 +1001,21 @@ impl DreamWeave {
     }
 
     /// The Quests page: the tracked quest and its steps, the quest log, every quest DreamWeave has
-    /// a guide for, and the quest stamps.
+    /// a guide for, the dailies, the quest stamps and the map pins.
     fn quests_page(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         r: Rect,
-        pg: &Page<'_>,
+        pg: &mut Page<'_>,
         st: &Styles,
         out: &mut Outcome,
     ) {
         let k = p.scale;
-        let views = ["Tracked", "Quest Log", "Find Quests", "Quest Stamps"];
         let tabs = Rect::new(r.x, r.y, r.w, 24.0 * k);
         let page = Rect::new(r.x, tabs.bottom(), r.w, r.bottom() - tabs.bottom());
         let before = self.quest_view;
-        kit::inner_tabs_on(p, ctx, tabs, page, &views, &mut self.quest_view);
+        kit::inner_tabs_on(p, ctx, tabs, page, &QUEST_VIEWS, &mut self.quest_view);
         if self.quest_view != before {
             self.quest_scroll = 0.0;
             if self.quest_view == 1 {
@@ -915,6 +1024,15 @@ impl DreamWeave {
             }
         }
         let body = Rect::new(r.x, page.y + 8.0 * k, r.w, page.h - 8.0 * k);
+        // The dailies wait on the quest timers, not the tracker: the windows draw them here.
+        if self.quest_view == DAILIES_VIEW {
+            self.dailies_at = Some(body);
+            return;
+        }
+        if self.quest_view == PINS_VIEW {
+            self.pins_view(p, ctx, body, pg, st, out);
+            return;
+        }
         let q = &self.quests;
         let note = if !q.subscribed {
             Some("The quest tracker starts once you are in the world.")
@@ -1138,14 +1256,7 @@ impl DreamWeave {
             }
         }
         if let Some(quests::Route::Cleared(why)) = self.quests.route {
-            let says = match why {
-                2 => "You have arrived.",
-                3 => "The quest's target is gone.",
-                4 => "DreamWeave found no way there.",
-                5 => "It is in another realm.",
-                6 => "It cannot be reached from here.",
-                _ => "",
-            };
+            let says = quests::reason_words(why);
             p.text(&st.dim, r.x, by - 20.0 * k, says);
         }
         self.stamps_strip(p, r, st);
@@ -1264,15 +1375,17 @@ impl DreamWeave {
             ),
         );
         if let Some(next) = s.next() {
+            // Milestones count the account's best, as the ladder does.
+            let best = s.high_water.max(s.account);
             #[allow(clippy::cast_precision_loss)]
-            let fill = s.account as f32 / next.threshold.max(1) as f32;
+            let fill = best as f32 / next.threshold.max(1) as f32;
             kit::gauge(
                 p,
                 Rect::new(c.x, c.y + 24.0 * k, c.w * 0.55, 10.0 * k),
                 fill,
                 GOLD,
             );
-            let to_go = next.threshold.saturating_sub(s.account);
+            let to_go = next.threshold.saturating_sub(best);
             p.text(
                 &st.dim,
                 c.x + c.w * 0.55 + 10.0 * k,
@@ -1493,7 +1606,12 @@ impl DreamWeave {
                 let s = c.status.get(*i).copied().flatten();
                 match self.find_filter {
                     0 => s.is_some_and(|s| {
-                        s.eligible && !s.locked && !s.out_of_season && !s.started && s.group != 3
+                        s.eligible
+                            && !s.locked
+                            && !s.out_of_season
+                            && !s.started
+                            && !s.cooldown
+                            && s.group != 3
                     }),
                     1 => s.is_some_and(|s| s.started && !s.complete),
                     _ => true,
@@ -1559,11 +1677,13 @@ impl DreamWeave {
         let mut y = list.y;
         self.linked_line(p, ctx, &st.head, x, y, 22.0 * k, &e.title, out);
         y += 26.0 * k;
-        let mut lines = vec![format!(
-            "Levels {}, best at {}",
-            levels(e.levels.0, e.levels.2),
-            e.levels.1
-        )];
+        // A quest with no best level says only its range.
+        let range = levels(e.levels.0, e.levels.2);
+        let mut lines = vec![if e.levels.1 == 0 {
+            format!("Levels {range}")
+        } else {
+            format!("Levels {range}, best at {}", e.levels.1)
+        }];
         if !e.giver.is_empty() {
             lines.push(format!("Given by {}", e.giver));
         }
@@ -1582,7 +1702,16 @@ impl DreamWeave {
             lines.push(format!("Rewards: {}", shown.join(", ")));
         }
         if !e.requires.is_empty() {
-            lines.push(format!("Comes after: {}", e.requires.join(", ")));
+            // Each is a quest's id: its title where the catalog has it.
+            let named: Vec<&str> = e
+                .requires
+                .iter()
+                .map(|id| {
+                    let other = c.entries.iter().find(|o| o.id.eq_ignore_ascii_case(id));
+                    other.map_or(id.as_str(), |o| o.title.as_str())
+                })
+                .collect();
+            lines.push(format!("Comes after: {}", named.join(", ")));
         }
         if e.season.is_some() {
             lines.push("Seasonal: open only while its event is on.".to_owned());
@@ -1942,10 +2071,18 @@ impl DreamWeave {
                 *m,
                 Rect::new(row.x + 4.0 * k, y + 11.0 * k, 18.0 * k, 18.0 * k),
             );
-            p.text(&st.text, row.x + 28.0 * k, y + 3.0 * k, title);
+            // Each line stops at the row's edge, and the title says the rest when pointed at.
+            let room = row.w - 34.0 * k;
+            let (name, cut) = kit::end_ellipsis(p, &st.text, title, room);
+            p.text(&st.text, row.x + 28.0 * k, y + 3.0 * k, &name);
+            if cut && ctx.over_quiet(&row) && ctx.over(&inner) {
+                self.tip = Some((title.clone(), Vec::new()));
+            }
             let mut sd = st.dim;
             sd.colour = *colour;
-            p.text(&sd, row.x + 28.0 * k, y + 21.0 * k, state);
+            let state_room = room - p.measure(&st.dim, kind) - 8.0 * k;
+            let (state, _) = kit::end_ellipsis(p, &sd, state, state_room);
+            p.text(&sd, row.x + 28.0 * k, y + 21.0 * k, &state);
             p.text_in(
                 &st.dim,
                 Rect::new(row.x, y + 21.0 * k, row.w - 6.0 * k, 16.0 * k),
@@ -2104,17 +2241,23 @@ impl DreamWeave {
                 self.choose_ability(i);
             }
             let style = if ab.rank > 0 { st.text } else { st.dim };
-            p.text_in(
-                &style,
-                Rect::new(row.x + 6.0 * k, y, row.w * 0.7, row_h),
-                Align::Left,
-                &ab.display,
-            );
             let rank = if ab.coming_soon {
                 "Soon".to_owned()
             } else {
                 format!("{}/{}", ab.rank, ab.max)
             };
+            // The name stops short of the rank, and says the rest when pointed at.
+            let room = row.w - 12.0 * k - p.measure(&st.dim, &rank) - 8.0 * k;
+            let (name, cut) = kit::end_ellipsis(p, &style, &ab.display, room);
+            p.text_in(
+                &style,
+                Rect::new(row.x + 6.0 * k, y, room, row_h),
+                Align::Left,
+                &name,
+            );
+            if cut && ctx.over_quiet(&row) && ctx.over(&inner) {
+                self.tip = Some((ab.display.clone(), Vec::new()));
+            }
             p.text_in(
                 &st.dim,
                 Rect::new(row.x, y, row.w - 6.0 * k, row_h),
@@ -2177,7 +2320,29 @@ impl DreamWeave {
         } else {
             vec!["Not read yet. Choose it again to read what it does.".to_owned()]
         };
+        let mut ranks = false;
         for para in &text {
+            // A rank's line: its number, then what it gives, lit for the ranks held.
+            if let Some((n, gives)) = catalog::rank_line(para) {
+                if !std::mem::replace(&mut ranks, true) {
+                    y += 4.0 * k;
+                }
+                let held = n <= ab.rank;
+                let mut style = if held { st.text } else { st.dim };
+                if n == ab.rank {
+                    style.colour = GOLD;
+                }
+                p.text(&style, x, y, &format!("Rank {n}"));
+                let lines = p.wrap(&style, gives, w - 64.0 * k);
+                for line in &lines {
+                    p.text(&style, x + 64.0 * k, y, line);
+                    y += 17.0 * k;
+                }
+                if lines.is_empty() {
+                    y += 17.0 * k;
+                }
+                continue;
+            }
             let n = self.linked_text(p, ctx, &st.text, x, y, w, 17.0 * k, para, out);
             #[allow(clippy::cast_precision_loss)]
             {
@@ -2199,19 +2364,32 @@ impl DreamWeave {
         };
         p.text(&st.card, x, y, &next);
         // What the guide says of it, rank by rank.
-        if let Some(i) = guide::find(&ab.display, &ab.name) {
+        // The enhanced skills, attributes and vitals share the guide's page of passives.
+        let entry = guide::find(&ab.display, &ab.name).map_or_else(
+            || {
+                ab.family
+                    .starts_with("Enhanced ")
+                    .then_some(guide_page::Entry::Passives)
+            },
+            |i| Some(guide_page::Entry::Ability(i)),
+        );
+        if let Some(entry) = entry {
             let b = Rect::new(x + w - 120.0 * k, y - 3.0 * k, 120.0 * k, 22.0 * k);
             if kit::button(p, ctx, b, "Ability Guide", true) {
-                self.show_in_guide(guide_page::Entry::Ability(i), k);
+                self.show_in_guide(entry, k);
             }
             if ctx.over_quiet(&b) {
-                self.tip = Some((
-                    "Ability Guide".to_owned(),
-                    vec![format!(
+                let says = match entry {
+                    guide_page::Entry::Ability(i) => format!(
                         "What {} does at each rank, and what your skills add.",
                         guide::all()[i].name
-                    )],
-                ));
+                    ),
+                    guide_page::Entry::Passives => {
+                        "What the enhanced skills, attributes and vitals give at each rank."
+                            .to_owned()
+                    }
+                };
+                self.tip = Some(("Ability Guide".to_owned(), vec![says]));
             }
         }
         let by = list.bottom() - 26.0 * k;
@@ -2298,10 +2476,35 @@ impl DreamWeave {
             list.w - 8.0 * k,
             list.h - 8.0 * k,
         );
-        let cmd_w = 150.0 * k;
-        let rows: Vec<(&str, Vec<String>)> = server::COMMANDS
+        // The server's own list once it has come; until then the ones Pyreal knows.
+        let known: Vec<(String, String)> = if self.commands_live {
+            self.commands
+                .iter()
+                .map(|c| (format!("/{}", c.name), c.does.clone()))
+                .collect()
+        } else {
+            server::COMMANDS
+                .iter()
+                .map(|(c, what)| ((*c).to_owned(), (*what).to_owned()))
+                .collect()
+        };
+        // The names' column is as wide as the longest of them, up to two fifths of the list: a
+        // longer name is cut, and its row's tooltip says it whole.
+        let mut cs = st.text;
+        cs.colour = GOLD;
+        let widest = known
             .iter()
-            .map(|(c, what)| (*c, p.wrap(&st.text, what, inner.w - cmd_w - 30.0 * k)))
+            .map(|(c, _)| p.measure(&cs, c))
+            .fold(0.0_f32, f32::max);
+        let cmd_w = (widest + 24.0 * k).clamp(150.0 * k, inner.w * 0.4);
+        let rows: Vec<(&str, Vec<String>)> = known
+            .iter()
+            .map(|(c, what)| {
+                (
+                    c.as_str(),
+                    p.wrap(&st.text, what, inner.w - cmd_w - 30.0 * k),
+                )
+            })
             .collect();
         let line_h = 17.0 * k;
         #[allow(clippy::cast_precision_loss)]
@@ -2333,9 +2536,8 @@ impl DreamWeave {
                     out.chat_prefill = Some(format!("{cmd} "));
                 }
             }
-            let mut cs = st.text;
-            cs.colour = GOLD;
-            p.text(&cs, rr.x + 8.0 * k, rr.y + 4.0 * k, cmd);
+            let (name, _) = kit::end_ellipsis(p, &cs, cmd, cmd_w - 16.0 * k);
+            p.text(&cs, rr.x + 8.0 * k, rr.y + 4.0 * k, &name);
             for (j, l) in lines.iter().enumerate() {
                 #[allow(clippy::cast_precision_loss)]
                 p.text(
@@ -2406,6 +2608,11 @@ fn log_state(e: &quests::LogEntry, q: &quests::Quests, wall: u64) -> (String, Ma
         Mark::Piece("control.box"),
         0xFFA0_A0A0,
     )
+}
+
+/// The player's standing `s` in a quest, in words.
+pub(super) fn standing(s: Option<quests::Status>) -> &'static str {
+    status_words(s, 0.0).0
 }
 
 /// A catalog quest's standing in words, its mark and its colour; the busy mark at `time` while
@@ -2681,7 +2888,7 @@ fn rank(b: &boards::Boards, key: &str, you: &str) -> Option<u32> {
     let r = b.shown(key)?;
     r.rows
         .iter()
-        .find(|row| row.marked || (!you.is_empty() && row.name.eq_ignore_ascii_case(you)))
+        .find(|row| boards::yours(row, key, you))
         .or(r.below.as_ref())
         .map(|row| row.rank)
 }

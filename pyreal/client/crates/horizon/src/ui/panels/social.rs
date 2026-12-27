@@ -11,6 +11,8 @@
 //! On a world that tells the client its AI Players, each AI fellow's row shows its mode, and the
 //! leader sets the selected one's mode (`@aifellow`) and gives it orders (a tell); a player in no
 //! fellowship does the same for the AI Players following them.
+//! A fellowship holds what the server's rules say, twenty on DreamWeave, whose own tools are
+//! [`super::fellowship_tools`].
 
 use std::collections::BTreeSet;
 
@@ -30,8 +32,19 @@ use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
 
-/// The most a fellowship holds.
-const FELLOWSHIP_FULL: usize = 9;
+/// A fellow's share of shared experience as their row shows it: retail's whole percent, and on
+/// DreamWeave the server's share to the tenth.
+fn share_text(state: &GameState, m: &pyreal_client_contract::view::FellowEntry) -> String {
+    if !super::dreamweave::on_dreamweave(state) {
+        return format!("{}%", m.xp_percent);
+    }
+    let (whole, tenth) = (m.xp_permille / 10, m.xp_permille % 10);
+    if tenth == 0 {
+        format!("{whole}%")
+    } else {
+        format!("{whole}.{tenth}%")
+    }
+}
 
 /// How tall a one-line list row is, in layout units: room round its name.
 const ROW_H: f32 = 30.0;
@@ -167,6 +180,17 @@ impl Windows {
                     Rect::new(body.x, top + 96.0 * k, body.w, 120.0 * k),
                     out,
                 );
+                // DreamWeave's fellowships to join take the room AI Players have elsewhere.
+                if self.dreamweave_shown(state) {
+                    let finder = Rect::new(
+                        body.x,
+                        top + 162.0 * k,
+                        body.w,
+                        foot + BUTTON_H * k - top - 162.0 * k,
+                    );
+                    self.fellowship_finder(p, ctx, finder, out);
+                    return;
+                }
                 self.ai_followers(
                     p,
                     ctx,
@@ -178,6 +202,7 @@ impl Windows {
             };
             let me = state.player_id;
             let leader = me == Some(f.leader);
+            let limit = self.fellowship_limit(state);
             let ai_fellow = |id: ObjectId| {
                 state
                     .ai_fellows
@@ -186,14 +211,21 @@ impl Windows {
             };
             // The leader of a fellowship with AI Players in it has their controls.
             let ai_controls = leader && f.members.iter().any(|m| ai_fellow(m.id).is_some());
-            let controls_h = if ai_controls { AI_CONTROLS_H * k } else { 0.0 };
+            // DreamWeave's own tools take a strip over the options.
+            let strip = self.fellowship_strip_shown(state, f);
+            let strip_h = if strip {
+                super::fellowship_tools::STRIP_H * k
+            } else {
+                0.0
+            };
+            let controls_h = strip_h + if ai_controls { AI_CONTROLS_H * k } else { 0.0 };
             p.text(&name, body.x + 8.0 * k, top, &f.name);
             p.text_in(
                 &dim,
                 Rect::new(body.x, top, body.w - 8.0 * k, 18.0 * k),
                 Align::Right,
                 &format!(
-                    "{} of {FELLOWSHIP_FULL}{}",
+                    "{} of {limit}{}",
                     f.members.len(),
                     if f.open_fellow { "  ·  open" } else { "" }
                 ),
@@ -235,12 +267,16 @@ impl Windows {
                     Align::Left,
                     &match ai_fellow(m.id) {
                         Some(a) => format!(
-                            "Level {}  ·  {}% of shared XP  ·  {}",
+                            "Level {}  ·  {} of shared XP  ·  {}",
                             m.level,
-                            m.xp_percent,
+                            share_text(state, m),
                             mode_name(&a.mode)
                         ),
-                        None => format!("Level {}  ·  {}% of shared XP", m.level, m.xp_percent),
+                        None => format!(
+                            "Level {}  ·  {} of shared XP",
+                            m.level,
+                            share_text(state, m)
+                        ),
                     },
                 );
                 let gx = row.x + row.w * 0.52;
@@ -277,12 +313,16 @@ impl Windows {
             let fellow = self
                 .fellow_selected
                 .filter(|id| f.members.iter().any(|m| m.id == *id) && Some(*id) != me);
+            if strip {
+                let r = Rect::new(body.x, foot - 78.0 * k - strip_h, body.w, strip_h - 4.0 * k);
+                self.fellowship_strip(p, ctx, state, f, r, out);
+            }
             if ai_controls {
                 let strip = Rect::new(
                     body.x,
                     foot - 78.0 * k - controls_h + 4.0 * k,
                     body.w,
-                    controls_h - 8.0 * k,
+                    controls_h - strip_h - 8.0 * k,
                 );
                 // The selected AI fellow, or the only one.
                 let mut ais = f
@@ -302,7 +342,7 @@ impl Windows {
                 .as_ref()
                 .map(|(id, _)| *id)
                 .filter(|id| !f.members.iter().any(|m| m.id == *id));
-            let full = f.members.len() >= FELLOWSHIP_FULL;
+            let full = f.members.len() >= limit;
             let buttons: [(&str, bool, Option<UiRequest>); 6] = [
                 (
                     "Recruit",
@@ -1196,8 +1236,7 @@ fn may_name(state: &GameState) -> bool {
 }
 
 /// What a name may hold, as the box says it before one is sent.
-const NAME_RULES: &str = "Up to 40 characters: letters, spaces, hyphens and apostrophes. \
-                          The server may allow only one change in 24 hours.";
+const NAME_RULES: &str = "Enter up to 40 characters using letters, spaces, hyphens and apostrophes. The server may limit name changes to once every 24 hours.";
 
 /// The game's own refusal of a name with other characters.
 fn illegal_characters() -> String {
@@ -1209,12 +1248,12 @@ fn illegal_characters() -> String {
 /// The question before a name is sent, or before the name is cleared for an empty one.
 fn name_question(name: &str) -> String {
     let ask = if name.is_empty() {
-        "Clear your allegiance's name?".to_owned()
+        "Clear the allegiance name?".to_owned()
     } else {
-        format!("Name your allegiance \"{name}\"?")
+        format!("Set the allegiance name to \"{name}\"?")
     };
     format!(
-        "{ask} All its members will see the change. The server may not allow another for 24 hours."
+        "{ask} All members will see the change. The server may require a 24-hour wait before the next change."
     )
 }
 
@@ -1424,6 +1463,22 @@ fn member_lines(e: &AllegianceEntry, followers: Option<u32>) -> Vec<String> {
 mod tests {
     use super::*;
     use pyreal_client_contract::view::{AllegianceEntry, AllegianceRoster};
+
+    /// Retail's rows keep its truncated whole percent; DreamWeave's show the server's share.
+    #[test]
+    fn a_fellow_s_share_reads_whole_on_retail_s_rules_and_to_the_tenth_on_dreamweave() {
+        let fellow = |xp_percent, xp_permille| pyreal_client_contract::view::FellowEntry {
+            xp_percent,
+            xp_permille,
+            ..Default::default()
+        };
+        let mut state = GameState::default();
+        assert_eq!(share_text(&state, &fellow(44, 450)), "44%");
+        state.server_id = Some(super::super::dreamweave::ID.to_owned());
+        assert_eq!(share_text(&state, &fellow(44, 450)), "45%");
+        assert_eq!(share_text(&state, &fellow(13, 135)), "13.5%");
+        assert_eq!(share_text(&state, &fellow(30, 300)), "30%");
+    }
 
     fn member(id: u32, cp_tithed: u32) -> AllegianceEntry {
         AllegianceEntry {

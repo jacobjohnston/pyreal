@@ -448,13 +448,14 @@ impl HorizonFrontEnd {
         if !adjusting {
             self.pad_mode.adjusting = None;
         }
-        // In the split box, left and right (one) and the shoulders (ten) change the amount.
-        let in_split = self
-            .pad_mode
-            .cursor
-            .focus
-            .and_then(|t| snap.layer(t.layer))
-            .is_some_and(|l| l.name == crate::ui::panels::pad_items::SPLIT);
+        // In the split box, and on the Sell list's number, left and right (one) and the shoulders
+        // (ten) change the amount.
+        let in_split = self.pad_mode.cursor.focus.is_some_and(|t| {
+            Some(t.rect) == self.ui.windows.sell_number
+                || snap
+                    .layer(t.layer)
+                    .is_some_and(|l| l.name == crate::ui::panels::pad_items::SPLIT)
+        });
         if in_split {
             let mut by = 0;
             match step.dpad {
@@ -629,7 +630,7 @@ impl HorizonFrontEnd {
         }
         // The shoulders: a panel's packs, else its tabs.
         for (tap, by) in [(step.pressed(B::LeftBumper), -1), (step.rb_tap, 1)] {
-            if !tap {
+            if !tap || in_split {
                 continue;
             }
             if let Some((rects, at)) = panel.and_then(|l| l.steps.clone()) {

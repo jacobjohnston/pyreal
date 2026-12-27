@@ -507,7 +507,7 @@ fn hemisphere() -> Vec<glam::Vec3> {
 }
 
 /// How far along `d` from `o` the ray meets triangle `t`, either side.
-fn hit(o: glam::Vec3, d: glam::Vec3, t: &[glam::Vec3; 3]) -> Option<f32> {
+pub(crate) fn hit(o: glam::Vec3, d: glam::Vec3, t: &[glam::Vec3; 3]) -> Option<f32> {
     let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
     let p = d.cross(e2);
     let det = e1.dot(p);

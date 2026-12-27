@@ -23,6 +23,8 @@ static INFO_HEAD: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(.+?) \(([A-Za-z0-9_]+)\)( \[Coming soon\])?$"));
 static INFO_COST: LazyLock<Regex> =
     LazyLock::new(|| re(r"^Max rank: (\d+)\. Cost per rank: ([\d, ]+)\. Your rank: (\d+)\.$"));
+/// What one rank gives: `Rank 2: +25`. The server sends these with no indent.
+static INFO_RANK: LazyLock<Regex> = LazyLock::new(|| re(r"^Rank (\d+): (.+)$"));
 
 /// One class ability.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -74,11 +76,21 @@ pub fn info_reply_line(line: &str) -> Option<bool> {
     let t = line.trim();
     if INFO_COST.is_match(t) || t.starts_with("Unknown class ability") {
         Some(true)
-    } else if (!line.starts_with(' ') && INFO_HEAD.is_match(t)) || line.starts_with("  ") {
+    } else if (!line.starts_with(' ') && INFO_HEAD.is_match(t))
+        || line.starts_with("  ")
+        || INFO_RANK.is_match(t)
+    {
         Some(false)
     } else {
         None
     }
+}
+
+/// The rank and what it gives, of an info line that tells one rank.
+#[must_use]
+pub fn rank_line(line: &str) -> Option<(u32, &str)> {
+    let c = INFO_RANK.captures(line.trim())?;
+    Some((c[1].parse().ok()?, c.get(2)?.as_str()))
 }
 
 impl Catalog {
@@ -129,7 +141,7 @@ impl Catalog {
             self.info_read.insert(name);
             return true;
         }
-        let Some(i) = self.info_for.filter(|_| indented) else {
+        let Some(i) = self.info_for.filter(|_| indented || INFO_RANK.is_match(t)) else {
             return false;
         };
         let a = &mut self.abilities[i];
@@ -208,5 +220,38 @@ mod tests {
         );
         assert_eq!(c.abilities[0].costs, [2, 4, 6]);
         assert!(!c.hear("Borin says, \"  Riposte (riposte) - rank 3/3 (max)\""));
+    }
+
+    #[test]
+    fn rank_lines_sent_with_no_indent_belong_to_the_info_being_read() {
+        let mut c = Catalog::default();
+        assert!(c.hear("Class abilities:"));
+        assert!(c.hear("  Riposte (riposte) - rank 2/3, next rank costs 1 point"));
+        // Outside an info reply the same words are not the catalog's.
+        assert!(!c.hear("Rank 1: +10"));
+        let reply = [
+            "Riposte (riposte)",
+            "  Strikes back after a block.",
+            "Rank 1: +10",
+            "Rank 2: +25",
+            "Rank 3: +50",
+            "  Max rank: 3. Cost per rank: 1, 1, 1. Your rank: 2.",
+        ];
+        for (i, l) in reply.iter().enumerate() {
+            assert!(c.hear(l), "{l}");
+            assert_eq!(super::info_reply_line(l), Some(i + 1 == reply.len()), "{l}");
+        }
+        assert_eq!(
+            c.abilities[0].info,
+            [
+                "Strikes back after a block.",
+                "Rank 1: +10",
+                "Rank 2: +25",
+                "Rank 3: +50"
+            ]
+        );
+        assert_eq!(super::rank_line(&c.abilities[0].info[2]), Some((2, "+25")));
+        assert_eq!(super::rank_line("Strikes back after a block."), None);
+        assert!(!c.hear("Rank 1: +10"));
     }
 }

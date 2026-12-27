@@ -1552,10 +1552,13 @@ fn a_stance_change_held_back_is_dropped_when_the_caster_leaves_the_hand() {
     c.pack_casters.clear();
     c.weapon = None;
     c.stance = Stance::Peace;
+    // Under Heal At and over the emergency line of 30.
+    c.health = (160, 400);
     let mut r = rig_with(&c, no_failsafe());
-    r.auto.note_input(crate::InputKind::Movement);
+    r.auto.note_hand_cast();
     r.run(2.5, 0.5);
     assert!(commands(&r).is_empty(), "held for the player");
+    assert_eq!(r.auto.hold(), Some(crate::Hold::HandCast));
     c.caster = None;
     c.weapon = Some(SWORD);
     set(&mut r, &c);
@@ -1988,6 +1991,13 @@ fn a_kits_line_says_healed_failed_or_disrupted() {
         Some(KitResult::Healed {
             vital: Vital::Health,
             amount: 52
+        })
+    );
+    assert_eq!(
+        KitResult::read("You heal yourself for 1,052 Health points."),
+        Some(KitResult::Healed {
+            vital: Vital::Health,
+            amount: 1_052
         })
     );
     assert_eq!(
@@ -4171,9 +4181,10 @@ fn no_recall_without_item_enchantment_or_the_mana_for_it() {
     let mut r = rig_with(&c, failsafe(true));
     r.run(6.0, 0.5);
     assert_eq!(commands(&r), [jump()]);
-    assert!(r.lines(LineKind::Note).iter().any(
-        |l| l.ends_with("Lifestone Recall can't be cast: it needs the Item Enchantment skill.")
-    ));
+    assert!(r
+        .lines(LineKind::Note)
+        .iter()
+        .any(|l| l.ends_with("Lifestone Recall can't be cast: it requires Item Enchantment.")));
     let mut c = recaller();
     let mut cat = (*c.book.catalogue).clone();
     let mut sp = cat.spells.values().next().expect("a spell").clone();

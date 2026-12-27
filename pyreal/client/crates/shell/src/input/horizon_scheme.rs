@@ -301,9 +301,19 @@ fn classic_spell_keys() -> impl Iterator<Item = &'static (u16, u32, &'static str
 /// fellowship keys are Shift with F1 to F9, which no game key uses.
 pub const CLASSIC_OWN_KEYS: &[u16] = &[0x14];
 
-/// The game's keys the Classic layout does not keep: Alt with 1, 2 and 3 used the tenth to twelfth
+/// The game's keys the Classic layout does not keep: Alt with 1 to 9 used the tenth to eighteenth
 /// shortcuts, and Alt with the number row is the spell bar's second row here.
-const CLASSIC_DROPPED_KEYS: &[(u16, u32, &str)] = DROPPED_GAME_KEYS;
+const CLASSIC_DROPPED_KEYS: &[(u16, u32, &str)] = &[
+    (0x02, ALT, "UseQuickSlot_10"),
+    (0x03, ALT, "UseQuickSlot_11"),
+    (0x04, ALT, "UseQuickSlot_12"),
+    (0x05, ALT, "UseQuickSlot_13"),
+    (0x06, ALT, "UseQuickSlot_14"),
+    (0x07, ALT, "UseQuickSlot_15"),
+    (0x08, ALT, "UseQuickSlot_16"),
+    (0x09, ALT, "UseQuickSlot_17"),
+    (0x0A, ALT, "UseQuickSlot_18"),
+];
 
 /// The default key map of `layout`, its camera keys turned round when `inverted_camera`.
 #[must_use]
@@ -476,7 +486,8 @@ pub fn default_map(
 /// Page Down, End), the shortcut and spell slots on the number keys, mouse look, the game's
 /// Escape, which the interface hands on when it has nothing of its own to close or let go of (an
 /// attack charging or repeating, which it stops), and this client's Alt+Z, Shift+F12, Ctrl+R
-/// and Ctrl+D. The thirteenth to eighteenth shortcuts keep no key: the bar has twelve.
+/// and Ctrl+D. The thirteenth to eighteenth shortcuts keep no key: they are on the bar's second row, whose
+/// slots have none until the player gives them one.
 const KEPT_FROM_GAME: &[&str] = &[
     "EscapeKey",
     "HideInterface",

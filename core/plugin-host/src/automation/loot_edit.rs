@@ -457,7 +457,8 @@ impl Native {
                 let bytes =
                     disk::read(&old).map_err(|e| format!("{from} couldn't be read: {e}."))?;
                 let (text, enc) = decode(&bytes);
-                let u = utl::read(&text).map_err(|e| format!("{from} doesn't read: {e}."))?;
+                let u = utl::read(&text)
+                    .map_err(|e| format!("The profile {from} could not be read ({e})."))?;
                 super::files::named::rename_file(&old, &new)
                     .map_err(|e| format!("{from} couldn't be renamed: {e}."))?;
                 let enc = self

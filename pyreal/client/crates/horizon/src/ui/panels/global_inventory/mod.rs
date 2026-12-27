@@ -996,6 +996,9 @@ impl GlobalInventory {
         if !it.spells.is_empty() {
             line(ui, text, &format!("Spells: {}", it.spells.join(", ")));
         }
+        for m in &it.mods {
+            line(ui, text, m);
+        }
         if !it.identified {
             line(
                 ui,

@@ -217,6 +217,15 @@ impl<S: Shell> App<S> {
 
     /// Give every new object geometry and every moved object its new frame.
     pub(super) fn sync_objects(&mut self) {
+        self.sync_objects_retrying(true);
+    }
+
+    /// [`Self::sync_objects`] after one of the frame's messages.
+    pub(super) fn sync_objects_after_message(&mut self) {
+        self.sync_objects_retrying(false);
+    }
+
+    fn sync_objects_retrying(&mut self, retry: bool) {
         let store = std::sync::Arc::clone(&self.store);
         if let Err(e) = self
             .present
@@ -233,11 +242,13 @@ impl<S: Shell> App<S> {
             // any of the server's objects are registered, so the physics world can
             // never be asked to hold two bodies under one id.
             c.adopt_server_id(self.objects.player());
-            self.objects.sync_physics_at(
-                &store,
-                &mut c.world,
-                pyreal_primitives::LocalTime(self.timer.cur_time),
-            );
+            let now = pyreal_primitives::LocalTime(self.timer.cur_time);
+            if retry {
+                self.objects.sync_physics_at(&store, &mut c.world, now);
+            } else {
+                self.objects
+                    .sync_physics_after_message(&store, &mut c.world, now);
+            }
         }
         // The gate is everything the line prints, with the two message-rate
         // counters entering by magnitude so the census cannot go quiet *or* flood; the raw values

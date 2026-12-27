@@ -9,6 +9,10 @@
 //! [`REACH`] of where the character stands, a few of those passed among them, at most [`MOST`] in
 //! all. The guide line, the breadcrumb trail and the lines of sight are drawn as the route's trail
 //! is, the guide outdoors laid on the land however far its point is.
+//!
+//! The trail of the leg being walked, and the guide along it, follow the way the walker takes
+//! ([`ways`]), and a leg walked before keeps the way it was walked. A leg of the route not walked
+//! yet has no way known: its trail is straight, and thinner.
 
 use pyreal_client_contract::overlay::{NavGlyph, NavMark};
 use pyreal_client_model::cmd::waypoint::place_text;
@@ -17,6 +21,10 @@ use pyreal_primitives::Position;
 
 use crate::ui::colours::nav as colour;
 use crate::ui::waypoint::distance_text;
+
+pub mod ways;
+
+use ways::{Corner, Ways};
 
 /// The settings file's keys: RynthAi's marker display settings, the breadcrumb trail, Show Line of
 /// Sight and the lines to the other monsters.
@@ -59,6 +67,13 @@ pub const JOIN_MOST: f32 = 120.0;
 pub const NEXT_RADIUS: f32 = 1.2;
 pub const POINT_RADIUS: f32 = 0.9;
 pub const PASSED_RADIUS: f32 = 0.7;
+/// The most corners of the legs' ways drawn, those of the leg being walked at most, and those of
+/// it already passed.
+pub const CORNERS_MOST: usize = 64;
+const GOING_MOST: usize = 40;
+const GOING_BEHIND: usize = 8;
+/// How thick the trail of a leg not walked yet is drawn, as a share of one whose way is known.
+pub const UNWALKED: f32 = 0.6;
 /// The points of a circular route counted behind the next, at most.
 const CIRCLE_BEHIND: usize = 8;
 
@@ -158,6 +173,8 @@ pub enum Kind {
     },
     /// A recall cast, by the spell's name.
     Recall(String),
+    /// An item used that sends the character somewhere, by name.
+    Item(String),
     /// A wait, seconds.
     Pause(f32),
     /// A line said in chat.
@@ -174,7 +191,7 @@ impl Kind {
         match self {
             Self::Point | Self::Named(_) => (NavGlyph::Point, 0.0),
             Self::Jump { heading, .. } => (NavGlyph::Jump, heading.to_radians()),
-            Self::Recall(_) => (NavGlyph::Recall, 0.0),
+            Self::Recall(_) | Self::Item(_) => (NavGlyph::Recall, 0.0),
             Self::Pause(_) => (NavGlyph::Pause, 0.0),
             Self::Chat(_) => (NavGlyph::Chat, 0.0),
             Self::Vendor(_) | Self::Npc(_) => (NavGlyph::Use, 0.0),
@@ -191,7 +208,7 @@ impl Kind {
             Self::Pause(s) => Some(format!("Wait {} seconds", tenths(*s))),
             Self::Chat(line) => Some(format!("Say \"{line}\"")),
             Self::Vendor(name) => Some(format!("Visit {name}")),
-            Self::Portal(name) => Some(format!("Use {name}")),
+            Self::Portal(name) | Self::Item(name) => Some(format!("Use {name}")),
             Self::Npc(name) => Some(format!("Talk to {name}")),
         }
     }
@@ -253,6 +270,8 @@ pub struct NavRoute {
     /// Navigate's To Waypoint, worked out from where the character stands: its first step is
     /// walked to next before Start too.
     pub to_waypoint: bool,
+    /// The ways its legs are walked, as far as they are known.
+    pub ways: Ways,
 }
 
 impl NavRoute {
@@ -269,6 +288,24 @@ impl NavRoute {
 
     fn circular(&self) -> bool {
         self.shape == Shape::Circular
+    }
+
+    /// Where the leg being walked goes, and the point before it in the route's order; none while
+    /// the route is not walked.
+    #[must_use]
+    pub fn leg(&self) -> (Option<Position>, Option<Position>) {
+        let n = self.points.len();
+        let Some(next) = self.heading_to().filter(|_| n > 0) else {
+            return (None, None);
+        };
+        let travel = Travel::new(self, next);
+        let placed = |k: usize| self.points[travel.at(k)].at;
+        let start = travel.ahead_from();
+        let Some(first) = (start..n).find(|&k| placed(k).is_some()) else {
+            return (None, None);
+        };
+        let before = (0..first).rev().find_map(placed);
+        (placed(first), before)
     }
 }
 
@@ -467,6 +504,7 @@ pub fn marks(
         next: false,
         joined,
         draped: false,
+        along: 0.0,
         ring_weight: weights.0,
         trail_weight: weights.1 * weight,
     };
@@ -477,6 +515,13 @@ pub fn marks(
         .filter(|r| !r.points.is_empty())
         .and_then(|route| route_marks(route, here, frame.recording, weights, out));
     let outdoors = |p: &Position| p.cell.is_outdoor();
+    // Along the walker's way the guide reaches its next corner, and the leg's trail goes on.
+    let to = to.map(|to| {
+        route
+            .and_then(|r| r.ways.going())
+            .and_then(|g| g.corners.get(g.ahead))
+            .map_or(to, |c| c.at)
+    });
     if let Some(to) = to.filter(|to| {
         settings.guide && (distance(here, to) <= ALWAYS_WITHIN || outdoors(here) && outdoors(to))
     }) {
@@ -594,6 +639,31 @@ fn route_marks(
     let steps = behind[..nb].iter().rev().chain(&ahead[..na]);
     // The step and place of the mark laid last, and whether the walk goes on from it elsewhere.
     let mut last: Option<(usize, Position, bool)> = None;
+    // The leg being walked where it goes round something, and the corners left to the others.
+    // (Turned back on a linear route, it is the trail to the point after, drawn with that one.)
+    let place = |k: Option<usize>| k.and_then(|k| placed(travel.at(k)));
+    let from_before = place(first.and_then(|f| (0..f).rev().find(|&k| place(Some(k)).is_some())));
+    let from_after = place(first.and_then(|f| (f + 1..n).find(|&k| place(Some(k)).is_some())));
+    let going = route
+        .ways
+        .going()
+        .filter(|g| walking && (g.from.is_none() || g.from == from_before || g.from != from_after));
+    let mut room = CORNERS_MOST - going.map_or(0, |g| g.corners.len().min(GOING_MOST));
+    let mut corners: Vec<Corner> = Vec::new();
+    // A line's corner: a mark with no ring, the trail to it in the colour of the point it leads to.
+    let corner = |c: &Corner, colour: u32, joined: bool| NavMark {
+        at: c.at,
+        radius: 0.0,
+        colour,
+        glyph: NavGlyph::Point,
+        heading: 0.0,
+        next: false,
+        joined,
+        draped: c.at.cell.is_outdoor(),
+        along: 0.0,
+        ring_weight: weights.0,
+        trail_weight: weights.1,
+    };
     for &k in steps {
         let i = travel.at(k);
         let Some(at) = placed(i) else { continue };
@@ -611,9 +681,39 @@ fn route_marks(
         let (glyph, heading, breaks) = look(route, i);
         // The step met before this one with a place: joined when it is the mark laid last.
         let before = (0..k).rev().find(|&b| placed(travel.at(b)).is_some());
-        let joined = last.is_some_and(|(lk, lat, lbreaks)| {
-            Some(lk) == before && !lbreaks && distance(&lat, &at) <= JOIN_MOST
-        });
+        let from = last
+            .filter(|&(lk, _, lbreaks)| Some(lk) == before && !lbreaks)
+            .map(|(_, lat, _)| lat);
+        let mut joined = from.is_some_and(|lat| distance(&lat, &at) <= JOIN_MOST);
+        let (mut along, mut weight) = (0.0, weights.1);
+        if let Some(g) = going.filter(|_| Some(k) == first) {
+            // The walker's way, from the point before where that is drawn, or from the first of
+            // its corners near.
+            let start = g.from.filter(|f| from == Some(*f) && near_leg(f, &g));
+            (joined, along) = lay_going(&g, here, start.is_some(), out, |c, joined| {
+                corner(c, colour(role, glyph), joined)
+            });
+        } else if let Some(lat) = from {
+            match route.ways.known(&lat, &at, &mut corners) {
+                Some(_) if corners.len() <= room => {
+                    room -= corners.len();
+                    joined |= !corners.is_empty();
+                    for c in &corners {
+                        out.push(NavMark {
+                            along,
+                            ..corner(c, colour(role, glyph), true)
+                        });
+                        along = c.along;
+                    }
+                }
+                Some(_) => {}
+                // The leg being walked goes straight until its way is planned.
+                None if walking && Some(k) != first && !route.ways.walks(&lat, &at) => {
+                    weight *= UNWALKED;
+                }
+                None => {}
+            }
+        }
         out.push(NavMark {
             at,
             radius: radius(role),
@@ -622,13 +722,62 @@ fn route_marks(
             heading,
             next: role == Role::Next,
             joined,
-            draped: false,
+            draped: at.cell.is_outdoor(),
+            along,
             ring_weight: weights.0,
-            trail_weight: weights.1,
+            trail_weight: weight,
         });
         last = Some((k, at, breaks));
     }
+    // A point too far to be ringed has its way there drawn as far as it is near.
+    if let Some(g) = going.filter(|_| first.is_none_or(|f| !ahead[..na].contains(&f))) {
+        lay_going(&g, here, false, out, |c, joined| {
+            corner(c, colour::NEXT, joined)
+        });
+    }
     first.filter(|_| walking).and_then(|k| placed(travel.at(k)))
+}
+
+/// Whether the leg's way begins near enough to the point `from` before it to be joined to it.
+fn near_leg(from: &Position, g: &ways::Going<'_>) -> bool {
+    g.corners
+        .first()
+        .is_some_and(|c| distance(from, &c.at) <= JOIN_MOST)
+}
+
+/// The corners of the leg being walked, each made a mark by `mark` with whether it is joined to
+/// the one before: from a few passed, `joined` to the mark laid before them where all are laid, to
+/// the last within [`ALWAYS_WITHIN`]. Whether the leg's end is joined to them, and how far along
+/// the leg its last stretch starts.
+fn lay_going(
+    g: &ways::Going<'_>,
+    here: &Position,
+    joined: bool,
+    out: &mut Vec<NavMark>,
+    mark: impl Fn(&Corner, bool) -> NavMark,
+) -> (bool, f32) {
+    let start = if g.corners.len() <= GOING_MOST {
+        0
+    } else {
+        g.ahead.saturating_sub(GOING_BEHIND)
+    };
+    let near = |c: &Corner| flat(here, &c.at) <= ALWAYS_WITHIN;
+    let mut before: Option<usize> = None;
+    for (i, c) in g.corners.iter().enumerate().skip(start).take(GOING_MOST) {
+        // One stretch past the reach is laid, so a long one is not cut short.
+        if !near(c) && !before.is_some_and(|b| near(&g.corners[b])) {
+            before = None;
+            continue;
+        }
+        let run = i.checked_sub(1).map_or(0.0, |b| g.corners[b].along);
+        out.push(NavMark {
+            along: run,
+            ..mark(c, before.is_some() || i == 0 && joined)
+        });
+        before = Some(i);
+    }
+    let last = g.corners.len() - 1;
+    (before == Some(last), g.corners[last].along)
 }
 
 /// The text over the route's points, with where each stands, into `out` (emptied first): over
@@ -788,7 +937,7 @@ fn remaining(route: &NavRoute, idx: usize, here: &Position) -> f32 {
         let p = &pts[(idx + s) % n];
         let Some(at) = p.at else {
             // A portal or a recall moves the character: the walk starts again after it.
-            if matches!(p.kind, Kind::Portal(_) | Kind::Recall(_)) {
+            if matches!(p.kind, Kind::Portal(_) | Kind::Recall(_) | Kind::Item(_)) {
                 prev = None;
             }
             continue;
@@ -807,9 +956,11 @@ fn remaining(route: &NavRoute, idx: usize, here: &Position) -> f32 {
 mod tests {
     use super::*;
 
-    // The rings, the trail, the guide line and every line of sight fit the world's frame.
-    const _: () =
-        assert!(MOST + CRUMBS_MOST + 2 + 2 + 2 * OTHERS_MOST <= pyreal_engine::renderer::NAV_MARKS);
+    // The rings, the ways' corners, the trail, the guide line and every line of sight fit the world's frame.
+    const _: () = assert!(
+        MOST + CORNERS_MOST + CRUMBS_MOST + 2 + 2 + 2 * OTHERS_MOST
+            <= pyreal_engine::renderer::NAV_MARKS
+    );
     use pyreal_primitives::{CellId, Frame as Place, Quat, Vec3};
 
     /// A place in Holtburg's block, `x` metres east.
@@ -827,6 +978,7 @@ mod tests {
             shape,
             active,
             to_waypoint: false,
+            ways: Ways::default(),
         }
     }
 
@@ -856,9 +1008,16 @@ mod tests {
             ..Settings::default()
         };
         let out = laid(&route, 4.0, set);
-        assert!(out
-            .iter()
-            .all(|m| (m.ring_weight - 2.0).abs() < 1e-6 && (m.trail_weight - 0.5).abs() < 1e-6));
+        // The leg to the third point is not walked yet, and thinner by its share.
+        assert!(out.iter().all(|m| {
+            let share = if m.colour == colour::AHEAD {
+                UNWALKED
+            } else {
+                1.0
+            };
+            (m.trail_weight - 0.5 * share).abs() < 1e-6 || !m.joined
+        }));
+        assert!(out.iter().all(|m| (m.ring_weight - 2.0).abs() < 1e-6));
         // The guide's two ends come last: from the character to the next point, with no rings.
         let guide = &out[out.len() - 2..];
         assert_eq!(xs(guide), [4.0, 10.0]);
@@ -910,6 +1069,114 @@ mod tests {
         // The next three are drawn only within two landblocks.
         let far = east(&[0.0, 500.0, 900.0], Some(1), Shape::Once);
         assert_eq!(xs(&laid(&far, 0.0, Settings::default())), [0.0]);
+    }
+
+    /// A place in Holtburg's block, `x` metres east and `y` north.
+    fn off(x: f32, y: f32) -> Position {
+        let mut p = at(x);
+        p.frame.origin.y = y;
+        p
+    }
+
+    /// `route` with the walker going round by `way`, the character at `here`.
+    fn walked(route: &mut NavRoute, way: &[Position], here: &Position) {
+        let (to, before) = route.leg();
+        let goal = to.expect("a point walked to");
+        let walker = ways::Walker::Round { way, goal: &goal };
+        route.ways.follow(to, before, walker, here);
+    }
+
+    #[test]
+    fn the_leg_being_walked_and_the_guide_follow_the_walkers_way() {
+        let mut route = east(&[0.0, 40.0, 80.0], Some(1), Shape::Once);
+        let way = [at(0.0), off(10.0, 30.0), off(30.0, 30.0), at(40.0)];
+        walked(&mut route, &way, &at(0.0));
+        let guided = Settings {
+            guide: true,
+            ..Settings::default()
+        };
+        let out = laid(&route, 0.0, guided);
+        // The first point, the way's corners, the point walked to, the one after; then the guide
+        // from the character to the next corner.
+        assert_eq!(xs(&out), [0.0, 10.0, 30.0, 40.0, 80.0, 0.0, 10.0]);
+        assert!(out[1..5].iter().all(|m| m.joined && m.draped));
+        assert!(out[1..3]
+            .iter()
+            .all(|m| m.radius == 0.0 && m.colour == colour::NEXT));
+        // The dashes run on from stretch to stretch.
+        assert_eq!(out[1].along, 0.0);
+        assert!((out[2].along - out[1].along - flat(&at(0.0), &off(10.0, 30.0))).abs() < 1e-3);
+        assert!((out[3].along - out[2].along - 20.0).abs() < 1e-3);
+        // The leg after is not walked yet: straight, and thinner.
+        assert!((out[3].trail_weight - 1.0).abs() < 1e-6);
+        assert!((out[4].trail_weight - UNWALKED).abs() < 1e-6);
+        // Past the first corner the line stays, and the guide goes on to the next.
+        walked(&mut route, &way[1..], &off(12.0, 30.0));
+        let mut on = Vec::new();
+        marks(
+            Some(&route),
+            &off(12.0, 30.0),
+            &Frame::default(),
+            guided,
+            &mut on,
+        );
+        assert_eq!(on[..5], out[..5]);
+        assert_eq!(xs(&on[5..]), [12.0, 30.0]);
+        // The point reached, its leg keeps the way it was walked.
+        route.active = Some(2);
+        let (to, before) = route.leg();
+        route
+            .ways
+            .follow(to, before, ways::Walker::Resting, &at(40.0));
+        let out = laid(&route, 40.0, Settings::default());
+        assert_eq!(xs(&out), [0.0, 10.0, 30.0, 40.0, 80.0]);
+        assert!(out[1..].iter().all(|m| m.trail_weight == 1.0));
+        assert!(out[1].colour == colour::PASSED && out[4].colour == colour::NEXT);
+    }
+
+    #[test]
+    fn a_leg_walked_back_on_a_linear_route_is_drawn_once() {
+        let mut route = east(&[0.0, 40.0, 80.0], Some(2), Shape::Linear);
+        route.ways.follow(
+            Some(at(80.0)),
+            Some(at(40.0)),
+            ways::Walker::Resting,
+            &at(80.0),
+        );
+        route.active = Some(1);
+        let way = [at(80.0), off(60.0, 30.0), at(40.0)];
+        walked(&mut route, &way, &at(80.0));
+        let out = laid(&route, 80.0, Settings::default());
+        assert_eq!(xs(&out), [40.0, 60.0, 80.0], "the corner between its ends");
+        assert!(out[1].joined && out[2].joined);
+    }
+
+    #[test]
+    fn a_far_points_way_is_drawn_as_far_as_it_is_near_and_no_way_is_more_than_its_corners() {
+        // A journey's step 900 m off: nothing of the route stands near, the way does.
+        let mut route = east(&[900.0], Some(0), Shape::Once);
+        let zigzag: Vec<Position> = (0..90)
+            .map(|i| off(i as f32 * 10.0, if i % 2 == 0 { 0.0 } else { 8.0 }))
+            .chain([at(900.0)])
+            .collect();
+        walked(&mut route, &zigzag, &zigzag[0]);
+        let out = laid(&route, 0.0, Settings::default());
+        assert!(out.len() <= GOING_MOST && out.len() > 30, "{}", out.len());
+        assert!(!out[0].joined && out[1..].iter().all(|m| m.joined));
+        // Far along it, the corners round the character are the ones drawn.
+        let here = zigzag[50];
+        walked(&mut route, &zigzag[50..], &here);
+        let mut out = Vec::new();
+        marks(
+            Some(&route),
+            &here,
+            &Frame::default(),
+            Settings::default(),
+            &mut out,
+        );
+        assert!(out.len() <= GOING_MOST);
+        let first = xs(&out)[0];
+        assert!((400.0..500.0).contains(&first), "{first}");
     }
 
     #[test]
@@ -1026,6 +1293,7 @@ mod tests {
             shape: Shape::Once,
             active: Some(0),
             to_waypoint: false,
+            ways: Ways::default(),
         };
         let out = laid(&route, 0.0, Settings::default());
         let looks: Vec<(NavGlyph, u32)> = out.iter().map(|m| (m.glyph, m.colour)).collect();

@@ -2,7 +2,8 @@
 //! Protection gathers triangular plates in its retail colour that fly in and fall into place as a
 //! faceted shell close round the body's own shape over [`SECONDS`] ([`assemble`]), its corners
 //! riding the body's parts so it bends as they move ([`shell`], [`plates`]); Imperil or a
-//! Vulnerability shows that shell whole, then bursts it into shards of magic shrapnel ([`shatter`]). The higher
+//! Vulnerability shows that shell whole, then bursts it into shards of magic shrapnel, none too big,
+//! that fly free of its parts ([`shatter`]). The higher
 //! the spell's level, the more solid its armour ([`opacity`]). Retail's own pictures for the cast
 //! are left out while it is drawn ([`dressing`]).
 //!
@@ -31,63 +32,63 @@ pub struct Shield {
     pub down: [u32; 2],
 }
 
-/// Every shield colour: grey (Armor and Imperil a dark steel, Bludgeoning a whiter one), red (Fire),
-/// orange (Piercing), yellow (Blade), green (Acid), blue (Cold) and purple (Lightning). The colours
-/// keep retail's panels' hues.
+/// Every shield colour: grey (Armor and Imperil a charcoal, Bludgeoning a light grey), red (Fire),
+/// orange (Piercing), yellow (Blade), green (Acid), blue (Cold) and purple (Lightning). They are
+/// retail's panels' hues in a deep shade, on the steps a spark's packed colour keeps.
 pub const SHIELDS: [Shield; 7] = [
     Shield {
         panels: 0x0100_1666,
         star: 0x0100_1098,
-        colour: Vec3::new(0.42, 0.47, 0.58),
-        bludgeoning: Vec3::new(0.92, 0.95, 1.0),
+        colour: Vec3::new(0.133, 0.133, 0.133),
+        bludgeoning: Vec3::new(0.612, 0.612, 0.612),
         up: [0x3300_068F, 0x3300_0693],
         down: [0x3300_0687, 0x3300_0698],
     },
     Shield {
         panels: 0x0100_1672,
         star: 0x0100_1097,
-        colour: Vec3::new(1.0, 0.22, 0.12),
-        bludgeoning: Vec3::new(1.0, 0.22, 0.12),
+        colour: Vec3::new(0.612, 0.055, 0.029),
+        bludgeoning: Vec3::new(0.612, 0.055, 0.029),
         up: [0x3300_069E, 0x3300_068B],
         down: [0x3300_068C, 0x3300_067E],
     },
     Shield {
         panels: 0x0100_166A,
         star: 0x0100_108C,
-        colour: Vec3::new(1.0, 0.55, 0.12),
-        bludgeoning: Vec3::new(1.0, 0.55, 0.12),
+        colour: Vec3::new(0.612, 0.325, 0.029),
+        bludgeoning: Vec3::new(0.612, 0.325, 0.029),
         up: [0x3300_0691, 0x3300_067F],
         down: [0x3300_0699, 0x3300_0697],
     },
     Shield {
         panels: 0x0100_167A,
         star: 0x0100_108A,
-        colour: Vec3::new(1.0, 0.9, 0.25),
-        bludgeoning: Vec3::new(1.0, 0.9, 0.25),
+        colour: Vec3::new(0.612, 0.612, 0.055),
+        bludgeoning: Vec3::new(0.612, 0.612, 0.055),
         up: [0x3300_069A, 0x3300_0684],
         down: [0x3300_069C, 0x3300_069D],
     },
     Shield {
         panels: 0x0100_1662,
         star: 0x0100_108B,
-        colour: Vec3::new(0.45, 1.0, 0.2),
-        bludgeoning: Vec3::new(0.45, 1.0, 0.2),
+        colour: Vec3::new(0.251, 0.505, 0.029),
+        bludgeoning: Vec3::new(0.251, 0.505, 0.029),
         up: [0x3300_0686, 0x3300_0688],
         down: [0x3300_0692, 0x3300_068A],
     },
     Shield {
         panels: 0x0100_1652,
         star: 0x0100_108E,
-        colour: Vec3::new(0.25, 0.55, 1.0),
-        bludgeoning: Vec3::new(0.25, 0.55, 1.0),
+        colour: Vec3::new(0.029, 0.187, 0.612),
+        bludgeoning: Vec3::new(0.029, 0.187, 0.612),
         up: [0x3300_0676, 0x3300_067C],
         down: [0x3300_0680, 0x3300_067D],
     },
     Shield {
         panels: 0x0100_166E,
         star: 0x0100_1093,
-        colour: Vec3::new(0.72, 0.3, 1.0),
-        bludgeoning: Vec3::new(0.72, 0.3, 1.0),
+        colour: Vec3::new(0.41, 0.029, 0.612),
+        bludgeoning: Vec3::new(0.41, 0.029, 0.612),
         up: [0x3300_0694, 0x3300_0685],
         down: [0x3300_069B, 0x3300_0696],
     },
@@ -188,7 +189,11 @@ const SMOOTHING: u32 = 4;
 const PLATE: f32 = 0.126;
 pub const MOST_PLATES: usize = 240;
 /// A plate's share of its place (the gap between plates).
-const FILL: f32 = 0.9;
+const FILL: f32 = 0.84;
+/// The longest a thrown shard's sides are, metres, and the most triangles a burst suit breaks into
+/// (two shards each): past it they are all let be longer.
+const SHARD: f32 = 0.32;
+const MOST_BROKEN: usize = 720;
 
 /// Whether a cast raises the armour or lowers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,12 +292,12 @@ pub struct Shell {
     pub middle: Vec3,
 }
 
-/// Suits already fitted, by the size of the body they were fitted to (to [`FITTED_GRAIN`]), so a
-/// body cast on again takes its suit at once; at most [`FITTED_MOST`] kept.
+/// Suits already fitted, by where the body's parts stood (to [`FITTED_GRAIN`]), so a body cast on
+/// again in the same pose takes its suit at once; at most [`FITTED_MOST`] kept.
 #[derive(Debug, Default)]
 pub struct Fitted {
-    // ORDER-OK: looked up by size, never iterated.
-    shells: std::collections::HashMap<[i32; 9], Shell>,
+    // ORDER-OK: looked up by pose, never iterated.
+    shells: std::collections::HashMap<Vec<i32>, Shell>,
 }
 
 const FITTED_GRAIN: f32 = 0.02;
@@ -301,13 +306,17 @@ const FITTED_MOST: usize = 64;
 impl Fitted {
     /// [`shell`], from those already fitted where it can be.
     pub fn shell(&mut self, parts: &[PartBox], height: f32, radius: f32, scale: f32) -> Shell {
-        let (lo, hi) = parts
-            .iter()
-            .flat_map(|b| (0..8).map(move |c| b.place.transform_point3(corner(b, c))))
-            .fold((Vec3::ZERO, Vec3::ZERO), |(l, m), p| (l.min(p), m.max(p)));
-        // Sizes in grains.
-        let key = [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, height, radius, scale]
-            .map(|v| num::to_i32((v / FITTED_GRAIN).round()));
+        // In grains, four corners of each part's box: a corner rides its part, so a suit fitted in
+        // another pose of the same size would be bent from the start.
+        let grains = |v: f32| num::to_i32((v / FITTED_GRAIN).round());
+        let mut key = [height, radius, scale].map(grains).to_vec();
+        for b in parts {
+            key.push(i32::try_from(b.part).unwrap_or(i32::MAX));
+            for c in [0, 1, 2, 4] {
+                let p = b.place.transform_point3(corner(b, c));
+                key.extend(p.to_array().map(grains));
+            }
+        }
         if let Some(s) = self.shells.get(&key) {
             return s.clone();
         }
@@ -771,6 +780,11 @@ impl Wrap {
 fn triangle(p: Vec3, q: Vec3, r: Vec3, up: bool, along: f32) -> Option<Plate> {
     let middle = (p + q + r) / 3.0;
     let [p, q, r] = [p, q, r].map(|c| middle + (c - middle) * FILL);
+    flat(p, q, r, up, along)
+}
+
+/// The plate that is triangle `p`, `q`, `r` whole, as [`triangle`].
+fn flat(p: Vec3, q: Vec3, r: Vec3, up: bool, along: f32) -> Option<Plate> {
     let base = (p + q) * 0.5;
     let rise = (r - base) * 0.5;
     let side = q - p;
@@ -883,6 +897,51 @@ impl Plate {
     pub fn sides(&self) -> (Vec3, Vec3) {
         let across = self.across() * self.half.x;
         (across, self.up * self.half.y + across * self.lean)
+    }
+
+    /// Its corners: its base's two, then its point.
+    #[must_use]
+    pub fn corners(&self) -> [Vec3; 3] {
+        let (across, up) = self.sides();
+        [self.at - up - across, self.at - up + across, self.at + up]
+    }
+}
+
+/// `plates` broken across their longest sides until none is longer than [`SHARD`], or than it takes
+/// to keep to [`MOST_BROKEN`]: a big plate bursts into more shards than a small one.
+fn broken(plates: &[Plate]) -> Vec<Plate> {
+    let room = MOST_BROKEN.max(plates.len());
+    let mut most = SHARD;
+    loop {
+        let mut out = Vec::with_capacity(room);
+        let mut left: Vec<Plate> = plates.iter().rev().copied().collect();
+        while let Some(p) = left.pop() {
+            if out.len() + left.len() >= room {
+                break;
+            }
+            let c = p.corners();
+            // Its longest side, and the corner across from it.
+            let k = (0..3)
+                .max_by(|&a, &b| {
+                    let side = |k: usize| c[k].distance_squared(c[(k + 1) % 3]);
+                    side(a).total_cmp(&side(b))
+                })
+                .unwrap_or(0);
+            let (a, b, tip) = (c[k], c[(k + 1) % 3], c[(k + 2) % 3]);
+            if a.distance(b) <= most {
+                out.push(p);
+                continue;
+            }
+            let half = (a + b) * 0.5;
+            for (x, y) in [(half, b), (a, half)] {
+                let up = (y - x).cross(tip - x).dot(p.normal) >= 0.0;
+                left.extend(flat(x, y, tip, up, p.along));
+            }
+        }
+        if left.is_empty() {
+            return out;
+        }
+        most *= 1.15;
     }
 }
 
@@ -1102,8 +1161,8 @@ pub fn light(kind: Kind, t: f32) -> f32 {
 }
 
 /// A suit being drawn on a body: its cast, when its script began on the body's clock (which
-/// names it), when on the frame's clock, its plates on the body's parts, its own seed and how
-/// solid it is drawn ([`opacity`]).
+/// names it), when on the frame's clock, its plates on the body's parts, its own seed, how
+/// solid it is drawn ([`opacity`]), and a debuff's plates as they stood when it burst.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Suit {
     pub sign: Sign,
@@ -1112,15 +1171,21 @@ pub struct Suit {
     pub shell: Shell,
     pub seed: u32,
     pub opacity: f32,
+    pub burst: Option<Vec<Plate>>,
 }
 
 impl Suit {
-    /// Its pieces `t` seconds into its cast, its plates where their parts stand now.
+    /// Its pieces `t` seconds into its cast, its plates where their parts stand now; a debuff's
+    /// thrown shards are off the parts, and fly on from where the burst found them ([`broken`]).
     #[must_use]
-    pub fn pieces(&self, plates: &[Plate], t: f32) -> Vec<Piece> {
+    pub fn pieces(&mut self, plates: &[Plate], t: f32) -> Vec<Piece> {
         match self.sign.kind {
             Kind::Buff => assemble(plates, self.shell.size, self.seed, t),
-            Kind::Debuff => shatter(plates, self.shell.size, self.seed, t),
+            Kind::Debuff if t < BURST => shatter(plates, self.shell.size, self.seed, t),
+            Kind::Debuff => {
+                let thrown = self.burst.get_or_insert_with(|| broken(plates));
+                shatter(thrown, self.shell.size, self.seed, t)
+            }
         }
     }
 }
@@ -1284,6 +1349,22 @@ mod tests {
         // Another size is fitted anew.
         assert_ne!(fitted.shell(&man(1.8), 0.0, 0.0, 1.0), first);
         assert_eq!(fitted.shells.len(), 2);
+    }
+
+    #[test]
+    fn a_body_in_another_pose_is_fitted_anew() {
+        // One leg ahead, then the other: the same box round the whole body.
+        let stride = |ahead: f32| {
+            let mut parts = man(1.0);
+            for (k, y) in [(0, ahead), (1, -ahead)] {
+                parts[k].place = Affine3A::from_translation(Vec3::Y * y) * parts[k].place;
+            }
+            parts
+        };
+        let mut fitted = Fitted::default();
+        let _ = fitted.shell(&stride(0.3), 0.0, 0.0, 1.0);
+        let other = fitted.shell(&stride(-0.3), 0.0, 0.0, 1.0);
+        assert_eq!(other, shell(&stride(-0.3), 0.0, 0.0, 1.0));
     }
 
     #[test]
@@ -1457,6 +1538,92 @@ mod tests {
     }
 
     #[test]
+    fn a_big_plate_bursts_into_more_shards() {
+        let longest = |p: &Plate| {
+            let [a, b, c] = p.corners();
+            a.distance(b).max(b.distance(c)).max(c.distance(a))
+        };
+        let area = |v: &[Plate]| v.iter().map(|p| 2.0 * p.half.x * p.half.y).sum::<f32>();
+        // A small plate, a large one and a long thin one, as a strike pulls them.
+        let small = flat(Vec3::ZERO, Vec3::X * 0.15, Vec3::Z * 0.15, true, 0.5).unwrap();
+        let large = flat(
+            Vec3::ZERO,
+            Vec3::X * 0.9,
+            Vec3::new(0.3, 0.1, 1.1),
+            true,
+            0.5,
+        )
+        .unwrap();
+        let long = flat(Vec3::ZERO, Vec3::X * 0.1, Vec3::Z * 3.0, false, 0.5).unwrap();
+        for c in [Vec3::ZERO, Vec3::X * 0.9, Vec3::new(0.3, 0.1, 1.1)] {
+            assert!(large.corners().iter().any(|q| q.distance(c) < 1e-5), "{c}");
+        }
+        assert_eq!(broken(&[small]), vec![small]);
+        for p in [large, long] {
+            let v = broken(&[p]);
+            assert!(v.len() > 8 && v.iter().all(|q| longest(q) <= SHARD + 1e-5));
+            // The same plate still: its area, its place up the body and its way out.
+            assert!((area(&v) - area(&[p])).abs() < 1e-3 * area(&[p]));
+            assert!(v
+                .iter()
+                .all(|q| q.normal.dot(p.normal) > 0.999 && q.along == p.along));
+        }
+        // A whole big creature's keep to the most, none left out.
+        let parts = man(4.0);
+        let plates = at_cast(&shell(&parts, 0.0, 0.0, 1.0), &parts);
+        let v = broken(&plates);
+        assert!(v.len() > plates.len() && v.len() <= MOST_BROKEN);
+        assert!((area(&v) - area(&plates)).abs() < 1e-2 * area(&plates));
+        let most = |v: &[Plate]| v.iter().map(longest).fold(0.0, f32::max);
+        assert!(most(&v) < 0.8 * most(&plates));
+    }
+
+    #[test]
+    fn thrown_shards_leave_the_moving_body() {
+        let parts = man(1.0);
+        let s = shell(&parts, 0.0, 0.0, 1.0);
+        let still = at_cast(&s, &parts);
+        // Both legs swing out while the shards fly.
+        let mut moved = parts.clone();
+        for (k, turn) in [(0, 0.9), (1, -0.9)] {
+            let hip = Vec3::new(0.0, 0.0, 0.95);
+            moved[k].place = Affine3A::from_translation(hip)
+                * Affine3A::from_rotation_x(turn)
+                * Affine3A::from_translation(-hip)
+                * moved[k].place;
+        }
+        let moved = at_cast(&s, &moved);
+        let suit = |kind| Suit {
+            sign: Sign {
+                kind,
+                colour: Vec3::ONE,
+                bludgeoning: Vec3::ONE,
+                card: 0,
+                scripts: [0; 2],
+            },
+            began: 0.0,
+            start: 0.0,
+            shell: s.clone(),
+            seed: 5,
+            opacity: 1.0,
+            burst: None,
+        };
+        let mut u = suit(Kind::Debuff);
+        // Whole, it bends with the body; burst, its shards fly as if the body had kept still.
+        assert_eq!(u.pieces(&moved, 0.2), shatter(&moved, s.size, 5, 0.2));
+        let thrown = broken(&still);
+        assert_eq!(u.pieces(&still, BURST), shatter(&thrown, s.size, 5, BURST));
+        for t in [BURST + 0.1, BURST + 0.6] {
+            assert_eq!(u.pieces(&moved, t), shatter(&thrown, s.size, 5, t));
+        }
+        // A buff bends with the body to its end.
+        let mut u = suit(Kind::Buff);
+        let _ = u.pieces(&still, SECONDS);
+        let held = SECONDS + 0.1;
+        assert_eq!(u.pieces(&moved, held), assemble(&moved, s.size, 5, held));
+    }
+
+    #[test]
     fn the_casts_are_told_by_their_retail_emitters() {
         let mut grow = ParticleEmitterInfo {
             particle_type: ParticleType::ParabolicGvgagr,
@@ -1483,7 +1650,7 @@ mod tests {
         for (a, b) in SHIELDS.iter().zip(SHIELDS.iter().skip(1)) {
             assert!(a.colour.distance(b.colour) > 0.2 && a.panels != b.panels);
         }
-        // Bludgeoning shares Armor's look: its steel is whiter, Armor's darker; no other colour
+        // Bludgeoning shares Armor's look: its grey is lighter, Armor's darker; no other colour
         // has a second shade.
         let grey = &SHIELDS[0];
         assert!(grey.bludgeoning.min_element() > grey.colour.max_element());

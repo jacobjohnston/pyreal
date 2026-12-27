@@ -323,7 +323,7 @@ pub fn output_rank(name: &str, kind: Kind) -> u32 {
         .unwrap_or(1)
 }
 
-/// Finished ammunition for `kind` by its name, and no head, shaft or bundle. Only whole words
+/// Finished ammunition for `kind` by its name, and no head, shaft, bundle or charm. Only whole words
 /// count, as Yarrow holds "arrow"; and a bolt of something is cloth.
 #[must_use]
 pub fn is_loose_ammo_name(name: &str, kind: Kind) -> bool {
@@ -340,6 +340,8 @@ pub fn is_loose_ammo_name(name: &str, kind: Kind) -> bool {
         "quarrelshaft",
         "darthead",
         "dartshaft",
+        // A server's "Split Arrow Charm" is a switch.
+        "charm",
     ];
     if parts.iter().any(|p| n.contains(p)) {
         return false;

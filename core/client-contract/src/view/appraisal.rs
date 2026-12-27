@@ -472,6 +472,8 @@ pub struct AppraisalView {
     ///
     /// See `pyreal_presentation::appraisal::CHARACTER_RATING_ROWS`; `0x143` is read and **never used**.
     pub ratings: [Option<i32>; 13],
+    /// `InqInt(0x14B)` `NetherResistRating`, which a server sends and neither pane reads.
+    pub nether_resist_rating: Option<i32>,
     /// String property `0x0A` `Fellowship` — *"Fellowship:"*.
     pub fellowship: Option<String>,
     /// String property `0x2B` `DateOfBirth` — *"Arrived in Dereth:"*.

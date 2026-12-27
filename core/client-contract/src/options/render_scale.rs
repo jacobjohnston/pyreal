@@ -14,7 +14,7 @@ use crate::view::PrefValue;
 pub const RENDER_SCALE: &str = crate::options::names::DISPLAY_RENDER_SCALE;
 
 /// The shares the menu offers, in percent, the whole screen first.
-pub const CHOICES: [u32; 5] = [100, 77, 67, 58, 50];
+pub const CHOICES: [u32; 6] = [100, 90, 77, 67, 58, 50];
 
 /// All of the screen's pixels.
 pub const ALL: u32 = 100;
@@ -147,6 +147,19 @@ pub fn convert_to_string(name: &str, v: &PrefValue) -> Option<String> {
     }
 }
 
+/// A share as a menu names it, in percent.
+fn percent(share: u32) -> String {
+    format!("{share}%")
+}
+
+/// A menu's words for a share saved off its choices; `None` for any other name.
+#[must_use]
+pub fn off_menu_label(name: &str, value: i32) -> Option<String> {
+    is_a_scale(name)
+        .then(|| u32::try_from(value).ok().map(percent))
+        .flatten()
+}
+
 /// The shares a menu offers ([`CHOICES`]) as their percent, then the render scale's Dynamic;
 /// `None` for any other name.
 #[must_use]
@@ -162,7 +175,7 @@ pub fn choice_rows(name: &str) -> Option<Vec<super::store::Choice>> {
         CHOICES
             .iter()
             .map(|&share| super::store::Choice {
-                label: format!("{share}%"),
+                label: percent(share),
                 value: i32::try_from(share).unwrap_or(100),
             })
             .chain(dynamic)
@@ -275,6 +288,7 @@ mod tests {
             rows,
             [
                 ("100%".to_owned(), 100),
+                ("90%".to_owned(), 90),
                 ("77%".to_owned(), 77),
                 ("67%".to_owned(), 67),
                 ("58%".to_owned(), 58),
@@ -282,5 +296,8 @@ mod tests {
                 ("Dynamic".to_owned(), 1)
             ]
         );
+        assert_eq!(parse_value(fidelity, "90%"), Some(90));
+        assert_eq!(off_menu_label(fidelity, 85).as_deref(), Some("85%"));
+        assert_eq!(off_menu_label("Other.Name", 85), None);
     }
 }

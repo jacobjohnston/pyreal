@@ -106,10 +106,15 @@ pub fn explore_outcome(
         answer.map_read = true;
         for c in std::mem::take(&mut e.door_candidates) {
             let s = &c.sighting;
-            let edges: BTreeSet<u64> =
-                door_openings(&m.graph, Some(&m.geometry), s.cell, s.x, s.y, s.z)
-                    .into_iter()
-                    .collect();
+            let edges: BTreeSet<u64> = door_openings(
+                &m.graph,
+                Some(&m.geometry),
+                s.cell,
+                (s.x, s.y, s.z),
+                s.facing,
+            )
+            .into_iter()
+            .collect();
             if !edges.is_empty() {
                 let mut door = ExploreDoor::named(s.id, &s.name);
                 door.cell = s.cell;

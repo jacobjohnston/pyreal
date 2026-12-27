@@ -299,8 +299,13 @@ pub mod pyreal {
     /// Tell the plugins the object under the pointer in the world, changing nothing else: no
     /// selection, no use. It has no default key.
     pub const PICK_FOR_PLUGINS: super::ActionId = super::ActionId(0x2000_0072);
-    /// Open the DreamWeave window, or shut it, on DreamWeave while Server-Specific Interfaces is on.
+    /// Open the DreamWeave window, or shut it, on DreamWeave while Show DreamWeave Interface is on.
     pub const TOGGLE_DREAMWEAVE: super::ActionId = super::ActionId(0x2000_0073);
+    /// Use the shortcut in slot 19 of the shortcut bar; the ids after it use slots 20 to 36. The
+    /// game's own actions use the eighteen before them.
+    pub const USE_SHORTCUT_19: super::ActionId = super::ActionId(0x2000_0074);
+    /// How many shortcut slot actions follow from [`USE_SHORTCUT_19`].
+    pub const SHORTCUT_SLOT_ACTIONS: u32 = 18;
 
     /// The first of the keys the player gives plugins' commands: each of these actions stands for
     /// one command line of one plugin, which the plugin host keeps by the action's index. They have
@@ -1020,6 +1025,24 @@ pub mod names {
         (super::pyreal::TOGGLE_RYNTHSUITE.0, "ToggleRynthSuite"),
         (super::pyreal::PICK_FOR_PLUGINS.0, "PickForPlugins"),
         (super::pyreal::TOGGLE_DREAMWEAVE.0, "ToggleDreamWeave"),
+        (super::pyreal::USE_SHORTCUT_19.0, "UseShortcutSlot_19"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 1, "UseShortcutSlot_20"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 2, "UseShortcutSlot_21"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 3, "UseShortcutSlot_22"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 4, "UseShortcutSlot_23"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 5, "UseShortcutSlot_24"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 6, "UseShortcutSlot_25"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 7, "UseShortcutSlot_26"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 8, "UseShortcutSlot_27"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 9, "UseShortcutSlot_28"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 10, "UseShortcutSlot_29"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 11, "UseShortcutSlot_30"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 12, "UseShortcutSlot_31"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 13, "UseShortcutSlot_32"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 14, "UseShortcutSlot_33"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 15, "UseShortcutSlot_34"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 16, "UseShortcutSlot_35"),
+        (super::pyreal::USE_SHORTCUT_19.0 + 17, "UseShortcutSlot_36"),
     ];
 
     /// Every named action: the retail table, then this client's own.

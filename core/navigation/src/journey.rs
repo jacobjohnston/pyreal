@@ -16,7 +16,8 @@
 //!   where nothing else leads on;
 //! * **teleports from anywhere**: the character's recall spells and recall items whose destination
 //!   it has learned, or that the world's places say send to a fixed place, costed by the cast and
-//!   the trip, and only when it can cast them now;
+//!   the trip, and only when it can cast them now, its commands, and `DreamWeave`'s gems
+//!   ([`crate::hubs`]);
 //! * **hand-backs**, from where a person stands to where they send the character once it hands
 //!   back the token they gave it ([`HandBack`]): one way, like a portal, and only from their part
 //!   of the world.
@@ -145,6 +146,31 @@ pub struct Teleport {
     pub to: Position,
     /// Mana it costs to cast; zero for an item.
     pub mana: u32,
+    /// Seconds from asking for it to the trip: its cast, or the wait until its item can be used.
+    pub seconds: f32,
+    /// Which copy of the world it lands in; `0` for the ordinary one.
+    pub copy: u32,
+    /// The landblock the server refuses it in.
+    pub refused_in: Option<u16>,
+}
+
+/// Seconds a recall spell's cast takes before the trip, by the character or by an item.
+pub const SPELL_SECONDS: f32 = 4.0;
+/// Seconds a recall command plays before the trip.
+pub const COMMAND_SECONDS: f32 = 14.0;
+/// Seconds a gem that sends at once takes, going to peace for it included.
+pub const GEM_SECONDS: f32 = 1.0;
+/// The longest cooldown a journey waits out for a gem, seconds.
+pub const GEM_WAIT_MOST: f32 = 45.0;
+
+/// An item that sends the character somewhere with no spell of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecallGem {
+    pub item: ObjectId,
+    pub recall: Recall,
+    pub name: String,
+    /// Seconds until it can be used again.
+    pub wait: f32,
 }
 
 /// What a character can do right now, for choosing teleports.
@@ -162,6 +188,11 @@ pub struct CharacterState {
     pub recall_items: Vec<(ObjectId, u32, String)>,
     /// The recalls it has by command, with their names.
     pub recall_commands: Vec<(Recall, String)>,
+    /// The gems it carries that send it somewhere.
+    pub recall_gems: Vec<RecallGem>,
+    /// Where this world's recalls land a character that never used them, and in which copy of the
+    /// world.
+    pub landings: Vec<(Recall, Position, u32)>,
     /// Whether it may cast now (not in a cooldown, not busy).
     pub can_cast: bool,
     /// How fast its full-power jump leaves the ground, metres a second, when known: how high a
@@ -225,8 +256,19 @@ impl CharacterState {
     pub fn teleports(&self, store: &PortalStore, sendings: &[Sending]) -> Vec<Teleport> {
         let spell_to = |spell: u32| {
             store
-                .recall_destination(&self.name, Recall::Spell(spell))
-                .or_else(|| sent_to(sendings, spell))
+                .recall_landing(&self.name, Recall::Spell(spell))
+                .or_else(|| sent_to(sendings, spell).map(|to| (to, 0)))
+        };
+        let lands = |recall: Recall| {
+            let known = self.landings.iter().find(|(r, ..)| *r == recall);
+            let known = known.map(|(_, to, copy)| (*to, *copy));
+            match (store.recall_landing(&self.name, recall), known) {
+                // Learned before landings were kept with their copy of the world.
+                (Some((to, 0)), Some((at, copy))) if global_distance(&to, &at) < 5.0 => {
+                    Some((to, copy))
+                }
+                (learned, known) => learned.or(known),
+            }
         };
         let mut out = Vec::new();
         if self.can_cast {
@@ -234,36 +276,59 @@ impl CharacterState {
                 if self.mana.is_some_and(|m| m < *mana) {
                     continue;
                 }
-                if let Some(to) = spell_to(*spell) {
+                if let Some((to, copy)) = spell_to(*spell) {
                     out.push(Teleport {
                         recall: Recall::Spell(*spell),
                         name: name.clone(),
                         item: None,
                         to,
                         mana: *mana,
+                        seconds: SPELL_SECONDS,
+                        copy,
+                        refused_in: None,
                     });
                 }
             }
         }
         for (item, spell, name) in &self.recall_items {
-            if let Some(to) = spell_to(*spell) {
+            if let Some((to, copy)) = spell_to(*spell) {
                 out.push(Teleport {
                     recall: Recall::Spell(*spell),
                     name: name.clone(),
                     item: Some(*item),
                     to,
                     mana: 0,
+                    seconds: SPELL_SECONDS,
+                    copy,
+                    refused_in: None,
                 });
             }
         }
         for (recall, name) in &self.recall_commands {
-            if let Some(to) = store.recall_destination(&self.name, *recall) {
+            if let Some((to, copy)) = lands(*recall) {
                 out.push(Teleport {
                     recall: *recall,
                     name: name.clone(),
                     item: None,
                     to,
                     mana: 0,
+                    seconds: COMMAND_SECONDS,
+                    copy,
+                    refused_in: crate::hubs::refused_in(*recall),
+                });
+            }
+        }
+        for g in self.recall_gems.iter().filter(|g| g.wait <= GEM_WAIT_MOST) {
+            if let Some((to, copy)) = lands(g.recall) {
+                out.push(Teleport {
+                    recall: g.recall,
+                    name: g.name.clone(),
+                    item: Some(g.item),
+                    to,
+                    mana: 0,
+                    seconds: GEM_SECONDS + g.wait,
+                    copy,
+                    refused_in: crate::hubs::refused_in(g.recall),
                 });
             }
         }
@@ -340,8 +405,6 @@ pub struct JourneyConfig {
     pub dungeon_detour: f32,
     /// Seconds a portal's trip takes, portal space included.
     pub portal_seconds: f32,
-    /// Seconds a cast takes before the trip.
-    pub cast_seconds: f32,
     /// Extra seconds for a portal known only from a hint or the server's table, scaled by how
     /// untrusted it is: an untried portal is taken only when it is clearly better.
     pub doubt_seconds: f32,
@@ -361,6 +424,8 @@ pub struct JourneyConfig {
     /// What the journey's drops off ledges cost the character in health, and how much they may
     /// cost together; `None` counts no drop's cost.
     pub falls: Option<FallCost>,
+    /// Which copy of the world the journey starts in ([`PortalEdge::copies`]).
+    pub copy: u32,
 }
 
 /// What a journey's drops off ledges cost a character in health, and the most they may cost.
@@ -387,13 +452,13 @@ impl Default for JourneyConfig {
             detour: 1.3,
             dungeon_detour: 3.0,
             portal_seconds: 8.0,
-            cast_seconds: 4.0,
             doubt_seconds: 30.0,
             locked_seconds: 600.0,
             hand_back_seconds: 60.0,
             avoid_seconds: 1_000_000.0,
             pk: None,
             falls: None,
+            copy: 0,
         }
     }
 }
@@ -461,16 +526,19 @@ impl Ord for Open {
     }
 }
 
+/// A realm in one copy of the world (`0` the ordinary one): what the search joins by walking.
+type Ground = (u32, Realm);
+
 /// The realms one can get to from `from` over `links` (one realm to another), and to which any
 /// realm in `anywhere` is reachable from everywhere.
 fn reach(
-    from: Realm,
-    links: &[(Realm, Realm)],
-    anywhere: &[Realm],
+    from: &[Ground],
+    links: &[(Ground, Ground)],
+    anywhere: &[Ground],
     forward: bool,
-) -> std::collections::HashSet<Realm> {
-    let mut seen = std::collections::HashSet::from([from]);
-    let mut queue = vec![from];
+) -> std::collections::HashSet<Ground> {
+    let mut seen: std::collections::HashSet<Ground> = from.iter().copied().collect();
+    let mut queue = from.to_vec();
     if forward {
         for r in anywhere {
             if seen.insert(*r) {
@@ -690,22 +758,36 @@ pub fn plan_journey_with_drops(
         .chain(drops.iter().map(Link::Drop))
         .collect();
     // Realms one portal (or hand-back) leads between, and where each teleport lands.
-    let ends: Vec<Option<(Realm, Realm)>> = portals
+    let copies = |l: &Link| match l {
+        Link::Portal(p) => p.copies(),
+        // A person or a ledge is only told of where the character is.
+        Link::HandBack(_) | Link::Drop(_) if l.from().cell.0 >> 16 == start_block => {
+            (config.copy, config.copy)
+        }
+        Link::HandBack(_) | Link::Drop(_) => (0, 0),
+    };
+    let ends: Vec<Option<(Ground, Ground)>> = portals
         .iter()
-        .map(|p| Some((realm(&p.from())?, realm(&p.to()?)?)))
+        .map(|p| {
+            let (stands, leads) = copies(p);
+            Some(((stands, realm(&p.from())?), (leads, realm(&p.to()?)?)))
+        })
         .collect();
-    let landings: Vec<Option<Realm>> = teleports.iter().map(|t| realm(&t.to)).collect();
-    let links: Vec<(Realm, Realm)> = ends.iter().flatten().copied().collect();
-    let anywhere: Vec<Realm> = landings.iter().flatten().copied().collect();
-    let ahead = reach(start_realm, &links, &anywhere, true);
-    if !ahead.contains(&goal_realm) {
+    let landings: Vec<Option<Ground>> = teleports
+        .iter()
+        .map(|t| Some((t.copy, realm(&t.to)?)))
+        .collect();
+    let links: Vec<(Ground, Ground)> = ends.iter().flatten().copied().collect();
+    let anywhere: Vec<Ground> = landings.iter().flatten().copied().collect();
+    let start = (config.copy, start_realm);
+    // The goal is in the ordinary world, or in the copy the character is in.
+    let goals = [(0, goal_realm), (config.copy, goal_realm)];
+    let ahead = reach(&[start], &links, &anywhere, true);
+    if !goals.iter().any(|g| ahead.contains(g)) {
         return None;
     }
-    let behind = reach(goal_realm, &links, &[], false);
-    let mut nodes = vec![
-        (Node::Start, *from, start_realm),
-        (Node::Goal, *to, goal_realm),
-    ];
+    let behind = reach(&goals, &links, &[], false);
+    let mut nodes = vec![(Node::Start, *from, start), (Node::Goal, *to, goals[0])];
     for (i, (p, e)) in portals.iter().zip(&ends).enumerate() {
         let (Some((a, b)), Some(dest)) = (e, p.to()) else {
             continue;
@@ -739,7 +821,7 @@ pub fn plan_journey_with_drops(
             pyreal_primitives::num::floor_to_i32(g.y / GRID),
         )
     };
-    let mut grids: std::collections::HashMap<Realm, Targets> = std::collections::HashMap::new();
+    let mut grids: std::collections::HashMap<Ground, Targets> = std::collections::HashMap::new();
     for (k, (node, p, r)) in nodes.iter().enumerate() {
         if matches!(node, Node::PortalEntry(_)) {
             grids.entry(*r).or_default().add(k, cell(p));
@@ -837,9 +919,13 @@ pub fn plan_journey_with_drops(
         // A teleport from anywhere.
         for &v in &teleport_nodes {
             if let Node::TeleportExit(i) = nodes[v].0 {
+                let refused = teleports[i].refused_in.map(u32::from);
+                if refused == Some(here.cell.0 >> 16) {
+                    continue;
+                }
                 relax(
                     v,
-                    config.cast_seconds + config.portal_seconds,
+                    teleports[i].seconds + config.portal_seconds,
                     0.0,
                     0.0,
                     Leg::Teleport {
@@ -850,14 +936,14 @@ pub fn plan_journey_with_drops(
             }
         }
         // A walk: to the goal, and to the portals near enough to beat it.
-        if r == goal_realm {
-            let step = walk_seconds(&here, to, r, length, config);
+        if goals.contains(&r) {
+            let step = walk_seconds(&here, to, r.1, length, config);
             relax(1, step, 0.0, 0.0, Leg::Walk { to: *to }, &mut open);
         }
         let Some(grid) = grids.get(&r) else { continue };
         let mut walk = |v: usize, open: &mut std::collections::BinaryHeap<Open>| {
             if v != u {
-                let step = walk_seconds(&here, &nodes[v].1, r, length, config);
+                let step = walk_seconds(&here, &nodes[v].1, r.1, length, config);
                 relax(v, step, 0.0, 0.0, Leg::Walk { to: nodes[v].1 }, open);
             }
         };
@@ -1342,7 +1428,7 @@ mod tests {
                     }
                 }
                 if v >= first_teleport {
-                    step = step.min(config.cast_seconds + config.portal_seconds);
+                    step = step.min(SPELL_SECONDS + config.portal_seconds);
                 }
                 cost[v] = cost[v].min(cost[u] + step);
             }
@@ -1408,6 +1494,9 @@ mod tests {
                     item: None,
                     to: place(&mut next),
                     mana: 0,
+                    seconds: SPELL_SECONDS,
+                    copy: 0,
+                    refused_in: None,
                 })
                 .filter(|_| world % 2 == 0)
                 .collect();
@@ -1503,6 +1592,8 @@ mod tests {
             recall_spells: vec![(1635, String::from("Lifestone Recall"), 50)],
             recall_items: Vec::new(),
             recall_commands: vec![(Recall::Lifestone, String::from("lifestone"))],
+            recall_gems: Vec::new(),
+            landings: Vec::new(),
             can_cast: true,
             jump_speed: None,
             health: None,
@@ -1782,5 +1873,132 @@ mod tests {
             "{:?}",
             j.legs
         );
+    }
+
+    /// A character on `DreamWeave` with the Town Network gem when `gem`, cooling down `wait`
+    /// seconds, and every hub command.
+    fn weaver(gem: bool, wait: f32) -> CharacterState {
+        let mut me = CharacterState {
+            name: String::from("me"),
+            recall_commands: crate::hubs::COMMANDS
+                .iter()
+                .map(|(r, n)| (*r, String::from(*n)))
+                .collect(),
+            landings: crate::hubs::landings(),
+            ..CharacterState::default()
+        };
+        if gem {
+            me.recall_gems.push(RecallGem {
+                item: ObjectId(9),
+                recall: Recall::Hub(crate::hubs::Hub::TownNetwork),
+                name: String::from("Stamped Town Network Gem"),
+                wait,
+            });
+        }
+        me
+    }
+
+    /// A portal out of the hall both networks have, standing in copy `copy` of the world.
+    fn hall_portal(copy: u32, to: Position) -> PortalEdge {
+        PortalEdge {
+            from: at(0x0007_0145, 90.0, -80.0),
+            to: Some(to),
+            traits: (copy != 0)
+                .then_some(crate::Trait::StandsInCopy(copy))
+                .into_iter()
+                .collect(),
+            ..portal_to_dungeon(EdgeSource::Learned)
+        }
+    }
+
+    fn halls(p: &Position) -> Option<Realm> {
+        land_realm(p.cell).or_else(|| u16::try_from(p.cell.0 >> 16).ok().map(Realm::Dungeon))
+    }
+
+    fn first_teleport(j: &Journey) -> Option<(Recall, Option<ObjectId>)> {
+        j.legs.iter().find_map(|l| match l {
+            Leg::Teleport { teleport } => Some((teleport.recall, teleport.item)),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_gem_goes_before_its_command_until_its_cooldown_is_the_longer_wait() {
+        let far = at(0x0101_0001, 10.0, 10.0);
+        let town = at(0xA9B4_0001, 10.0, 10.0);
+        let way = hall_portal(0, town);
+        let store = PortalStore::new("w");
+        let tn = Recall::Hub(crate::hubs::Hub::TownNetwork);
+        let plan = |me: &CharacterState| {
+            let t = me.teleports(&store, &[]);
+            let config = JourneyConfig::default();
+            plan_journey(&far, &town, &[&way], &t, &halls, &config).expect("a way")
+        };
+        let gem = plan(&weaver(true, 0.0));
+        assert_eq!(first_teleport(&gem), Some((tn, Some(ObjectId(9)))));
+        let typed = plan(&weaver(false, 0.0));
+        assert_eq!(first_teleport(&typed), Some((tn, None)));
+        assert!((typed.seconds - gem.seconds - 13.0).abs() < 0.01);
+        let short = plan(&weaver(true, 10.0));
+        assert_eq!(first_teleport(&short), Some((tn, Some(ObjectId(9)))));
+        let long = plan(&weaver(true, 30.0));
+        assert_eq!(first_teleport(&long), Some((tn, None)));
+        assert!(weaver(true, 200.0)
+            .teleports(&store, &[])
+            .iter()
+            .all(|t| t.item.is_none()));
+    }
+
+    #[test]
+    fn the_two_halls_in_one_landblock_keep_their_own_portals() {
+        let town = at(0xA9B4_0001, 10.0, 10.0);
+        let far = at(0x0101_0001, 10.0, 10.0);
+        let store = PortalStore::new("w");
+        let t = weaver(true, 0.0).teleports(&store, &[]);
+        let plan = |from: &Position, copy: u32, portal: &PortalEdge| {
+            let config = JourneyConfig {
+                copy,
+                ..JourneyConfig::default()
+            };
+            plan_journey(from, &town, &[portal], &t, &halls, &config)
+        };
+        let drift = Recall::Hub(crate::hubs::Hub::DriftNetwork);
+        let j = plan(&far, 0, &hall_portal(1, town)).expect("by the Drift Network");
+        assert_eq!(first_teleport(&j), Some((drift, None)));
+        // In the Drift Network the Town Network's portals are not there to walk to, and neither
+        // network can be called for from inside it.
+        let hall = at(0x0007_0145, 70.0, -85.0);
+        assert!(plan(&hall, 1, &hall_portal(0, town)).is_none());
+        assert!(plan(&hall, 1, &hall_portal(1, town)).is_some());
+        let j = plan(&hall, 0, &hall_portal(0, town)).expect("the portal there");
+        assert_eq!(first_teleport(&j), None);
+    }
+
+    #[test]
+    fn a_goal_in_the_ordinary_world_is_not_reached_by_landing_in_another_copy_of_it() {
+        let goal = at(0x0101_0001, 10.0, 10.0);
+        let from = at(0x0106_0104, 0.0, 0.0);
+        let plateau = Recall::Hub(crate::hubs::Hub::Plateau);
+        let mut store = PortalStore::new("w");
+        store.learn_recall("me", plateau, &goal, 1);
+        let mut me = weaver(false, 0.0);
+        me.recall_gems.push(RecallGem {
+            item: ObjectId(7),
+            recall: plateau,
+            name: String::from("Stamped Plateau Gem"),
+            wait: 0.0,
+        });
+        let plan = |store: &PortalStore, copy: u32| {
+            let config = JourneyConfig {
+                copy,
+                ..JourneyConfig::default()
+            };
+            let t = me.teleports(store, &[]);
+            plan_journey(&from, &goal, &[], &t, &halls, &config)
+        };
+        assert!(plan(&store, 0).is_some());
+        store.set_recall_copy("me", plateau, 9);
+        assert!(plan(&store, 0).is_none());
+        assert!(plan(&store, 9).is_some());
     }
 }

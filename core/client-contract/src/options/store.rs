@@ -303,9 +303,7 @@ pub fn load(ini: &UserPreferences) -> (usize, usize) {
                 return false;
             };
             let parsed = match slot.data_type {
-                DataType::Bool => parse_bool(text)
-                    .or_else(|| super::background::parse_old_value(name, text))
-                    .map(PrefValue::Bool),
+                DataType::Bool => parse_bool(text).map(PrefValue::Bool),
                 DataType::Int | DataType::UInt => {
                     set_from_string_uint(name, text).map(PrefValue::Int)
                 }
@@ -451,6 +449,12 @@ const CUSTOM_ENUMS: &[CustomEnum] = &[
         parse: super::dynamic_resolution::parse_value,
         format: super::dynamic_resolution::convert_to_string,
         choices: super::dynamic_resolution::choice_rows,
+    },
+    CustomEnum {
+        recognizes: super::background::is_slow_down_in_background,
+        parse: super::background::parse_value,
+        format: super::background::convert_to_string,
+        choices: super::background::choice_rows,
     },
 ];
 

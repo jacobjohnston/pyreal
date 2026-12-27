@@ -157,7 +157,7 @@ fn with_listings() -> (Harness, GameState) {
 #[test]
 fn the_market_tab_is_there_on_dreamweave_only_and_reads_nothing_elsewhere() {
     assert_eq!(PAGES[MARKET_PAGE], "Market");
-    // Another server, or Server-Specific Interfaces off: no window, no reads, no commands.
+    // Another server, or Show DreamWeave Interface off: no window, no reads, no commands.
     for (server, interfaces) in [
         (Some("frostfell"), true),
         (None, true),

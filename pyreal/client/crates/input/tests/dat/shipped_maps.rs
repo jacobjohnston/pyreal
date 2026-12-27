@@ -157,20 +157,29 @@ fn parse_consumes_every_payload_exactly() {
 }
 
 /// **The key pages' one set of rows against the shipped action map.** Every user-bindable entry
-/// is a row, apart from the quickslots 10 to 18, the quest detail panel's toggle and the keys the
-/// player gives plugins' commands (bindable in this client's own map, and on no page); the one
+/// is a row, apart from the shortcuts after the ninth, which only the page lists, the quest detail
+/// panel's toggle and the keys the player gives plugins' commands (bindable in this client's own map, and on no page); the one
 /// other row is Disable Most Weather Effects, which the action map has in the character options
 /// map but gives no tab.
 #[test]
 fn the_key_pages_rows_are_the_bindable_entries_and_the_clients_own() {
     use pyreal_client_contract::actions::pyreal::{plugin_command_index, PLUGIN_COMMANDS};
-    use pyreal_input::presentation::{find, ROWS};
+    use pyreal_input::presentation::{find, EXTRA_ROWS, ROWS};
     let f = shipped();
     let mut am = ActionMap::read(&f.actionmap).expect("the ActionMap must decode");
     am.add_pyreal_actions();
-    let left_out: BTreeSet<String> = (10..=18)
-        .map(|n| format!("UseQuickSlot_{n}"))
-        .chain(["ToggleQuestManagementPanel".to_owned()])
+    assert_eq!(EXTRA_ROWS.len(), 27, "shortcuts 10 to 36");
+    for r in EXTRA_ROWS {
+        assert!(
+            am.is_user_bindable(r.input_map(), r.action()),
+            "{} can be bound",
+            r.action_name
+        );
+    }
+    let left_out: BTreeSet<&str> = EXTRA_ROWS
+        .iter()
+        .map(|r| r.action_name)
+        .chain(["ToggleQuestManagementPanel"])
         .collect();
     let mut listed = 0;
     let mut plugin_command_keys = 0;
@@ -183,7 +192,7 @@ fn the_key_pages_rows_are_the_bindable_entries_and_the_clients_own() {
             assert_eq!(map, pyreal_input::pyreal::INPUT_MAP, "{name}");
             assert!(find(map, action).is_none(), "{name} is not a row");
             plugin_command_keys += 1;
-        } else if left_out.contains(&name) {
+        } else if left_out.contains(name.as_str()) {
             assert!(find(map, action).is_none(), "{name} is not a row");
         } else {
             assert!(find(map, action).is_some(), "{name} in {map:?} is a row");

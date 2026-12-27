@@ -10,6 +10,7 @@ mod cells;
 mod clusters;
 mod conversion;
 mod cover;
+mod crowded;
 mod far;
 mod gpu_reset;
 mod graph;

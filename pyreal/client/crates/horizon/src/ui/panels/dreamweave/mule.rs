@@ -47,6 +47,8 @@ static ENTRIES: LazyLock<Regex> = LazyLock::new(|| re(r"^Vault: ([\d,]+) of ([\d
 static STATUS_LEVEL: LazyLock<Regex> = LazyLock::new(|| {
     re(r"^Your (.+?) mule is level ([\d,]+)(?: \(([\d,]+) XP to level ([\d,]+)\))?\.?$")
 });
+static LEVELLED: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^Your mule has reached level ([\d,]+)\.?$"));
 static STATUS_BONUS: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"^Mule bonus for your account: \+([\d,]+) vault entries, \+([\d,]+) market listings(?: \(highest mule level ([\d,]+)\))?\.?$",
@@ -54,6 +56,19 @@ static STATUS_BONUS: LazyLock<Regex> = LazyLock::new(|| {
 });
 static STATUS_RECORD: LazyLock<Regex> =
     LazyLock::new(|| re(r"^Monster kills: ([\d,]+)\. Mule duel wins: ([\d,]+)\.?$"));
+/// The mule died to another player's mule, which turns its duels off for a time.
+static SLAIN: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^Your mule was slain by another player's mule\. Mule kill is OFF for ([\d,]+) (second|minute|hour)s?:",
+    )
+});
+/// What `/mk off` and `/mk on` answer.
+static DUELS_OFF: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^Mule kill OFF for ([\d,]+) (second|minute|hour)s? more:"));
+const DUELS_ON: &str = "Mule kill ON:";
+static RECOVERING: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^Your mule is still recovering\. Try again in ([\d,]+) (second|minute|hour)s?\.")
+});
 static UPGRADED: LazyLock<Regex> = LazyLock::new(|| {
     re(r"^\[MULE\] Upgrade #\d+ purchased\. Your account vault now holds up to ([\d,]+) entries\.")
 });
@@ -136,6 +151,16 @@ const REFUSING: [&str; 6] = [
 /// A number the server writes with thousands' commas.
 fn number(text: &str) -> Option<u32> {
     text.replace(',', "").parse().ok()
+}
+
+/// The seconds of a time DreamWeave writes as a number and its unit.
+fn seconds(c: &regex::Captures<'_>) -> u64 {
+    let unit = match &c[2] {
+        "hour" => 3600,
+        "minute" => 60,
+        _ => 1,
+    };
+    u64::from(number(&c[1]).unwrap_or(0)) * unit
 }
 
 /// Whether `line` is one of DreamWeave's refusals of a `/mule` command.
@@ -361,7 +386,7 @@ pub struct Status {
     pub form: String,
     /// That form's level, and the experience to the next.
     pub level: u32,
-    pub to_next: Option<u32>,
+    pub to_next: Option<u64>,
     pub next_level: Option<u32>,
     /// The slots and market listings the account's highest mule level adds, and that level.
     pub bonus_slots: Option<u32>,
@@ -372,15 +397,81 @@ pub struct Status {
 }
 
 impl Status {
-    /// The form in plain words.
+    /// The effigy in use, by its monster's name; "None" for a mule that has used none.
     #[must_use]
     pub fn form_words(&self) -> &str {
         if self.form.eq_ignore_ascii_case(PLAIN_FORM) {
-            "Plain mule"
+            "None"
         } else {
             &self.form
         }
     }
+}
+
+/// How long a mule killed by another recovers before it can be summoned, in seconds.
+const RECOVERY: u64 = 60;
+
+/// The mule's duels with other players' mules (DreamWeave's "mule kill"), as its lines last told.
+/// They are on but for a time after a loss, and `/mk off` works only in that time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Duels {
+    /// Until when they are off, in seconds since 1970; 0 while they are on.
+    pub off_until: u64,
+    /// Until when they may be turned off.
+    pub choice_until: u64,
+}
+
+impl Duels {
+    /// The seconds they stay off at `wall`; `None` while they are on.
+    #[must_use]
+    pub fn off_for(&self, wall: u64) -> Option<u64> {
+        self.off_until.checked_sub(wall).filter(|s| *s > 0)
+    }
+
+    /// Whether `/mk off` works at `wall`.
+    #[must_use]
+    pub const fn may_turn_off(&self, wall: u64) -> bool {
+        self.choice_until > wall
+    }
+}
+
+/// The name of `character`'s fighting mule in the world.
+#[must_use]
+pub fn fighter_name(character: &str) -> String {
+    format!("{character}'s Mule")
+}
+
+impl Mule {
+    /// The form the mule wears, as DreamWeave last named it, else as the last effigy worn here
+    /// did.
+    #[must_use]
+    pub fn worn_form(&self) -> Option<&str> {
+        self.status
+            .as_ref()
+            .map(|s| s.form.as_str())
+            .or(self.form.as_deref())
+    }
+
+    /// The key `character`'s mule's look is kept under on the world at `address`, by the form
+    /// it wears.
+    #[must_use]
+    pub fn look_key(&self, address: &str, character: &str) -> String {
+        let form = self.worn_form().unwrap_or("");
+        crate::looks::key(address, &format!("{character}'s Mule as {form}"))
+    }
+}
+
+/// The name of the storage `character`'s mule opens in town, a vendor of the mule's own body.
+#[must_use]
+pub fn vault_name(character: &str) -> String {
+    format!("{character}'s Vault")
+}
+
+/// Whether `name` is some character's fighting mule's ([`fighter_name`]).
+#[must_use]
+pub fn is_fighter(name: &str) -> bool {
+    name.strip_suffix("'s Mule").is_some_and(|c| !c.is_empty())
 }
 
 /// One row of what the mule holds, as its storage last showed it.
@@ -461,6 +552,14 @@ pub struct Mule {
     pub status_live: bool,
     /// A line of `/mule status` was heard since the window last kept it.
     pub status_heard: bool,
+    /// The mule gained a level since the window last looked.
+    pub levelled: bool,
+    /// The time now, in seconds since 1970, for the lines heard.
+    pub wall: u64,
+    /// The mule's duels; `None` until a line tells of them.
+    pub duels: Option<Duels>,
+    /// When a mule that died can be summoned again, in seconds since 1970.
+    pub recovered_at: Option<u64>,
     /// The open storage's rows assessed again this login.
     pub refresh: Refresh,
     /// What each row's assessment showed, by its id.
@@ -563,10 +662,24 @@ impl Mule {
             let s = self.status.get_or_insert_with(Status::default);
             s.form = form;
             s.level = number(&c[2]).unwrap_or(0);
-            s.to_next = c.get(3).and_then(|m| number(m.as_str()));
+            s.to_next = c
+                .get(3)
+                .and_then(|m| m.as_str().replace(',', "").parse().ok());
             s.next_level = c.get(4).and_then(|m| number(m.as_str()));
             self.status_live = true;
             self.status_heard = true;
+            return true;
+        }
+        if let Some(c) = LEVELLED.captures(text) {
+            // The experience to the next level is not in the line: the status is read again.
+            if let (Some(s), Some(level)) = (self.status.as_mut(), number(&c[1])) {
+                s.level = level;
+                s.to_next = None;
+                s.next_level = None;
+                self.status_heard = true;
+            }
+            self.status_live = false;
+            self.levelled = true;
             return true;
         }
         if let Some(c) = STATUS_BONUS.captures(text) {
@@ -582,6 +695,9 @@ impl Mule {
             s.kills = number(&c[1]);
             s.duel_wins = number(&c[2]);
             self.status_heard = true;
+            return true;
+        }
+        if self.hear_fighter(text) {
             return true;
         }
         if let Some(c) = UPGRADED.captures(text) {
@@ -696,6 +812,51 @@ impl Mule {
             return true;
         }
         false
+    }
+
+    /// A line about the mule's duels or its recovery.
+    fn hear_fighter(&mut self, text: &str) -> bool {
+        let wall = self.wall;
+        if let Some(c) = SLAIN.captures(text) {
+            let until = wall + seconds(&c);
+            self.duels = Some(Duels {
+                off_until: until,
+                choice_until: until,
+            });
+            self.recovered_at = Some(wall + RECOVERY);
+            return true;
+        }
+        if let Some(c) = DUELS_OFF.captures(text) {
+            // The line rounds up to a minute: the loss's own hour is nearer.
+            let told = wall + seconds(&c);
+            let until = self
+                .duels
+                .filter(|d| d.may_turn_off(wall))
+                .map_or(told, |d| d.choice_until.min(told));
+            self.duels = Some(Duels {
+                off_until: until,
+                choice_until: until,
+            });
+            self.said = Some((text.to_owned(), false));
+            return true;
+        }
+        if text.starts_with(DUELS_ON) {
+            self.duels.get_or_insert_with(Duels::default).off_until = 0;
+            self.said = Some((text.to_owned(), false));
+            return true;
+        }
+        if let Some(c) = RECOVERING.captures(text) {
+            self.recovered_at = Some(wall + seconds(&c));
+            self.said = Some((text.to_owned(), true));
+            return true;
+        }
+        false
+    }
+
+    /// The seconds at `wall` until a mule that died can be summoned again.
+    #[must_use]
+    pub fn recovering(&self, wall: u64) -> Option<u64> {
+        self.recovered_at?.checked_sub(wall).filter(|s| *s > 0)
     }
 
     /// The search being read; a new one when `starts` and the last has closed.
@@ -823,11 +984,12 @@ impl Mule {
         self.items.as_ref()?.iter().find(|i| i.id == id)
     }
 
-    /// The details row `id` shows, when they were kept under its name.
+    /// The details row `id` shows, when they were kept under its name, whatever its count.
     #[must_use]
     pub fn detail(&self, id: u32) -> Option<&Detail> {
-        let name = &self.stored(id)?.name;
-        self.details.get(&id).filter(|d| d.name == *name)
+        let bare = |name| pyreal_rules::vendor::split_vault_count(name).map_or(name, |(b, _)| b);
+        let name = bare(self.stored(id)?.name.as_str());
+        self.details.get(&id).filter(|d| bare(&d.name) == name)
     }
 
     /// An assessment of a row of the open storage, at `wall`: what it shows is kept.
@@ -1152,10 +1314,7 @@ mod tests {
     fn the_status_says_the_form_its_level_the_account_s_bonus_and_the_record() {
         let m = heard(&STATUS);
         let s = m.status.clone().unwrap();
-        assert_eq!(
-            (s.form.as_str(), s.form_words()),
-            ("Mule Vendor", "Plain mule")
-        );
+        assert_eq!((s.form.as_str(), s.form_words()), ("Mule Vendor", "None"));
         assert_eq!(
             (s.level, s.to_next, s.next_level),
             (10, Some(32_134), Some(11))
@@ -1179,6 +1338,62 @@ mod tests {
         assert_eq!(status_reply(STATUS[1]), Some(false));
         assert_eq!(status_reply(STATUS[2]), Some(true));
         assert_eq!(status_reply("Vault: 72 of 1000 entries."), None);
+    }
+
+    /// The fighting mule's lines as DreamWeave said them on 2026-12-21.
+    const SLAIN_LINE: &str = "Your mule was slain by another player's mule. Mule kill is OFF for 1 hour: your mule will not fight other players' mules. Type /mk on to fight again sooner.";
+    const ON_LINE: &str = "Mule kill ON: your mule will fight other players' mules again.";
+    const OFF_LINE: &str = "Mule kill OFF for 60 minutes more: your mule will not fight other players' mules. This only lasts until 1 hour after your mule was killed by another mule, then mule kill turns back on.";
+
+    #[test]
+    fn a_lost_duel_turns_duels_off_for_an_hour_and_mk_turns_them_on_and_off_in_it() {
+        let mut m = Mule {
+            wall: 1000,
+            ..Mule::default()
+        };
+        assert!(m.hear(SLAIN_LINE, 1.0));
+        assert_eq!(m.said, None, "nothing was asked");
+        assert_eq!(m.duels.unwrap().off_for(1000), Some(3600));
+        assert_eq!((m.recovering(1006), m.recovering(1060)), (Some(54), None));
+        m.wall = 1048;
+        assert!(m.hear(ON_LINE, 2.0));
+        let d = m.duels.unwrap();
+        assert_eq!((d.off_for(1048), d.may_turn_off(1048)), (None, true));
+        // Off again: until the loss's own hour ends, not the line's rounded minute.
+        assert!(m.hear(OFF_LINE, 3.0));
+        assert!(m.said.as_ref().is_some_and(|(_, refused)| !refused));
+        let d = m.duels.unwrap();
+        assert_eq!((d.off_for(1048), d.off_for(4599)), (Some(3552), Some(1)));
+        assert_eq!((d.off_for(4600), d.may_turn_off(4600)), (None, false));
+        // The loss was not heard here.
+        let mut m = Mule {
+            wall: 10,
+            ..Mule::default()
+        };
+        m.hear(
+            "Mule kill OFF for 1 minute more: your mule will not fight.",
+            1.0,
+        );
+        assert_eq!(m.duels.unwrap().off_for(10), Some(60));
+    }
+
+    #[test]
+    fn a_mule_still_recovering_says_how_long_and_is_a_refusal() {
+        let mut m = Mule {
+            wall: 500,
+            last: Some(0.0),
+            ..Mule::default()
+        };
+        assert!(m.hear(
+            "Your mule is still recovering. Try again in 46 seconds.",
+            1.0
+        ));
+        assert_eq!((m.recovering(500), m.recovering(546)), (Some(46), None));
+        assert!(m.said.as_ref().is_some_and(|(_, refused)| *refused));
+        // Another player's words are not the mule's lines.
+        let mut m = Mule::default();
+        assert!(!m.hear(&format!("Borin says, \"{SLAIN_LINE}\""), 1.0));
+        assert_eq!(m.duels, None);
     }
 
     #[test]
@@ -1436,5 +1651,21 @@ mod tests {
             Some(true)
         );
         assert_eq!(search_reply("You hit the drudge."), None);
+    }
+    #[test]
+    fn a_level_gained_shows_at_once_and_has_the_status_read_again() {
+        let mut m = heard(&STATUS);
+        assert!(m.status_live && !m.levelled);
+        assert!(m.hear("Your mule has reached level 11.", 2.0));
+        let s = m.status.clone().unwrap();
+        assert_eq!((s.level, s.to_next, s.next_level), (11, None, None));
+        assert!(m.levelled && !m.status_live);
+        // Experience past what 32 bits hold is kept.
+        let m = heard(&["Your Tusker Guard mule is level 295 (4,500,000,000 XP to level 296)."]);
+        assert_eq!(m.status.unwrap().to_next, Some(4_500_000_000));
+        // With no status read yet the line only asks for one.
+        let mut m = Mule::default();
+        assert!(m.hear("Your mule has reached level 12.", 1.0));
+        assert!(m.levelled && m.status.is_none());
     }
 }

@@ -69,6 +69,10 @@ pub struct Target {
     pub loot: Option<pyreal_client_contract::view::CorpseLoot>,
 }
 
+/// The debuffs a world sent, by the body they are on: each spell and its seconds left, `None` for
+/// one with no end.
+pub type SentDebuffs = std::collections::HashMap<ObjectId, Vec<(u32, Option<f64>)>>;
+
 /// An active enchantment, for the status row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Effect {
@@ -201,6 +205,9 @@ pub struct Examined {
     /// The extra rows under them (a player's allegiance, armour, ratings; a creature's
     /// ratings): label, value, colour.
     pub misc: Vec<(String, String, u8)>,
+    /// `misc` with the ratings the game's own panel leaves out, where it has any: DreamWeave's
+    /// examine window shows these.
+    pub misc_all: Option<Vec<(String, String, u8)>>,
     /// What kind of creature a creature is, as the game names it (`Fire Elemental`), shown
     /// beside its level under its name.
     pub kind: Option<String>,
@@ -438,10 +445,14 @@ pub struct WorldAim {
     pub cancelled: bool,
 }
 
+/// The tooltip line for a pyreal total that counts the bank ([`GameState::pyreals_note`]).
+pub const PYREALS_WITH_BANK: &str =
+    "On DreamWeave this total counts the pyreals in your bank as well as the ones you carry.";
+
 /// The next level that grants skill credits, as the Skills tab's tooltips tell it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NextSkillCredit {
-    /// No experience table yet, or a server whose levels run past it.
+    /// No experience table yet.
     #[default]
     Unknown,
     /// The level and the credits it grants.
@@ -528,6 +539,9 @@ pub struct GameState {
     /// Each listed character's level as it was when last seen in the world, for character
     /// select; a character never seen, or seen before levels were kept, has none.
     pub levels: std::collections::BTreeMap<ObjectId, u32>,
+    /// What the world says of the characters at character select (DreamWeave).
+    pub character_details:
+        std::collections::BTreeMap<ObjectId, pyreal_client_contract::pregame::ServedDetails>,
     /// The player's own clock, "8:43 PM".
     pub local_time: Option<String>,
     /// Whether the account may make the heritages and start town the third expansion added.
@@ -571,6 +585,11 @@ pub struct GameState {
     pub teleporting: bool,
     /// The session has ended; [`Self::failure`] says why.
     pub disconnected: bool,
+    /// The server's last line about the session's end, when one came shortly before it.
+    pub failure_line: Option<String>,
+    /// How many times the server logged the character off unasked, and its last line about it.
+    pub server_log_offs: u32,
+    pub server_log_off_line: Option<String>,
 
     /// Explore mode, while it is up: no server and no body, a free camera.
     pub explore: Option<pyreal_client_runtime::explore::ExploreView>,
@@ -586,6 +605,8 @@ pub struct GameState {
     pub unassigned_xp: u64,
     /// The luminance the character has and the most it can hold; `(0, 0)` without luminance.
     pub luminance: (i64, i64),
+    /// The luminance earned this login as the server counts it; `None` where it sends no count.
+    pub luminance_earned: Option<i64>,
     /// Experience needed for the next level, from the level table.
     pub xp_next: Option<u64>,
     /// Experience at which this level began.
@@ -627,6 +648,15 @@ pub struct GameState {
     pub effects: Vec<Effect>,
     pub target: Option<Target>,
     pub blips: Vec<Blip>,
+    /// The Mules and summoned creatures the world keeps off the game's radar, which the dungeon
+    /// map shows. For the radar's drawing alone: they are no targets for Tab and get no names.
+    pub radar_pets: Vec<Blip>,
+    /// The Mules and summoned creatures among [`Self::targets`], and whether each is the player's
+    /// own, which the radar and the dungeon maps ring.
+    pub pets_near: std::collections::HashMap<ObjectId, bool>,
+    /// The player's own DreamWeave mule where it stands near, as a fighter or as the storage it
+    /// opens in town, whether or not the interface shows it.
+    pub mule_near: Option<ObjectId>,
     /// Each blip's description bits, which tell a vendor, a door, a corpse or a life stone apart
     /// for the radar's shapes.
     pub blip_bits: std::collections::HashMap<ObjectId, u32>,
@@ -639,6 +669,21 @@ pub struct GameState {
     pub healths: std::collections::HashMap<ObjectId, f32>,
     /// The world sends every creature's health.
     pub health_feed: bool,
+    /// Everyone's debuffs on the bodies with a name over them and the selection, each spell and
+    /// its seconds left (`None` with no end), from a world that sends them (DreamWeave); `None`
+    /// from any other.
+    pub debuff_feed: Option<SentDebuffs>,
+    /// Whether the character is in one of DreamWeave's Threads, once the server has said; `None`
+    /// from a teleport's start to its answer, and on any other world.
+    pub in_thread: Option<bool>,
+    /// The quest givers among the bodies with a name over them and the selection, from a world
+    /// that marks them (DreamWeave).
+    pub quest_givers: std::collections::HashMap<
+        ObjectId,
+        pyreal_client_model::server_feed::quest_givers::QuestGiver,
+    >,
+    /// The weenie class of each of [`Self::quest_givers`].
+    pub quest_giver_wcids: std::collections::HashMap<ObjectId, u32>,
     /// The last spell cast at something: a count of such casts, what it was cast at and its
     /// name, so the health bars put a debuff on the one creature it went on.
     pub cast_at: Option<(u64, ObjectId, String)>,
@@ -962,6 +1007,13 @@ impl GameState {
     #[must_use]
     pub fn allows_feature(&self, key: &str) -> bool {
         self.world_policy.allows_feature(key)
+    }
+
+    /// What a tooltip over the pyreal total adds: on DreamWeave the server counts the pyreals
+    /// in the bank into it.
+    #[must_use]
+    pub fn pyreals_note(&self) -> Option<&'static str> {
+        crate::ui::panels::dreamweave::on_dreamweave(self).then_some(PYREALS_WITH_BANK)
     }
 
     /// Why the feature `key` is off, for the line under its greyed row in Settings: `None` while

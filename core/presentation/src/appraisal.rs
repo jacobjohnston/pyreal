@@ -1204,7 +1204,7 @@ pub fn bonded_status_to_string(v: i32) -> Option<&'static str> {
 /// The fifteen bits of the or-ed `ImbuedEffect` mask, in the order
 /// the special-properties block tests them — which is **not** ascending: `Nether Rending`
 /// (`0x4000`) is drawn between `Acid Rending` (`0x40`) and `Cold Rending` (`0x80`). That is the
-/// client's own order.
+/// client's own order. `Life Rending` (`0x8000`) is DreamWeave's, after the client's rendings.
 pub const IMBUE_NAMES: &[(u32, &str)] = &[
     (0x0000_0001, "Critical Strike"),
     (0x0000_0002, "Crippling Blow"),
@@ -1217,6 +1217,7 @@ pub const IMBUE_NAMES: &[(u32, &str)] = &[
     (0x0000_0080, "Cold Rending"),
     (0x0000_0100, "Lightning Rending"),
     (0x0000_0200, "Fire Rending"),
+    (0x0000_8000, "Life Rending"),
     (0x0000_0400, "+1 Melee Defense"),
     (0x0000_0800, "+1 Missile Defense"),
     (0x0000_1000, "+1 Magic Defense"),
@@ -3629,22 +3630,55 @@ pub const CREATURE_RATING_ROWS: [RatingGroup; 5] = [
 /// numbering honest and is deliberately unused.
 #[must_use]
 pub fn rating_rows(p: &AppraisalView, groups: &[RatingGroup]) -> Vec<MiscRow> {
+    rating_rows_with(p, groups, false)
+}
+
+/// [`rating_rows`], with [`extra_rating_rows`] closing the block when `extra`.
+fn rating_rows_with(p: &AppraisalView, groups: &[RatingGroup], extra: bool) -> Vec<MiscRow> {
     let mut out = Vec::new();
     // Every `%d` prints the zero-initialised local, so an absent key is `0` and not "missing".
     let v = |i: usize| p.ratings[i].unwrap_or(0);
     let mut any = false;
-    for (label, text, guard, left, right) in groups.iter().copied() {
-        if !guard.iter().any(|i| v(*i) > 0) {
-            continue;
-        }
+    let rows = groups
+        .iter()
+        .copied()
+        .filter(|(_, _, guard, ..)| guard.iter().any(|i| v(*i) > 0))
+        .map(|(label, text, _, left, right)| misc(label, text.format(v(left), v(right)), 0));
+    let extras = if extra {
+        extra_rating_rows(p)
+    } else {
+        Vec::new()
+    };
+    for row in rows.chain(extras) {
         if !any {
             out.push(misc_blank());
             any = true;
         }
-        out.push(misc(label, text.format(v(left), v(right)), 0));
+        out.push(row);
     }
     if any {
         out.push(misc_blank());
+    }
+    out
+}
+
+/// The ratings a server sends that the client's panes never print, in the rating block's own
+/// form: critical hit with healing boost, then critical hit resist with nether resist, each row
+/// only while one of its two is above zero.
+#[must_use]
+pub fn extra_rating_rows(p: &AppraisalView) -> Vec<MiscRow> {
+    let v = |i: usize| p.ratings[i].unwrap_or(0);
+    let nether = p.nether_resist_rating.unwrap_or(0);
+    let mut out = Vec::new();
+    if v(2) > 0 || v(6) > 0 {
+        out.push(misc("Crit/Heal", RatingText::Rating.format(v(2), v(6)), 0));
+    }
+    if v(4) > 0 || nether > 0 {
+        out.push(misc(
+            "Crit/Nether",
+            RatingText::Resist.format(v(4), nether),
+            0,
+        ));
     }
     out
 }
@@ -3686,11 +3720,26 @@ pub fn char_misc_rows_for(
     name: &str,
     variant: crate::DisplayVariant,
 ) -> Vec<MiscRow> {
+    char_misc_rows_with(p, name, variant, false)
+}
+
+/// [`char_misc_rows`] with [`extra_rating_rows`] in its rating block.
+#[must_use]
+pub fn char_misc_rows_all(p: &AppraisalView) -> Vec<MiscRow> {
+    char_misc_rows_with(p, "", crate::DisplayVariant::Modern, true)
+}
+
+fn char_misc_rows_with(
+    p: &AppraisalView,
+    name: &str,
+    variant: crate::DisplayVariant,
+    extra: bool,
+) -> Vec<MiscRow> {
     let mut out = Vec::new();
     out.extend(society_row(p));
     out.extend(allegiance_rows_for(p, variant));
     out.extend(armor_rows(p));
-    out.extend(rating_rows(p, &CHARACTER_RATING_ROWS));
+    out.extend(rating_rows_with(p, &CHARACTER_RATING_ROWS, extra));
     if let Some(f) = p.fellowship.as_deref() {
         out.push(misc(
             "Fellowship:",
@@ -3781,6 +3830,12 @@ fn classic_elapsed(mut seconds: u32) -> String {
 #[must_use]
 pub fn creature_misc_rows(p: &AppraisalView) -> Vec<MiscRow> {
     rating_rows(p, &CREATURE_RATING_ROWS)
+}
+
+/// [`creature_misc_rows`] with [`extra_rating_rows`] in its rating block.
+#[must_use]
+pub fn creature_misc_rows_all(p: &AppraisalView) -> Vec<MiscRow> {
+    rating_rows_with(p, &CREATURE_RATING_ROWS, true)
 }
 
 /// The three literals the client writes into
@@ -4114,6 +4169,54 @@ mod tests {
         );
         assert_eq!(armor_level_text(9999), "*0", ">= 9999 and not > 9999");
         assert_eq!(armor_level_text(9998), "9998");
+    }
+
+    #[test]
+    fn the_four_ratings_the_client_leaves_out_close_the_rating_block_when_asked() {
+        let pairs = |rows: Vec<MiscRow>| -> Vec<(String, String)> {
+            rows.into_iter().map(|r| (r.label, r.value)).collect()
+        };
+        let text = |l: &str, v: &str| (l.to_owned(), v.to_owned());
+        let blank = || text("", "");
+        // Nothing above zero adds nothing, and the client's own rows are as they were.
+        assert!(extra_rating_rows(&AppraisalView::default()).is_empty());
+        assert!(creature_misc_rows_all(&AppraisalView::default()).is_empty());
+        // Crit 7, crit resist 4, healing boost 12 and nether resist 3 on a creature.
+        let mut ratings = [None; 13];
+        ratings[2] = Some(7);
+        ratings[4] = Some(4);
+        ratings[6] = Some(12);
+        let p = AppraisalView {
+            ratings,
+            nether_resist_rating: Some(3),
+            ..AppraisalView::default()
+        };
+        assert_eq!(
+            pairs(creature_misc_rows_all(&p)),
+            [
+                blank(),
+                text("Dmg/CritDmg", "Rating: 0/0"),
+                text("Dmg/CritDmg", "Resist: 0/0"),
+                text("Crit/Heal", "Rating: 7/12"),
+                text("Crit/Nether", "Resist: 4/3"),
+                blank(),
+            ]
+        );
+        assert_eq!(creature_misc_rows(&p).len(), 4, "the client's rows alone");
+        // One of a pair is enough for its row, and a block of the extras alone has its blanks.
+        let nether = AppraisalView {
+            nether_resist_rating: Some(5),
+            ..AppraisalView::default()
+        };
+        assert_eq!(
+            pairs(creature_misc_rows_all(&nether)),
+            [blank(), text("Crit/Nether", "Resist: 0/5"), blank()]
+        );
+        // On a character they stand before the footnote's rows, in the block.
+        let rows = pairs(char_misc_rows_all(&nether));
+        assert_eq!(rows[1], text("Crit/Nether", "Resist: 0/5"));
+        assert_eq!(rows.last(), Some(&text(UNENCHANTABLE_FOOTNOTE, "")));
+        assert!(!pairs(char_misc_rows(&nether)).contains(&rows[1]));
     }
 
     /// The rating rows print rating and resist without the percent.
@@ -4547,7 +4650,7 @@ mod tests {
             cleave: Some(3),
             slayer: Some((7, "Undead".to_string())),
             weapon_skill: Some(0x2000),
-            imbued: Some(0x8000_FFFF),
+            imbued: Some(0x8000_7FFF),
             absorb_magic_damage: true,
             item_spellcraft: Some(9999),
             attuned: Some(2),
@@ -4644,6 +4747,22 @@ mod tests {
                 ..Default::default()
             }),
             vec![(String::new(), true)]
+        );
+    }
+
+    #[test]
+    fn dreamweave_s_life_rending_is_named_after_the_client_s_rendings() {
+        use pyreal_client_contract::view::SpecialPropertiesView;
+        let p = AppraisalView {
+            special: SpecialPropertiesView {
+                imbued: Some(0x8000 | 0x0200 | 0x0400),
+                ..SpecialPropertiesView::default()
+            },
+            ..AppraisalView::default()
+        };
+        assert_eq!(
+            special_properties_lines(&p)[1].0,
+            "Properties: Fire Rending, Life Rending, +1 Melee Defense"
         );
     }
 

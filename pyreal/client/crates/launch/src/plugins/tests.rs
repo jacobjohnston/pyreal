@@ -1300,7 +1300,9 @@ fn a_package_says_the_websites_and_account_it_asks_for_before_it_is_installed() 
         };
         at = walk.next(&mut shelf, Some(got), 2);
     }
-    assert!(walk.said(&shelf).contains("asks for more than before"));
+    assert!(walk
+        .said(&shelf)
+        .contains("requests additional permissions"));
     let version = |s: &Shelf| {
         s.get("org.example.meter")
             .map(|p| p.release.version.clone())

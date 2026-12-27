@@ -85,6 +85,8 @@ pub enum Job {
         falls: Option<FallCost>,
         /// The character's player-killer status, when known.
         pk: Option<pyreal_navigation::PkStatus>,
+        /// Which copy of the world `from` is in ([`JourneyConfig::copy`]).
+        copy: u32,
         /// For a route someone else walks, step by step: where to stand at each of its portals and
         /// at a goal on one ([`Stands`]), or, with these portals no route uses, why there
         /// is no journey ([`NoWay`]). `None` for neither.
@@ -459,6 +461,7 @@ struct Ask {
     highest_drop: f32,
     falls: Option<FallCost>,
     pk: Option<pyreal_navigation::PkStatus>,
+    copy: u32,
     route: Option<Vec<PortalEdge>>,
 }
 
@@ -706,6 +709,7 @@ impl Worker {
                 highest_drop,
                 falls,
                 pk,
+                copy,
                 route,
             } => {
                 self.take_areas(true);
@@ -736,6 +740,7 @@ impl Worker {
                         highest_drop,
                         falls,
                         pk,
+                        copy,
                         route,
                     },
                 });
@@ -1059,11 +1064,17 @@ impl Worker {
         // the plan. The landblocks round the body and the goal are loaded, so a building's inside
         // there is told from a dungeon. Where the dungeon's places are built, the stretch of floor
         // a walk joins: a part's floors under holes in its upper ones are apart.
-        let realm = |p: &Position| {
-            nav.walk_set(p).or_else(|| nav.realm(p)).or_else(|| {
+        let realm_off = |p: &Position, off: Option<(u32, u32)>| {
+            let realm = nav.walk_set(p).or_else(|| nav.realm(p)).or_else(|| {
                 (p.cell.0 & 0xFFFF >= 0x0100)
                     .then(|| Realm::Dungeon(u16::try_from(p.cell.0 >> 16).unwrap_or(0)))
-            })
+            });
+            match (realm, off) {
+                (Some(Realm::Land(a)), Some((small, round))) if a == small => {
+                    Some(Realm::Land(round))
+                }
+                _ => realm,
+            }
         };
         let portals: Vec<&PortalEdge> = ask.portals.iter().chain(more).collect();
         // A drop off a ledge only where nothing else reaches the goal: one way, and only within
@@ -1077,22 +1088,41 @@ impl Worker {
                 .flat_map(|p| nav.drops(p, ask.highest_drop))
                 .collect()
         };
-        let j = plan_journey_or_drop(
-            &ask.from,
-            to,
-            &portals,
-            &ask.teleports,
-            &ask.hand_backs,
-            drops,
-            &realm,
-            // A walk in a dungeon goes the way its cells join, not the straight line.
-            &|a: &Position, b: &Position| nav.dungeon_walk(a, b),
-            &JourneyConfig {
-                falls: ask.falls,
-                pk: ask.pk,
-                ..JourneyConfig::default()
-            },
-        )?;
+        let plan_off = |copy: u32, off: Option<(u32, u32)>| {
+            plan_journey_or_drop(
+                &ask.from,
+                to,
+                &portals,
+                &ask.teleports,
+                &ask.hand_backs,
+                drops,
+                &|p: &Position| realm_off(p, off),
+                // A walk in a dungeon goes the way its cells join, not the straight line.
+                &|a: &Position, b: &Position| nav.dungeon_walk(a, b),
+                &JourneyConfig {
+                    falls: ask.falls,
+                    pk: ask.pk,
+                    copy,
+                    ..JourneyConfig::default()
+                },
+            )
+        };
+        // Off a small plateau or ledge no portal leads from, down its side.
+        let down = (ask.from.cell.0 & 0xFFFF < 0x0100)
+            .then(|| nav.land_areas().and_then(|a| a.off_small(&ask.from)))
+            .flatten();
+        let plan = |copy: u32| {
+            plan_off(copy, None).or_else(|| down.and_then(|off| plan_off(copy, Some(off))))
+        };
+        // Outside the hubs another copy has most of the ordinary world's portals too, and no list
+        // says which: the quicker way with them or without.
+        let same = (ask.copy != 0 && !pyreal_navigation::hubs::is_hub(ask.from.cell))
+            .then(|| plan(0))
+            .flatten();
+        let j = [plan(ask.copy), same]
+            .into_iter()
+            .flatten()
+            .min_by(|a, b| a.seconds.total_cmp(&b.seconds))?;
         Some((j, clock.elapsed().as_secs_f64() * 1000.0))
     }
 
@@ -1677,6 +1707,7 @@ mod stand_tests {
                 highest_drop: 0.0,
                 falls: None,
                 pk: None,
+                copy: 0,
                 route,
             });
             planning.answers_waited().pop().expect("an answer")
@@ -1764,6 +1795,7 @@ mod stand_tests {
             highest_drop: 0.0,
             falls: None,
             pk: None,
+            copy: 0,
             route: Some(Vec::new()),
         });
         let stand = match planning.answers_waited().as_slice() {
@@ -1815,6 +1847,7 @@ mod stand_tests {
             highest_drop: 0.0,
             falls: None,
             pk: None,
+            copy: 0,
             route: Some(Vec::new()),
         });
         match planning.answers_waited().as_slice() {
@@ -1866,6 +1899,7 @@ mod drop_tests {
                     point_seconds: pyreal_navigation::FALL_POINT_SECONDS,
                 }),
                 pk: None,
+                copy: 0,
                 route: None,
             });
             match planning.answers_waited().as_slice() {
@@ -1912,6 +1946,7 @@ mod drop_tests {
                 highest_drop: 0.0,
                 falls: None,
                 pk: None,
+                copy: 0,
                 route: None,
             });
             match planning.answers_waited().as_slice() {
@@ -1941,5 +1976,56 @@ mod drop_tests {
                 .any(|l| matches!(l, pyreal_navigation::Leg::Portal { .. })),
             "{j:?}"
         );
+    }
+
+    /// Behaviour: plugins.nav.a-journey-never-walks-up-cliffs-onto-closed-land
+    /// From the Base of the Timaru Plateau Portal's exit to Aun Mareura the Collector on the small
+    /// plateau, closed by cliffs: Aun Firanauri the Gate Keeper sends the character up, and
+    /// without them there is no way. Off the plateau with no portal the way is down its side.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_journey_to_the_collector_of_timaru_goes_by_the_gate_keeper() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        let foot = at(0x1DB6_0016, 71.387, 134.291, 90.005);
+        let collector = at(0x1DB6_0033, 154.257, 66.701, 120.005);
+        let mut planning = Planning::new(&land, &store).expect("a planner");
+        let mut ask = |from: Position, to: Position, portals: Vec<PortalEdge>| {
+            planning.ask(Job::Journey {
+                id: 1,
+                from,
+                to: Goal::Place(to),
+                portals,
+                teleports: Vec::new(),
+                hand_backs: Vec::new(),
+                reach: None,
+                highest_drop: 0.0,
+                falls: None,
+                pk: None,
+                copy: 0,
+                route: None,
+            });
+            match planning.answers_waited().as_slice() {
+                [Answer::Journey { journey, .. }] => journey.as_ref().map(|(j, _)| j.clone()),
+                other => panic!("{other:?}"),
+            }
+        };
+        let senders = pyreal_navigation::sender_list(pyreal_navigation::PortalWorld::Eor);
+        let j = ask(foot, collector, senders.to_vec()).expect("by the Gate Keeper");
+        let by: Vec<&str> = j
+            .legs
+            .iter()
+            .filter_map(|l| match l {
+                pyreal_navigation::Leg::Portal { edge } => Some(edge.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(by, ["Aun Firanauri the Gate Keeper"], "{j:?}");
+        assert_eq!(ask(foot, collector, Vec::new()), None, "no walk up");
+        assert!(ask(collector, foot, Vec::new()).is_some(), "down its side");
     }
 }

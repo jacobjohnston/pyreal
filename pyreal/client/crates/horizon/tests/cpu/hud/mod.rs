@@ -1,14 +1,17 @@
 //! The HUD: the log window, the hotbars and the selection's marks.
 
+mod activity_card;
 mod centred;
 mod chat;
 mod chat_enter;
 mod combat_ammo;
 mod combat_numbers;
+mod command_suggestions;
 mod corpse;
 mod corpse_loot;
 pub(crate) mod cross;
 mod death_recap;
+mod deaths_kept;
 mod default_places;
 mod effects_ending;
 mod hide;
@@ -23,8 +26,10 @@ mod nameplates;
 mod navigate;
 mod pad_mode;
 mod party_modes;
+mod party_size;
 mod power_bar;
 mod procs;
+mod quest_marks;
 mod radar_land;
 mod retail_ui;
 mod selection;

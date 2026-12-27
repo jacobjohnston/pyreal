@@ -204,7 +204,7 @@ impl Rewear {
         if let Some(i) = self.owed.iter().position(|o| o.id == id) {
             let o = self.owed.remove(i);
             self.notes.push(format!(
-                "The {} worn before the death would not go back on, so it stays in the pack.",
+                "The {} could not be re-equipped after death. It remains in your packs.",
                 o.name
             ));
         }
@@ -217,10 +217,10 @@ impl Rewear {
             0 => {}
             1 => self
                 .notes
-                .push("Put on again 1 item worn before the death.".into()),
+                .push("Re-equipped one item worn before death.".into()),
             n => self
                 .notes
-                .push(format!("Put on again {n} items worn before the death.")),
+                .push(format!("Re-equipped {n} items worn before death.")),
         }
     }
 }
@@ -314,7 +314,7 @@ impl<C: From<Command>> Activity<C> for Rewear {
     fn want(&mut self, _: &View<'_>) -> Option<Want> {
         let corpse = matches!(self.away.recovering(), Recovering::Corpse(_));
         (!self.back.is_empty() && !corpse)
-            .then(|| Want::because("Putting on what was worn before the death."))
+            .then(|| Want::because("Re-equipping items worn before death."))
     }
 
     fn next(&mut self, view: &View<'_>, _: &mut Budget<'_>) -> Step<C> {
@@ -340,7 +340,7 @@ impl<C: From<Command>> Activity<C> for Rewear {
                 ActionKind::Use,
                 Some(domain),
                 C::from(Command::Wear { item: id, slots }),
-                format!("putting the {name} back on"),
+                format!("re-equipping the {name}"),
             )
             .yielding(),
         )

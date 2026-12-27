@@ -95,7 +95,7 @@ fn a_dungeon_is_named_without_coordinates_and_a_room_in_a_town_is_the_town() {
     let nameless = said(false, Some(inside), None, None);
     assert_eq!(
         text(&nameless, &marks, Some(true)).as_deref(),
-        Some("Destination: An unnamed dungeon")
+        Some("Destination: Unnamed dungeon")
     );
     assert_eq!(
         text(&nameless, &marks, Some(false)).as_deref(),

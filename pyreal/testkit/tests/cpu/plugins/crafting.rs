@@ -564,7 +564,7 @@ fn a_full_pack_makes_no_kit() {
     assert!(
         printed(
             &run,
-            "the pack has no free slot for the Combined Hyssop and Mandrake"
+            "a free pack slot is required for the Combined Hyssop and Mandrake"
         ),
         "{:#?}",
         run.printed()

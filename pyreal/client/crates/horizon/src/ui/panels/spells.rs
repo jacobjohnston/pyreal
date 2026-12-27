@@ -466,10 +466,11 @@ impl Windows {
         self.xp_tracker.rates.left_world();
         self.asked_quests.clear();
         self.asked_note = None;
+        self.dailies.forget();
     }
 
     /// A spell learned (from a scroll or by spell research) opens the Spellbook on its school's
-    /// tab with it chosen, its search cleared so it shows.
+    /// tab with it chosen, its search cleared so it shows, unless the player turned that off.
     pub(super) fn follow_learned_spells(&mut self, ctx: &Ctx<'_>, state: &GameState) {
         if !state.in_world || state.spells.is_empty() {
             if !state.in_world {
@@ -484,7 +485,10 @@ impl Windows {
                 .iter()
                 .filter(|s| !known.contains(&s.id))
                 .collect();
-            if let Some(spell) = learned.last().filter(|_| learned.len() <= LEARNED_AT_ONCE) {
+            if let Some(spell) = learned
+                .last()
+                .filter(|_| self.learned_spell_opens && learned.len() <= LEARNED_AT_ONCE)
+            {
                 let school = SCHOOLS.iter().position(|(_, n)| *n == spell.school);
                 if let Some(tab) = school.and_then(|i| {
                     tabs(state, self.automation.view.scribe.is_some())
@@ -961,6 +965,7 @@ impl Windows {
             || self.examine_confirm.is_some()
             || self.dreamweave.deposit_asked
             || self.equipment_sets.delete_asked.is_some()
+            || self.death_recap.asked.is_some()
     }
 
     /// The windows' questions, asked over everything else once the keys held back for them are
@@ -979,6 +984,7 @@ impl Windows {
         self.examine_question(p, ctx, state, out);
         self.dreamweave_question(p, ctx, out);
         self.set_delete_question(p, ctx);
+        self.deaths_question(p, ctx);
     }
 
     /// The question before a spell is forgotten.

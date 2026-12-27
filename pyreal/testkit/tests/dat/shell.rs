@@ -7,6 +7,7 @@ mod dialog_keys;
 mod input;
 mod login;
 mod options;
+mod reconnect;
 mod relog;
 mod relogin;
 mod text;

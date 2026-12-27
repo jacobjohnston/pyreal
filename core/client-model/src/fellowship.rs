@@ -241,7 +241,7 @@ impl crate::World {
         let added = !f.members.contains_key(&id);
         f.members.insert(id, from_wire(fellow));
         // A level change can move the spread across the even-split limit.
-        f.recalculate_even_xp_splitting();
+        f.recalculate_even_xp_splitting(&self.fellowship_rules);
         self.chat
             .set_talk_focus_enabled(crate::chat::TalkFocus::Fellowship, true);
         added

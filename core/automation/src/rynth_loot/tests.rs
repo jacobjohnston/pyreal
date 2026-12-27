@@ -279,6 +279,27 @@ fn worn_retained_foolproof_and_kept_items_are_not_salvaged() {
     assert!(salvaged(&e).is_empty(), "{:?}", salvaged(&e));
 }
 
+/// A server's crafting item of the salvage type, which no tool breaks down.
+#[test]
+fn a_tinkering_material_that_is_no_bag_never_goes_to_the_salvaging_tool() {
+    let mut inv = tooled();
+    let mut hammer = salvage(SWORD, "Tourmaline Hammer", CORPSE);
+    hammer.bag = Some(crate::inventory::Bag {
+        material: GOLD,
+        workmanship: 5.0,
+        units: 0,
+    });
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![hammer, salvage(RING, "Gold Ring", CORPSE)],
+    );
+    let mut e = errands(inv);
+    e.run(80);
+    assert_eq!(salvaged(&e), [vec![RING]]);
+    assert!(e.inv.items.contains_key(&SWORD));
+}
+
 #[test]
 fn without_a_salvaging_tool_salvage_stays_on_the_corpse() {
     let mut inv = inventory(20);
@@ -629,12 +650,12 @@ fn corpses_by_a_trap_are_left_as_such_and_the_next_one_looted_at_once() {
     );
     let mut e = errands(inv);
     e.refuse
-        .extend(trapped.map(|id| (id, "it lies by a trap".to_owned())));
+        .extend(trapped.map(|id| (id, "it is near a trap".to_owned())));
     e.run(150);
     assert_eq!(taken(&e), [SWORD], "{:?}", notes(&e));
     assert!(notes(&e)
         .iter()
-        .any(|n| n.contains("failed because it lies by a trap")));
+        .any(|n| n.contains("failed because it is near a trap")));
 }
 
 #[test]
@@ -2419,7 +2440,7 @@ fn an_appraisal_stopped_by_a_fight_is_asked_for_again_first() {
         let mut budget = crate::clock::Budget::new(&clock, std::time::Duration::from_secs(1), 100);
         let step: Step<Command> = loot.next(&view, &mut budget);
         let Step::Act(a) = step else { continue };
-        assert!(a.what.starts_with("appraising the Wand"), "{}", a.what);
+        assert!(a.what.starts_with("assessing the Wand"), "{}", a.what);
         asked += 1;
         if asked == 2 {
             return;

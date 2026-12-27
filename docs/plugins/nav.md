@@ -448,6 +448,10 @@ The character's recalls are learned for it, kept with the store across sessions:
 - **A recall the server refuses for want of a tie** is forgotten.
 - **A lifestone used:** the lifestone command lands where the character stood when the lifestone
   took its spirit.
+- **DreamWeave's hubs:** `/tn` and `/dn` and the server's stamped gems land at the Town Network, the
+  Drift Network, the Marketplace, the Abandoned Mines and the plateau of Marae Lassel. `recall` names
+  them `hub town-network` and so on. The first three are known before a use; the gems to the other two
+  are learned like any other recall.
 - **The Marketplace recall** lands every character at the Marketplace, where this world's places
   name it, until a use says otherwise.
 - **What the world tells the client of the character:** where it keeps the lifestone the character

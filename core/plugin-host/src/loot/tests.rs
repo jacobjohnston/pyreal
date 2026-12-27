@@ -1050,3 +1050,84 @@ fn a_ware_is_bought_by_the_first_rule_sure_to_match_and_never_more_than_vtank_wo
         yes("Hundred", Some(100))
     );
 }
+
+/// An item appraised with `use_text` as its Use string.
+fn appraise_use(w: &mut World, id: ObjectId, use_text: &str) {
+    let p = AppraisalProfile {
+        success_flag: 1,
+        tables: pyreal_protocol::types::PropertyTables {
+            strings: Some(PackedHash {
+                entries: vec![(0x0E, use_text.to_owned())],
+                ..PackedHash::default()
+            }),
+            ..Default::default()
+        },
+        ..AppraisalProfile::default()
+    };
+    w.appraisal.set(id, p);
+}
+
+#[test]
+fn pyreal_requirements_for_a_dreamweave_mod_read_its_roll_and_its_number() {
+    let text = utl(&[
+        ("Great Precision", 1, &[(7003, &["^Precision$", "85"])]),
+        ("Heavy", 1, &[(7004, &["heft", "15"])]),
+        ("Any Deadeye", 2, &[(7003, &["Deadeye", "0"])]),
+        ("Stout", 1, &[(7004, &["Fortitude", "2"])]),
+    ]);
+    let p = Profile::read(&text).expect("reads");
+    assert_eq!(
+        p.rules[0].conditions(),
+        ["a DreamWeave mod matching \"^Precision$\" with a roll of at least 85"]
+    );
+    assert_eq!(
+        p.rules[1].conditions(),
+        ["a DreamWeave mod matching \"heft\" with a number of at least 15"]
+    );
+    let ch = Character::default();
+    let mut w = World::new();
+    let name = |w: &World, id| p.classify(w, &ch, id).map(|r| r.name.clone());
+    let bow = item(&mut w, 1, "Bow", item_type::MISSILE_WEAPON, 100);
+    // Only the appraisal tells, so it is asked for first.
+    assert!(p.needs_appraisal(&w, &ch, bow));
+    assert_eq!(p.decide(&w, &ch, bow), super::Decided::Appraise);
+    let mods = |precision: u32, heft: &str| {
+        format!(
+            "Weapon Mods:\n- Heft [70%]: +{heft} damage\n\
+             - Precision [{precision}%]: +21.9% critical chance"
+        )
+    };
+    appraise_use(&mut w, bow, &mods(88, "14.2"));
+    assert!(!p.needs_appraisal(&w, &ch, bow));
+    assert_eq!(name(&w, bow).as_deref(), Some("Great Precision"));
+    // A lower roll passes the first rule by; the number decides the second.
+    appraise_use(&mut w, bow, &mods(84, "15.5"));
+    assert_eq!(name(&w, bow).as_deref(), Some("Heavy"));
+    appraise_use(&mut w, bow, &mods(84, "14.2"));
+    assert_eq!(name(&w, bow), None);
+    // A roll of 0 asks only that the mod is there, and a bonus counts by its number.
+    let helm = item(&mut w, 2, "Helm", item_type::ARMOR, 100);
+    appraise_use(
+        &mut w,
+        helm,
+        "Property Details:\n\
+         - Deadeye [12%]: +0.3% missile damage (Works without the ability)\n- Mod Capacity: 1",
+    );
+    assert_eq!(name(&w, helm).as_deref(), Some("Any Deadeye"));
+    let ring = item(&mut w, 3, "Ring", item_type::JEWELRY, 100);
+    appraise_use(
+        &mut w,
+        ring,
+        "Property Details:\n- Aspects: Attack 0 / Defense 3 / Utility 0 (3 of 10)\n\
+         - Fortitude: 3% less damage taken",
+    );
+    assert_eq!(name(&w, ring).as_deref(), Some("Stout"));
+    // An item with no mod text meets none of them.
+    let plain = item(&mut w, 4, "Plain Bow", item_type::MISSILE_WEAPON, 100);
+    appraise_use(&mut w, plain, "Use this item to equip it.");
+    assert_eq!(name(&w, plain), None);
+    // The profile is written back as it was read.
+    let u = crate::automation::files::utl::read(&text).expect("reads as lines");
+    let back = crate::automation::files::utl::write(&u);
+    assert_eq!(Profile::read(&back).expect("reads").rules.len(), 4);
+}

@@ -368,6 +368,9 @@ fn faded_seen(in: VsOut, front: bool) -> Faded {
     if (mapped) {
         glow = glow_map_light(albedo, emissive * GLOW_MAP_MOST);
         emissive = 0.0;
+    } else if (eyes_lit(m)) {
+        glow = eye_light(m, emissive, g.material.y);
+        emissive = 0.0;
     }
     let lit = shade_lit(albedo, n, v, rough, metal, emissive, bits, sun_vis, 1.0, lamp.diffuse,
                         bounce)

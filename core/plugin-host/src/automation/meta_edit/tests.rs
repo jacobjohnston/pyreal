@@ -410,7 +410,7 @@ fn an_af_nested_without_end_stops_there_and_says_so() {
     for text in [nots, alls] {
         let meta = af_read::read(&text);
         assert!(
-            meta.warnings[0].contains("nested more than 64 deep"),
+            meta.warnings[0].contains("nested more than 64 levels deep"),
             "{:?}",
             meta.warnings
         );

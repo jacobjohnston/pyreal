@@ -258,7 +258,7 @@ impl RynthLoot {
             command: Command::Appraise(t.id),
             kind: ActionKind::Use,
             domain: AutoDomain::Loot,
-            what: format!("appraising the {} before salvage", t.name),
+            what: format!("assessing the {} before salvage", t.name),
             extra: Extra::Look(t.id),
         })
     }

@@ -403,9 +403,12 @@ pub(crate) fn burns_on(e: &ParticleEmitterInfo) -> bool {
     e.total_particles <= 0 && e.total_seconds <= 0.0
 }
 
-/// Whether an emitter is a broad glow, not a fire: still particles four metres or more across (a
+/// How wide a still particle is a broad glow, metres.
+pub(crate) const BROAD: f32 = 4.0;
+
+/// Whether an emitter is a broad glow, not a fire: still particles [`BROAD`] or more across (a
 /// dungeon's warm haze, a swirling orb, a sheet of light on the floor). Retail's fire puff is fire
-/// at any size.
+/// at any size, unless it is one particle held as it is ([`crate::roles::held_glow`]).
 pub(crate) fn broad_glow(store: &RetailDatStore, e: &ParticleEmitterInfo) -> bool {
     if e.a.z > 0.05 {
         return false;
@@ -425,8 +428,11 @@ pub(crate) fn broad_glow(store: &RetailDatStore, e: &ParticleEmitterInfo) -> boo
             (lo.min(p), hi.max(p))
         },
     );
-    (hi - lo).max_element() * e.start_scale.max(e.final_scale) >= 4.0
-        && crate::body_fire::fire_picture(store, gid).is_none()
+    let held = e.max_particles <= 2
+        && (e.start_scale - e.final_scale).abs() < 0.5
+        && (e.start_trans - e.final_trans).abs() < 0.02;
+    (hi - lo).max_element() * e.start_scale.max(e.final_scale) >= BROAD
+        && (held || crate::body_fire::fire_picture(store, gid).is_none())
 }
 
 /// The colour of a fire-coloured additive sprite, or `None` for any other.
@@ -1012,7 +1018,7 @@ pub fn probe_lamps(mut near: Vec<Lamp>, eye: Vec3) -> Vec<Lamp> {
 
 /// A lamp's bytes: position and range; colour times candela; the client's colour times
 /// intensity (a beam's rod's half); flicker and flags (indoors, shadowed, the dats', a found flame, magic, acid, a
-/// strike, a portal, held, moving, a vent's, a beam's); its shadow
+/// strike, a portal, held, moving, a vent's, a beam's, a room's own, a coloured pack light's); its shadow
 /// slot and a seed; its object.
 #[must_use]
 pub fn lamp_bytes(l: &Lamp, slot: u32, seed: u32) -> [u8; 64] {
@@ -1048,7 +1054,8 @@ pub fn lamp_bytes_in(l: &Lamp, slot: u32, seed: u32, rooms: (u32, u32)) -> [u8; 
             | (u32::from(l.moves()) << 17)
             | (u32::from(l.kind == LampKind::Vent) << 18)
             | (u32::from(l.kind == LampKind::Beam) << 19)
-            | (u32::from(l.kind == LampKind::Authored) << 20),
+            | (u32::from(l.kind == LampKind::Authored) << 20)
+            | (u32::from(l.kind == LampKind::Pack && !warm(l.colour)) << 21),
         // A beam's lamp carries its rod in place of the client's light, which its colour stands for.
         if l.kind == LampKind::Beam {
             l.line.x

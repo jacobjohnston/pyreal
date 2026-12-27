@@ -131,6 +131,8 @@ pub struct Quad {
     /// Stretched on the device, never made at its drawn size: a soft picture as large as the
     /// screen.
     pub stretched: bool,
+    /// How far what is drawn is turned to grey (0..1).
+    pub grey: f32,
 }
 
 /// A frame's quads, in drawing order.
@@ -306,6 +308,30 @@ impl DrawList {
         }
     }
 
+    /// `r` made as wide as the quads drawn since `from`, where they reach past it.
+    #[must_use]
+    pub fn across(&self, from: usize, r: Rect) -> Rect {
+        let quads = self.quads.get(from..).unwrap_or_default();
+        let x0 = quads.iter().map(|q| q.dst.x).fold(r.x, f32::min);
+        let x1 = quads
+            .iter()
+            .map(|q| q.dst.right())
+            .fold(r.right(), f32::max);
+        Rect::new(x0, r.y, x1 - x0, r.h)
+    }
+
+    /// Draw the quads of `range` `shown` as strongly, turned `grey` of the way to grey.
+    pub fn recede(&mut self, range: std::ops::Range<usize>, shown: f32, grey: f32) {
+        // The copies of a text's dark edge lie over each other: each gives up more, so that
+        // together they are as faint as the text.
+        let edge = 1.0 - pyreal_primitives::num::math::powf(1.0 - shown, 0.4);
+        for q in self.quads.get_mut(range).unwrap_or_default() {
+            let is_edge = q.tex.is_some() && q.colour & 0x00FF_FFFF == 0;
+            q.colour = with_alpha(q.colour, if is_edge { edge } else { shown });
+            q.grey = grey;
+        }
+    }
+
     /// Move every anchored quad to where the point it stands on is now, as `now` says (`None`:
     /// nowhere on screen, and it is not drawn), and give those that stand in the world its depth.
     /// The list is drawn up before the world moves for the frame; this is called once it has, so
@@ -391,6 +417,7 @@ impl DrawList {
             turn: 0.0,
             depth: None,
             stretched: false,
+            grey: 0.0,
         });
     }
 
@@ -408,6 +435,7 @@ impl DrawList {
             turn,
             depth: None,
             stretched: false,
+            grey: 0.0,
         });
     }
 
@@ -434,6 +462,7 @@ impl DrawList {
             turn: 0.0,
             depth: None,
             stretched: false,
+            grey: 0.0,
         });
     }
 
@@ -451,6 +480,7 @@ impl DrawList {
             turn,
             depth: None,
             stretched: false,
+            grey: 0.0,
         });
     }
 }
@@ -997,6 +1027,7 @@ pub fn quad_vertices(q: &Quad, tex_size: (u32, u32), fb: (u32, u32)) -> Option<[
         position: [x, y, z],
         color: q.colour,
         uv: [u, v],
+        grey: q.grey,
     };
     Some([
         v(l, t, u0, v0),
@@ -1049,6 +1080,7 @@ fn turned_vertices(q: &Quad, tex: (f32, f32), fb: (f32, f32)) -> Option<[Overlay
         position: [p.0, p.1, z],
         color: q.colour,
         uv: [u, v],
+        grey: q.grey,
     };
     Some([
         v(lt, u0, v0),

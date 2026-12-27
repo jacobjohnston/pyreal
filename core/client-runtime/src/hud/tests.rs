@@ -2487,3 +2487,57 @@ fn each_eras_table_names_the_next_skill_credit_level() {
         }
     }
 }
+
+/// A fellowship's even shares follow the server's rules: retail's table has no row past ten
+/// members, and DreamWeave's twenty share 13.5% each.
+#[test]
+fn a_fellowship_s_even_shares_follow_the_server_s_rules() {
+    use pyreal_client_model::World;
+    use pyreal_rules::fellowship::{Fellow, Fellowship};
+    let mut world = World::new();
+    let mut f = Fellowship {
+        share_xp: true,
+        even_xp_split: true,
+        leader: ObjectId(1),
+        ..Fellowship::default()
+    };
+    for id in 1..=20u32 {
+        f.members.insert(
+            ObjectId(id),
+            Fellow {
+                level: 300,
+                ..Fellow::default()
+            },
+        );
+    }
+    world.fellowship = Some(f);
+    let hud = Hud::new();
+    let shares = |world: &World| {
+        let view = HudView { hud: &hud, world };
+        let f = view.fellowship().expect("a fellowship");
+        assert!(f
+            .members
+            .iter()
+            .all(|m| m.xp_permille == f.members[0].xp_permille));
+        (f.members[0].xp_percent, f.members[0].xp_permille)
+    };
+    assert_eq!(shares(&world), (0, 0), "retail's table ends at ten");
+    world.fellowship_rules = crate::known_servers::DREAMWEAVE_FELLOWSHIP;
+    assert_eq!(shares(&world), (13, 135));
+    let drop_to = |world: &mut World, n: u32| {
+        let f = world.fellowship.as_mut().expect("a fellowship");
+        f.members.retain(|id, _| id.0 <= n);
+    };
+    drop_to(&mut world, 10);
+    assert_eq!(shares(&world), (27, 270));
+    drop_to(&mut world, 9);
+    assert_eq!(shares(&world), (30, 300), "the server's 0.3 at nine");
+    world.fellowship_rules = pyreal_rules::fellowship::Rules::RETAIL;
+    assert_eq!(shares(&world), (31, 311), "retail's 31.11% at nine");
+    drop_to(&mut world, 6);
+    assert_eq!(
+        shares(&world),
+        (44, 450),
+        "retail's truncated whole percent"
+    );
+}

@@ -157,7 +157,7 @@ fn a_full_pack_makes_no_ammunition_unless_a_bundle_ends_and_leaves_its_slot() {
     assert_eq!(look(Some(1), plain_pack(19)).combines, 19);
     let full = look(Some(0), plain_pack(19));
     assert_eq!(full.combines, 0);
-    assert_eq!(full.pack_why, "the pack has no free slot for the Arrow");
+    assert_eq!(full.pack_why, "a free pack slot is required for the Arrow");
     assert_eq!(
         look(Some(0), plain_pack(1)).combines,
         1,
@@ -265,6 +265,7 @@ fn only_whole_words_make_ammunition_of_a_name() {
         ("Wheelbarrow", Kind::Bow),
         ("Bolt of Velvet", Kind::Crossbow),
         ("Grievver Darter", Kind::Atlatl),
+        ("Split Arrow Charm", Kind::Bow),
     ] {
         assert!(!recipes::is_loose_ammo_name(name, kind), "{name}");
         assert!(!recipes::is_fletching_name(name), "{name}");
@@ -745,8 +746,8 @@ fn a_top_off_stops_when_the_pack_fills() {
     assert!(!f.top_off_running());
     assert!(
         f.lines.iter().any(|l| l.contains(
-            "made 1 combine of Arrow, about 100 arrows, and stopped because the pack has no free \
-             slot for the Arrow."
+            "made 1 combine of Arrow, about 100 arrows, and stopped because a free pack slot is \
+             required for the Arrow."
         )),
         "{:?}",
         f.lines

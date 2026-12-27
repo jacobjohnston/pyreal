@@ -49,6 +49,8 @@ pub enum Drop {
     Target(pyreal_client_contract::view::DropTarget),
     /// Onto the vendor's sell list.
     Sell,
+    /// Nowhere, with this line in the chat saying why.
+    Refused(&'static str),
     /// Onto the secure trade's offer, at this position.
     Trade(u32),
     /// Onto a spell bar's slot: spells only.
@@ -90,6 +92,11 @@ impl Drop {
             (Self::Salvage, _) => Some(UiRequest::SalvageList(
                 pyreal_client_contract::panels::salvage::SalvageAction::Add(item),
             )),
+            (Self::Refused(why), _) => Some(UiRequest::DisplayChatText {
+                feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                channel: pyreal_client_model::chat::REFUSAL_CHANNEL,
+                text: format!("{why}\n"),
+            }),
             // A spell bar takes spells; an item dropped there goes nowhere.
             (Self::SpellSlot { .. } | Self::Window | Self::CrossSlot(_), _) => None,
         }

@@ -46,6 +46,7 @@ mod dialogs;
 mod events;
 mod frame;
 mod items;
+mod more_shortcuts;
 mod notices;
 mod pointer;
 mod ui_requests;
@@ -249,7 +250,9 @@ pub struct Interaction {
     pub world_menu: Option<ObjectId>,
     /// Shortcut slots an interface holds for its own buttons, as a mask of slot numbers: a
     /// search for an empty slot passes over them.
-    pub held_shortcut_slots: u32,
+    pub held_shortcut_slots: u64,
+    /// The shortcuts past the game's slots, for an interface whose bar has more.
+    more_shortcuts: more_shortcuts::MoreShortcuts,
     /// The objects the player picked for the plugins (the Pick for Plugins key) since the host
     /// last took them.
     plugin_picks: Vec<ObjectId>,
@@ -836,7 +839,7 @@ enum PendingInPlayer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TradeSplitNotice {
     ItemAttributesChanged(ObjectId, u32),
-    AttemptFailed,
+    AttemptFailed(ObjectId),
 }
 
 impl pyreal_client_model::NoticeSink for Notices {
@@ -915,7 +918,9 @@ impl pyreal_client_model::NoticeSink for Notices {
                 self.trade_split
                     .push(TradeSplitNotice::ItemAttributesChanged(object, kind));
             }
-            Notice::AttemptFailed { .. } => self.trade_split.push(TradeSplitNotice::AttemptFailed),
+            Notice::AttemptFailed { object, .. } => self
+                .trade_split
+                .push(TradeSplitNotice::AttemptFailed(object)),
             Notice::UsageConfirmation { object, kind } => {
                 self.usage_confirmations.push((object, kind));
             }

@@ -68,6 +68,13 @@ pub struct PregameView {
     pub error: Option<String>,
     /// Why the session ended, when it has: the notice [`Self::error`] is the text of.
     pub disconnect: Option<DisconnectNotice>,
+    /// The server's last line about the session's end, when one came shortly before it
+    /// ([`crate::disconnect::about_session_end`]).
+    pub disconnect_line: Option<String>,
+    /// How many times the server logged the character off unasked (`0xF653` with no request
+    /// behind it), and its last line about that when one came.
+    pub server_log_offs: u32,
+    pub server_log_off_line: Option<String>,
     /// Where the game is, from connecting to the world and out again. The runtime's, so every UI
     /// follows the same flow; see [`GamePhase`].
     pub phase: GamePhase,
@@ -104,6 +111,9 @@ pub struct PregameView {
     /// The listed characters' looks as the world describes them before the world
     /// (`Py_CharacterLooks`); empty from a world that sends none.
     pub served_looks: Vec<ServedLook>,
+    /// What the world says of the listed characters before the world (DreamWeave); empty from a
+    /// world that says nothing.
+    pub served_details: Vec<ServedDetails>,
     /// The world's `Py_Version` needs a newer Pyreal than this one, so no extension is used.
     pub newer_pyreal_needed: bool,
     /// `DDD_PatchtimeEnd`: there is nothing to patch.
@@ -150,6 +160,26 @@ pub struct ServedLook {
     pub texture_changes: Vec<(u32, pyreal_primitives::DataId, pyreal_primitives::DataId)>,
     /// Each part with the model put in it.
     pub part_changes: Vec<(u32, pyreal_primitives::DataId)>,
+}
+
+/// What a world says of a listed character at character select, beside its look.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServedDetails {
+    /// The character, as in the character list.
+    pub id: ObjectId,
+    pub heritage: u32,
+    pub level: u32,
+    /// The town it is in or near.
+    pub town: Option<String>,
+    pub indoors: bool,
+    /// When it was last played, in seconds since 1970; none when it never was.
+    pub last_played: Option<u64>,
+    /// Its banked offline experience bonus, in seconds.
+    pub bonus_seconds: u32,
+    /// The character has its offline bonus switched off; what it banked is kept.
+    pub bonus_off: bool,
+    /// What the bonus adds, in percent; 0 when the world did not say.
+    pub bonus_percent: u32,
 }
 
 /// Where the game is, as every UI follows it.

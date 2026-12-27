@@ -281,6 +281,26 @@ fn a_set_on_the_bar_keeps_its_own_tooltip_and_shows_no_item_details() {
     assert!(lines.iter().any(|l| l.contains("Long Sword")), "{lines:?}");
 }
 
+#[test]
+fn a_set_in_the_second_row_is_put_on_by_a_click_and_its_key() {
+    let state = armed();
+    let mut h = saved(Harness::new(Default::default()), &state);
+    h.ui.options.action_rows = 2;
+    h.frame(&state);
+    h.frame(&state);
+    let from = control(&h, "tile Sword and Board");
+    let slot = slot_rect(&h, 14);
+    drag(&mut h, &state, from, slot);
+    assert!(h.ui.windows.bar_set(14).is_some());
+    let asked = click_at(&mut h, &state, slot);
+    assert_eq!(equips(&asked), [sword_and_board()]);
+    // The game's own action for the fifteenth slot.
+    h.input.actions.push(0x1000_0134);
+    let mut asked = h.frame(&state).requests;
+    asked.extend(h.frame(&state).requests);
+    assert_eq!(equips(&asked), [sword_and_board()]);
+}
+
 /// Equipment Sets off: the Sets tab is left out, a set on the bar is neither drawn nor put on by
 /// a click or its key, and the runtime may use its slot; the sets are kept and come back on.
 #[test]

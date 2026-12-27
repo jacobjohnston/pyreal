@@ -574,7 +574,10 @@ fn an_essence_above_the_summoners_skill_gives_way_to_the_next_until_the_skill_ri
     assert_eq!((uses(&f, ESSENCE), uses(&f, COLD_ESSENCE)), (1, 1));
     assert_eq!(uses(&f, ESSENCE + 0x100), 0);
     assert_eq!(f.field.pets_out.len(), 1, "the other pet came");
-    assert!(logged(&f, "skips it until your Summoning rises"));
+    assert!(logged(
+        &f,
+        "will resume when your Summoning skill increases"
+    ));
     // That pet dies after its cooldown: the essence too high is passed over at once.
     f.run(500);
     f.field.pets_out.clear();
@@ -755,7 +758,7 @@ fn a_death_before_the_pet_came_says_only_that_the_summon_was_dropped() {
     f.run(5);
     assert!(logged(
         &f,
-        "After the death, the summon under way was dropped."
+        "After the death, the pending summon was canceled."
     ));
     assert!(!logged(&f, "0 pets"));
 }

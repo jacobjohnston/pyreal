@@ -235,6 +235,8 @@ pub struct DoorSighting {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+    /// The level way through it, a unit vector.
+    pub facing: Option<(f64, f64)>,
     /// It shows open.
     pub open: bool,
     /// A Thread puzzle gate.
@@ -746,7 +748,7 @@ impl DunExploreRun {
         door.y = s.y;
         door.z = s.z;
         door.why = why.to_owned();
-        door.edges = door_openings(graph, geo, s.cell, s.x, s.y, s.z)
+        door.edges = door_openings(graph, geo, s.cell, (s.x, s.y, s.z), s.facing)
             .into_iter()
             .collect();
         if door.edges.is_empty() {
@@ -979,6 +981,9 @@ pub fn shut_door_why(puzzle: bool, usable: i32, refused: Option<&str>) -> Option
         refused.map(str::to_owned)
     }
 }
+
+/// Why a door is shut that didn't open when it was tried, and may yet.
+pub const WOULD_NOT_OPEN: &str = "wouldn't open";
 
 /// A door as the door opener tells one (`IsDoorObject`): a static object whose weenie bitfield
 /// says door, or by its name when the bitfields can't be read. `bitfield` is `None` for one that

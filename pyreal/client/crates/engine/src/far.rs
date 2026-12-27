@@ -57,6 +57,8 @@ pub const TEXEL: f32 = 24.0;
 const OPEN_SEA: u16 = 0x14 << 2;
 /// Nodes one frame can draw.
 pub const MAX_NODES: usize = 4096;
+/// A range no eye is past, metres: a level drawn everywhere, never morphing.
+const EVERYWHERE: f32 = 1.0e9;
 /// The bytes of one node record.
 pub const NODE_SIZE: u64 = 32;
 
@@ -1011,6 +1013,14 @@ impl FarTerrain {
             gpu.queue.write_buffer(&self.nodes, 0, &bytes);
         }
         self.node_count = u32::try_from(nodes.len()).unwrap_or(0);
+    }
+
+    /// [`Self::update`] with the finest level everywhere, however high the eye stands.
+    pub fn update_finest(&mut self, gpu: &Gpu, eye: Vec3, planes: &[Vec4]) {
+        let ranges = vec![EVERYWHERE; self.ranges.len()];
+        let kept = std::mem::replace(&mut self.ranges, ranges);
+        self.update(gpu, eye, planes);
+        self.ranges = kept;
     }
 
     /// The heights and colours it draws.

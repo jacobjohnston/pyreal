@@ -224,11 +224,26 @@ impl State {
         let took = took(self.corpse_items);
         match self.corpse_kept.len() {
             0 => took,
-            n if self.corpse_items == 0 => {
-                format!("The corpse kept its {n} items because {}.", self.corpse_why)
+            1 if self.corpse_items == 0 => {
+                format!(
+                    "One item remains on the corpse because {}.",
+                    self.corpse_why
+                )
             }
-            1 => format!("{took} 1 is still in it because {}.", self.corpse_why),
-            n => format!("{took} {n} are still in it because {}.", self.corpse_why),
+            n if self.corpse_items == 0 => {
+                format!(
+                    "All {n} items remain on the corpse because {}.",
+                    self.corpse_why
+                )
+            }
+            1 => format!(
+                "{took} One item remains on the corpse because {}.",
+                self.corpse_why
+            ),
+            n => format!(
+                "{took} {n} items remain on the corpse because {}.",
+                self.corpse_why
+            ),
         }
     }
 
@@ -800,7 +815,7 @@ impl<C: From<Command>> Activity<C> for Recovery {
                 }
                 let had = death.buffs.len();
                 if had > 0 && !all && bare {
-                    let line = "Buffs need a wand, staff or orb and none is carried, so the corpse comes first.";
+                    let line = "No wand, staff or orb is available. Recovering items from your corpse before rebuffing.";
                     Self::note(&mut s, line.into());
                 } else if had > 0 {
                     let on = death.buffs.intersection(&back).count();
@@ -975,14 +990,14 @@ impl<C: From<Command>> Activity<C> for Recovery {
 }
 
 const STUCK: &str = "the character got stuck";
-const IN_THE_WAY: &str = "A monster is in the way to the corpse, so it is fought first.";
+const IN_THE_WAY: &str = "Attacking the monster blocking the path to your corpse.";
 
 /// Why a walk ended early, to follow "because".
 fn way_words(why: &str) -> &str {
     match why {
-        "no_path" | "no_route" => "no way there was found",
+        "no_path" | "no_route" => "no route was found",
         "stuck" => STUCK,
-        crate::activity::INTERRUPTED => "the walk was cut short",
+        crate::activity::INTERRUPTED => "travel was interrupted",
         _ => why,
     }
 }
@@ -1057,7 +1072,7 @@ impl CorpseRun {
         s.graves.retain(|g| far(Some(*g), here.as_ref(), near));
         if let Some(place) = s.graves.pop() {
             let line = format!(
-                "Going back for the other corpse, {}.",
+                "Returning to your other corpse, {}.",
                 where_words(Some(&place))
             );
             s.corpse_notes.push(line);
@@ -1155,7 +1170,7 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
         if !s.settings.corpse {
             Self::done(
                 &mut s,
-                "Skipped according to the current settings.".into(),
+                "Skipped by the current settings.".into(),
                 view,
                 None,
             );
@@ -1196,7 +1211,7 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
                 )
             }
             CorpseStep::Opening if !c.open && s.corpse_misses >= CORPSE_TRIES => {
-                let line = "The corpse did not open, so it was left.".into();
+                let line = "The corpse was left because it could not be opened.".into();
                 Self::done(&mut s, line, view, Some(id));
                 Step::Working
             }
@@ -1229,7 +1244,7 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
                     Some((_, None)) => {
                         s.no_room = Some((id, slots, view.now + ROOM_AGAIN));
                         let line =
-                            "The packs are full. Make room near the corpse and the rest is taken.";
+                            "Your packs are full. Free a slot near the corpse to recover the remaining items.";
                         let line = match s.corpse_items {
                             0 => line.to_owned(),
                             n => format!("{} {line}", took(n)),
@@ -1284,7 +1299,7 @@ impl<C: From<Command>> Activity<C> for CorpseRun {
             Answer::Failed(_) | Answer::TimedOut => {
                 let why = match answer {
                     Answer::Failed(why) => way_words(why),
-                    _ => "the server stopped answering",
+                    _ => "the server stopped responding",
                 };
                 let Recovering::Corpse(step) = s.phase() else {
                     return After::More;

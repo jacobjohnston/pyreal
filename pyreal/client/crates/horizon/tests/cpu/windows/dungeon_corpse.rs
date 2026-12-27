@@ -101,7 +101,7 @@ fn died(h: &mut Harness, fell: (u16, (f32, f32, f32))) {
         ..in_sight(below(fell, 2), fell)
     };
     h.frame(&said);
-    let c = h.ui.windows.waypoints.corpse.active.expect("marked");
+    let c = h.ui.windows.waypoints.corpse.newest().expect("marked");
     assert!(c.in_dungeon, "{c:?}");
     assert_eq!(c.cell, Some(BLOCK | u32::from(fell.0)));
     assert_eq!(c.z, Some(fell.1 .2));
@@ -116,7 +116,7 @@ fn died(h: &mut Harness, fell: (u16, (f32, f32, f32))) {
     h.ui.windows.open(WindowId::Map, h.ui.time);
     h.frame(&outside(2));
     h.frame(&outside(2));
-    assert_eq!(h.ui.windows.map_view.corpse_mark, None);
+    assert_eq!(h.ui.windows.map_view.corpse_marks, []);
     h.ui.windows.close(WindowId::Map);
 }
 
@@ -139,9 +139,9 @@ fn enter(h: &mut Harness, state: &GameState, window: WindowId) {
 /// The corpse's stone on `window`'s map last frame.
 fn stone(h: &Harness, window: WindowId) -> Option<Rect> {
     if window == WindowId::Map {
-        h.ui.windows.dungeon.corpse_stone
+        h.ui.windows.dungeon.corpse_stones.last().copied()
     } else {
-        h.ui.windows.dungeon_window.corpse_stone
+        h.ui.windows.dungeon_window.corpse_stones.last().copied()
     }
 }
 
@@ -229,11 +229,11 @@ fn coming_back_into_the_dungeon_shows_a_corpse_out_of_sight_on_both_maps_at_once
         if window == WindowId::DungeonMap {
             stands_on(&h, (100.0, -100.0));
         }
-        assert!(h.ui.windows.waypoints.corpse.active.is_some());
+        assert!(h.ui.windows.waypoints.corpse.newest().is_some());
         // A right click on the stone forgets it, as on the radar.
         h.input.pressed[1] = true;
         h.frame(&near);
-        assert_eq!(h.ui.windows.waypoints.corpse.active, None);
+        assert_eq!(h.ui.windows.waypoints.corpse.newest(), None);
         h.frame(&near);
         assert_eq!(stone(&h, window), None);
         assert!(
@@ -290,7 +290,7 @@ fn a_corpse_a_level_up_is_dimmed_named_and_kept_while_the_player_walks_under_it(
             h.ui.time += 5.0;
         }
         h.frame(&under);
-        assert!(h.ui.windows.waypoints.corpse.active.is_some(), "kept");
+        assert!(h.ui.windows.waypoints.corpse.newest().is_some(), "kept");
         assert!(stone(&h, window).is_some());
     }
 }
@@ -302,7 +302,7 @@ fn logging_in_inside_the_dungeon_shows_the_corpse_from_the_first_frames() {
     let mut h = Harness::with_built_in_art();
     h.ui.hud.settings_dir = Some(dir.clone());
     died(&mut h, OVER);
-    let marked = h.ui.windows.waypoints.corpse.active;
+    let marked = h.ui.windows.waypoints.corpse.newest();
     for window in [WindowId::Map, WindowId::DungeonMap] {
         let mut h = Harness::with_built_in_art();
         h.ui.hud.settings_dir = Some(dir.clone());
@@ -311,7 +311,7 @@ fn logging_in_inside_the_dungeon_shows_the_corpse_from_the_first_frames() {
         h.ui.windows.open(window, 0.0);
         h.frame(&login);
         h.frame(&login);
-        assert_eq!(h.ui.windows.waypoints.corpse.active, marked);
+        assert_eq!(h.ui.windows.waypoints.corpse.newest(), marked);
         let (_, lines) = stone_tip(&mut h, &login, window);
         assert_eq!(lines[1], "One level up.");
     }

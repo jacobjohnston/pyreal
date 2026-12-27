@@ -144,6 +144,14 @@ impl<K: LongKey, V> ObjMap<K, V> {
             .flat_map(|b| b.iter().map(|e| (e.key, &e.value)))
     }
 
+    /// One bucket's chain, in order.
+    pub fn bucket(&self, index: usize) -> impl Iterator<Item = (K, &V)> {
+        self.buckets
+            .get(index)
+            .into_iter()
+            .flat_map(|b| b.iter().map(|e| (e.key, &e.value)))
+    }
+
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (K, &mut V)> {
         self.buckets
             .iter_mut()

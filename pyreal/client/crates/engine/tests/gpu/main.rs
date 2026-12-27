@@ -29,6 +29,7 @@ mod stacked_blur;
 mod stream;
 mod sun_indoors;
 mod surfaces;
+mod waking;
 mod water;
 mod wet;
 

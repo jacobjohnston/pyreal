@@ -5,7 +5,7 @@
 //!
 //! **Depends on** `pyreal-primitives`, the decoded world records of `pyreal-assets` and the
 //! terrain's arithmetic in `pyreal-terrain`. **Used by** the engine (`pyreal-engine`), the scene
-//! (`pyreal-scene`) and the client shell.
+//! (`pyreal-scene`), the client shell and the engine viewer (`pyreal-engine-view`).
 //!
 //! **Must never** hold GPU code, link a renderer crate or decode anything, and it never reaches the
 //! client runtime (`cargo xtask seams`, `seam: client crates`).

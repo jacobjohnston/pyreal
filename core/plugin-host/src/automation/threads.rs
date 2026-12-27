@@ -3,6 +3,9 @@
 //! character is with two chat lines: the Thread Gem's just before the teleport into a Thread, and
 //! `[REALM] ... eph=0/1` after each login and teleport. Leaving the Thread's landblock ends the
 //! run too, so it stays with its dungeon when a line is missed.
+//!
+//! Where DreamWeave answers Pyreal's own question ([`pyreal_client_model::server_feed::zone`]),
+//! that answer decides, and the lines decide from a teleport's start to its next one.
 
 use crate::trace::cat_log;
 use pyreal_plugin_api::LogCat;
@@ -18,8 +21,7 @@ const DREAMWEAVE: &str = "dreamweave";
 const THREAD_GEM_OPENS: &str = "The Thread Gem opens a way into ";
 
 /// What `/ra dunnav-to` says in a Thread (`ServerPolicy.DunNavToOffMessage`).
-pub const DUN_NAV_TO_OFF_MESSAGE: &str =
-    "DunNav-To is turned off in Threads on DreamWeave (its owners asked for that).";
+pub const DUN_NAV_TO_OFF_MESSAGE: &str = "DreamWeave does not allow DunNav-To in Threads.";
 
 /// A Thread run: its dungeon's landblock, 0 while it is not known, and the landblock the gem was
 /// used in, 0 for a run learned from a `[REALM]` line (`ThreadRun`).
@@ -92,6 +94,14 @@ impl Threads {
         true
     }
 
+    /// The server's own word that the character, now in `cell`, is in a Thread or not.
+    pub fn told(&mut self, in_thread: bool, cell: u32) {
+        self.run = in_thread.then(|| ThreadRun {
+            landblock: dungeon_landblock(cell),
+            from: 0,
+        });
+    }
+
     /// Whether the character, now in `cell`, is in a Thread (`InThread`): the run learns its
     /// landblock, and ends when the character leaves it.
     pub fn in_thread(&mut self, cell: u32) -> bool {
@@ -136,6 +146,9 @@ impl super::Native {
         let was = self.threads.run().is_some();
         for l in frame.chat {
             self.threads.note_chat(&l.body, cell);
+        }
+        if let Some(in_thread) = frame.world.server_feed.zone.in_thread {
+            self.threads.told(in_thread, cell);
         }
         let off = self.threads.in_thread(cell);
         if off != was {

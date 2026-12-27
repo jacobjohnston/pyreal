@@ -67,6 +67,7 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::LootSorting => "loot-sorting",
         WindowId::FilterItems => "filter-items",
         WindowId::Enlightenment => "enlightenment",
+        WindowId::Augmentations => "augmentations",
         WindowId::AwayReport => "away-report",
         WindowId::PlayerShop => "player-shop",
         WindowId::Monsters => "monsters",
@@ -108,6 +109,7 @@ pub(super) const fn reopens(id: WindowId) -> bool {
             | WindowId::Admin
             | WindowId::LootSorting
             | WindowId::Enlightenment
+            | WindowId::Augmentations
             | WindowId::Monsters
             | WindowId::Navigation
             | WindowId::DungeonMap
@@ -429,6 +431,7 @@ impl Windows {
             ),
         };
         ctx.input.nav.rename(id.title());
+        self.whole_window_drop(ctx, state, id, win.rect);
         self.window_body(p, ctx, state, id, win.body, out);
         if let Some(pip) = win.pop_out_at {
             self.popout_buttons.insert(id, pip);
@@ -487,6 +490,12 @@ impl HorizonUi {
             self.windows.dock(id);
             return;
         }
+        if matches!(
+            event,
+            PopoutEvent::Focused | PopoutEvent::Button { pressed: true, .. }
+        ) {
+            self.panes.raise(id);
+        }
         let close = match self.panes.by_id.get_mut(&id) {
             Some(pane) => pane.event(event, time_ms),
             None => event == PopoutEvent::CloseRequested,
@@ -524,6 +533,8 @@ pub struct Host {
     pub origin: Option<(i32, i32)>,
     /// The left and right edges of the screen it stands on, in the desktop's pixels.
     pub screen: Option<(i32, i32)>,
+    /// Whether it always stands in front of the game's window.
+    pub in_front: bool,
 }
 
 /// One popped-out window's own share of the interface: its input, its picture's list and what
@@ -689,9 +700,25 @@ pub struct Panes {
     pub by_id: BTreeMap<WindowId, Pane>,
     /// The game window's client area's corner on the desktop, in pixels.
     pub game_origin: Option<(i32, i32)>,
+    /// The windows that were made or became the active one, the latest last: the one on top.
+    raised: Vec<WindowId>,
 }
 
 impl Panes {
+    /// Panel `id`'s window is on top of the other popped-out ones.
+    fn raise(&mut self, id: WindowId) {
+        self.raised.retain(|r| *r != id);
+        self.raised.push(id);
+    }
+
+    /// The popped-out window on top at desktop point `at`, and the point of it that is.
+    fn on_top_at(&self, at: (f32, f32)) -> Option<(WindowId, (f32, f32))> {
+        self.raised
+            .iter()
+            .rev()
+            .find_map(|id| Some((*id, self.by_id.get(id)?.under(at)?)))
+    }
+
     /// The popped-out window the key going down, a virtual key with Ctrl held or not, is for:
     /// the active one while one of its text boxes has the keyboard, for its step list's own keys
     /// while the list has it, and for Escape. Any other key is the game's, wherever it is typed.
@@ -761,35 +788,31 @@ impl Panes {
                 (p.input.mouse, p.input.down[0])
             }
         };
-        // Over the window it was picked up in, it is that window's.
-        let (inside, at) = match from {
-            At::Game => (
-                mouse.0 >= 0.0 && mouse.1 >= 0.0 && mouse.0 < screen.0 && mouse.1 < screen.1,
-                on_desktop(self.game_origin?, mouse)?,
-            ),
-            At::Pane(id) => {
-                let p = self.by_id.get(&id)?;
-                let at = p.on_desktop(mouse)?;
-                (p.under(at).is_some(), at)
-            }
+        let at = match from {
+            At::Game => on_desktop(self.game_origin?, mouse)?,
+            At::Pane(id) => self.by_id.get(&id)?.on_desktop(mouse)?,
         };
-        if inside {
-            return None;
-        }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         // LINT-OK: a window's size in whole pixels.
         let game_size = (screen.0.max(0.0) as u32, screen.1.max(0.0) as u32);
+        let in_game = self
+            .game_origin
+            .and_then(|o| within(o, game_size, at))
+            .map(|l| (At::Game, l));
+        // The press that began a drag in the game's window put it on top of every window that
+        // does not always stand in front of it.
+        let covers = |id: &WindowId| {
+            from != At::Game || in_game.is_none() || self.by_id[id].host.is_some_and(|h| h.in_front)
+        };
         let (over, local) = self
-            .by_id
-            .iter()
-            .filter(|(id, _)| At::Pane(**id) != from)
-            .find_map(|(id, p)| p.under(at).map(|l| (At::Pane(*id), l)))
-            .or_else(|| {
-                if from == At::Game {
-                    return None;
-                }
-                within(self.game_origin?, game_size, at).map(|l| (At::Game, l))
-            })?;
+            .on_top_at(at)
+            .filter(|(id, _)| covers(id))
+            .map(|(id, l)| (At::Pane(id), l))
+            .or(in_game)?;
+        // Over the window it was picked up in, it is that window's.
+        if over == from {
+            return None;
+        }
         if held {
             let drag = match from {
                 At::Game => drag.clone(),
@@ -823,6 +846,12 @@ impl Panes {
 }
 
 impl Ghost {
+    /// Whether it is over a popped-out window, whatever of the game's is behind that.
+    #[must_use]
+    pub fn over_popped_out(&self) -> bool {
+        self.over != At::Game
+    }
+
     /// What is dragged over the game's window from a popped-out one, drawn on `p`.
     pub fn draw_on_game(&self, p: &mut Painter<'_>) {
         if self.over == At::Game {
@@ -865,7 +894,11 @@ pub fn draw(
 ) {
     let wanted = windows.popped_open();
     panes.by_id.retain(|id, _| wanted.contains(id));
+    panes.raised.retain(|id| wanted.contains(id));
     for id in wanted {
+        if !panes.raised.contains(&id) {
+            panes.raise(id);
+        }
         let pane = panes.by_id.entry(id).or_default();
         pane.size = windows.popped_size(game, id);
         let width = id.geometry().0 .0 * game.scale;
@@ -931,6 +964,8 @@ pub fn draw(
         }
         let mut doll = windows.doll.take();
         windows.swap_over(&mut pane.over);
+        // The mule's body is the game window's to draw.
+        windows.dreamweave.mule_popped = id == WindowId::DreamWeave;
         pane.moving = windows.popped_window(
             &mut paint,
             &mut ctx,
@@ -940,6 +975,7 @@ pub fn draw(
             &mut pane.held,
             out,
         );
+        windows.dreamweave.mule_popped = false;
         if id == WindowId::RynthAi {
             let shift = std::mem::take(&mut windows.rynthai.popped_shift);
             pane.shift = (pyreal_primitives::num::to_i32(shift.round()), 0);
@@ -954,7 +990,7 @@ pub fn draw(
             .filter(|d| windows.in_group(d.item))
             .map(|_| windows.picked_items(state))
             .unwrap_or_default();
-        crate::ui::drag_step(&mut paint, &mut ctx, &[], part, &group, out);
+        crate::ui::drag_step(&mut paint, &mut ctx, (&[], &[]), part, &group, out);
         pane.drops = std::mem::take(&mut ctx.drops);
         windows.swap_over(&mut pane.over);
         std::mem::swap(&mut windows.doll, &mut doll);

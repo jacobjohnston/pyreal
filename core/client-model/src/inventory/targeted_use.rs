@@ -14,6 +14,24 @@ mod u {
     pub const REMOTE: u32 = 32;
 }
 
+/// The four weapon mod materials DreamWeave also takes on shields: Amethyst, Black Opal, Fire
+/// Opal and Tourmaline. It sends their target type with armor added, and refuses other armor.
+const SHIELD_MATERIALS: [u32; 4] = [12, 16, 22, 43];
+/// The foolproof Black Opal and Fire Opal bags, which are not tinkering materials by type.
+const FOOLPROOF_SHIELD_BAGS: [u32; 2] = [36621, 36623];
+
+/// Whether `src` is one of the bags whose armor target DreamWeave means for shields alone.
+fn armor_means_shields(src: &crate::Weenie) -> bool {
+    use pyreal_rules::weenie::item_type;
+    let material = src
+        .pwd
+        .material_type
+        .is_some_and(|m| SHIELD_MATERIALS.contains(&m));
+    material
+        && (src.inq_type() & item_type::TINKERING_MATERIAL != 0
+            || FOOLPROOF_SHIELD_BAGS.contains(&src.pwd.wcid))
+}
+
 #[cfg(test)]
 mod feedback_tests {
     use super::*;
@@ -148,6 +166,76 @@ mod feedback_tests {
         assert!(req.0.is_empty());
     }
 
+    /// On DreamWeave a Tourmaline, Amethyst, Black Opal or Fire Opal bag fits a shield and no
+    /// other armor, though the server sends armor among its targets. Weapons fit as before, and
+    /// on another world, or for another material, the sent target type alone decides.
+    #[test]
+    fn on_dreamweave_a_weapon_mod_bag_fits_a_shield_and_no_other_armor() {
+        use pyreal_rules::weenie::item_type;
+        let (bag, shield, helm, sword) = (ObjectId(1), ObjectId(2), ObjectId(4), ObjectId(5));
+        let at = |dreamweave: bool, material: u32, obj_type: u32, wcid: u32| {
+            let mut world = World::default();
+            world.server_feed.dreamweave = dreamweave;
+            world.player = Some(ObjectId(3));
+            let mut src = Weenie::new(bag);
+            src.pwd.obj_type = obj_type;
+            src.pwd.wcid = wcid;
+            src.pwd.material_type = Some(material);
+            src.pwd.useability = Some(0x0020_0020);
+            src.pwd.target_type = Some(item_type::WEAPON_OR_CASTER | item_type::ARMOR);
+            world.tables.weenies.insert(bag, src);
+            for (id, ty, combat_use) in [
+                (
+                    shield,
+                    item_type::ARMOR,
+                    Some(crate::combat::combat_use::SHIELD),
+                ),
+                (helm, item_type::ARMOR, None),
+                (sword, item_type::MELEE_WEAPON, Some(1)),
+            ] {
+                let mut w = Weenie::new(id);
+                w.pwd.obj_type = ty;
+                w.pwd.combat_use = combat_use;
+                world.tables.weenies.insert(id, w);
+            }
+            [shield, helm, sword].map(|t| world.target_compatible_with_object(t, bag))
+        };
+        let salvage = item_type::TINKERING_MATERIAL;
+        for material in SHIELD_MATERIALS {
+            assert_eq!(at(true, material, salvage, 0), [true, false, true]);
+            assert_eq!(at(false, material, salvage, 0), [true, true, true]);
+        }
+        // Steel, whose armor target is every armor piece.
+        assert_eq!(at(true, 64, salvage, 0), [true, true, true]);
+        // The foolproof opal bags are miscellaneous items; another such item is not narrowed.
+        for wcid in FOOLPROOF_SHIELD_BAGS {
+            assert_eq!(at(true, 16, item_type::MISC, wcid), [true, false, true]);
+        }
+        assert_eq!(at(true, 16, item_type::MISC, 9), [true, true, true]);
+        // The refusal reads as any wrong target does.
+        let mut world = World::default();
+        world.server_feed.dreamweave = true;
+        world.player = Some(ObjectId(3));
+        let mut src = Weenie::new(bag);
+        src.pwd.name = "Salvage".into();
+        src.pwd.obj_type = salvage;
+        src.pwd.material_type = Some(43);
+        src.pwd.useability = Some(0x0020_0020);
+        src.pwd.target_type = Some(item_type::WEAPON_OR_CASTER | item_type::ARMOR);
+        let mut tgt = Weenie::new(helm);
+        tgt.pwd.name = "Helm".into();
+        tgt.pwd.obj_type = item_type::ARMOR;
+        world.tables.weenies.insert(bag, src);
+        world.tables.weenies.insert(helm, tgt);
+        let mut out = RecordingSink::default();
+        assert!(!world.report_target_compatibility(&mut out, helm, bag));
+        let said = format!("{out:?}");
+        assert!(
+            said.contains("Cannot use the ") && said.contains(" with the Helm"),
+            "{said}"
+        );
+    }
+
     #[test]
     fn each_combine_sent_is_counted_for_the_loot_sorter() {
         let mut world = world();
@@ -231,7 +319,16 @@ impl World {
         if self.player == Some(target) && !self_target {
             return Err(Refusal::SelfTarget);
         }
-        if src.pwd.target_type.unwrap_or(0) & tgt.inq_type() == 0 {
+        let fits = src.pwd.target_type.unwrap_or(0) & tgt.inq_type();
+        if fits == 0 {
+            return Err(Refusal::Type);
+        }
+        // DreamWeave: a weapon mod bag fits armor only where the armor is a shield.
+        if self.server_feed.dreamweave
+            && fits == pyreal_rules::weenie::item_type::ARMOR
+            && armor_means_shields(src)
+            && tgt.pwd.combat_use != Some(crate::combat::combat_use::SHIELD)
+        {
             return Err(Refusal::Type);
         }
         Ok(())

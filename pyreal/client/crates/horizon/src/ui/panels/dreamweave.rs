@@ -1,8 +1,8 @@
 //! The DreamWeave window, begun as a port of RynthSuite's `RynthCore.Plugin.RynthDreamWeave`
 //! (RynthServers 2026.11.28.1) and now apart from RynthSuite, in the client's own look, shown only
 //! on DreamWeave whether RynthSuite is on or not: an overview, the quests,
-//! the class abilities, the bank, the account vault ([`mule`]), the market ([`market`]), the
-//! leaderboards and the
+//! the class abilities, the mods on what is worn ([`super::gear_mods`]), the bank, the account
+//! vault ([`mule`]), the market ([`market`]), the leaderboards and the
 //! server's commands ([`native`]). Each
 //! is read from what DreamWeave sends: its chat lines as they come, and a command's reply asked
 //! for quietly (on a timer, when a page opens, or after something that changes it).
@@ -22,12 +22,14 @@ pub mod market;
 pub mod market_item;
 pub mod mule;
 pub mod native;
+pub mod pins;
 pub mod quests;
 pub mod server;
 pub mod web;
 pub mod xp;
 pub mod xp_bonus;
 
+use pyreal_client_model::server_feed::quest_givers::QuestMark;
 use std::collections::VecDeque;
 
 use pyreal_client_contract::UiRequest;
@@ -35,7 +37,7 @@ use pyreal_client_contract::UiRequest;
 use super::{WindowId, Windows};
 use crate::draw::Rect;
 use crate::ui::game::{ChatLine, GameState};
-use crate::ui::kit::Ctx;
+use crate::ui::kit::{Ctx, Drop};
 use crate::ui::paint::Painter;
 use crate::ui::quiet::Ask;
 use crate::ui::Outcome;
@@ -52,6 +54,8 @@ pub const GAP: f64 = 3.0;
 /// The bank: first read this long after sign-in, then this often (luminance per hour).
 pub const BANK_FIRST: f64 = 20.0;
 pub const BANK_EVERY: f64 = 60.0;
+/// The bank with none of its pages open, once the server counts earned luminance itself.
+pub const BANK_SLOW: f64 = 600.0;
 
 /// The offline bonus: first read this long after sign-in, then this often.
 pub const BONUS_FIRST: f64 = 35.0;
@@ -76,6 +80,24 @@ fn account_storage(dw: &DreamWeave, state: &GameState) -> Option<pyreal_primitiv
     let vendor = state.shop.as_ref()?.vendor?;
     (m.open.as_deref().is_some_and(|o| ours(state, o)) && m.open_id == Some(vendor.0))
         .then_some(vendor)
+}
+
+impl DreamWeave {
+    /// What an item let go on the window does: a mule takes it the way its shop does.
+    pub(super) fn drop_on(&self, state: &GameState) -> Drop {
+        let vendor = state.shop.as_ref().and_then(|s| s.vendor);
+        if vendor.is_none() || vendor.map(|v| v.0) != self.mule.open_id {
+            return Drop::Refused(
+                "The item was not moved. Open your mule before dropping an item here.",
+            );
+        }
+        if self.page != native::MULE_PAGE {
+            return Drop::Refused(
+                "The item was not moved. Drop it on the Mule page to transfer it to your mule.",
+            );
+        }
+        Drop::Sell
+    }
 }
 
 /// Whether the mule `owner`'s storage is the account's: the character's own or one of the
@@ -163,6 +185,9 @@ struct Due {
     board: f64,
 }
 
+/// The most quests a quest giver's tooltip lists.
+const GIVEN_SHOWN: usize = 6;
+
 /// The window's state and what DreamWeave has said this login.
 #[derive(Debug, Default)]
 pub struct DreamWeave {
@@ -191,8 +216,24 @@ pub struct DreamWeave {
     pub ability_filter: usize,
     pub ability: Option<usize>,
     pub quest_view: usize,
+    /// Where the Quests page left room for its Dailies view this frame, and whether the
+    /// window's Refresh was pressed over it: the windows draw it and read its timers.
+    pub dailies_at: Option<Rect>,
+    pub dailies_refresh: bool,
     /// DreamWeave's quest tracker, and the last of its messages read.
     pub quests: quests::Quests,
+    /// The map pins the server keeps.
+    pub pins: pins::Pins,
+    /// The server's commands, once asked for.
+    pub commands: std::sync::Arc<Vec<crate::ui::command_suggestions::Command>>,
+    commands_asked: bool,
+    /// The asks behind the ways shown, and whether the character just landed somewhere.
+    pub watch: quests::Watch,
+    landed: bool,
+    /// The Server page was shown: the list is asked for with command suggestions off too.
+    pub commands_wanted: bool,
+    /// The list is the server's own, not the one Pyreal knows beforehand.
+    pub commands_live: bool,
     feed_seen: u64,
     /// The quest log's page shown and the entry chosen; the catalog's filter and quest chosen.
     pub log_page: u16,
@@ -203,6 +244,8 @@ pub struct DreamWeave {
     pub quest_scroll: f32,
     /// How far the quest stamp timeline is scrolled.
     pub stamp_scroll: f32,
+    /// A quest giver whose quests come from the catalog is pointed at this frame.
+    pub giver_pointed: bool,
     /// When the catalog was last asked for.
     catalog_asked: Option<f64>,
     /// When the quest tracker was subscribed to, and the quest log last asked for.
@@ -212,7 +255,8 @@ pub struct DreamWeave {
     pub bank_cur: usize,
     pub amount: String,
     pub to: String,
-    pub proceeds_to_bank: bool,
+    /// Whether a vendor's payment goes to the bank; `None` until the server has said.
+    pub proceeds_to_bank: Option<bool>,
     /// Who the readings are for.
     who: String,
     /// When the character came into the world on DreamWeave, once the first frame saw it.
@@ -231,6 +275,20 @@ pub struct DreamWeave {
     teleporting: bool,
     /// The tooltip the window asks for this frame.
     pub tip: Option<(String, Vec<String>)>,
+    /// Where the Forms view shows the mule's body this frame: the place, the draw list's mark
+    /// there, the mule when it stands near, and the key its look is kept under.
+    pub mule_figure: Option<(
+        crate::draw::Rect,
+        usize,
+        Option<pyreal_primitives::ObjectId>,
+        String,
+    )>,
+    /// Whether there was a body to show there at the last frame.
+    pub mule_figure_shown: bool,
+    /// How far the player has turned the mule's body.
+    pub mule_turn: crate::ui::turn::Turn,
+    /// The window is drawn in a window of its own, where no body can stand.
+    pub mule_popped: bool,
     /// The places drawn as links this frame, and where.
     pub links: Vec<(String, Rect)>,
     /// How far the abilities list is scrolled.
@@ -256,6 +314,10 @@ pub struct DreamWeave {
     pub find_descending: bool,
     /// The window was open last frame, and a vendor's.
     was_open: bool,
+    /// The server counts the luminance earned this login, so the bank is not read for it.
+    pub luminance_counted: bool,
+    /// The server told where the character is without being asked, so it is not asked again.
+    realm_told: bool,
     vendor_open: bool,
     /// Where the readings are kept for the next login.
     cache: cache::Cache,
@@ -274,7 +336,7 @@ impl DreamWeave {
         self.follow_shown(state, dir, true);
     }
 
-    /// [`Self::follow`], with the window `shown` (Server-Specific Interfaces): not shown, it
+    /// [`Self::follow`], with the window `shown` (Show DreamWeave Interface): not shown, it
     /// leaves DreamWeave as if the session had.
     pub fn follow_shown(&mut self, state: &GameState, dir: Option<&std::path::Path>, shown: bool) {
         let who = if state.in_world && shown && on_dreamweave(state) {
@@ -283,9 +345,12 @@ impl DreamWeave {
             String::new()
         };
         // Out of a portal, where the character is is read again (an instance or not).
-        if self.teleporting && !state.teleporting && !who.is_empty() && who == self.who {
+        // The server tells of a change by itself; where it has not, it is asked.
+        let landed = self.teleporting && !state.teleporting;
+        if landed && !self.realm_told && !who.is_empty() && who == self.who {
             self.want(Ask::Realm);
         }
+        self.landed |= landed;
         self.teleporting = state.teleporting;
         if who != self.who {
             self.keep(state.wall, true);
@@ -387,17 +452,33 @@ impl DreamWeave {
         Some((ask, command))
     }
 
-    /// The timed read due at `now`, its timer moved on.
+    /// Whether the window is open on one of `pages`.
+    fn shows(&self, pages: &[usize]) -> bool {
+        self.was_open && pages.contains(&self.page)
+    }
+
+    /// The timed read due at `now`, its timer moved on. Each is read once a login; after that
+    /// only what an open page shows is read again, but for the bank, which is read slowly.
     fn timed(&mut self, now: f64) -> Option<Ask> {
         if now >= self.due.bank {
-            self.due.bank = now + BANK_EVERY;
+            // Each minute while a page shows it, or while it is all that tells of luminance.
+            let pages = [
+                native::OVERVIEW_PAGE,
+                native::ABILITIES_PAGE,
+                native::BANK_PAGE,
+            ];
+            let fast = self.shows(&pages) || !self.luminance_counted;
+            self.due.bank = now + if fast { BANK_EVERY } else { BANK_SLOW };
             return Some(Ask::Bank);
         }
-        if now >= self.due.bonus {
+        if now >= self.due.bonus
+            && (self.bonus.read_at.is_none() || self.shows(&[native::OVERVIEW_PAGE]))
+        {
             self.due.bonus = now + BONUS_EVERY;
             return Some(Ask::OfflineBonus);
         }
-        if now >= self.due.points {
+        let pages = [native::OVERVIEW_PAGE, native::ABILITIES_PAGE];
+        if now >= self.due.points && (self.abilities.read_at.is_none() || self.shows(&pages)) {
             self.due.points = now + POINTS_EVERY;
             return Some(Ask::AbilityPoints);
         }
@@ -405,7 +486,8 @@ impl DreamWeave {
             self.due.board = now + SWEEP_GAP;
             return Some(Ask::Board(i));
         }
-        if now >= self.due.board {
+        // The boards go round only while the Overview or the Leaderboards show them.
+        if now >= self.due.board && self.shows(&[native::OVERVIEW_PAGE, native::BOARDS_PAGE]) {
             self.due.board = now + BOARDS_EVERY;
             let i = self.rotation % boards::BOARDS.len();
             self.rotation = i + 1;
@@ -496,8 +578,8 @@ impl DreamWeave {
         }
     }
 
-    /// The catalog of every quest is wanted (the Find Quests view is shown): asked for while it
-    /// is not held, once a login with the hash of one kept from an earlier login, and when the
+    /// The catalog of every quest is wanted (the Find Quests view is shown, or a quest giver is
+    /// pointed at): asked for while it is not held, once a login with the hash of one kept from an earlier login, and when the
     /// server says its catalog changed, at most once every few seconds; else the standing in
     /// each is asked.
     pub fn want_catalog(&mut self, now: f64, out: &mut Outcome) {
@@ -515,21 +597,118 @@ impl DreamWeave {
         }
     }
 
+    /// The quests the person of weenie class `wcid` called `name` gives, a line each with the
+    /// player's standing in it and the medallion that stands for it, dim where there is nothing
+    /// to do now: those that fit `mark` first, and no more than a few.
+    pub fn quests_of(
+        &mut self,
+        (wcid, name): (u32, &str),
+        mark: QuestMark,
+    ) -> Vec<(String, Option<(QuestMark, bool)>)> {
+        self.giver_pointed = true;
+        let fits = |s: Option<quests::Status>| {
+            s.is_some_and(|s| match mark {
+                QuestMark::Available => {
+                    s.eligible
+                        && !(s.started || s.complete || s.locked || s.cooldown || s.out_of_season)
+                }
+                QuestMark::InProgress | QuestMark::TurnIn => s.started && !s.complete,
+            })
+        };
+        let mut given = self.quests.catalog.given_by(wcid, name);
+        given.sort_by_key(|(_, s)| !fits(*s));
+        let more = given.len().saturating_sub(GIVEN_SHOWN);
+        let mut lines: Vec<_> = given
+            .iter()
+            .take(GIVEN_SHOWN)
+            .map(|(e, s)| match s {
+                Some(s) => (
+                    format!("{}: {}", e.title, native::standing(Some(*s))),
+                    Some(s.medallion()),
+                ),
+                None => (e.title.clone(), None),
+            })
+            .collect();
+        if more > 0 {
+            lines.push((format!("Plus {more} more"), None));
+        }
+        lines
+    }
+
     /// Show the Way to the tracked quest's next step, or stop showing it.
     pub fn show_way(&mut self, on: bool, out: &mut Outcome) {
         if !self.quests.subscribed {
             return;
         }
         self.quests.showing_way = on;
-        if !on {
+        let ask = if on {
+            self.quests.route = Some(quests::Route::Pending);
+            self.watch.ask(0)
+        } else {
             self.quests.route = None;
+            self.watch.stop(0);
+            quests::nav(2, 0)
+        };
+        out.requests.push(UiRequest::DreamWeaveMessage(ask));
+    }
+
+    /// A way the server sent, or its word that it sends none, at `now`. An answer to an ask
+    /// that a newer one replaced is left out, and one the server put off is asked for again.
+    pub fn hear_route(&mut self, body: &[u8], now: f64) {
+        let Some((to, route)) = quests::decode_route(body) else {
+            return;
+        };
+        if route != quests::Route::Disabled && !self.watch.newest(to, quests::route_number(body)) {
+            return;
         }
-        out.requests
-            .push(UiRequest::DreamWeaveMessage(quests::nav(if on {
-                1
+        let put_off = matches!(route, quests::Route::Cleared(why) if quests::asks_again(why));
+        if put_off && !self.watch.put_off(to, now) {
+            // Put off too often: the way ends, and says so.
+            if to == 0 {
+                self.quests.showing_way = false;
+                self.quests.route = Some(route);
+            } else if self.pins.way == Some(to) {
+                self.pins.way = None;
+                self.pins.route = Some(route);
+            }
+            return;
+        }
+        if !put_off && route != quests::Route::Pending {
+            self.watch.answered(to);
+        }
+        self.quests.hear(quests::NAV_ROUTE, body, 0);
+        self.pins.hear_way(to, &route);
+    }
+
+    /// Each frame at `now`: the ways shown are asked for again after a landing, after a new
+    /// quest step, and when the server put one off, once the character is `standing`.
+    pub fn watch_ways(&mut self, standing: bool, now: f64, out: &mut Outcome) {
+        let shown = |dw: &Self, to: u8| {
+            if to == 0 {
+                dw.quests.showing_way
             } else {
-                2
-            })));
+                dw.pins.way == Some(to)
+            }
+        };
+        if std::mem::take(&mut self.landed) {
+            for to in 0..=pins::SLOTS {
+                if shown(self, to) {
+                    self.watch.later(to, now + quests::LANDED_SECONDS);
+                }
+            }
+        }
+        if std::mem::take(&mut self.quests.ask_way_again) {
+            self.watch.later(0, now);
+        }
+        if !standing {
+            return;
+        }
+        for to in self.watch.due(now) {
+            if shown(self, to) {
+                out.requests
+                    .push(UiRequest::DreamWeaveMessage(self.watch.ask(to)));
+            }
+        }
     }
 
     /// Ability `i` is chosen: what it does is read, unless it was this login. What an earlier
@@ -575,7 +754,14 @@ impl DreamWeave {
             return;
         }
         self.bank.hear(line, now);
+        if let Some(on) = bank::proceeds_line(line) {
+            self.proceeds_to_bank = Some(on);
+        }
         if let Some(r) = realm_line(line) {
+            // One that comes with no ask out is the server's own word.
+            if self.asking != Some(Ask::Realm) {
+                self.realm_told = true;
+            }
             self.realm = Some(r);
         }
         if let (Some(e), Some(s)) = (quests::earned_line(line), self.quests.stamps.as_mut()) {
@@ -586,9 +772,13 @@ impl DreamWeave {
         if self.abilities.hear(line, now) && line.starts_with("You gain ") {
             self.want(Ask::AbilityPoints);
         }
-        if line.starts_with("You have learned ") || line.starts_with("You have unlearned ") {
+        if abilities::rank_changed(line) {
             self.want(Ask::AbilityList);
             self.want(Ask::AbilityEnhanced);
+        }
+        // A change the bank tells of without its balance has the bank read again.
+        if bank::changed(line) && !self.reading(Ask::Bank) {
+            self.want(Ask::Bank);
         }
         let Some(reply) = web::reply(line) else {
             return;
@@ -614,15 +804,15 @@ impl DreamWeave {
 }
 
 impl Windows {
-    /// Whether the session is on DreamWeave and Server-Specific Interfaces shows what Pyreal
+    /// Whether the session is on DreamWeave and Show DreamWeave Interface shows what Pyreal
     /// makes for it: the window, its asks and its readings of the chat.
     #[must_use]
     pub fn dreamweave_shown(&self, state: &GameState) -> bool {
         self.server_interfaces && on_dreamweave(state)
     }
 
-    /// The DreamWeave window: offered and open only on DreamWeave, while Server-Specific
-    /// Interfaces is on.
+    /// The DreamWeave window: offered and open only on DreamWeave, while Show DreamWeave
+    /// Interface is on.
     pub fn follow_dreamweave(
         &mut self,
         state: &GameState,
@@ -682,11 +872,23 @@ impl Windows {
     /// This frame's chat on DreamWeave at `now`, and the bank's luminance into the session's
     /// numbers.
     pub fn hear_dreamweave(&mut self, state: &GameState, now: f64, out: &mut Outcome) {
+        self.dreamweave.mule.wall = state.wall;
         self.dreamweave
             .hear(&state.new_chat, now, state.world.as_deref(), out);
+        let open = self.is_open(WindowId::DreamWeave);
         let dw = &mut self.dreamweave;
+        dw.luminance_counted = state.luminance_earned.is_some();
         if std::mem::take(&mut dw.mule.status_heard) {
             dw.mule.status_seen = Some(state.wall);
+        }
+        // A level gained while its views show has the status read again.
+        let watched = open && dw.page == native::MULE_PAGE && matches!(dw.mule.view, 4 | 5);
+        if std::mem::take(&mut dw.mule.levelled) && watched {
+            dw.want(Ask::MuleStatus);
+        }
+        // A sale or purchase moved trade notes in the bank.
+        if std::mem::take(&mut dw.market.traded) && !dw.reading(Ask::Bank) {
+            dw.want(Ask::Bank);
         }
         // The account's own storage open: the window keeps what it shows, kept at once.
         if let Some(shop) = state.shop.as_ref() {
@@ -743,14 +945,43 @@ impl Windows {
             out.requests
                 .push(UiRequest::DreamWeaveMessage(quests::subscribe()));
             out.requests
-                .push(UiRequest::DreamWeaveMessage(quests::nav(0)));
+                .push(UiRequest::DreamWeaveMessage(quests::nav(0, 0)));
+        }
+        if standing && !dw.pins.subscribed {
+            dw.pins.subscribed = true;
+            out.requests
+                .push(UiRequest::DreamWeaveMessage(pins::subscribe()));
+        }
+        let suggests = self.options_page.chat_look.command_suggestions;
+        if standing && !dw.commands_asked && (suggests || dw.commands_wanted) {
+            dw.commands_asked = true;
+            dw.commands = std::sync::Arc::new(crate::ui::command_suggestions::known());
+            out.requests.push(UiRequest::DreamWeaveMessage(
+                crate::ui::command_suggestions::ask(),
+            ));
         }
         let seen = dw.feed_seen;
         for m in state.dreamweave_feed.iter().filter(|m| m.seq > seen) {
             dw.feed_seen = m.seq;
+            if m.opcode == quests::NAV_ROUTE {
+                dw.hear_route(&m.body, now);
+                continue;
+            }
             let had_catalog = dw.quests.catalog.held;
             let announced = dw.quests.catalog.announced;
             dw.quests.hear(m.opcode, &m.body, state.wall);
+            match m.opcode {
+                crate::ui::command_suggestions::REPLY => {
+                    if let Some(list) = crate::ui::command_suggestions::read(&m.body) {
+                        dw.commands_live = !list.is_empty();
+                        dw.commands = std::sync::Arc::new(list);
+                    }
+                }
+                pins::UPDATE => {
+                    dw.pins.hear(&m.body);
+                }
+                _ => {}
+            }
             let c = &dw.quests.catalog;
             // A catalog just checked, or the one kept found unchanged, has its standings asked
             // at once.
@@ -759,7 +990,9 @@ impl Windows {
                 dw.catalog_asked = None;
             }
         }
-        if dw.page == native::QUESTS_PAGE && dw.quest_view == 2 {
+        dw.watch_ways(standing, now, out);
+        let pointed = std::mem::take(&mut dw.giver_pointed);
+        if pointed || (open && dw.page == native::QUESTS_PAGE && dw.quest_view == 2) {
             dw.want_catalog(now, out);
         }
         // A log that comes in pages has the next asked for as each arrives.
@@ -795,7 +1028,7 @@ impl Windows {
         }
         if let Some(name) = self.dreamweave.mule.removing.clone() {
             let text = format!(
-                "Stop sharing your mule with {name}? They will no longer be able to store or take out anything."
+                "Stop sharing your mule with {name}? No character on their account will be able to store or take out anything."
             );
             let buttons = ["Stop Sharing", "Cancel"];
             if let Some(b) =
@@ -809,10 +1042,23 @@ impl Windows {
             }
             return;
         }
+        if self.dreamweave.pins.clearing {
+            let text = "Clear all personal map pins? The quest pin will remain.";
+            let buttons = [native::pins_page::CLEAR_ALL, "Cancel"];
+            if let Some(b) =
+                crate::ui::pregame::dialog_box(p, ctx, "Map Pins", text, &buttons, true, 0)
+            {
+                self.dreamweave.pins.clearing = false;
+                if b == 0 {
+                    self.dreamweave.pin_ask(&pins::Ask::ClearAll, out);
+                }
+            }
+            return;
+        }
         if !self.dreamweave.deposit_asked {
             return;
         }
-        let text = "Deposit everything you carry into the bank: pyreals, trade notes, legendary keys, promissory notes, Marks of the Hopeslayer and peas.";
+        let text = "Deposit everything you carry into the bank: pyreals, luminance, trade notes, legendary keys, promissory notes, Marks of the Hopeslayer and peas. Luminance cannot be taken out again.";
         if let Some(b) =
             crate::ui::pregame::dialog_box(p, ctx, "Deposit", text, &["Deposit", "Cancel"], true, 0)
         {
@@ -845,9 +1091,18 @@ impl Windows {
             typing: &mut self.typing_field,
             luminance,
         };
-        self.dreamweave.native(p, ctx, body, page, out);
+        // The Mods page reads the assessments, which the windows hold.
+        if let Some(area) = self.dreamweave.native(p, ctx, body, page, out) {
+            self.mods_page(p, ctx, state, area, out);
+        }
         if let Some(t) = self.dreamweave.tip.take() {
             self.tip = Some(t);
+        }
+        if std::mem::take(&mut self.dreamweave.dailies_refresh) {
+            self.refresh_dailies(ctx.time, state);
+        }
+        if let Some(r) = self.dreamweave.dailies_at.take() {
+            self.dailies_view(p, ctx, state, r, out);
         }
         // A listing whose page was read shows it as the same item hovered in a pack.
         if let Some(id) = self.dreamweave.market.hovered.take() {
@@ -974,6 +1229,7 @@ mod tests {
     fn reads_go_one_at_a_time_on_their_timers_and_what_the_player_asks_goes_first() {
         let mut dw = DreamWeave::default();
         dw.follow(&on("dreamweave"), None);
+        dw.was_open = true;
         let ask = |dw: &mut DreamWeave, now: f64| dw.next_ask(now, false).map(|(a, _)| a);
         assert_eq!(
             ask(&mut dw, 0.0),
@@ -1009,16 +1265,164 @@ mod tests {
             Some(Ask::Board(1)),
             "round the boards"
         );
+        // Shut, the window reads no board, and the bonus and the points only once.
+        dw.was_open = false;
+        dw.bonus.read_at = Some(1.0);
+        dw.abilities.read_at = Some(1.0);
+        assert_eq!(ask(&mut dw, 2_000.0), Some(Ask::Bank));
+        assert_eq!(ask(&mut dw, 2_010.0), None);
+        // The bank goes slowly once the server counts earned luminance itself.
+        dw.luminance_counted = true;
+        assert_eq!(ask(&mut dw, 2_061.0), Some(Ask::Bank));
+        assert_eq!(ask(&mut dw, 2_061.0 + super::BANK_EVERY + 5.0), None);
+        assert_eq!(
+            ask(&mut dw, 2_061.0 + super::BANK_SLOW + 1.0),
+            Some(Ask::Bank)
+        );
+        // Open on the Leaderboards, the boards go round again.
+        dw.was_open = true;
+        dw.page = super::native::BOARDS_PAGE;
+        assert_eq!(ask(&mut dw, 4_000.0), Some(Ask::Bank));
+        assert_eq!(ask(&mut dw, 4_004.0), Some(Ask::Board(2)));
         // An ability's info names it in the command.
         dw.catalog.hear("Class abilities:");
         dw.catalog
             .hear("  Multi-Shot (multishot) - rank 1/3, next rank costs 4 points");
         dw.choose_ability(0);
-        let (a, text) = dw.next_ask(200.0, false).expect("asked");
+        let (a, text) = dw.next_ask(5_000.0, false).expect("asked");
         assert_eq!(
             (a, text.as_str()),
             (Ask::AbilityInfo, "/abilities info multishot")
         );
+    }
+
+    /// A `0x44570015` body for the way `to`: of `kind` (0 a route of one step, 1 none for
+    /// `why`), answering ask `number`.
+    fn way(to: u8, kind: u8, why: u8, number: u16) -> Vec<u8> {
+        let mut b = vec![1, 0, 0, 0, kind, to];
+        b.extend(u16::from(kind == 0).to_le_bytes());
+        b.extend([0, 0, 0, 0, 0, why]);
+        b.extend(number.to_le_bytes());
+        if kind == 0 {
+            let label = b"Walk north";
+            b.extend(u16::try_from(42 + 2 + label.len()).unwrap().to_le_bytes());
+            b.extend([0u8; 42]);
+            b.extend(u16::try_from(label.len()).unwrap().to_le_bytes());
+            b.extend(label);
+        }
+        b
+    }
+
+    #[test]
+    fn the_way_is_asked_again_as_the_character_lands_and_as_the_server_says() {
+        use super::quests::Route;
+        let mut dw = DreamWeave::default();
+        dw.follow(&on("dreamweave"), None);
+        dw.quests.subscribed = true;
+        let mut out = Outcome::default();
+        let asks = |out: &mut Outcome| {
+            let n = out.requests.len();
+            out.requests.clear();
+            n
+        };
+        dw.show_way(true, &mut out);
+        assert_eq!(asks(&mut out), 1);
+        assert_eq!(dw.quests.route, Some(Route::Pending));
+        // The answer to ask 1 is the way; an answer to an older ask is left out.
+        dw.hear_route(&way(0, 0, 0, 1), 1.0);
+        assert!(matches!(dw.quests.route, Some(Route::Legs { .. })));
+        dw.hear_route(&way(0, 1, 4, 77), 1.5);
+        assert!(dw.quests.showing_way, "not this ask's answer");
+        // Landed somewhere new, the way is asked for from there a moment later.
+        dw.landed = true;
+        dw.watch_ways(true, 10.0, &mut out);
+        assert_eq!(asks(&mut out), 0, "not at once");
+        dw.watch_ways(false, 12.0, &mut out);
+        assert_eq!(asks(&mut out), 0, "not in portal space");
+        dw.watch_ways(true, 12.0, &mut out);
+        assert_eq!(asks(&mut out), 1);
+        // Put off by the server, it stays shown and is asked again.
+        dw.hear_route(&way(0, 1, 9, 2), 13.0);
+        assert!(dw.quests.showing_way);
+        assert_eq!(dw.quests.route, Some(Route::Pending));
+        dw.watch_ways(true, 13.0 + super::quests::PUT_OFF_SECONDS, &mut out);
+        assert_eq!(asks(&mut out), 1);
+        // A real refusal ends it, with its reason kept to show.
+        dw.hear_route(&way(0, 1, 4, 3), 20.0);
+        assert!(!dw.quests.showing_way);
+        assert_eq!(dw.quests.route, Some(Route::Cleared(4)));
+        dw.landed = true;
+        dw.watch_ways(true, 30.0, &mut out);
+        dw.watch_ways(true, 40.0, &mut out);
+        assert_eq!(asks(&mut out), 0, "nothing shown, nothing asked");
+        // A new quest step while the way shows asks for the way to it.
+        dw.show_way(true, &mut out);
+        asks(&mut out);
+        dw.quests.ask_way_again = true;
+        dw.watch_ways(true, 50.0, &mut out);
+        assert_eq!(asks(&mut out), 1);
+    }
+
+    #[test]
+    fn the_header_s_age_is_that_of_the_page_shown() {
+        use super::native::{
+            ABILITIES_PAGE, BOARDS_PAGE, MARKET_PAGE, MODS_PAGE, MULE_PAGE, OVERVIEW_PAGE,
+            QUESTS_PAGE, SERVER_PAGE,
+        };
+        let mut dw = DreamWeave::default();
+        dw.bank.read_at = Some(10.0);
+        dw.abilities.read_at = Some(20.0);
+        dw.page = OVERVIEW_PAGE;
+        assert_eq!(dw.page_read_at(), Some(Some(10.0)));
+        dw.page = ABILITIES_PAGE;
+        assert_eq!(dw.page_read_at(), Some(Some(20.0)));
+        dw.page = BOARDS_PAGE;
+        assert_eq!(dw.page_read_at(), Some(None), "the board shown is not read");
+        // The Mods page shows each worn item's own assessment, which has no one time.
+        for page in [QUESTS_PAGE, MODS_PAGE, MULE_PAGE, MARKET_PAGE, SERVER_PAGE] {
+            dw.page = page;
+            assert_eq!(dw.page_read_at(), None, "page {page} says nothing");
+        }
+    }
+
+    #[test]
+    fn where_the_character_is_is_asked_after_a_portal_only_while_the_server_does_not_say() {
+        let mut dw = DreamWeave::default();
+        let state = on("dreamweave");
+        dw.follow(&state, None);
+        let mut out = Outcome::default();
+        let portal = |dw: &mut DreamWeave| {
+            let mut s = on("dreamweave");
+            s.teleporting = true;
+            dw.follow(&s, None);
+            s.teleporting = false;
+            dw.follow(&s, None);
+        };
+        portal(&mut dw);
+        assert!(dw.wanted.contains(&Ask::Realm), "not told yet: asked");
+        dw.wanted.clear();
+        // The answer to an ask that is out is not the server's own word.
+        dw.asking = Some(Ask::Realm);
+        dw.hear_line(
+            "[REALM] id=0 inst=0 eph=0 name=Base World",
+            1.0,
+            None,
+            &mut out,
+        );
+        dw.asking = None;
+        portal(&mut dw);
+        assert!(dw.wanted.contains(&Ask::Realm));
+        dw.wanted.clear();
+        // A line with no ask out is: after it the server is trusted to tell of each change.
+        dw.hear_line(
+            "[REALM] id=1 inst=0 eph=0 name=Weave Content 1",
+            2.0,
+            None,
+            &mut out,
+        );
+        portal(&mut dw);
+        assert!(!dw.wanted.contains(&Ask::Realm));
+        assert_eq!(dw.realm.as_ref().map(|r| r.id), Some(1));
     }
 
     #[test]

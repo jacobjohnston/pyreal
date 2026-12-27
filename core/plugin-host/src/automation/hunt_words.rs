@@ -63,18 +63,18 @@ impl Native {
             "range" => self.hunt_option("outdoorhuntrange", &rest),
             "radius" => self.hunt_option("outdoorhuntradius", &rest),
             "pick" => {
-                let pick = pick_of(&rest).ok_or("The pick is nearest, pack or xp.")?;
+                let pick = pick_of(&rest).ok_or("Choose nearest, pack or xp.")?;
                 self.hunt_option("outdoorhuntpick", pick.word())
             }
             "login" => self.hunt_option("huntonlogin", &rest),
-            other => Err(format!("/ra hunt doesn't know {other}. {USAGE}")),
+            other => Err(format!("Unknown /ra hunt option {other}. {USAGE}")),
         }
     }
 
     /// The hunt started where the character stands; in a dungeon, the Dungeon Patrol.
     fn hunt_start(&mut self) -> String {
         if self.hunt_runs() {
-            return "The hunt is on.".into();
+            return "The hunt is already active.".into();
         }
         if self.nav_in_dungeon() {
             self.hunt_patrol();
@@ -90,12 +90,12 @@ impl Native {
             self.ask(Ask::Switch(BotFeature::CombatRoute, false));
         }
         self.ask(Ask::Switch(BotFeature::CombatRoam, true));
-        "The hunt starts here.".into()
+        "Hunt started at your current location.".into()
     }
 
     fn hunt_stop(&mut self) -> String {
         if !self.hunt_runs() {
-            return "The hunt is off.".into();
+            return "No hunt is active.".into();
         }
         if self.where_to_hunt.patrol {
             let mut w = self.where_to_hunt.clone();
@@ -104,24 +104,24 @@ impl Native {
             self.ask(Ask::Switch(BotFeature::CombatRoute, false));
         }
         self.ask(Ask::Switch(BotFeature::CombatRoam, false));
-        "The hunt is stopped.".into()
+        "Hunt stopped.".into()
     }
 
     fn hunt_status(&self) -> String {
         let on = if self.hunt_runs() { "on" } else { "off" };
-        format!("The hunt is {on}. {}", self.hunt_settings())
+        format!("Hunt is {on}. {}", self.hunt_settings())
     }
 
     /// The hunt's settings, each with what it does.
     fn hunt_settings(&self) -> String {
         let w = &self.where_to_hunt;
         let radius = if w.radius == 0 {
-            "anywhere it goes".to_owned()
+            "unrestricted".to_owned()
         } else {
-            format!("within {} meters of where it started", w.radius)
+            format!("within {} m of the starting point", w.radius)
         };
         format!(
-            "It looks for monsters out to {} meters (Hunt Range), {radius} (Hunt Radius), and picks by {}. Hunt On Login is {}.",
+            "Hunt Range: {} m. Hunt Radius: {radius}. Target selection: {}. Hunt On Login is {}.",
             w.range,
             w.pick.word(),
             if w.on_login { "on" } else { "off" }
@@ -157,7 +157,7 @@ mod tests {
         assert!(n.hunt_word(&words("dance")).is_err());
         let said = n.hunt_word(&words("status")).expect("said");
         assert!(
-            said.starts_with("The hunt is off. It looks for monsters out to 300 meters"),
+            said.starts_with("Hunt is off. Hunt Range: 300 m."),
             "{said}"
         );
         assert!(only_reads(&words("range")) && !only_reads(&words("range 40")));
@@ -180,7 +180,7 @@ mod tests {
         n.asks.clear();
         assert_eq!(
             n.hunt_word(&words("stop")).as_deref(),
-            Ok("The hunt is off.")
+            Ok("No hunt is active.")
         );
         assert!(n.asks.is_empty());
     }

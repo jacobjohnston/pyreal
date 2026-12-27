@@ -926,7 +926,7 @@ fn file_items(view: &View, kind: FileKind) -> Vec<Item> {
             Glyph::ArrowSquareIn,
             "Import",
             "",
-            "Pick a RynthAi profile (.json) or a Virindi Tank profile (.usd). It becomes a new profile and is loaded. What it turns on waits until you start the macro.",
+            "Import a RynthAi (.json) or Virindi Tank (.usd) file as a new profile. Pyreal loads the profile immediately. Enabled features wait until you start the macro.",
             act(
                 FileVerb::Import,
                 Act::Ask(Request::File(kind, FileAct::Import)),

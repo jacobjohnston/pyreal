@@ -1035,12 +1035,12 @@ fn follow_typed_with_part_of_a_name_follows_that_player_and_keeps_it_for_the_nex
     let has = |lines: &[String], t: &str| assert!(lines.iter().any(|l| l.contains(t)), "{lines:?}");
     has(
         &told(&mut run, "/ra follow Bren"),
-        "No one named Bren is nearby. Usage: /ra follow [on|off|status|<name>]",
+        "No nearby player named Bren was found. Usage: /ra follow [on|off|status|<name>]",
     );
     assert!(!engine_on(&mut run, BotFeature::Follow));
     has(
         &told(&mut run, "/ub followp hamar"),
-        "Follow is on. Following Hamar the Bold.",
+        "Follow enabled. Following Hamar the Bold.",
     );
     run.advance(10.0);
     assert!((20.0..25.0).contains(&north(&run)), "{}", north(&run));
@@ -1066,14 +1066,14 @@ fn follow_typed_with_part_of_a_name_follows_that_player_and_keeps_it_for_the_nex
     };
     assert!(leader(&dir), "the next login follows the same one");
     // Alone it turns off what is on, then on for the fellowship's leader.
-    has(&told(&mut run, "/ra follow"), "Follow is off.");
+    has(&told(&mut run, "/ra follow"), "Follow is now off.");
     assert!(!engine_on(&mut run, BotFeature::Follow));
     has(
         &told(&mut run, "/ub follow"),
-        "Follow is on. Following the fellowship's leader. You are in no fellowship yet.",
+        "Follow enabled. Following the fellowship leader. You are not in a fellowship.",
     );
     assert!(!leader(&dir));
-    has(&told(&mut run, "/ra follow off"), "Follow is off.");
+    has(&told(&mut run, "/ra follow off"), "Follow is now off.");
     assert!(!engine_on(&mut run, BotFeature::Follow));
 }
 

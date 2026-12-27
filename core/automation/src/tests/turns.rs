@@ -208,20 +208,20 @@ fn a_cast_with_no_answer_in_7_seconds_is_let_go_of_by_the_world() {
     assert_eq!(r.world.count("halt"), 0, "nothing else is stopped");
 }
 
-/// A buff cast held while the player has the controls, and a heal by kit that does not wait.
+/// A leader's buff held while the player has the controls, and a heal by kit that does not wait.
 fn held_buff() -> (Rig, Shared, Shared) {
     let mut r = Rig::new();
     let b = r.add(
-        TestActivity::new("buff", Priority::Buffs, Some(BotFeature::SelfBuff)).heals_first(),
-        Some("Strength Self runs out soon"),
-        Some(action(ActionKind::Cast, "casting Strength Self")),
+        TestActivity::new("buff", Priority::Buffs, Some(BotFeature::Follow)).heals_first(),
+        Some("Strength Other runs out soon"),
+        Some(action(ActionKind::Cast, "casting Strength Other")),
     );
     let h = r.add(
         TestActivity::new("heal", Priority::Vitals, Some(BotFeature::Vitals)),
         None,
         Some(action(ActionKind::Use, "using a healing kit")),
     );
-    r.on(BotFeature::SelfBuff).unwrap();
+    r.on(BotFeature::Follow).unwrap();
     r.on(BotFeature::Vitals).unwrap();
     r.auto.note_input(InputKind::Movement);
     r.tick();
@@ -238,11 +238,11 @@ fn a_held_action_gives_way_to_a_heal_that_does_not_wait_for_the_player() {
     assert_eq!(r.world.whats(), ["using a healing kit"]);
     let lines = routine(&r);
     assert!(
-        lines.contains(&"buff holds casting Strength Self while you have the controls.".into()),
+        lines.contains(&"buff deferred casting Strength Other during manual movement.".into()),
         "{lines:?}"
     );
     assert!(
-        lines.contains(&"buff: casting Strength Self gave way to heal.".into()),
+        lines.contains(&"buff: casting Strength Other gave way to heal.".into()),
         "{lines:?}"
     );
 }
@@ -254,7 +254,7 @@ fn a_held_action_is_chosen_afresh_when_the_players_hold_ends() {
     assert!(r.world.sent.is_empty());
     let held = routine(&r)
         .iter()
-        .filter(|l| l.contains("while you have the controls"))
+        .filter(|l| l.contains("during manual movement"))
         .count();
     assert_eq!(held, 1, "said once");
     let asked = buff.borrow().nexts;
@@ -264,7 +264,7 @@ fn a_held_action_is_chosen_afresh_when_the_players_hold_ends() {
         [Answer::Failed(PLAYER_TOOK_OVER.into())]
     );
     assert!(buff.borrow().nexts > asked, "asked again");
-    assert_eq!(r.world.whats(), ["casting Strength Self"]);
+    assert_eq!(r.world.whats(), ["casting Strength Other"]);
 }
 
 #[test]
@@ -732,13 +732,13 @@ fn a_starvation_turn_is_said_once_while_a_held_action_keeps_it_waiting() {
     // The developer's log: a heal's cast held while the player had the controls, and Auto-Loot's
     // starvation turn said on every tick until the hold ended.
     let mut r = Rig::new();
-    let heal = TestActivity::new("heal", Priority::Vitals, Some(BotFeature::Vitals));
+    let heal = TestActivity::new("heal", Priority::Vitals, Some(BotFeature::Follow));
     {
         let mut b = heal.script.borrow_mut();
         b.want = Some("health is low".into());
         b.repeat = Some(action(ActionKind::Cast, "going into magic mode"));
     }
-    // Auto-Heal chooses afresh after a hold, as the live one does.
+    // It chooses afresh after a hold, as Auto-Heal does.
     r.auto.add(Box::new(Shaped {
         inner: heal,
         kit: false,
@@ -753,7 +753,7 @@ fn a_starvation_turn_is_said_once_while_a_held_action_keeps_it_waiting() {
         "a corpse",
         action(ActionKind::Use, "opening a corpse"),
     );
-    r.on(BotFeature::Vitals).unwrap();
+    r.on(BotFeature::Follow).unwrap();
     r.on(BotFeature::Loot).unwrap();
     r.auto.note_input(InputKind::Movement);
     r.tick();

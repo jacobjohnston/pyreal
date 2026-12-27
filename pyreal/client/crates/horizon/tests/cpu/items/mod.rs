@@ -12,6 +12,8 @@ mod loot_slots;
 mod looted;
 mod marks;
 mod menu;
+mod mods;
+mod mule_drops;
 mod packs;
 mod paste;
 mod requirements;

@@ -174,11 +174,12 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             let took = select(clamp((dot(face, dir) + 0.1) / 1.1, 0.0, 1.0), lit, volume);
             // Grass over the ground takes no more of it than the ground's darker face would.
             let share = select(1.0, 0.45, foliage);
-            outdoors += outdoor_lamp(l, d) * flame * took * vis * share * copies;
+            let hour = hour_share(l);
+            outdoors += outdoor_lamp(l, d) * flame * took * vis * share * copies * hour;
             if (lamp_wet > LAMP_WET_LEAST) {
                 let fdl = dot(lamp_film_n, dir);
                 if (fdl > 0.0) {
-                    mirrored += ggx(lamp_film_n, v, dir, lamp_rough(rough, d), f0) * fdl * outdoor_lamp(l, d) * flame * vis * copies;
+                    mirrored += ggx(lamp_film_n, v, dir, lamp_rough(rough, d), f0) * fdl * outdoor_lamp(l, d) * flame * vis * copies * hour;
                 }
             }
             // Its glass and flame, a hand round it (render-hifi's glowing part).

@@ -5,6 +5,9 @@
 //! Waypoint button stands under the radar. It clears itself once the player stands within
 //! [`ARRIVED_METRES`] of it.
 //!
+//! Outdoors a pillar of light, the waypoint's beacon, stands at the waypoint itself, also while a
+//! route or a journey is walked, whose own steps the arrows point to.
+//!
 //! The way is worked out from the game's coordinates, in a building's rooms too. A dungeon's
 //! coordinates are not where it lies, so in a dungeon neither the radar's arrow nor the ring is
 //! shown. Each
@@ -40,6 +43,9 @@ pub fn next_route_page<'a>(
 }
 /// A unit of the game's coordinates, in metres: ten landcells of 24.
 pub const METRES_PER_UNIT: f64 = 240.0;
+
+/// The game's coordinates' zero, in their units from the world's south-west corner.
+const MAP_ZERO: f64 = 101.95;
 
 /// How near the waypoint, in metres, the player has arrived and it clears. A place typed to a
 /// tenth is only good to about 12 metres.
@@ -117,6 +123,46 @@ impl WaypointStyle {
     }
 }
 
+/// The light standing at the waypoint outdoors: the Waypoint Beacon setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BeaconStyle {
+    Off,
+    #[default]
+    Spiral,
+    Pillar,
+}
+
+impl BeaconStyle {
+    /// Every style, as the settings list them.
+    pub const ALL: [Self; 3] = [Self::Off, Self::Spiral, Self::Pillar];
+
+    /// Its name in the settings.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Spiral => "Spiral",
+            Self::Pillar => "Pillar",
+        }
+    }
+
+    /// Its word in the settings file.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Spiral => "spiral",
+            Self::Pillar => "pillar",
+        }
+    }
+
+    /// The style a settings file's word names.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.word() == word.trim())
+    }
+}
+
 /// Where the navigation arrows point, the Navigation card's compass, the radar's arrow and the ring
 /// round the character alike: the step of a route automation walks, else the waypoint. Its way from where the character stands, radians clockwise from north, and how
 /// far, metres.
@@ -161,6 +207,44 @@ impl Waypoint {
         let bearing = pyreal_primitives::num::math::atan2(east, north) as f32;
         (bearing, pyreal_primitives::num::math::hypot(north, east))
     }
+}
+
+impl Waypoint {
+    /// Its beacon in `style`: its landblock and the metres into it. `None` off the map or with the
+    /// beacon off.
+    #[must_use]
+    pub fn beacon(
+        &self,
+        style: BeaconStyle,
+    ) -> Option<pyreal_client_contract::overlay::WaypointBeacon> {
+        if style == BeaconStyle::Off {
+            return None;
+        }
+        // A landblock and the metres into it, as `cmd::waypoint::place_at` reads them back.
+        let split = |v: f64| {
+            let metres = (v + MAP_ZERO) * METRES_PER_UNIT;
+            let block = (metres / 192.0).floor();
+            if !(0.0..255.0).contains(&block) {
+                return None;
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // LINT-OK: 0 to 254, and metres into a block.
+            Some((block as u32, (metres - block * 192.0) as f32))
+        };
+        let ((bx, x), (by, y)) = (split(self.ew)?, split(self.ns)?);
+        Some(pyreal_client_contract::overlay::WaypointBeacon {
+            cell: bx << 24 | by << 16,
+            x,
+            y,
+            spiral: style == BeaconStyle::Spiral,
+        })
+    }
+}
+
+/// Whether the player stands outdoors, in no dungeon or building.
+#[must_use]
+pub fn outdoors(state: &crate::ui::game::GameState) -> bool {
+    !state.in_dungeon && state.cell.is_none_or(|c| c & 0xFFFF < 0x100)
 }
 
 /// How distances are told: metres and kilometres, or feet and miles.
@@ -268,7 +352,7 @@ pub const NONE_EXPLORING: &str = "Exploration Mode has no waypoints.";
 pub struct Waypoints {
     /// The waypoint followed, if any.
     pub active: Option<Waypoint>,
-    /// Where the player last died, kept beside the waypoint.
+    /// Where the player's corpses lie, kept beside the waypoint.
     pub corpse: crate::ui::corpse::CorpseMarker,
     /// Who it was read for, and its file.
     kept_for: Option<String>,
@@ -587,6 +671,24 @@ mod tests {
         assert_eq!(compass_word(south_west), "south-west");
         assert_eq!(compass_word(3.1), "south");
         assert_eq!(compass_word(-0.2), "north");
+    }
+
+    #[test]
+    fn a_waypoint_s_beacon_stands_where_its_coordinates_read() {
+        let (ns, ew) = pyreal_client_model::cmd::waypoint::place_at(0xA9B4_0031, 84.0, 7.5);
+        let at = |ns, ew| Waypoint { ns, ew, name: None }.beacon(BeaconStyle::Pillar);
+        let b = at(ns, ew).expect("on the map");
+        assert_eq!(b.cell, 0xA9B4_0000);
+        assert!(
+            (b.x - 84.0).abs() < 0.01 && (b.y - 7.5).abs() < 0.01,
+            "{b:?}"
+        );
+        assert!(!b.spiral);
+        let here = Waypoint { ns, ew, name: None };
+        assert!(here.beacon(BeaconStyle::Spiral).expect("on the map").spiral);
+        assert_eq!(here.beacon(BeaconStyle::Off), None);
+        assert_eq!(at(-102.0, 0.0), None);
+        assert_eq!(at(0.0, 102.1), None);
     }
 
     #[test]

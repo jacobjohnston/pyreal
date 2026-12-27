@@ -1478,7 +1478,7 @@ impl Refresh {
                     // One that asks for more than its source's list says waits for the player.
                     if let Some(asks) = shelf.asks(&zip) {
                         return Err(format!(
-                            "{} {} asks for more than before. Click its Update button to see what.",
+                            "{} {} requests additional permissions. Select Update to review them.",
                             asks.name, asks.version
                         ));
                     }

@@ -176,6 +176,94 @@ fn dragging_a_shortcut_to_another_slot_removes_it_then_places_it_there() {
     );
 }
 
+/// The interface with `rows` shortcut bar rows, once they reach the HUD.
+fn with_action_rows(rows: usize, state: &GameState) -> Harness {
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        action_rows: rows,
+        ..Default::default()
+    });
+    h.frame(state);
+    h.frame(state);
+    h
+}
+
+#[test]
+fn the_shortcut_bar_s_later_rows_stand_over_the_first_and_hold_the_next_slots() {
+    let state = player_with_a_shortcut_in_slot(2);
+    let one = with_action_rows(1, &state);
+    let first = slot_rect(&one, 2);
+    for rows in 1..=3u32 {
+        let h = with_action_rows(rows as usize, &state);
+        assert_eq!(h.ui.hud.drop_slots.len(), rows as usize * 12);
+        assert_eq!(slot_rect(&h, 2), first, "the first row stays where it was");
+        for slot in 12..rows * 12 {
+            let (r, below) = (slot_rect(&h, slot), slot_rect(&h, slot - 12));
+            assert_eq!(r.x, below.x, "slot {slot}");
+            assert!(r.bottom() <= below.y, "slot {slot}: {r:?} over {below:?}");
+        }
+    }
+}
+
+#[test]
+fn a_shortcut_in_a_later_row_is_used_moved_and_taken_off_as_the_first_row_s_are() {
+    let state = player_with_a_shortcut_in_slot(30);
+    let mut h = with_action_rows(3, &state);
+    let from = centre(slot_rect(&h, 30));
+    h.move_to(from.0, from.1);
+    h.press();
+    h.frame(&state);
+    h.release();
+    assert_eq!(h.frame(&state).requests, vec![UiRequest::Select(SWORD)]);
+    h.press();
+    h.input.double = true;
+    assert_eq!(h.frame(&state).requests, vec![UiRequest::Use(SWORD)]);
+    h.release();
+    h.frame(&state);
+    // Dragged to the second row, and then off the bar.
+    let to = centre(slot_rect(&h, 13));
+    for (to, want) in [
+        (
+            to,
+            vec![UiRequest::DragDrop {
+                item: SWORD,
+                target: DropTarget::ShortcutAlias { slot: 13, from: 30 },
+            }],
+        ),
+        ((900.0, 400.0), vec![]),
+    ] {
+        h.move_to(from.0, from.1);
+        h.press();
+        h.frame(&state);
+        h.move_to(from.0 + 20.0, from.1);
+        let picked = h.frame(&state);
+        assert_eq!(picked.requests, vec![UiRequest::RemoveShortcut(SWORD)]);
+        h.move_to(to.0, to.1);
+        h.frame(&state);
+        h.release();
+        assert_eq!(h.frame(&state).requests, want);
+    }
+}
+
+#[test]
+fn a_later_row_s_key_uses_its_shortcut_only_while_the_row_is_shown() {
+    use pyreal_client_contract::actions::pyreal::USE_SHORTCUT_19;
+    // The game's own action for the thirteenth slot, and this client's for the thirty-first.
+    for (slot, action, rows) in [(12, 0x1000_0132, 2), (30, USE_SHORTCUT_19.0 + 12, 3)] {
+        let state = player_with_a_shortcut_in_slot(slot);
+        for shown in 1..=3 {
+            let mut h = with_action_rows(shown, &state);
+            h.input.actions.push(action);
+            let used = h.frame(&state).requests;
+            let want = if shown >= rows {
+                vec![UiRequest::Use(SWORD)]
+            } else {
+                vec![]
+            };
+            assert_eq!(used, want, "slot {slot} with {shown} rows");
+        }
+    }
+}
+
 #[test]
 fn a_shortcut_dragged_off_the_bar_stays_removed() {
     let state = player_with_a_shortcut_in_slot(0);

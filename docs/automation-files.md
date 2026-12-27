@@ -132,7 +132,9 @@ profile = "Fight"            # level_skills, max_level, items, cast_over_item_bu
                              # swap_to_caster, recast_dispelled (on: a dispelled buff goes
                              # back on in a fight), skip_unusable (on: no weapon buffs for
                              # arms the character lacks; /ra buff skipped lists them),
-                             # cast_interval_ms (400, 100 to 1500), use_buff_items (on:
+                             # cast_interval_ms (400, 100 to 1500), stuck_cast_break_ms
+                             # (8000, 0 to 20000: how long any spell of automation's may go
+                             # unanswered; 0 breaks none), use_buff_items (on:
                              # Asheron's Benediction, the Lesser one and Blackmoor's Favor),
                              # fellowship_buffs (off), [auto_buff.recharge]
 
@@ -339,10 +341,10 @@ besides what looted salvage keeps. `/ub opt get|set AutoSalvage.OnlyFromMainPack
 
 ### Pyreal's own loot profile requirements
 
-A `.utl` rule may use three requirement types VTank has not: 7000 a scroll of a spell the character
-doesn't know, 7001 a scroll of a spell it doesn't know and can learn now, 7002 a quill, ink or glyph
-an unknown level VIII spell in a trained school needs. Each has one line, `1` (the item must be so)
-or `0` (it must not), written with its length like every version 1 requirement:
+A `.utl` rule may use five requirement types VTank has not. Three are: 7000 a scroll of a spell the
+character doesn't know, 7001 a scroll of a spell it doesn't know and can learn now, 7002 a quill, ink
+or glyph an unknown level VIII spell in a trained school needs. Each has one line, `1` (the item must
+be so) or `0` (it must not), written with its length like every version 1 requirement:
 
 ```text
 Keep for later
@@ -357,6 +359,23 @@ Pyreal's does, reads past them. VTank and RynthAi don't match them, so a profile
 meant for Pyreal. The level VIII recipes come from the community wiki's "VIII ... Scrolls" tables
 (`core/plugin-host/src/loot/viii.rs`); 7002 counts no carried items, so a rule wanting a cap uses
 Keep #.
+
+Two more read DreamWeave's item mods, which that server sends only as text in an item's Use
+string (`core/presentation/src/item_mods.rs`). Each has two lines: a pattern the mod's name must
+match, then a number. 7003 asks for a mod whose roll, the percentage in its brackets, is at
+least the number, and a number of 0 asks only that the mod is there. 7004 asks the same of the
+first number of what the mod does, and also reads the bonuses of the same block (a jewelry
+aspect's share, a cloak's armor). Both wait for the item's appraisal and match nothing on other
+servers.
+
+```text
+Great Precision
+                        (the custom expression line)
+0;1;7003                priority, action Keep, type 7003
+15                      the body's length
+^Precision$
+90
+```
 
 `docs/examples/loot/Level 45 Learner.utl` is an example profile for a character near level 45 that
 is still learning spells: rares, scrolls to read and to keep, its spell components, consumables
@@ -604,8 +623,8 @@ item), `DeathRecallSpellId`, `DeathRecallItem`, `LowCompsRecall`, `LowCompsTaper
 `AutoUnlockDoors`, `DunPatrolCoverage`, `DunPatrolSkipDeadEnds`, `DunPatrolLookInSize` and
 `DunPatrolSightYd` to Where to Hunt; `PeaceModeWhenIdle` and `AttackSpellIntervalMs` to Auto-Combat's
 `peace_when_idle` and `spell_delay_ms`; `RecastDispelledInFight`, `SkipUnusableBuffs`,
-`SpellCastIntervalMs` and `UseFellowshipBuffs` to Auto-Buff's `recast_dispelled`, `skip_unusable`,
-`cast_interval_ms` and `fellowship_buffs`; `AutoFellowMgmt` and `OpenFellowOnCreate` to
+`SpellCastIntervalMs`, `StuckCastBreakMs` and `UseFellowshipBuffs` to Auto-Buff's `recast_dispelled`,
+`skip_unusable`, `cast_interval_ms`, `stuck_cast_break_ms` and `fellowship_buffs`; `AutoFellowMgmt` and `OpenFellowOnCreate` to
 `fellowship.manage` and `open_on_create`; `LootChestsMacroOff` and
 `LootChestsMacroOffLeaveOpen` to `auto_loot.rynth_pickup_chests` and `rynth_pickup_leave_open`; `RearmAfterVitals` and `CastDispelSelf` to Auto-Heal's
 `weapons_back` and `cast_dispel_self`; `ApproachRange` to Auto-Combat's `approach` (its yards are

@@ -147,6 +147,52 @@ pub fn account_banned_message(
     )
 }
 
+/// The chat types a server's word about a session's end comes in: a line with no speaker, a
+/// system line, a broadcast to the world and an admin's tell.
+pub const BROADCAST_CHAT_TYPE: u8 = 0x00;
+pub const SYSTEM_CHAT_TYPE: u8 = 0x05;
+pub const WORLD_BROADCAST_CHAT_TYPE: u8 = 0x14;
+pub const ADMIN_TELL_CHAT_TYPE: u8 = 0x1F;
+
+/// How long before a session's end a server's line still counts as said about it, in seconds.
+pub const LAST_LINE_SECONDS: f64 = 15.0;
+
+/// Whether a chat line of type `ty` may be the server's word about a session's end, worth
+/// showing with it: a broadcast to the world or an admin's tell, or a plain or system line that
+/// speaks of logging off, a shutdown or a disconnection.
+#[must_use]
+pub fn about_session_end(ty: u8, body: &str) -> bool {
+    const WORDS: [&str; 10] = [
+        "logged out",
+        "logged off",
+        "log out",
+        "log off",
+        "shutting down",
+        "shut down",
+        "restart",
+        "disconnect",
+        "booted",
+        "maintenance",
+    ];
+    match ty {
+        WORLD_BROADCAST_CHAT_TYPE | ADMIN_TELL_CHAT_TYPE => !body.trim().is_empty(),
+        BROADCAST_CHAT_TYPE | SYSTEM_CHAT_TYPE => {
+            let lower = body.to_ascii_lowercase();
+            WORDS.iter().any(|w| lower.contains(w))
+        }
+        _ => false,
+    }
+}
+
+/// The server's last line, as a box shows it under the reason a session ended.
+#[must_use]
+pub fn last_line_words(line: &str) -> String {
+    format!("The server's last message: {}", line.trim())
+}
+
+/// What character select says after the server logged the character off unasked.
+pub const SERVER_LOGGED_OFF: &str = "The server logged your character off.";
+
 /// The UI-flow character-error notice's error-code-to-`StringInfo` switch.
 ///
 /// The four codes with no token (0 `UNDEF`, 2 `LOGGED_ON`, 7 `NO_PREMADE`, 22 `CHARACTER_IS_BOOTED`)
@@ -179,4 +225,41 @@ pub fn character_error_string_id(code: u32) -> Option<&'static str> {
         24 => "ID_CHAR_ERROR_SUBSCRIPTION_EXPIRED",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shutdown_broadcast_and_a_log_off_line_are_about_the_sessions_end() {
+        assert!(about_session_end(
+            WORLD_BROADCAST_CHAT_TYPE,
+            "Broadcast from System> The server is shutting down."
+        ));
+        assert!(about_session_end(
+            BROADCAST_CHAT_TYPE,
+            "You have been logged out because another character entered the world."
+        ));
+        assert!(about_session_end(
+            ADMIN_TELL_CHAT_TYPE,
+            "Back in five minutes."
+        ));
+    }
+
+    #[test]
+    fn ordinary_lines_are_not() {
+        assert!(!about_session_end(
+            BROADCAST_CHAT_TYPE,
+            "You have killed Drudge Skulker!"
+        ));
+        assert!(!about_session_end(
+            SYSTEM_CHAT_TYPE,
+            "You've earned 1,234 experience."
+        ));
+        // Speech and tells are players' words, whatever they say.
+        assert!(!about_session_end(0x02, "the server is shutting down"));
+        assert!(!about_session_end(0x03, "log out now"));
+        assert!(!about_session_end(WORLD_BROADCAST_CHAT_TYPE, "  "));
+    }
 }

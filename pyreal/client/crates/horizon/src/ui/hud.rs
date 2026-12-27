@@ -1,8 +1,8 @@
 //! The in-game HUD, laid out at 1080 lines and scaled to the screen:
 //!
 //! * the parameter bar (health, mana and stamina) at the top centre, as wide as the hotbars;
-//! * the hotbars of twelve: the shortcut bar, and over it in the magic stance (or while a spell is
-//!   dragged) the spell bar's rows;
+//! * the hotbars of twelve: the shortcut bar's rows, and over them in the magic stance (or while a
+//!   spell is dragged) the spell bar's rows;
 //! * the EXP bar along the foot under the hotbars, as wide as they are;
 //! * the target bar at the top centre, under the parameter bar;
 //! * the status row (enchantments with their time left) at the top right;
@@ -12,7 +12,9 @@
 //! * the main menu at the bottom right.
 
 use crate::art::AcArt as _;
+use crate::ui::receding::Plate;
 use pyreal_client_contract::UiRequest;
+use pyreal_client_model::server_feed::quest_givers::{QuestGiver, QuestMark};
 
 use crate::art::{Family, Sprite};
 use crate::draw::{with_alpha, Anchor, Argb, Rect, WHITE};
@@ -24,14 +26,18 @@ use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::panels::{WindowId, Windows};
 use crate::ui::Outcome;
 
+pub mod activity_card;
 pub mod ammo;
 mod corpse;
 pub mod corpse_loot;
 pub mod cross;
 pub mod effects_ending;
 pub(crate) mod glyphs;
+pub mod kept_shortcuts;
 mod lamps;
 pub mod pad;
+pub mod party;
+mod pins;
 mod rounded_tab;
 pub mod sense_marks;
 pub mod spell_slots;
@@ -48,17 +54,20 @@ pub const FOOT_REACH: f32 = 380.0;
 /// The radar's reach where the world names none, in metres, and how many reaches it may zoom out
 /// to while it draws the land.
 const RADAR_REACH: f32 = 75.0;
-const RADAR_LAND_MOST: f32 = 4.0;
+const RADAR_LAND_MOST: f32 = 16.0;
 
-/// The most metres across the radar shows: zoomed all the way out over the land.
+/// How many of the radar's reaches the Navigation window's map shows at the least.
+const NAV_MAP_REACHES: f32 = 4.0;
+
+/// The fewest metres across the Navigation window's map shows, by the radar's reach.
 #[must_use]
-pub fn radar_widest(state: &GameState) -> f32 {
+pub fn nav_map_least(state: &GameState) -> f32 {
     let reach = if state.radar_range > 0.0 {
         state.radar_range
     } else {
         RADAR_REACH
     };
-    2.0 * reach * RADAR_LAND_MOST
+    2.0 * reach * NAV_MAP_REACHES
 }
 
 /// The hotbars' slots across the screen, the same for every row: their left edge and width,
@@ -135,6 +144,13 @@ pub const SPELL_ROWS: (usize, usize) = (1, 5);
 const SPELL_ROWS_NOTE: &str = "Set how many rows appear on the spell bar in magic mode. Each row \
      shows the next 12 spells in the tab.";
 
+/// The fewest and the most rows the shortcut bar shows.
+pub const ACTION_ROWS: (usize, usize) = (1, 3);
+
+/// What the HUD Layout window's action bar row count does.
+const ACTION_ROWS_NOTE: &str = "Set how many rows appear on the shortcut bar. Each row holds 12 \
+     shortcuts, and the first row stays at the bottom.";
+
 /// A bar row's slots, and how far one row stands above the next.
 const ROW_SLOTS: usize = 12;
 const ROW_STEP: f32 = 48.0;
@@ -196,6 +212,9 @@ pub fn unready_text(why: &pyreal_client_contract::spellbook::SpellUnready) -> u3
     }
 }
 
+/// The medallion before each line of a tooltip, where it has one, and whether it is dim.
+type TipMedallions = Vec<Option<(QuestMark, bool)>>;
+
 /// A pending tooltip, drawn last.
 #[derive(Debug, Clone)]
 struct Tip {
@@ -203,6 +222,8 @@ struct Tip {
     lines: Vec<String>,
     /// Line `i`'s own colour, where it has one.
     colours: Vec<u32>,
+    /// The medallion before line `i`, where it has one, and whether it is dim.
+    icons: TipMedallions,
     /// The item of the shortcut it is for, whose details stand in for it once drawn.
     item: Option<pyreal_primitives::ObjectId>,
 }
@@ -269,6 +290,9 @@ pub struct Hud {
     pub retail_hidden: std::collections::BTreeSet<&'static str>,
     /// The shortcut slots a drag can land on, on screen, with their slot numbers.
     pub drop_slots: Vec<(Rect, u32)>,
+    /// The names of people as last drawn, each with the gap down to its body: an item let go on
+    /// one is for that person.
+    pub named: Vec<(Rect, pyreal_primitives::ObjectId)>,
     /// The carried item of the shortcut the pointer is on this frame, for the windows to show.
     shortcut_item: Option<Item>,
     /// The world and character the layout was loaded for.
@@ -293,6 +317,8 @@ pub struct Hud {
     pub bars_locked: bool,
     /// Where each spell stands on the spell bar, by tab.
     pub spell_slots: spell_slots::SpellSlots,
+    /// The shortcuts kept on this computer for the character.
+    pub kept_shortcuts: kept_shortcuts::KeptShortcuts,
     /// The shape of the spell bar's tabs.
     tab_shape: rounded_tab::RoundedTab,
     /// The log-out question is up.
@@ -319,8 +345,8 @@ pub struct Hud {
     radar_heading: Option<(f32, f64)>,
     /// How far the waypoint is as the radar showed it this frame, and where.
     pub waypoint_distance: Option<(String, Rect)>,
-    /// Where the corpse's stone stood on the radar's rim this frame.
-    pub corpse_stone: Option<Rect>,
+    /// Where the corpses' stones stood on the radar's rim this frame, the oldest first.
+    pub corpse_stones: Vec<Rect>,
     /// The minimap turns with the character; otherwise it stands north up.
     pub minimap_rotates: bool,
     /// Spell bar slots stay lit whatever keeps their spells from being cast.
@@ -341,20 +367,55 @@ pub struct Hud {
     pub plates: crate::ui::plates::Plates,
     /// The game was last told the health bars are off; it takes them as on until told.
     health_bars_off_told: bool,
+    /// DreamWeave was asked for the debuffs on creatures, once for each time in the world.
+    debuffs_asked: bool,
+    /// And for the quest givers' marks.
+    quest_givers_asked: bool,
+    /// And whether it is in a Thread.
+    zone_asked: bool,
+    /// DreamWeave's Thread, World Event and Gambler's Cache wave, as its chat lines tell them.
+    pub activity: crate::ui::activity::Activity,
+    /// What the Activity card drew this frame.
+    pub activity_drawn: activity_card::Drawn,
+    /// The quest giver whose mark is pointed at, and its name.
+    pointed_giver: Option<(pyreal_primitives::ObjectId, String)>,
+    /// The quest givers' marks show this frame.
+    marks_quests: bool,
+    quest_marks: crate::ui::quest_marks::QuestMarks,
+    /// How far behind the others each name in a crowd is drawn.
+    receding: crate::ui::receding::Receding,
+    /// DreamWeave's pins the radar shows, and where each was drawn this frame.
+    pins: Vec<(
+        crate::ui::panels::dreamweave::pins::Pin,
+        crate::ui::waypoint::Waypoint,
+    )>,
+    pub pin_marks: Vec<(u8, Rect)>,
     /// The corpses of the player's kills, for the radar.
     pub kills: crate::ui::awareness::Kills,
     /// How far the radar may zoom out, in its reaches: 1, or 4 while it draws the land.
     radar_most: f32,
     /// How many rows the spell bar shows, as the player chose.
     pub spell_rows: usize,
+    /// How many rows the shortcut bar shows, as the player chose.
+    pub action_rows: usize,
     /// The keys the interface plays with: Classic gives F1 to F9 to windows.
     pub key_layout: crate::options::KeyLayout,
     /// The row count the HUD Layout window shows while it is unsaved, and one just saved, for the
     /// settings to keep.
     rows_edit: Option<usize>,
     pub rows_saved: Option<usize>,
+    /// The same for the shortcut bar's rows.
+    action_rows_edit: Option<usize>,
+    pub action_rows_saved: Option<usize>,
+    /// Where the HUD Layout window's buttons and row counts were drawn this frame, by their
+    /// captions.
+    layout_controls: Vec<(&'static str, Rect)>,
     /// What the vitals' bars read, as the player chose.
     pub status_style: StatusStyle,
+    /// How large the party list draws its members.
+    pub party_size: party::PartySize,
+    /// The AI Player whose modes are open to choose from in the smaller party list.
+    party_modes: Option<pyreal_primitives::ObjectId>,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
     /// The plugins' blips for the minimap this frame.
@@ -390,6 +451,8 @@ pub const ESCAPE_KEY_NAME: &str = "Esc";
 /// The game's use-the-selection action, which the interface answers itself: pick up, use, or
 /// find the nearest thing.
 pub const ACTION_USE: u32 = 0x1000_0025;
+/// Split Selected: the stack splitter, with the keyboard in its number.
+pub const ACTION_SPLIT: u32 = 0x1000_002D;
 /// The game's own actions the use key hands on: pick up the selection, and select the nearest
 /// thing on the compass.
 pub const ACTION_PICK_UP: u32 = 0x1000_002C;
@@ -612,7 +675,7 @@ pub const fn key_surface(action: u32) -> Option<pyreal_client_contract::era::Era
 
 /// The HUD Layout window's size, in layout units: the room its title bar keeps over its contents
 /// and bottom frame.
-const LAYOUT_SIZE: (f32, f32) = (480.0, kit::BODY_TOP + 190.0);
+const LAYOUT_SIZE: (f32, f32) = (480.0, kit::BODY_TOP + 224.0);
 
 /// The target bar's health for `t`: how full its channel is drawn and the number over it, or
 /// `None` for no bar. A player, a person or a creature has health, as the selection's ring marks
@@ -724,6 +787,8 @@ impl Hud {
             }
             if let Some(a) = shortcut_action(action) {
                 match a {
+                    // A row that is not shown has no keys, as on the spell bar.
+                    ShortcutAction::Use { slot, .. } if slot as usize >= self.action_slots() => {}
                     ShortcutAction::Use { slot, primary } => {
                         let Some(s) = state.shortcuts.iter().find(|s| s.index == slot) else {
                             // A set there is put on.
@@ -807,6 +872,13 @@ impl Hud {
                     .request(crate::ui::panels::automation::AutomationRequest::Panic);
             } else if let Some(mark) = crate::ui::panels::marks::mark_for_action(action) {
                 windows.mark_key(state, mark);
+            } else if action == ACTION_SPLIT {
+                let typing = self.log.has_text_focus() || self.other_text_focus;
+                if !typing && !windows.is_open(WindowId::Layout) {
+                    windows.focus_splitter();
+                    // The key's own letter is not typed into the number.
+                    ctx.input.chars.clear();
+                }
             } else if action == ACTION_USE {
                 Self::use_key(state, out);
             } else if action == ACTION_LOG_OUT {
@@ -817,9 +889,8 @@ impl Hud {
         }
         // The keys the interface keeps for itself, while nothing is being typed: F1 to F9 select
         // the fellowship's members in turn (with Shift in the Classic layout, whose F-keys open
-        // windows), T opens the stack splitter and puts the keyboard in its number,
-        // and Escape with nothing open lets go of the selection, and with nothing selected either
-        // asks to log out. None of them while the HUD is being laid out.
+        // windows), and Escape with nothing open lets go of the selection, and with nothing
+        // selected either asks to log out. None of them while the HUD is being laid out.
         let typing = self.log.has_text_focus() || self.other_text_focus;
         if !typing && !windows.is_open(WindowId::Layout) {
             let fellow_keys =
@@ -830,9 +901,6 @@ impl Hud {
                         out.requests.push(UiRequest::Select(id));
                     }
                 }
-            }
-            if ctx.input.take_key(0x54) {
-                windows.focus_splitter();
             }
             // Escape closes what is open first: a window, the list of effects, or an armed teleport.
             let open = windows.any_open()
@@ -942,6 +1010,10 @@ impl Hud {
         self.level_banner_at = None;
         self.low_health = crate::ui::low_health::LowHealth::default();
         self.plates.left_world();
+        self.debuffs_asked = false;
+        self.quest_givers_asked = false;
+        self.zone_asked = false;
+        self.activity = crate::ui::activity::Activity::default();
         self.procs.left_world();
     }
 
@@ -1135,6 +1207,11 @@ impl Hud {
         let quiet = self.quiet.sort(&state.new_chat, ctx.time);
         if dreamweave {
             windows.hear_dreamweave(state, ctx.time, out);
+            // A leech prevention warning comes up as a notice, and stays up longer.
+            let hold = crate::ui::panels::fellowship_tools::NOTICE_SECONDS - NOTICE_SECONDS;
+            for text in windows.hear_fellowship(state, ctx.time) {
+                push_notice(&mut self.notices, &text, ctx.time + hold);
+            }
         }
         for answer in self.quiet.finished(ctx.time) {
             self.sign_in_ask.answered(&state.address, &answer);
@@ -1220,12 +1297,58 @@ impl Hud {
             self.health_bars_off_told = !bars;
             out.requests.push(UiRequest::HealthBars(bars));
         }
+        let standing =
+            state.in_world && !state.teleporting && !state.entering && state.player_id.is_some();
+        if standing
+            && !self.debuffs_asked
+            && bars
+            && self.awareness.bar_debuffs
+            && self.awareness.all_debuffs
+            && crate::ui::panels::dreamweave::on_dreamweave(state)
+        {
+            self.debuffs_asked = true;
+            out.requests.push(UiRequest::DreamWeaveMessage(
+                pyreal_client_model::server_feed::subscribe_debuffs(),
+            ));
+        }
+        if standing
+            && !self.quest_givers_asked
+            && self.awareness.quest_markers(state)
+            && windows.dreamweave_shown(state)
+        {
+            self.quest_givers_asked = true;
+            out.requests.push(UiRequest::DreamWeaveMessage(
+                pyreal_client_model::server_feed::quest_givers::subscribe(),
+            ));
+        }
+        // The dungeon patrol is off in Threads, whatever is shown.
+        if standing && !self.zone_asked && crate::ui::panels::dreamweave::on_dreamweave(state) {
+            self.zone_asked = true;
+            out.requests.push(UiRequest::DreamWeaveMessage(
+                pyreal_client_model::server_feed::zone::subscribe(),
+            ));
+        }
+        // Turned off, the marks last sent are not shown.
+        self.pins = if windows.dreamweave_shown(state) {
+            windows.dreamweave.pins.shown()
+        } else {
+            Vec::new()
+        };
+        self.marks_quests = self.awareness.quest_markers(state) && windows.dreamweave_shown(state);
         self.procs.take(state, ctx.time);
         self.plates.follow(state, ctx.time, p.art);
         self.plates.landed(&self.procs.landed, ctx.time, p.art);
         self.kills.follow(state, ctx.time);
+        self.named.clear();
         if !state.teleporting {
             self.nameplates(p, ctx, state);
+            if let Some((id, name)) = self.pointed_giver.take() {
+                if let Some(g) = self.quest_giver(state, id) {
+                    let (lines, icons) = quest_lines(g, (id, &name), state, windows);
+                    self.tip(name, lines);
+                    self.tip_medallions(icons);
+                }
+            }
             self.nav_labels(p);
         }
         self.combat_numbers.take(state, ctx.time);
@@ -1244,22 +1367,25 @@ impl Hud {
         element!("server", self.server_info(p, ctx, state));
         element!("popouts", self.popped_out(p, ctx, windows, editing));
         self.waypoint_distance = None;
-        self.corpse_stone = None;
+        self.corpse_stones.clear();
         element!("minimap", self.minimap(p, ctx, state, windows, out));
         windows.waypoint_card_bottom = None;
         element!(
             "waypoint",
             self.waypoint_card(p, ctx, state, windows, editing, out)
         );
-        // The trackers under the radar stand under the card while it is at its own place.
-        if self
-            .layout
-            .placements
-            .get("waypoint")
-            .is_some_and(|p| !p.is_default())
-            || self.layout.pinned.contains_key("waypoint")
-        {
+        // The Activity card and the trackers under the radar stand under the card while it is at
+        // its own place, and the trackers under the Activity card while that is at its own.
+        if self.layout.moved("waypoint") {
             windows.waypoint_card_bottom = None;
+        }
+        let above = windows.waypoint_card_bottom;
+        element!(
+            "activity",
+            self.activity_card(p, ctx, state, windows, editing, out)
+        );
+        if self.layout.moved("activity") {
+            windows.waypoint_card_bottom = above;
         }
         self.window_over_effects = windows
             .latest_opened_at()
@@ -1268,7 +1394,8 @@ impl Hud {
         element!("ownbars", self.own_bars(p, state));
         element!("status", self.status_row(p, ctx, state));
         element!("target", self.target_bar(p, ctx, state, windows));
-        element!("party", self.party_list(p, ctx, state, out));
+        let low = windows.options_page.low_health.share().unwrap_or(0.25);
+        element!("party", self.party_list(p, ctx, state, low, out));
         let sent_from = out.requests.len();
         element!("chat", self.log.frame(p, ctx, state, out));
         // A command the player sent that a quiet ask is waiting on shows its answer.
@@ -1364,11 +1491,18 @@ impl Hud {
             self.layout.revert();
             self.log.revert_places();
             self.rows_edit = None;
+            self.action_rows_edit = None;
         }
         self.layout_open = open;
+        self.layout_controls.clear();
         if open {
             self.tip = None;
+            // The boxes under the window leave its buttons the pointer.
+            let over = ctx.input.occluders.len();
+            let window = Self::layout_window(windows, p.scale, p.screen);
+            ctx.input.occluders.push(window);
             self.layout.edit(p, ctx);
+            ctx.input.occluders.truncate(over);
             self.layout_panel(p, ctx, windows);
         }
     }
@@ -1388,6 +1522,15 @@ impl Hud {
         self.layout.unsaved()
             || self.log.places_unsaved()
             || self.rows_edit.is_some_and(|n| n != self.spell_rows)
+            || self.action_rows_edit.is_some_and(|n| n != self.action_rows)
+    }
+
+    /// Where the HUD Layout window's button or row count captioned `label` was drawn this frame:
+    /// a count's minus and plus boxes are the squares at its ends.
+    #[must_use]
+    pub fn layout_control(&self, label: &str) -> Option<Rect> {
+        let mut all = self.layout_controls.iter();
+        all.find(|(l, _)| *l == label).map(|(_, r)| *r)
     }
 
     /// What [`Self::layout_overlay`] takes the pointer over: the elements' outlines and the HUD
@@ -1397,14 +1540,19 @@ impl Hud {
         if !windows.is_open(WindowId::Layout) {
             return Vec::new();
         }
+        let mut out: Vec<Rect> = self.layout.outlines.iter().map(|(_, r)| *r).collect();
+        out.push(Self::layout_window(windows, scale, screen));
+        out
+    }
+
+    /// Where the HUD Layout window stands while it is open.
+    fn layout_window(windows: &Windows, scale: f32, screen: (f32, f32)) -> Rect {
         let (w, h) = (LAYOUT_SIZE.0 * scale, LAYOUT_SIZE.1 * scale);
         let (x, y) = windows
             .state(WindowId::Layout)
             .pos
             .unwrap_or((screen.0 / 2.0 - w / 2.0, 260.0 * scale));
-        let mut out: Vec<Rect> = self.layout.outlines.iter().map(|(_, r)| *r).collect();
-        out.push(Rect::new(x, y, w, h));
-        out
+        Rect::new(x, y, w, h)
     }
 
     /// The HUD Layout window: the element in hand, its size, and Default, Discard and Save. What
@@ -1444,45 +1592,71 @@ impl Hud {
         }
         let hint = "Drag to move; the wheel changes the size.";
         p.text(&dim, body.x + 8.0 * k, body.y + 50.0 * k, hint);
-        // The rows the spell bar shows: the count, with a step down and a step up either side.
-        let y = body.y + 80.0 * k;
-        p.text(&text, body.x + 8.0 * k, y + 4.0 * k, "Spell Bar Rows");
-        let rows = self.rows_shown();
-        let bh = 26.0 * k;
-        let pick = Rect::new(body.x + 150.0 * k, y, 136.0 * k, bh);
-        // LINT-OK: a handful of rows.
-        #[allow(clippy::cast_precision_loss)]
-        let (lo, hi, at) = (SPELL_ROWS.0 as f64, SPELL_ROWS.1 as f64, rows as f64);
-        let range = kit::number::Range::new(lo, hi, 1.0);
-        if let Some(n) = kit::number_field(p, ctx, pick, at, range, "", true) {
-            // LINT-OK: within the spell bar's rows.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let n = n as usize;
+        // The rows the spell bar and the shortcut bar show.
+        let at = Rect::new(body.x, body.y + 80.0 * k, body.w, 26.0 * k);
+        let (spells, actions) = (self.rows_shown(), self.action_rows_shown());
+        let note = SPELL_ROWS_NOTE;
+        if let Some(n) = self.rows_field(p, ctx, at, ("Spell Bar Rows", note), spells, SPELL_ROWS) {
             self.rows_edit = Some(n);
         }
-        if ctx.over(&Rect::new(body.x, y, body.w, bh)) {
-            self.tip("Spell Bar Rows", vec![SPELL_ROWS_NOTE.into()]);
+        let (at, note) = (at.offset(0.0, 34.0 * k), ACTION_ROWS_NOTE);
+        let title = ("Action Bar Rows", note);
+        if let Some(n) = self.rows_field(p, ctx, at, title, actions, ACTION_ROWS) {
+            self.action_rows_edit = Some(n);
         }
         // Default, then Discard and Save together at the right.
         let gap = 8.0 * k;
         let apart = 40.0 * k;
         let bw = (body.w - 16.0 * k - gap - apart) / 3.0;
         let b = Rect::new(body.x + 8.0 * k, body.bottom() - 34.0 * k, bw, 30.0 * k);
+        let discard = b.offset(bw + apart, 0.0);
+        let save = b.offset(2.0 * bw + apart + gap, 0.0);
+        self.layout_controls
+            .extend([("Default", b), ("Discard", discard), ("Save", save)]);
         if kit::button(p, ctx, b, "Default", true) {
             self.layout.reset();
             self.log.reset_places();
             self.rows_edit = Some(SPELL_ROWS.0);
+            self.action_rows_edit = Some(ACTION_ROWS.0);
         }
-        if kit::button_danger(p, ctx, b.offset(bw + apart, 0.0), "Discard", true) || win.closed {
+        if kit::button_danger(p, ctx, discard, "Discard", true) || win.closed {
             state.open = false;
         }
         // Save is lit while there is something to save.
         let unsaved = self.layout_unsaved();
-        let save = b.offset(2.0 * bw + apart + gap, 0.0);
         if kit::button_lit(p, ctx, save, "Save", unsaved, unsaved) {
             self.keep_layout();
         }
         windows.set_state(WindowId::Layout, state);
+    }
+
+    /// A row of the HUD Layout window over `r`: a bar's row count `rows` within `(least, most)`,
+    /// with a step down and a step up either side, and its tooltip. The count asked for.
+    fn rows_field(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        (title, note): (&'static str, &str),
+        rows: usize,
+        (least, most): (usize, usize),
+    ) -> Option<usize> {
+        let k = p.scale;
+        let text = TextStyle::new(Family::Body, 14.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+        p.text(&text, r.x + 8.0 * k, r.y + 4.0 * k, title);
+        let pick = Rect::new(r.x + 150.0 * k, r.y, 136.0 * k, r.h);
+        self.layout_controls.push((title, pick));
+        // LINT-OK: a handful of rows.
+        #[allow(clippy::cast_precision_loss)]
+        let (lo, hi, at) = (least as f64, most as f64, rows as f64);
+        let range = kit::number::Range::new(lo, hi, 1.0);
+        let asked = kit::number_field(p, ctx, pick, at, range, "", true);
+        if ctx.over(&r) {
+            self.tip(title, vec![note.into()]);
+        }
+        // LINT-OK: within the bar's rows.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        asked.map(|n| n as usize)
     }
 
     /// The HUD Layout window's Save: the layout as it stands is kept.
@@ -1494,6 +1668,11 @@ impl Hud {
         if let Some(n) = self.rows_edit.take().filter(|n| *n != self.spell_rows) {
             self.spell_rows = n;
             self.rows_saved = Some(n);
+        }
+        let actions = self.action_rows_edit.take();
+        if let Some(n) = actions.filter(|n| *n != self.action_rows) {
+            self.action_rows = n;
+            self.action_rows_saved = Some(n);
         }
     }
 
@@ -1524,7 +1703,13 @@ impl Hud {
     ) {
         // Kept until the next frame starts, so what was shown can be asked for.
         if let Some(tip) = &self.tip {
-            kit::tooltip_coloured(p, ctx, &tip.title, &tip.lines, &tip.colours);
+            let icon = |i: &Option<(QuestMark, bool)>| {
+                let (mark, dim) = (*i)?;
+                let sprite = p.piece(crate::ui::quest_marks::medallion(mark))?;
+                Some(kit::TipIcon { sprite, dim })
+            };
+            let icons: Vec<_> = tip.icons.iter().map(icon).collect();
+            kit::tooltip_with_icons(p, ctx, &tip.title, &tip.lines, &tip.colours, &icons);
         }
     }
 
@@ -1533,8 +1718,16 @@ impl Hud {
             title: title.into(),
             lines,
             colours: Vec::new(),
+            icons: Vec::new(),
             item: None,
         });
+    }
+
+    /// The medallions before the lines of the tooltip just asked for.
+    fn tip_medallions(&mut self, icons: TipMedallions) {
+        if let Some(t) = &mut self.tip {
+            t.icons = icons;
+        }
     }
 
     /// The windows drew the details of item `shown` this frame: a shortcut's tooltip for it gives
@@ -1543,6 +1736,12 @@ impl Hud {
         if shown.is_some() && self.tip.as_ref().is_some_and(|t| t.item == shown) {
             self.tip = None;
         }
+    }
+
+    /// The medallions before the tooltip's lines this frame, in order, and whether each is dim.
+    #[must_use]
+    pub fn shown_tip_medallions(&self) -> &[Option<(QuestMark, bool)>] {
+        self.tip.as_ref().map_or(&[], |t| t.icons.as_slice())
     }
 
     /// The colours of the tooltip's lines this frame, in order; a line without one reads 0.
@@ -1612,6 +1811,26 @@ impl Hud {
             .clamp(SPELL_ROWS.0, SPELL_ROWS.1)
     }
 
+    /// The rows the shortcut bar shows, as [`Self::rows_shown`] gives the spell bar's.
+    fn action_rows_shown(&self) -> usize {
+        self.action_rows_edit
+            .unwrap_or(self.action_rows)
+            .clamp(ACTION_ROWS.0, ACTION_ROWS.1)
+    }
+
+    /// How many slots the shortcut bar shows, over all its rows.
+    #[must_use]
+    pub fn action_slots(&self) -> usize {
+        self.action_rows_shown() * ROW_SLOTS
+    }
+
+    /// How far the shortcut bar's rows over the first raise what stands over the bar.
+    fn action_lift(&self, k: f32) -> f32 {
+        #[allow(clippy::cast_precision_loss)]
+        let more = (self.action_rows_shown() - 1) as f32;
+        more * ROW_STEP * k
+    }
+
     /// The top of what stands over the shortcut bar, in the stance the character is in: the spell
     /// bar's plate and its tabs in magic, the power bar in melee or missile, else the shortcut bar
     /// itself.
@@ -1630,8 +1849,8 @@ impl Hud {
             return self.spell_top_y(k, sh) - (FRAME_RISE + PLATE_PAD + tabs) * k;
         }
         match state.combat_mode {
-            MELEE | MISSILE => sh - 138.0 * k,
-            _ => sh - 86.0 * k,
+            MELEE | MISSILE => sh - 138.0 * k - self.action_lift(k),
+            _ => sh - 86.0 * k - self.action_lift(k),
         }
     }
 
@@ -1639,7 +1858,7 @@ impl Hud {
     fn spell_top_y(&self, k: f32, sh: f32) -> f32 {
         #[allow(clippy::cast_precision_loss)]
         let above = (self.rows_shown() - 1) as f32;
-        sh - (134.0 + SPELL_LIFT) * k - above * ROW_STEP * k
+        sh - (134.0 + SPELL_LIFT) * k - self.action_lift(k) - above * ROW_STEP * k
     }
 
     /// Whether the spell bar is up: in the magic stance, and in any stance while a spell is
@@ -1946,7 +2165,7 @@ impl Hud {
         let bar = if pad {
             Rect::new(sw / 2.0 - 90.0 * k, sh - 98.0 * k, 180.0 * k, 12.0 * k)
         } else {
-            Rect::new(left, sh - 138.0 * k, width, 16.0 * k)
+            Rect::new(left, sh - 138.0 * k - self.action_lift(k), width, 16.0 * k)
         };
         let charge = state
             .power
@@ -2446,9 +2665,10 @@ impl Hud {
         // The slots centred on the middle, the bar's number before them.
         let (x0, _) = slot_span(sw, k);
         let keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="];
-        // The spell bar is up while the character fights with magic, as the game's spell bar
-        // is, and while a spell is dragged: the rows the player chose over the shortcut bar, the
-        // tab read from the top.
+        // The shortcut bar's first row is at the bottom and the later ones over it. The spell bar
+        // is up while the character fights with magic, as the game's spell bar is, and while a
+        // spell is dragged: the rows the player chose over the shortcut bar, the tab read from
+        // the top.
         let magic = state.combat_mode == pyreal_client_contract::combat_mode::MAGIC;
         let up = self.spell_bar_up(state);
         let rows = if up { self.rows_shown() } else { 0 };
@@ -2457,7 +2677,8 @@ impl Hud {
         }
         let top = self.spell_top_y(k, sh);
         #[allow(clippy::cast_precision_loss)]
-        let bars: Vec<(f32, u32, usize)> = std::iter::once((sh - 86.0 * k, 1, 0))
+        let bars: Vec<(f32, u32, usize)> = (0..self.action_rows_shown())
+            .map(|row| (sh - 86.0 * k - row as f32 * ROW_STEP * k, 1, row))
             .chain((0..rows).map(|row| (top + row as f32 * ROW_STEP * k, 2, row)))
             .collect();
         let small = TextStyle::new(Family::Numerals, 10.0, 0xFFFF_FFFF).edge(0xFF00_0000);
@@ -2473,13 +2694,13 @@ impl Hud {
             };
             let (first, last) = (frame(0.0), frame(11.0));
             p.backdrop(Rect::new(first.x, first.y, last.right() - first.x, first.h));
-            // The shortcut bar's number, at its leading edge.
+            // The shortcut bar row's number, at its leading edge.
             if bar == 1 {
                 p.text_in(
                     &number,
                     Rect::new(x0 - 24.0 * k, y, 20.0 * k, slot),
                     Align::Centre,
-                    "1",
+                    &(row + 1).to_string(),
                 );
             }
             // Each spell row shows the next twelve of the tab, from the row scrolled to; a tab
@@ -2494,13 +2715,17 @@ impl Hud {
             }
             for (i, key) in keys.iter().enumerate() {
                 let r = Rect::new(x0 + i as f32 * (slot + gap), y, slot, slot + 2.0 * k);
-                // The spell's place in its tab, on this page.
-                let j = if bar == 2 { page_base + i } else { i };
+                // The spell's place in its tab, on this page, or the shortcut's on the bar.
+                let j = if bar == 2 {
+                    page_base + i
+                } else {
+                    row * ROW_SLOTS + i
+                };
                 // Bar 1 is the shortcut bar; bar 2 the first spell tab.
                 // A command button stands in a shortcut bar slot the server leaves empty; one
                 // being dragged off it has left it.
-                let slot_no = u32::try_from(i).unwrap_or(0);
-                let button = (bar == 1 && !state.shortcuts.iter().any(|s| s.index as usize == i))
+                let slot_no = u32::try_from(j).unwrap_or(0);
+                let button = (bar == 1 && !state.shortcuts.iter().any(|s| s.index as usize == j))
                     .then(|| windows.bar_button(slot_no))
                     .flatten()
                     .filter(|_| {
@@ -2510,7 +2735,7 @@ impl Hud {
                     })
                     .cloned();
                 // So does an equipment set.
-                let set = (bar == 1 && !state.shortcuts.iter().any(|s| s.index as usize == i))
+                let set = (bar == 1 && !state.shortcuts.iter().any(|s| s.index as usize == j))
                     .then(|| windows.bar_set(slot_no))
                     .flatten()
                     .filter(|_| {
@@ -2533,7 +2758,7 @@ impl Hud {
                             Some(UiRequest::EquipSet(set.request())),
                         )
                     } else if bar == 1 {
-                        match state.shortcuts.iter().find(|s| s.index as usize == i) {
+                        match state.shortcuts.iter().find(|s| s.index as usize == j) {
                             Some(s) => (
                                 s.look
                                     .as_ref()
@@ -2576,7 +2801,7 @@ impl Hud {
                     state
                         .shortcuts
                         .iter()
-                        .find(|s| s.index as usize == i)
+                        .find(|s| s.index as usize == j)
                         .and_then(|s| s.cooldown)
                 } else {
                     None
@@ -2624,13 +2849,13 @@ impl Hud {
                 // shown for as long as the game holds the cooldown.
                 let cooldown = match cooldown {
                     Some((left, length)) if bar == 1 => {
-                        let seen = self.cooldowns.entry(i).or_insert((left, ctx.time));
+                        let seen = self.cooldowns.entry(j).or_insert((left, ctx.time));
                         let now = run_down(seen, left, ctx.time);
                         Some((now.max(0.0), length))
                     }
                     other => {
                         if bar == 1 {
-                            self.cooldowns.remove(&i);
+                            self.cooldowns.remove(&j);
                         }
                         other
                     }
@@ -2640,14 +2865,14 @@ impl Hud {
                 }
                 // A shortcut's item is marked as its tile in the packs is.
                 let look = (bar == 1)
-                    .then(|| state.shortcuts.iter().find(|s| s.index as usize == i))
+                    .then(|| state.shortcuts.iter().find(|s| s.index as usize == j))
                     .flatten()
                     .and_then(|s| s.look.as_ref());
                 if let Some(it) = look {
                     windows.tile_marks(p, state, r, it, ctx.colours.edge());
                 }
                 if bar == 1 {
-                    self.drop_slots.push((r, u32::try_from(i).unwrap_or(0)));
+                    self.drop_slots.push((r, slot_no));
                 } else {
                     ctx.drops.push((
                         r,
@@ -2658,8 +2883,11 @@ impl Hud {
                     ));
                 }
                 // The key that uses the slot, in its corner: the shortcut bar's number row, held
-                // with Ctrl in the magic stance, and each spell row's own.
+                // with Ctrl in the magic stance, and each spell row's own. A later shortcut row's
+                // slot has none until the player gives it one.
                 let shown = match bar {
+                    1 if row > 0 => slot_key(state, shortcut_key_action(slot_no), |_| true)
+                        .unwrap_or(KeyName::held(0, "")),
                     1 if magic => {
                         slot_key(state, 0x1000_0042 + u32::try_from(i).unwrap_or(0), |k| {
                             k.held != 0
@@ -2694,7 +2922,7 @@ impl Hud {
                         }
                         // An item shortcut shows the item's details once carried, as its tile does.
                         let item = (bar == 1 && button.is_none() && set.is_none())
-                            .then(|| state.shortcuts.iter().find(|s| s.index as usize == i))
+                            .then(|| state.shortcuts.iter().find(|s| s.index as usize == j))
                             .flatten()
                             .filter(|s| s.spell.is_none())
                             .and_then(|s| s.object);
@@ -2708,7 +2936,7 @@ impl Hud {
                             self.spell_at(j)
                         } else {
                             (button.is_none() && set.is_none())
-                                .then(|| state.shortcuts.iter().find(|s| s.index as usize == i))
+                                .then(|| state.shortcuts.iter().find(|s| s.index as usize == j))
                                 .flatten()
                                 .and_then(|s| s.spell)
                         };
@@ -2778,7 +3006,7 @@ impl Hud {
                     let shortcut = state
                         .shortcuts
                         .iter()
-                        .find(|s| bar == 1 && s.index as usize == i && s.spell.is_none());
+                        .find(|s| bar == 1 && s.index as usize == j && s.spell.is_none());
                     let spell = (bar == 2).then(|| self.spell_at(j)).flatten();
                     match (
                         shortcut.and_then(|s| s.object.map(|o| (o, s.ac_icon))),
@@ -2800,7 +3028,7 @@ impl Hud {
                                 item,
                                 look: shortcut.and_then(|s| s.look.clone()),
                                 spell_look: None,
-                                from_shortcut: Some(u32::try_from(i).unwrap_or(0)),
+                                from_shortcut: Some(slot_no),
                                 icon,
                                 origin: ctx.input.mouse,
                                 active: false,
@@ -3010,7 +3238,7 @@ impl Hud {
             kit::gauge(p, bar, full, fill);
             p.text(&style, bar.right() - width, y - 22.0 * k, &s);
         }
-        // The player's own debuffs on it under the bar, as its nameplate shows them.
+        // The debuffs on it under the bar, as its nameplate shows them.
         let debuffs = self
             .plates
             .debuffs_on(t.id, state, self.awareness, ctx.time);
@@ -3018,7 +3246,12 @@ impl Hud {
             debuff_icon(p, d, r, 1.0);
             if ctx.over(&r) {
                 ctx.hot = true;
-                self.tip(d.spell.clone(), vec![left_words(d.seconds)]);
+                self.tip(
+                    d.spell.clone(),
+                    vec![d
+                        .seconds
+                        .map_or_else(|| "This effect does not expire.".to_owned(), left_words)],
+                );
             }
         }
         // An object's picture before the bar, as the game's item lists compose it, on its own
@@ -3045,9 +3278,19 @@ impl Hud {
                 .as_ref()
                 .filter(|(id, _)| *id == t.id && windows.monster_weaknesses)
                 .map(|(_, w)| w.clone());
+            let mut lines: Vec<String> = weak.into_iter().collect();
+            let mut icons = Vec::new();
+            // A quest giver's, its quest.
+            if let Some(g) = self.quest_giver(state, t.id) {
+                let (said, before) = quest_lines(g, (t.id, &t.name), state, windows);
+                icons = vec![None; lines.len()];
+                icons.extend(before);
+                lines.extend(said);
+            }
             // And its whole name, where the bar cuts it short.
-            if weak.is_some() || shown != label {
-                self.tip(named.clone(), weak.into_iter().collect());
+            if !lines.is_empty() || shown != label {
+                self.tip(named.clone(), lines);
+                self.tip_medallions(icons);
             }
         }
         if let Some(loot) = loot {
@@ -3394,7 +3637,9 @@ impl Hud {
             })
         };
         let mut hovered: Option<(f32, &crate::ui::game::Blip, isize)> = None;
-        for b in &state.blips {
+        let pets_on = self.awareness.pets(state);
+        let pets = state.radar_pets.iter().filter(|_| pets_on);
+        for b in state.blips.iter().chain(pets) {
             let (bx, by) = (b.dx / range * radius, -b.dy / range * radius);
             let (bx, by) = (bx * lag_cos - by * lag_sin, by * lag_cos + bx * lag_sin);
             if bx * bx + by * by > radius * radius {
@@ -3414,7 +3659,8 @@ impl Hud {
             let fellow = state.fellowship.iter().any(|f| f.0 == b.name);
             let bits = state.blip_bits.get(&b.id).copied().unwrap_or(0);
             let mark = crate::ui::awareness::mark_of(kind, bits, fellow);
-            if b.kind != BlipKind::Selected && !self.awareness.shows(mark) {
+            let pet = state.pets_near.get(&b.id).copied().filter(|_| pets_on);
+            if b.kind != BlipKind::Selected && !self.awareness.shows_marker(mark, pet) {
                 continue;
             }
             let off = off_of(b);
@@ -3438,6 +3684,9 @@ impl Hud {
                 }
             };
             let (px, py) = (centre.0 + bx, centre.1 + by);
+            if pet == Some(true) {
+                crate::ui::awareness::own_ring(p, (px, py), k);
+            }
             if shapes {
                 use crate::ui::awareness as aw;
                 aw::draw_mark(p, mark, (px, py), k, aw::mark_colour(mark, b.colour));
@@ -3570,8 +3819,9 @@ impl Hud {
             }
         }
         self.minimap_corpse(p, ctx, state, waypoints, (r, heading, range));
+        self.minimap_pins(p, ctx, state, (r, heading, range));
         self.minimap_waypoint(p, ctx, state, waypoints, (r, heading, range));
-        // Zoom in (+) and back out (-), from the radar's full reach to a quarter of it.
+        // Zoom in (+), to a quarter of the radar's reach, and out (-), past it over the land.
         let mut zoom_button = None;
         for i in [0, 1] {
             let br = Rect::new(
@@ -3799,11 +4049,13 @@ impl Hud {
     // The party list
     // -----------------------------------------------------------------------------------------
 
+    /// The fellowship, near death under `low` of health in the smaller sizes.
     fn party_list(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
+        low: f32,
         out: &mut Outcome,
     ) {
         let k = p.scale;
@@ -3837,6 +4089,19 @@ impl Hud {
                 rows.push((name.clone(), (*hp, *sp, *mp), *leader));
             }
         }
+        let size = self.party_size.of(rows.len());
+        if size != party::PartySize::Full {
+            let members: Vec<party::Member<'_>> = rows
+                .iter()
+                .map(|(name, (hp, sp, mp), leader)| party::Member {
+                    name,
+                    vitals: [*hp, *sp, *mp],
+                    leader: *leader,
+                })
+                .collect();
+            self.party_medallions(p, ctx, state, out, &members, (x, y), (size, low));
+            return;
+        }
         let name_style = TextStyle::new(Family::Body, 14.0, 0xFFFF_FFFF).edge(0xFF00_0000);
         let num = TextStyle::new(Family::Numerals, 12.0, 0xFFEE_E1C5).edge(0xFF00_0000);
         let hp_style = TextStyle::new(Family::BarNumbers, 16.0, 0xFFFF_FFFF).edge(0xFF33_2211);
@@ -3867,20 +4132,8 @@ impl Hud {
                 after = b.right() + 6.0 * k;
             }
             // An AI Player's modes: all five for the leader to choose from, else only its own.
-            let ai = (i > 0)
-                .then(|| party_member(state, i, name))
-                .flatten()
-                .and_then(|id| {
-                    state
-                        .ai_fellows
-                        .iter()
-                        .find(|a| a.id == id && a.in_fellowship)
-                });
-            let leads = self_leads
-                || state
-                    .fellowship_view
-                    .as_ref()
-                    .is_some_and(|f| Some(f.leader) == state.player_id);
+            let ai = party_ai(state, i, name);
+            let leads = leads_fellowship(state);
             let on_icon = ai.is_some_and(|ai| {
                 let r = Rect::new(after, y + 1.0 * k, 0.0, 21.0 * k);
                 self.ai_mode_icons(p, ctx, r, ai, leads, out)
@@ -4368,7 +4621,8 @@ impl Hud {
 
     /// The names over the people and creatures near the player, coloured by what they are, and
     /// the target marker over the selection, tinted to match. Each stands in the world at the top
-    /// of its body, so what stands in front of that hides it.
+    /// of its body, so what stands in front of that hides it, and it fades and greys
+    /// behind the nearer ones.
     fn nameplates(&mut self, p: &mut Painter<'_>, ctx: &Ctx<'_>, state: &GameState) {
         let k = p.scale;
         let target_colour = state.target.as_ref().map(|t| match t.relation {
@@ -4378,11 +4632,39 @@ impl Hud {
             Relation::Player => 0xFFB0_D8FF,
             Relation::Object => 0xFFFF_FFFF,
         });
+        self.quest_marks.follow(&state.quest_givers);
+        // What was drawn over each body, the farthest first.
+        let mut drawn: Vec<Plate> = Vec::new();
+        let in_sight = |id| state.in_sight.as_ref().is_none_or(|s| s.contains(&id));
+        // The room a mark or marker takes over `top`.
+        let over = |top: f32, x: f32, (w, h): (f32, f32)| Rect::new(x - w / 2.0, top - h, w, h);
+        let mark = (
+            crate::ui::quest_marks::ROOM.0 * k,
+            crate::ui::quest_marks::ROOM.1 * k,
+        );
         for plate in &state.nameplates {
             // Names shrink and fade with distance, further outdoors than in; the selection's
             // stays whole.
             let fade = if plate.selected { 1.0 } else { plate.nearness };
-            if fade <= 0.05 {
+            // A quest giver's mark neither shrinks nor fades: it stands on the body where the name
+            // is gone.
+            let named = fade > 0.05;
+            let giver = self.quest_giver(state, plate.id);
+            if !named {
+                if let Some(g) = giver {
+                    let (from, at) = (p.list.mark(), (plate.x, plate.y));
+                    self.quest_marks.draw(p, (plate.id, g), at, false, ctx.time);
+                    p.list.anchor_in_world(plate.id, Anchor::Top, from, at, at);
+                    let above = over(at.1, at.0, mark);
+                    if in_sight(plate.id) {
+                        drawn.push(Plate {
+                            id: plate.id,
+                            boxes: [Rect::default(), above],
+                            quads: from..p.list.quads.len(),
+                        });
+                        self.point_at_mark(ctx, plate, above);
+                    }
+                }
                 continue;
             }
             let colour = match plate.kind {
@@ -4413,6 +4695,19 @@ impl Hud {
             if let Some(b) = &bar {
                 top = self.plate_bar(p, b, (plate.x, tx, ty + p.line_height(&style)), fade);
             }
+            let foot = ty + p.line_height(&style) + bar_h;
+            let name = p.list.across(from, Rect::new(tx, top, w, foot - top));
+            let mut above = Rect::default();
+            if let Some(g) = giver {
+                above = over(top, plate.x, mark);
+                top = self.quest_marks.draw(
+                    p,
+                    (plate.id, g),
+                    (plate.x, top),
+                    plate.selected,
+                    ctx.time,
+                );
+            }
             if plate.selected {
                 if let Some(marker) = p.piece("target.marker") {
                     let mh = 26.0 * k;
@@ -4421,17 +4716,60 @@ impl Hud {
                     // Over the middle of the name as it is drawn, and its debuffs.
                     let r = Rect::new(tx + (w - mw) / 2.0, top - mh - 6.0 * k - bob, mw, mh);
                     p.sprite(&marker, r, WHITE);
+                    let wide = mw.max(above.w);
+                    above = over(name.y, plate.x, (wide, name.y - top + mh + 8.0 * k));
                 }
             }
+            let person = match plate.kind {
+                BlipKind::Npc | BlipKind::Player | BlipKind::Fellow => true,
+                BlipKind::Selected => state
+                    .target
+                    .as_ref()
+                    .is_some_and(|t| matches!(t.relation, Relation::Npc | Relation::Player)),
+                BlipKind::Creature | BlipKind::Portal | BlipKind::Item => false,
+            };
             // Drawn from where the body stood when the last frame was drawn: moved to where it
             // stands when this one is, and hidden wherever the world stands in front of it.
             p.list
                 .anchor_in_world(plate.id, Anchor::Top, from, (plate.x, plate.y), (x, y));
+            // One behind a wall has its name hidden with it.
+            if in_sight(plate.id) {
+                if person {
+                    self.named
+                        .push((Rect::new(tx, ty, w, plate.y - ty), plate.id));
+                }
+                drawn.push(Plate {
+                    id: plate.id,
+                    boxes: [name, above],
+                    quads: from..p.list.quads.len(),
+                });
+                if giver.is_some() {
+                    self.point_at_mark(ctx, plate, above);
+                }
+            }
+        }
+        self.receding.draw(p, &drawn, ctx.dt);
+    }
+
+    /// Pointed at, the mark at `r` over `plate`'s giver tells of its quest: the nearest one's,
+    /// drawn last.
+    fn point_at_mark(&mut self, ctx: &Ctx<'_>, plate: &crate::ui::game::Nameplate, r: Rect) {
+        if ctx.input.hover(&r) {
+            self.pointed_giver = Some((plate.id, plate.name.clone()));
         }
     }
 
+    /// The quest giver `id` is, where the marks show.
+    fn quest_giver<'s>(
+        &self,
+        state: &'s GameState,
+        id: pyreal_primitives::ObjectId,
+    ) -> Option<&'s QuestGiver> {
+        state.quest_givers.get(&id).filter(|_| self.marks_quests)
+    }
+
     /// A creature's health bar under its name at `(middle, name_x, under_name)`, its level
-    /// before the name and the player's own debuffs on it over the name; where the top of what
+    /// before the name and the debuffs on it over the name; where the top of what
     /// was drawn is.
     fn plate_bar(
         &self,
@@ -4483,12 +4821,19 @@ impl Hud {
         if !b.debuffs.is_empty() {
             let s = 16.0 * k;
             #[allow(clippy::cast_precision_loss)] // LINT-OK: a few icons.
-            let row = b.debuffs.len() as f32 * (s + 2.0 * k);
+            let icons = b.debuffs.len() as f32 * (s + 2.0 * k);
+            let count = TextStyle::new(Family::BarNumbers, 12.0, with_alpha(WHITE, fade))
+                .edge(with_alpha(0xFF00_0000, fade));
+            let more = (b.more > 0).then(|| format!("+{}", b.more));
+            let row = icons + more.as_ref().map_or(0.0, |t| p.measure(&count, t));
             let y = name_top - s - 3.0 * k;
             for (i, d) in b.debuffs.iter().enumerate() {
                 #[allow(clippy::cast_precision_loss)] // LINT-OK: a few icons.
                 let r = Rect::new(middle - row / 2.0 + i as f32 * (s + 2.0 * k), y, s, s);
                 debuff_icon(p, d, r, fade);
+            }
+            if let Some(t) = more {
+                p.text(&count, middle - row / 2.0 + icons, y, &t);
             }
             top = y;
         }
@@ -4524,6 +4869,11 @@ impl Hud {
             p.fill(r.inset(-k), 0xC010_0C08);
             kit::gauge(p, r, share, colour);
         }
+    }
+
+    /// The floating notices showing, oldest first.
+    pub fn notices(&self) -> impl Iterator<Item = &str> {
+        self.notices.iter().map(|(text, _)| text.as_str())
     }
 
     /// The feedback lines at the top of the screen, newest lowest, each fading out at the end.
@@ -4582,6 +4932,25 @@ const RADAR_EASE_SECONDS: f32 = 0.08;
 
 /// How far a name's line stands clear of the top of the body it names, in layout units.
 pub const NAME_CLEARANCE: f32 = 4.0;
+
+/// What the tooltip of `g`, the quest giver `id` called `name`, says and the medallion before each
+/// line: what its mark means, then its quest and what to do for it; where the server told neither,
+/// the quests its catalog has it give.
+fn quest_lines(
+    g: &QuestGiver,
+    (id, name): (pyreal_primitives::ObjectId, &str),
+    state: &GameState,
+    windows: &mut Windows,
+) -> (Vec<String>, TipMedallions) {
+    let told = [&g.title, &g.hint].into_iter().filter(|s| !s.is_empty());
+    let mut rows: Vec<_> = told.map(|s| (s.clone(), None)).collect();
+    if rows.is_empty() {
+        let wcid = state.quest_giver_wcids.get(&id).copied().unwrap_or(0);
+        rows = windows.dreamweave.quests_of((wcid, name), g.mark);
+    }
+    let sign = crate::ui::quest_marks::quest_sign(g.mark).1.to_owned();
+    std::iter::once((sign, None)).chain(rows).unzip()
+}
 
 /// The stance button: its stance's glyph before its label, on green in peace and red in a
 /// fighting stance. `true` when clicked.
@@ -4849,6 +5218,17 @@ fn slot_key(state: &GameState, action: u32, wanted: impl Fn(&KeyName) -> bool) -
         .iter()
         .map(|k| KeyName::parse(k))
         .find(|k| wanted(k))
+}
+
+/// The action that uses shortcut slot `slot` (from 0): the game's for the first eighteen, then
+/// this client's.
+fn shortcut_key_action(slot: u32) -> u32 {
+    use pyreal_client_contract::actions::pyreal::USE_SHORTCUT_19;
+    match slot {
+        ..12 => 0x1000_0042 + slot,
+        12..18 => 0x1000_0132 + slot - 12,
+        _ => USE_SHORTCUT_19.0 + slot - 18,
+    }
 }
 
 /// The key of spell bar row `row` (from 0) slot `i`: the number row, then held with Alt, Shift,
@@ -5258,6 +5638,30 @@ pub fn party_member(
         .map(|m| m.id)
 }
 
+/// The AI Player in the party list's row `row` named `name`, if they are one.
+fn party_ai<'a>(
+    state: &'a GameState,
+    row: usize,
+    name: &str,
+) -> Option<&'a pyreal_client_contract::view::AiFellowView> {
+    let id = (row > 0)
+        .then(|| party_member(state, row, name))
+        .flatten()?;
+    state
+        .ai_fellows
+        .iter()
+        .find(|a| a.id == id && a.in_fellowship)
+}
+
+/// Whether the player leads the fellowship.
+fn leads_fellowship(state: &GameState) -> bool {
+    state.fellowship.iter().any(|f| f.4 && f.0 == state.name)
+        || state
+            .fellowship_view
+            .as_ref()
+            .is_some_and(|f| Some(f.leader) == state.player_id)
+}
+
 /// The level of the party list's `row` (0 the player), or 0 when it is not known.
 fn party_level(state: &GameState, row: usize, name: &str) -> u32 {
     if row == 0 {
@@ -5270,12 +5674,22 @@ fn party_level(state: &GameState, row: usize, name: &str) -> u32 {
         .map_or(0, |m| m.level)
 }
 
-/// The fellowship's member `n` (0 the first, as the party list shows them), when they are within
-/// reach to select: the player, or someone the radar shows.
+/// The fellowship's member `n` as the party list numbers them (0 the player, then the others in the
+/// fellowship's order), when they are within reach to select: the player, or someone the radar
+/// shows.
 #[must_use]
 pub fn fellow_in_reach(state: &GameState, n: usize) -> Option<pyreal_primitives::ObjectId> {
-    let id = state.fellowship_view.as_ref()?.members.get(n)?.id;
-    (Some(id) == state.player_id || state.blips.iter().any(|b| b.id == id)).then_some(id)
+    let ids = || {
+        let members = &state.fellowship_view.as_ref()?.members;
+        Some(members.iter().map(|m| m.id))
+    };
+    if n == 0 {
+        return ids()?.find(|id| Some(*id) == state.player_id);
+    }
+    let id = ids()?
+        .filter(|id| Some(*id) != state.player_id)
+        .nth(n - 1)?;
+    state.blips.iter().any(|b| b.id == id).then_some(id)
 }
 
 /// Whether Escape lets go of the selection: in the world, with something selected, no window

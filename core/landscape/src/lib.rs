@@ -2,7 +2,8 @@
 //! detail, and which way each one stitches to its neighbours.
 //!
 //! **Depends on** `pyreal-primitives` for compass identities. **Used by** the client runtime's world streamer
-//! (`pyreal-client-runtime`), which keeps the window resident as the viewer moves.
+//! (`pyreal-client-runtime`), which keeps the window resident as the viewer moves, and the engine
+//! (`pyreal-engine`), which joins far land as retail did.
 //!
 //! **Must never** draw, read a file or know about a device: it is index arithmetic over the
 //! window's own slots, and a slot's geometry is the caller's own type.

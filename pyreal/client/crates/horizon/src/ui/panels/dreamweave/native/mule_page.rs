@@ -1,5 +1,5 @@
-//! The Mule page: DreamWeave's account mule, in five views (Items, Search, Sharing, Activity,
-//! Form). Every control sends one of DreamWeave's own `/mule` commands, or uses a Beast Effigy;
+//! The Mule page: DreamWeave's account mule, in six views (Items, Search, Sharing, Activity,
+//! Form, Fighting). Every control sends one of DreamWeave's own `/mule` commands, or uses a Beast Effigy;
 //! what DreamWeave answers is read from the chat ([`mule`]), the lists quietly.
 
 use pyreal_client_contract::UiRequest;
@@ -18,7 +18,9 @@ use crate::ui::quiet::Ask;
 use crate::ui::Outcome;
 
 /// The page's views, in their tabs' order.
-pub const VIEWS: [&str; 5] = ["Items", "Search", "Sharing", "Activity", "Form"];
+pub const VIEWS: [&str; 6] = [
+    "Items", "Search", "Sharing", "Activity", "Effigies", "Fighting",
+];
 
 /// The page's text boxes.
 pub const FILTER_FIELD: u32 = 0x0D57_0003;
@@ -29,7 +31,7 @@ pub const SHARE_FIELD: u32 = 0x0D57_0006;
 /// How long the access list stays fresh before the Sharing view reads it again, in seconds.
 const ACCESS_FRESH: f64 = 120.0;
 
-const RED: u32 = 0xFFE8_8A7A;
+pub(super) const RED: u32 = 0xFFE8_8A7A;
 
 /// When the mule's storage last showed what it holds, `ago` seconds back.
 #[must_use]
@@ -51,7 +53,7 @@ impl DreamWeave {
             0 if self.mule.salvage.is_none() => self.want(Ask::MuleSalvage),
             2 => self.want(Ask::MuleAccess),
             3 => self.want(Ask::MuleLog),
-            4 if !self.mule.status_live => self.want(Ask::MuleStatus),
+            4 | 5 if !self.mule.status_live => self.want(Ask::MuleStatus),
             _ => {}
         }
     }
@@ -98,7 +100,7 @@ impl DreamWeave {
 
     /// A button whose place is kept under `key` for the tests.
     #[allow(clippy::too_many_arguments)]
-    fn mule_button(
+    pub(super) fn mule_button(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
@@ -143,11 +145,27 @@ impl DreamWeave {
         self.mule.header = format!("{room}{level}{open}");
         p.text(&st.dim, r.x + 24.0 * k, r.y + 22.0 * k, &self.mule.header);
         let b = Rect::new(r.right() - 130.0 * k, r.y, 130.0 * k, 26.0 * k);
-        if self.mule_button(p, ctx, b, "Summon Mule", "Summon Mule", true) {
+        // A mule that died cannot be called until it has recovered.
+        let recovering = self.mule.recovering(pg.state.wall);
+        if self.mule_button(
+            p,
+            ctx,
+            b,
+            "Summon Mule",
+            "Summon Mule",
+            recovering.is_none(),
+        ) {
             self.mule.say("/mule".to_owned());
         }
         if ctx.over(&b) {
-            let tip = mule::summon_tip(self.mule.area.as_deref());
+            let mut tip = mule::summon_tip(self.mule.area.as_deref());
+            if let Some(s) = recovering {
+                let left = super::mule_fighting::left(s);
+                tip.insert(
+                    0,
+                    format!("Your mule is recovering. Summon it again in {left}."),
+                );
+            }
             self.tip = Some(("Summon Mule".to_owned(), tip));
         }
         let d = Rect::new(b.x - 128.0 * k, b.y, 120.0 * k, b.h);
@@ -178,15 +196,20 @@ impl DreamWeave {
             1 => self.search_view(p, ctx, body, pg, st),
             2 => self.sharing_view(p, ctx, body, pg, st),
             3 => self.activity_view(p, ctx, body, pg, st),
-            _ => self.form_view(p, ctx, body, pg, st, out),
+            4 => self.form_view(p, ctx, body, pg, st, out),
+            _ => self.fighting_view(p, ctx, body, pg, st, out),
         }
         // DreamWeave's last answer to the page.
         if let Some((text, refused)) = &self.mule.said {
             let mut s = st.dim;
             s.colour = if *refused { RED } else { GREEN };
             let at = Rect::new(r.x, r.bottom() - said_h + 4.0 * k, r.w, 16.0 * k);
-            let shown = p.fit(&s, text, at.w);
+            let (shown, cut) = kit::end_ellipsis(p, &s, text, at.w);
             p.text_in(&s, at, Align::Left, &shown);
+            // An answer too long for the line is said whole when pointed at.
+            if cut && ctx.over_quiet(&at) {
+                self.tip = Some(("DreamWeave's Answer".to_owned(), vec![text.clone()]));
+            }
         }
     }
 
@@ -207,7 +230,7 @@ impl DreamWeave {
         let x = well.x + 10.0 * k;
         let w = well.w - 20.0 * k;
         let mut y = well.y + 8.0 * k;
-        p.text(&st.text, x, y, "Slots used");
+        p.text(&st.text, x, y, "Slots Used");
         let used = match (self.mule.used, self.mule.cap) {
             (Some(u), Some(c)) => format!("{} of {}", grouped(u), grouped(c)),
             _ => "Not read yet".to_owned(),
@@ -259,7 +282,7 @@ impl DreamWeave {
         );
         let row = Rect::new(r.x + 4.0 * k, sy + 26.0 * k, lw - 4.0 * k, 22.0 * k);
         let on = self.mule.salvage.unwrap_or(true);
-        let label = "Combine partial salvage bags";
+        let label = "Combine Partial Salvage Bags";
         if self.mule.salvage.is_none() && self.reading(Ask::MuleSalvage) {
             self.value_busy(p, ctx, &st.dim, row, Align::Left, Ask::MuleSalvage);
         } else if let Some(v) = {
@@ -503,7 +526,7 @@ impl DreamWeave {
         if (self.mule_button(p, ctx, b, "Search", "Search", can) || entered) && can {
             self.mule_search();
         }
-        let scopes = ["Every mule", "Your mule", "One mule"];
+        let scopes = ["Every Mule", "Your Mule", "One Mule"];
         let at = match self.mule.scope {
             Scope::Every => 0,
             Scope::Mine => 1,
@@ -540,7 +563,7 @@ impl DreamWeave {
                     &ph,
                     Rect::new(ob.x + 8.0 * k, ob.y, ob.w, ob.h),
                     Align::Left,
-                    "Owner's name",
+                    "Owner's Name",
                 );
             }
         }
@@ -768,7 +791,7 @@ impl DreamWeave {
                 &ph,
                 Rect::new(boxr.x + 8.0 * k, boxr.y, boxr.w, boxr.h),
                 Align::Left,
-                "Character name",
+                "Character Name",
             );
         }
         let b = Rect::new(boxr.right() + 8.0 * k, boxr.y, bw, 24.0 * k);
@@ -787,7 +810,7 @@ impl DreamWeave {
             row,
             self.mule.share_withdraw,
             &st.text,
-            "Let them take items out as well",
+            "Let Them Take Items Out as Well",
         ) {
             self.mule.share_withdraw = v;
         }
@@ -795,7 +818,7 @@ impl DreamWeave {
             &st.dim,
             r.x,
             row.bottom() + 6.0 * k,
-            "They can see everything in your mule. Sharing covers that one character only.",
+            "They can see everything in your mule. Sharing covers every character on their account.",
         );
     }
 
@@ -816,20 +839,11 @@ impl DreamWeave {
             Mark::Piece("icon.scroll"),
             "Recent Activity",
         );
-        let b = Rect::new(r.right() - 110.0 * k, r.y - 2.0 * k, 110.0 * k, 22.0 * k);
+        // The window's Refresh reads it again; while it is read, the busy mark stands here.
         let reading = self.reading(Ask::MuleLog);
-        if self.mule_button(
-            p,
-            ctx,
-            b,
-            "Read Again",
-            if reading { "" } else { "Read Again" },
-            !reading,
-        ) {
-            self.want(Ask::MuleLog);
-        }
         if reading {
-            self.value_busy(p, ctx, &st.dim, b, Align::Centre, Ask::MuleLog);
+            let b = Rect::new(r.right() - 110.0 * k, r.y - 2.0 * k, 110.0 * k, 22.0 * k);
+            self.value_busy(p, ctx, &st.dim, b, Align::Right, Ask::MuleLog);
         }
         let list = Rect::new(r.x, r.y + 26.0 * k, r.w, r.h - 26.0 * k);
         kit::well(p, list);
@@ -920,16 +934,23 @@ impl DreamWeave {
     }
 }
 
-/// The Form view's words on how a mule takes a monster's body.
+/// The Effigies view's words on how a mule takes a monster's body, each a point of its list.
 pub const FORM_HOW: [&str; 4] = [
     "Vardo the Effigist in the Marketplace sells Beast Effigies.",
     "Use a blank effigy on a monster to attune it to that kind of monster.",
     "Land the killing blow on that kind until the effigy is full. Your pets' kills count too.",
-    "Wear a full effigy and your mule takes that monster's body on every character of your account. The effigy stays with you, so you can wear it again later.",
+    "Use a full effigy and your mule takes that monster's body on all the characters of your account. The effigy stays with you, so you can use it again later.",
 ];
 
-/// The Form view's words on the fighting mule.
-pub const FORM_FIGHTING: &str = "Outside town your mule follows you and fights. Each mule it defeats in a duel pays Marks of the Hopeslayer.";
+/// The Effigies view's hint where the mule's body would stand.
+const NO_BODY: &str = "Summon your mule to see it here.";
+const BODY_ELSEWHERE: &str = "Your mule is shown in the game window.";
+
+/// Whether an effigy of `monster` gives the form DreamWeave names `form`.
+fn gives_form(monster: &str, form: &str) -> bool {
+    let (m, f) = (monster.trim(), form.trim());
+    !m.is_empty() && (m.eq_ignore_ascii_case(f) || f.eq_ignore_ascii_case(&format!("the {m}")))
+}
 
 impl DreamWeave {
     fn form_view(
@@ -949,7 +970,7 @@ impl DreamWeave {
             r.x,
             r.y,
             Mark::Piece("menu.character"),
-            "Beast Effigies You Carry",
+            "Beast Effigies",
         );
         let list = Rect::new(r.x, r.y + 24.0 * k, lw, r.h - 24.0 * k);
         kit::well(p, list);
@@ -960,28 +981,54 @@ impl DreamWeave {
             .target
             .as_ref()
             .filter(|t| matches!(t.relation, Relation::Hostile | Relation::Engaged));
+        // The effigy in use, as DreamWeave last named its form, else as the last one used here
+        // did; a mule that has used none has none.
+        let worn: Option<String> = self
+            .mule
+            .worn_form()
+            .filter(|f| !f.eq_ignore_ascii_case(mule::PLAIN_FORM))
+            .map(str::to_owned);
+        let mut gs = st.dim;
+        gs.colour = GREEN;
+        let row_h = 46.0 * k;
+        // The effigies carried: the one in use is the row lit.
+        let lit = |p: &mut Painter<'_>, y: f32| {
+            let row = Rect::new(list.x + 4.0 * k, y, list.w - 8.0 * k, row_h - 4.0 * k);
+            p.fill(row, 0x40C8_A862);
+        };
+        let x = list.x + 10.0 * k;
+        let y0 = list.y + 4.0 * k;
         if effigies.is_empty() {
-            let mut y = list.y + 10.0 * k;
             let none =
                 "You carry no Beast Effigy. Vardo the Effigist in the Marketplace sells them.";
+            let mut y = list.y + 10.0 * k;
             for line in p.wrap(&st.dim, none, list.w - 20.0 * k) {
-                p.text(&st.dim, list.x + 10.0 * k, y, &line);
+                p.text(&st.dim, x, y, &line);
                 y += 15.0 * k;
             }
         }
-        let row_h = 46.0 * k;
         for (i, e) in effigies.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
-            let y = list.y + 4.0 * k + row_h * i as f32;
+            let y = y0 + row_h * i as f32;
             if y + row_h > list.bottom() {
                 break;
             }
-            let x = list.x + 10.0 * k;
+            let is_worn = e.state == EffigyState::Full
+                && e.monster
+                    .as_deref()
+                    .zip(worn.as_deref())
+                    .is_some_and(|(m, f)| gives_form(m, f));
+            if is_worn {
+                lit(p, y);
+            }
             let b = Rect::new(list.right() - 86.0 * k, y + 10.0 * k, 78.0 * k, 24.0 * k);
             let w = b.x - x - 10.0 * k;
-            let name = e.monster.as_deref().unwrap_or("Blank effigy");
-            let shown = p.fit(&st.text, name, w);
+            let name = e.monster.as_deref().unwrap_or("Blank Effigy");
+            let (shown, cut) = kit::end_ellipsis(p, &st.text, name, w * 0.6);
             p.text(&st.text, x, y + 4.0 * k, &shown);
+            if cut && ctx.over_quiet(&Rect::new(x, y, w, row_h)) {
+                self.tip = Some((name.to_owned(), Vec::new()));
+            }
             let mut ss = st.dim;
             ss.colour = match e.state {
                 EffigyState::Full => GREEN,
@@ -1002,8 +1049,11 @@ impl DreamWeave {
             );
             let key = format!("{} {}", e.monster.as_deref().unwrap_or("Blank"), e.id.0);
             match e.state {
+                EffigyState::Full if is_worn => {
+                    p.text_in(&gs, b, Align::Centre, "Active");
+                }
                 EffigyState::Full => {
-                    if self.mule_button(p, ctx, b, &format!("Wear {key}"), "Wear", true) {
+                    if self.mule_button(p, ctx, b, &format!("Use {key}"), "Use", true) {
                         out.requests.push(UiRequest::Use(e.id));
                         self.mule.form.clone_from(&e.monster);
                         // The level is the form's own: read again when the view next shows.
@@ -1014,9 +1064,9 @@ impl DreamWeave {
                     }
                     if ctx.over(&b) {
                         self.tip = Some((
-                            format!("Wear the {name}"),
+                            format!("Use the {name}"),
                             vec![
-                                "Your mule takes this body on every character of your account, and comes to you.".to_owned(),
+                                "Your mule takes this body on all the characters of your account, and comes to you.".to_owned(),
                             ],
                         ));
                     }
@@ -1046,82 +1096,93 @@ impl DreamWeave {
                 EffigyState::Filling => {}
             }
         }
-        // How forms work, and the fighting mule.
+        // The mule's body, and under it how forms work.
         let fx = r.x + lw + 16.0 * k;
         let fw = r.right() - fx;
-        titled(
-            p,
-            &st.card,
-            fx,
-            r.y,
-            Mark::Piece("icon.note"),
-            "How Forms Work",
+        // Each point of how effigies work under its own mark, its lines set in from it.
+        let inset = 12.0 * k;
+        let how: Vec<Vec<String>> = FORM_HOW
+            .iter()
+            .map(|para| p.wrap(&st.dim, para, fw - inset))
+            .collect();
+        #[allow(clippy::cast_precision_loss)]
+        let how_h = 26.0 * k
+            + how
+                .iter()
+                .map(|lines| 15.0 * k * lines.len() as f32 + 6.0 * k)
+                .sum::<f32>();
+        let figure = Rect::new(fx, r.y, fw, (r.h - how_h - 12.0 * k).max(80.0 * k));
+        kit::figure_ground(p, figure);
+        let near = pg.state.mule_near;
+        let words = worn.as_deref().unwrap_or("");
+        // The body stands over a foot that names its form and says it turns, clear of both.
+        let frame = kit::figure_inside(p, figure);
+        let foot_h = 22.0 * k;
+        let inside = Rect::new(frame.x, frame.y, frame.w, (frame.h - foot_h).max(0.0));
+        let foot = Rect::new(
+            frame.x + 8.0 * k,
+            inside.bottom() + 2.0 * k,
+            frame.w - 16.0 * k,
+            16.0 * k,
         );
-        let mut y = r.y + 26.0 * k;
-        for para in FORM_HOW {
-            for line in p.wrap(&st.dim, para, fw) {
-                p.text(&st.dim, fx, y, &line);
+        p.fill(
+            Rect::new(frame.x, inside.bottom(), frame.w, foot_h),
+            0x6000_0000,
+        );
+        if self.mule_popped {
+            self.mule_figure = None;
+        } else {
+            let key = self.mule.look_key(&pg.state.address, &pg.state.name);
+            self.mule_figure = Some((inside, p.list.mark(), near, key));
+        }
+        let shown = !self.mule_popped && self.mule_figure_shown;
+        if shown {
+            // Another form's body faces front.
+            let who = words
+                .bytes()
+                .fold(1_u64, |h, b| h.wrapping_mul(31) ^ u64::from(b));
+            self.mule_turn.step(ctx, k, inside, who, true);
+        } else {
+            let says = if self.mule_popped {
+                BODY_ELSEWHERE
+            } else {
+                NO_BODY
+            };
+            let lines = p.wrap(&st.dim, says, inside.w - 16.0 * k);
+            #[allow(clippy::cast_precision_loss)]
+            let mut y = inside.y + (inside.h - 15.0 * k * lines.len() as f32) / 2.0;
+            for line in &lines {
+                let at = Rect::new(inside.x, y, inside.w, 15.0 * k);
+                p.text_in(&st.dim, at, Align::Centre, line);
                 y += 15.0 * k;
             }
-            y += 6.0 * k;
         }
-        y += 10.0 * k;
+        // Its form's name at the left of the foot, and that it turns at the right.
+        let hint = if shown { crate::ui::turn::HINT } else { "" };
+        let hint_w = p.measure(&st.dim, hint);
+        let (name, cut) = kit::end_ellipsis(p, &st.text, words, foot.w - hint_w - 10.0 * k);
+        p.text_in(&st.text, foot, Align::Left, &name);
+        if cut && ctx.over_quiet(&foot) {
+            self.tip = Some((words.to_owned(), Vec::new()));
+        }
+        p.text_in(&st.dim, foot, Align::Right, hint);
+        let mut y = figure.bottom() + 12.0 * k;
         titled(
             p,
             &st.card,
             fx,
             y,
-            Mark::Piece("icon.swords"),
-            "Fighting Mule",
+            Mark::Piece("icon.note"),
+            "How Effigies Work",
         );
         y += 26.0 * k;
-        let mut gs = st.text;
-        gs.colour = GREEN;
-        let status = self.mule.status.clone();
-        let number = |n: Option<u32>| n.map_or_else(|| "Not read yet".to_owned(), grouped);
-        let rows = [
-            ("Level", status.as_ref().map(|s| s.level)),
-            ("Monster kills", status.as_ref().and_then(|s| s.kills)),
-            ("Duel wins", status.as_ref().and_then(|s| s.duel_wins)),
-        ];
-        for (label, value) in rows {
-            let row = Rect::new(fx, y, fw, 16.0 * k);
-            p.text(&st.text, fx, y, label);
-            if label == "Level" && value.is_none() && self.reading(Ask::MuleStatus) {
-                self.value_busy(p, ctx, &st.dim, row, Align::Right, Ask::MuleStatus);
-            } else {
-                p.text_in(&gs, row, Align::Right, &number(value));
+        for lines in &how {
+            p.text(&st.dim, fx, y, "\u{2022}");
+            for line in lines {
+                p.text(&st.dim, fx + inset, y, line);
+                y += 15.0 * k;
             }
-            if label == "Level" && ctx.over(&row) {
-                if let Some((to, next)) = status.as_ref().and_then(|s| s.to_next.zip(s.next_level))
-                {
-                    let tip = format!("{} experience to level {next}.", grouped(to));
-                    let more =
-                        "Each form levels on its own, from its share of the damage in kills.";
-                    self.tip = Some(("Level".to_owned(), vec![tip, more.to_owned()]));
-                }
-            }
-            y += 22.0 * k;
-        }
-        let marks = self
-            .bank
-            .balances
-            .iter()
-            .find(|(n, _)| n.starts_with("Marks of the Hopeslayer"))
-            .map_or("Not read yet", |(_, v)| v.as_str());
-        p.text(&st.text, fx, y, "Marks of the Hopeslayer");
-        p.text_in(&gs, Rect::new(fx, y, fw, 16.0 * k), Align::Right, marks);
-        y += 22.0 * k;
-        p.text(&st.text, fx, y, "Form worn");
-        let worn = status.as_ref().map_or_else(
-            || self.mule.form.as_deref().unwrap_or("Not known yet"),
-            mule::Status::form_words,
-        );
-        p.text_in(&gs, Rect::new(fx, y, fw, 16.0 * k), Align::Right, worn);
-        y += 22.0 * k;
-        for line in p.wrap(&st.dim, FORM_FIGHTING, fw) {
-            p.text(&st.dim, fx, y, &line);
-            y += 15.0 * k;
+            y += 6.0 * k;
         }
     }
 }
@@ -1132,4 +1193,18 @@ enum Row {
     Item(String, u32),
     More(u32, Option<String>),
     Note(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gives_form;
+
+    #[test]
+    fn an_effigy_gives_the_form_named_for_its_monster() {
+        assert!(gives_form("Bokrok Lugian", "bokrok lugian"));
+        assert!(gives_form("Bokrok Lugian", "the Bokrok Lugian"));
+        assert!(!gives_form("Bokrok Lugian", "Lugian"));
+        assert!(!gives_form("", ""));
+        assert!(!gives_form("Tusker", "Mule Vendor"));
+    }
 }

@@ -616,7 +616,7 @@ fn an_argument_out_of_range_gives_an_answer_not_an_error() {
     // A list the client has no room for is refused rather than built.
     let mut vm = Vm::new().expect("vm");
     let r = conform::run(&mut vm, &[case("listfromrange[0,1e12]", "", None)]).expect("ran");
-    assert!(r[0].pyreal.contains("at most 65536"), "{}", r[0].pyreal);
+    assert!(r[0].pyreal.contains("up to 65536"), "{}", r[0].pyreal);
 }
 
 #[test]

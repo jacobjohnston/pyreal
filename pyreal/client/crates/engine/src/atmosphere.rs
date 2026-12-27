@@ -11,7 +11,7 @@ use glam::{Vec2, Vec3, Vec4};
 
 use crate::camera::Camera;
 use crate::gpu::Gpu;
-use crate::heavens::HeavensNow;
+use crate::heavens::{DeckNow, HeavensNow};
 use crate::sky::SkyLight;
 
 /// The planet's radius and the atmosphere's outer radius in the sky model, kilometres.
@@ -64,19 +64,31 @@ pub fn fog_end_for(fog_end: f32, far: f32) -> f32 {
 /// Where the haze begins and where it reaches its full depth, metres: the world fog's range (to
 /// `far`, the loaded land's edge, and stretched with it past [`HAZE_REACH`]) stretched by one
 /// over `density`, so a thinner haze reaches as deep only farther off; none at all at nought.
-/// A blizzard's fog ([`crate::sky::Weather::holds_fog`]) is the day group's own, to `far`.
+/// A blizzard's fog ([`crate::sky::Air::held`]) is the day group's own, to `far`.
 #[must_use]
 pub fn haze_range(light: &SkyLight, far: f32, density: f32) -> (f32, f32) {
     if density <= 0.0 {
         return (1.0e9, 2.0e9);
     }
-    if light.weather.holds_fog() {
-        let end = light.fog_end.min(far).max(1.0);
-        return (light.fog_start.min(end * 0.6), end);
-    }
+    let held = held_range(light, far);
     let end = fog_end_for(light.fog_end, far).min(far).max(50.0);
     let start = light.fog_start.min(end * 0.6);
-    (start, start + (end - start) / density)
+    let own = (start, start + (end - start) / density);
+    toward_held(own, held, light.air().held)
+}
+
+/// The world fog where the day group itself puts it, to `far` metres.
+#[must_use]
+pub fn held_range(light: &SkyLight, far: f32) -> (f32, f32) {
+    let end = light.fog_end.min(far).max(1.0);
+    (light.fog_start.min(end * 0.6), end)
+}
+
+/// The fog's range `own` brought `share` (0 to 1) of the way to the range `held`.
+#[must_use]
+pub fn toward_held(own: (f32, f32), held: (f32, f32), share: f32) -> (f32, f32) {
+    let mix = |a: f32, b: f32| a * (1.0 - share) + b * share;
+    (mix(own.0, held.0), mix(own.1, held.1))
 }
 
 /// The direction toward the sun as the sky sees it: the dats' bearing, at their elevation by
@@ -319,8 +331,10 @@ impl Atmosphere {
         clouds: &crate::clouds::CloudFrame,
     ) {
         use pyreal_primitives::num::math::cosf;
-        let (mie, overcast) = light.weather.haze();
-        let key = [mie.to_bits(), 0];
+        let air = light.air();
+        let (mie, overcast) = (air.haze, air.overcast);
+        // The tables are made anew a sixteenth of the haze at a time as the sky turns.
+        let key = [(mie * 16.0).round().to_bits(), 0];
         self.stale = self.made_for != Some(key);
         self.made_for = Some(key);
         let sun = sky_sun(light);
@@ -345,11 +359,7 @@ impl Atmosphere {
         let (fog_start, fog_end) = haze_range(light, camera.far, self.fog_density);
         // Falling snow hides the distance far sooner than rain; a blizzard's held fog already
         // reaches only as far as its region says.
-        let thick = if light.weather.holds_fog() {
-            1.0
-        } else {
-            1.0 + 1.6 * self.snowfall.max(0.0)
-        };
+        let thick = 1.0 + 1.6 * self.snowfall.max(0.0) * (1.0 - air.held);
         let (fog_start, fog_end) = (fog_start / thick, fog_end / thick);
         let depth = if self.fog_density > 0.0 {
             HAZE_DEPTH.1 + (HAZE_DEPTH.0 - HAZE_DEPTH.1) * day
@@ -411,6 +421,31 @@ impl Atmosphere {
         }
         // The deck.
         let deck = heavens.and_then(|h| h.deck);
+        let leaving = heavens.and_then(|h| h.leaving);
+        // As the sky turns, a flat deck fades out before the next one fades in; the volumetric
+        // clouds have their own way ([`crate::clouds::rows`]).
+        let deck = match (deck, leaving) {
+            (Some(d), Some((old, t))) if clouds.on => Some(DeckNow {
+                opacity: old.opacity + (d.opacity - old.opacity) * t,
+                brightness: old.brightness + (d.brightness - old.brightness) * t,
+                ..d
+            }),
+            (Some(_), Some((old, t))) if t < 0.5 => Some(DeckNow {
+                opacity: old.opacity * (1.0 - 2.0 * t),
+                ..old
+            }),
+            (Some(d), Some((_, t))) => Some(DeckNow {
+                opacity: d.opacity * (2.0 * t - 1.0),
+                ..d
+            }),
+            _ => deck,
+        };
+        // An ambience's own clouds show whole at every hour of every day.
+        let deck = deck.map(|d| DeckNow {
+            opacity: d.opacity + (1.0 - d.opacity) * clouds.own,
+            brightness: d.brightness + (1.0 - d.brightness) * clouds.own,
+            ..d
+        });
         f32s(&mut c, &deck.map_or([0.0; 4], |d| d.deck.laying));
         f32s(
             &mut c,
@@ -424,12 +459,19 @@ impl Atmosphere {
                 ]
             }),
         );
-        for x in [deck.map_or(none, |d| d.texture), 0, 0, 0] {
+        for x in [
+            deck.map_or(none, |d| d.texture),
+            clouds.closed.clamp(0.0, 1.0).to_bits(),
+            leaving.map_or(none, |(d, _)| d.texture),
+            clouds.overcast.clamp(0.0, 1.0).to_bits(),
+        ] {
             c.extend_from_slice(&x.to_le_bytes());
         }
         f32s(
             &mut c,
-            &deck.map_or([0.0; 4], |d| [d.scroll.x, d.scroll.y, 0.0, 0.0]),
+            &deck.map_or([0.0; 4], |d| {
+                [d.scroll.x, d.scroll.y, clouds.struck.x, clouds.struck.y]
+            }),
         );
         // The stars, hidden where the deck covers the sky, and the sun's disc.
         #[allow(clippy::cast_possible_truncation)]
@@ -443,6 +485,7 @@ impl Atmosphere {
         f32s(&mut c, &[disc, disc * 0.98, disc * 0.94, cos_r]);
         for row in crate::clouds::rows(
             deck.as_ref(),
+            leaving.as_ref(),
             &self.cloud_knobs,
             self.cloud_detail,
             light,

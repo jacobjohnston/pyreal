@@ -83,6 +83,7 @@ const fn kind_word(kind: NavKind) -> &'static str {
         NavKind::Checkpoint => "Checkpoint",
         NavKind::Portal => "Portal",
         NavKind::Recall => "Recall",
+        NavKind::Item => "Item",
         NavKind::Pause => "Wait",
         NavKind::Chat => "Chat line",
         NavKind::Vendor => "Vendor",
@@ -1131,13 +1132,13 @@ impl Pen<'_, '_, '_, '_> {
             Item::new("first", &format!("{verb} step 1")).not(why.as_deref()),
             Item::new("nearest", &format!("{verb} the nearest step")).not(why.as_deref()),
             Item::new("selected", &format!("{verb} the selected step")).not(why.as_deref().or(one)),
-            Item::new("follow leader", "Follow the fellowship's leader")
+            Item::new("follow leader", "Follow the fellowship leader")
                 .ruled()
                 .not(v.follow_refused.as_deref())
-                .says("Follow the leader instead of a route, through portals too."),
+                .says("Follow the fellowship leader instead of a route. Enable Follow Through Portals to follow through portals."),
             Item::new("follow player", &follow)
                 .not(v.follow_refused.as_deref().or(no_player))
-                .says("Follow this player instead of a route."),
+                .says("Follow the selected player instead of a route."),
         ]
     }
 

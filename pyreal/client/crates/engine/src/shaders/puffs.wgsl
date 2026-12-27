@@ -30,6 +30,8 @@ const PUFF_KINDS: u32 = 31u;
 // drops out of it; all of them at its default, which only order-independent translucency draws.
 override PUFF_ONLY: u32 = 31u;
 const PUFF_SMOKE: u32 = 3u;
+// Dust (`puffs::DUST`).
+const PUFF_DUST: u32 = 4u;
 // A frost elemental's snow (`puffs::SNOW`), marched with steam.
 const PUFF_SNOW: u32 = 6u;
 // A room's haze (`puffs::HAZE`), marched with steam: a glow of its picture's colour.

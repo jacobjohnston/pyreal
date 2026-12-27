@@ -63,7 +63,7 @@ impl UpdateCheck {
 
     /// Check once this run.
     pub fn start(&mut self) {
-        self.start_using(download);
+        self.start_using(|url| download(url, update::MAX_RELEASE_BYTES));
     }
 
     /// [`Self::start`], with `fetch` reading an address on the reading thread.
@@ -132,12 +132,6 @@ impl UpdateCheck {
         })
     }
 
-    /// The page of the release the notice names.
-    #[must_use]
-    pub fn page(&self) -> Option<&str> {
-        self.cache.notice(&self.current).map(|r| r.url.as_str())
-    }
-
     fn save(&self) {
         if let Err(e) = self.cache.save(&self.dir) {
             tracing::info!("the update check's answer was not kept: {e}");
@@ -157,13 +151,14 @@ impl UpdateCheck {
     }
 }
 
-/// The bytes at `url`, over https all the way: a plain GET naming only Pyreal and its version.
-fn download(url: &str) -> Result<Vec<u8>, String> {
-    read(url, true)
+/// The bytes at `url`, at most `limit`, over https all the way: a plain GET naming only Pyreal and
+/// its version.
+pub(crate) fn download(url: &str, limit: usize) -> Result<Vec<u8>, String> {
+    read(url, limit, true)
 }
 
 /// [`download`], over plain http too for the tests' own server.
-fn read(url: &str, https_only: bool) -> Result<Vec<u8>, String> {
+fn read(url: &str, limit: usize, https_only: bool) -> Result<Vec<u8>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(format!("Pyreal/{VERSION}"))
         .timeout_global(Some(std::time::Duration::from_secs(TIMEOUT_SECS)))
@@ -173,7 +168,7 @@ fn read(url: &str, https_only: bool) -> Result<Vec<u8>, String> {
     let mut resp = agent.get(url).call().map_err(|e| e.to_string())?;
     resp.body_mut()
         .with_config()
-        .limit(update::MAX_RELEASE_BYTES as u64)
+        .limit(limit as u64)
         .read_to_vec()
         .map_err(|e| e.to_string())
 }
@@ -241,7 +236,6 @@ mod tests {
         check.start_using(answer("0.1.3", &reads));
         check.wait();
         assert_eq!(check.notice().unwrap().version, "0.1.3");
-        assert_eq!(check.page(), Some(SITE_PAGE));
         // Once a run.
         check.start_using(|_| panic!("checked twice in a run"));
         assert!(check.reading.is_none());
@@ -308,11 +302,6 @@ mod tests {
             check.start_using(network(site, "0.2.1", &read));
             check.wait();
             assert_eq!(check.notice().unwrap().version, "0.2.1", "{name}");
-            assert_eq!(
-                check.page(),
-                Some(&*format!("{REPO}/releases/tag/v0.2.1")),
-                "{name}: the page is the release's own"
-            );
             assert_eq!(read.lock().unwrap().len(), 2, "{name}");
             let _ = std::fs::remove_dir_all(&d);
         }
@@ -340,7 +329,6 @@ mod tests {
         check.start_using(network(Ok(pre), "0.2.0", &read));
         check.wait();
         assert!(check.notice().is_none());
-        assert!(check.page().is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -402,10 +390,9 @@ mod tests {
         let site = format!("{base}/release.json");
         let repo = format!("{base}/repo");
         let mut check = UpdateCheck::open(&d, Some(&site), Some(&repo), "0.2.0");
-        check.start_using(|url| read(url, false));
+        check.start_using(|url| read(url, update::MAX_RELEASE_BYTES, false));
         check.wait();
         assert_eq!(check.notice().unwrap().version, "0.2.1");
-        assert_eq!(check.page(), Some(&*format!("{repo}/releases/tag/v0.2.1")));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -419,17 +406,16 @@ mod tests {
         let d = tmp("http-site");
         let site = format!("{base}/release.json");
         let mut check = UpdateCheck::open(&d, Some(&site), None, "0.2.0");
-        check.start_using(|url| read(url, false));
+        check.start_using(|url| read(url, update::MAX_RELEASE_BYTES, false));
         check.wait();
         assert_eq!(check.notice().unwrap().version, "0.2.1");
-        assert_eq!(check.page(), Some(&*format!("{base}/")));
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn the_real_read_refuses_plain_http() {
         let base = serve(&[("/release.json", 200, "{}")]);
-        assert!(download(&format!("{base}/release.json")).is_err());
+        assert!(download(&format!("{base}/release.json"), 1024).is_err());
     }
 
     #[test]

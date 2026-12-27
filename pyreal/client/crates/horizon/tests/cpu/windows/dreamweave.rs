@@ -3,6 +3,7 @@
 
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::ui::game::{ChatLine, GameState};
+use pyreal_horizon::ui::panels::dreamweave::native;
 use pyreal_horizon::ui::panels::WindowId;
 
 use crate::Harness;
@@ -129,7 +130,7 @@ fn the_dreamweave_window_stays_with_rynthsuite_off() {
     assert!(h.ui.windows.is_open(WindowId::DreamWeave));
 }
 
-/// Server-Specific Interfaces off: on DreamWeave its window is not offered and shuts, nothing is
+/// Show DreamWeave Interface off: on DreamWeave its window is not offered and shuts, nothing is
 /// asked of the server, and its lines read as the server says them; a sign-in code stays hidden.
 /// On again, all of it comes back.
 #[test]
@@ -209,7 +210,10 @@ fn server_specific_interfaces_off_leaves_dreamweave_as_any_other_server() {
     assert!(h.ui.windows.offers(WindowId::DreamWeave));
     chat.retain(|c| c != "/myquests");
     assert_eq!(chat.first().map(String::as_str), Some("/realm"));
-    assert_eq!(messages, 2, "the quest tracker and the route feed");
+    assert_eq!(
+        messages, 4,
+        "the quest tracker, the route feed, the pins and the commands"
+    );
 }
 
 #[test]
@@ -251,7 +255,7 @@ fn the_dreamweave_window_is_offered_only_there_reads_on_opening_and_draws_every_
         .lines()
         .iter()
         .any(|l| l.text.starts_with("[BANK]")));
-    for page in 0..pyreal_horizon::ui::panels::dreamweave::native::PAGES.len() {
+    for page in 0..native::PAGES.len() {
         h.ui.windows.dreamweave.page = page;
         h.frame(&state);
         assert!(h.ui.windows.is_open(WindowId::DreamWeave), "page {page}");
@@ -260,6 +264,30 @@ fn the_dreamweave_window_is_offered_only_there_reads_on_opening_and_draws_every_
     h.frame(&on(None));
     assert!(!h.ui.windows.is_open(WindowId::DreamWeave));
     assert!(!h.ui.windows.offers(WindowId::DreamWeave));
+}
+
+#[test]
+fn a_page_number_that_names_no_page_opens_the_overview() {
+    let state = on(Some("dreamweave"));
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    // A number from before Mods was a page still names a page, and it is drawn.
+    for page in 0..native::PAGES.len() {
+        h.ui.windows.dreamweave.page = page;
+        h.frame(&state);
+        assert_eq!(h.ui.windows.dreamweave.page, page);
+    }
+    // One past the last, or far past it, shows the Overview.
+    for page in [native::PAGES.len(), 99, usize::MAX] {
+        h.ui.windows.dreamweave.page = page;
+        h.frame(&state);
+        assert_eq!(h.ui.windows.dreamweave.page, native::OVERVIEW_PAGE);
+        assert!(h.ui.windows.is_open(WindowId::DreamWeave), "page {page}");
+    }
+    // Each page has its own mark and name.
+    assert_eq!(native::PAGES[native::SERVER_PAGE], "Server");
+    assert_eq!(native::PAGES[native::MODS_PAGE], "Mods");
 }
 
 #[test]
@@ -275,7 +303,8 @@ fn the_quest_tracker_is_subscribed_once_in_the_world_and_its_feed_read() {
                 .requests
                 .into_iter()
                 .filter_map(|r| match r {
-                    UiRequest::DreamWeaveMessage(b) => Some(b),
+                    // The others' asks have tests of their own.
+                    UiRequest::DreamWeaveMessage(b) if matches!(b[0], 0x0C | 0x14) => Some(b),
                     _ => None,
                 }),
         );
@@ -356,7 +385,9 @@ fn the_busy_mark_shows_while_a_read_is_pending_and_goes_when_it_ends() {
     let state = on(Some("dreamweave"));
     let mut h = Harness::with_built_in_art();
     h.frame(&state);
-    h.ui.windows.dreamweave.page = 3;
+    h.ui.windows.dreamweave.page = native::BANK_PAGE;
+    // The sale proceeds switch is known, so the Bank page reads only the bank.
+    h.ui.windows.dreamweave.proceeds_to_bank = Some(true);
     h.ui.windows.open(WindowId::DreamWeave, 0.0);
     h.frame(&state);
     // Where the character is is read first, and the bank waits its turn: both show the mark.
@@ -403,7 +434,7 @@ fn the_busy_mark_shows_while_a_read_is_pending_and_goes_when_it_ends() {
 
 #[test]
 fn a_place_in_the_dreamweave_window_is_a_link_that_sets_the_waypoint_there() {
-    use pyreal_horizon::ui::panels::dreamweave::{links, native};
+    use pyreal_horizon::ui::panels::dreamweave::links;
     let state = on(Some("dreamweave"));
     let mut h = Harness::with_built_in_art();
     h.frame(&state);
@@ -481,13 +512,16 @@ fn sample_lines() -> Vec<ChatLine> {
         "  Enhanced Strength (enhstrength) - rank 2/10, next rank costs 1 point",
         "  Enhanced Endurance (enhendurance) - rank 0/10, next rank costs 1 point",
         "  Enhanced Coordination (enhcoordination) - rank 0/10, next rank costs 1 point",
+        "-- Enhanced Skill (0/2 learned) --",
+        "  Enhanced Creature Enchantment (enhanced_creatureenchantment) - rank 0/3, next rank costs 1 point",
+        "  Enhanced War Magic (enhanced_warmagic) - rank 0/3, next rank costs 1 point",
         "-- Enhanced Vital (0/3 learned) --",
         "  Enhanced Health (enhhealth) - rank 0/10, next rank costs 1 point",
         "Multi-Shot (multishot)",
         "  Your missile attacks loose extra arrows, bolts or darts at monsters near your target.",
-        "  Rank 1: one extra missile at 50% damage.",
-        "  Rank 2: two extra missiles at 50% damage.",
-        "  Rank 3: two extra missiles at 75% damage.",
+        "Rank 1: one extra missile at 50% damage.",
+        "Rank 2: two extra missiles at 50% damage.",
+        "Rank 3: two extra missiles at 75% damage.",
         "  Max rank: 3. Cost per rank: 2, 4, 6. Your rank: 1.",
         "=== Level Leaderboard (Top 20) ===\n1. Alpha - 344\n2. Bravo - 330\n3. Tester - 301\n4. Delta - 299\n5. Echo - 290\n6. Foxtrot - 288\n7. Golf - 280",
         "=== Banked Pyreals Leaderboard (Top 20) ===\n1. Rich - 9,000,000,000\n2. Richer - 8,000,000,000\n...\n40. Tester (your account) - 12,345,678",
@@ -554,8 +588,9 @@ fn draw_the_dreamweave_window_for_a_person_to_look_at() {
         h.ui.windows.dreamweave.wanted.clear();
         h.frame(&state);
     }
-    for (view, name) in ["tracked", "log", "find", "stamps"].iter().enumerate() {
-        h.ui.windows.dreamweave.page = 1;
+    // The Dailies view between them has an instrument of its own.
+    for (view, name) in [(0, "tracked"), (1, "log"), (2, "find"), (4, "stamps")] {
+        h.ui.windows.dreamweave.page = native::QUESTS_PAGE;
         h.ui.windows.dreamweave.quest_view = view;
         h.ui.windows.dreamweave.log_chosen = Some(1);
         h.ui.windows.dreamweave.find_chosen = Some(0);
@@ -574,19 +609,20 @@ fn draw_the_dreamweave_window_for_a_person_to_look_at() {
         crate::ui_shots::write(&dir.join("dreamweave-quests-place-link.png"), &h, &art);
         h.move_to(900.0, 500.0);
     }
-    for (i, name) in [
-        "overview",
-        "quests",
-        "abilities",
-        "bank",
-        "mule",
-        "leaderboards",
-        "server",
-    ]
-    .iter()
-    .enumerate()
-    {
+    for (i, name) in native::PAGES.iter().enumerate() {
+        let name = name.to_lowercase();
         h.ui.windows.dreamweave.page = i;
+        h.ui.windows.dreamweave.wanted.clear();
+        h.frame(&state);
+        h.frame(&state);
+        crate::ui_shots::write(&dir.join(format!("dreamweave-{name}.png")), &h, &art);
+    }
+    // The Bank's form for a currency that goes in whole, and for keys taken out by their uses.
+    h.ui.windows.dreamweave.page = native::BANK_PAGE;
+    h.ui.windows.dreamweave.proceeds_to_bank = Some(true);
+    for (name, act) in [("bank-keys", 0), ("bank-withdraw-keys", 1)] {
+        h.ui.windows.dreamweave.bank_act = act;
+        h.ui.windows.dreamweave.bank_cur = 2;
         h.ui.windows.dreamweave.wanted.clear();
         h.frame(&state);
         h.frame(&state);
@@ -652,20 +688,15 @@ fn draw_the_dreamweave_window_reading_for_a_person_to_look_at() {
     let art = h.ui.art.clone();
     h.frame(&state);
     h.ui.windows.open(WindowId::DreamWeave, 0.0);
-    for (page, name) in [
-        "overview",
-        "quests",
-        "abilities",
-        "bank",
-        "mule",
-        "leaderboards",
-    ]
-    .iter()
-    .enumerate()
-    {
+    // Each page that reads as it opens.
+    for (page, name) in native::PAGES.iter().enumerate() {
+        if page == native::SERVER_PAGE {
+            continue;
+        }
+        let name = name.to_lowercase();
         h.ui.windows.dreamweave.page = page;
         h.ui.windows.dreamweave.page_shown(page);
-        if page == 2 {
+        if page == native::ABILITIES_PAGE {
             for line in [
                 "Class abilities:",
                 "  Multi-Shot (multishot) - rank 1/3, next rank costs 4 points",
@@ -971,7 +1002,7 @@ fn find_quests_by_experience() -> (crate::Harness, GameState, pyreal_horizon::dr
     h.ui.windows.open(WindowId::DreamWeave, 0.0);
     share_quests(&mut h.ui.windows.dreamweave.quests);
     let dw = &mut h.ui.windows.dreamweave;
-    (dw.page, dw.quest_view, dw.find_filter) = (1, 2, 2);
+    (dw.page, dw.quest_view, dw.find_filter) = (native::QUESTS_PAGE, 2, 2);
     (dw.find_sort, dw.find_descending) = (1, true);
     for _ in 0..400 {
         h.ui.windows.dreamweave.wanted.clear();
@@ -1111,7 +1142,7 @@ fn the_ability_guide_draws_every_entry_from_the_character_s_skills_or_an_example
     let mut h = Harness::with_built_in_art();
     h.frame(&state);
     h.ui.windows.open(WindowId::DreamWeave, 0.0);
-    h.ui.windows.dreamweave.page = 2;
+    h.ui.windows.dreamweave.page = native::ABILITIES_PAGE;
     h.ui.windows.dreamweave.ability_filter = GUIDE_FILTER;
     h.frame(&state);
     // Every ability and the passives draw, with the character's skills and with an example.
@@ -1225,7 +1256,7 @@ fn draw_the_ability_guide_for_a_person_to_look_at() {
         ("passives", Some(Entry::Passives), false, ""),
         ("search", Some(guide_entry("Thorns")), false, "shield"),
     ];
-    h.ui.windows.dreamweave.page = 2;
+    h.ui.windows.dreamweave.page = native::ABILITIES_PAGE;
     for (name, chosen, example, search) in shots {
         let dw = &mut h.ui.windows.dreamweave;
         dw.ability_filter = GUIDE_FILTER;
