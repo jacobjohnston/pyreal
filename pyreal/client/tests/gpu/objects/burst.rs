@@ -21,7 +21,7 @@ const CREATURE: u32 = 0x10;
 
 /// Every distinct dressed creature the recorded sessions' creates carry: a setup, a position in
 /// the world and a dress of its own (palettes or pictures).
-fn dressed_bodies() -> Vec<ObjectCreatePayload> {
+pub(super) fn dressed_bodies() -> Vec<ObjectCreatePayload> {
     let root =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/message-corpus");
     let mut dirs: Vec<_> = std::fs::read_dir(&root)

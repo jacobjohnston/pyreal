@@ -53,6 +53,13 @@ impl<S: Shell> App<S> {
         &self.events
     }
 
+    /// Seconds each step of the last frame took, in [`crate::frame::FrameStep::ORDER`], for the
+    /// timing benches.
+    #[must_use]
+    pub const fn step_seconds(&self) -> [f32; crate::frame::STEPS] {
+        self.perf_steps
+    }
+
     /// The sound subsystem, for the tests and for the report line.
     pub fn audio_mut(&mut self) -> Option<&mut crate::audio::Audio> {
         self.audio.as_mut()

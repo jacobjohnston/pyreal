@@ -65,6 +65,25 @@ fn unit(h: u32) -> f32 {
     v
 }
 
+/// The most flakes a frame sheds: past it every puff sheds fewer.
+const FLAKES_MOST: f32 = 1500.0;
+/// How much of the way to its new count a puff's flakes go a frame.
+const FLAKES_PACE: f32 = 0.1;
+
+/// How many flakes a puff sheds where `puffs` were drawn last, each shedding `was`.
+#[must_use]
+#[allow(clippy::cast_precision_loss)] // a few thousand
+pub fn shed(puffs: u32, was: f32) -> f32 {
+    let to = (FLAKES_MOST / puffs.max(1) as f32).clamp(1.0, FLAKES as f32);
+    was + (to - was) * FLAKES_PACE
+}
+
+/// How much of each of a puff's flakes shows where it sheds `shed` of them.
+pub fn shown(shed: f32) -> impl Iterator<Item = f32> {
+    #[allow(clippy::cast_precision_loss)] // ten
+    (0..FLAKES).map(move |j| (shed - j as f32).clamp(0.0, 1.0))
+}
+
 /// The flakes of a particle seeded `seed`, `seconds` into its life (`age` of it), its ball
 /// `reach` metres, seen from `far` metres: each whirling round it at its own pace and sinking,
 /// swelling in and out with its particle.
@@ -99,4 +118,23 @@ pub fn flakes(
             glint,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)] // ten
+    fn a_few_puffs_shed_every_flake_and_a_crowds_fewer_a_little_at_a_time() {
+        let whole = FLAKES as f32;
+        assert!((shed(150, whole) - whole).abs() < 1e-4);
+        assert!(shown(whole).all(|s| s >= 1.0));
+        let first = shed(1000, whole);
+        assert!(first < whole && first > whole * 0.9, "{first}");
+        let settled = (0..200).fold(whole, |s, _| shed(1000, s));
+        assert!((settled - 1.5).abs() < 0.01, "{settled}");
+        let part: Vec<f32> = shown(1.5).take(3).collect();
+        assert_eq!(part, [1.0, 0.5, 0.0]);
+    }
 }

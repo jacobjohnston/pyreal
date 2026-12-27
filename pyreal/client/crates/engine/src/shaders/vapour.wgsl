@@ -24,14 +24,18 @@ const VAPOUR_NEAR: u32 = 24u;
 // A smoke ball's spread over its reach, and how opaque a crossed ball must be to count.
 const VAPOUR_SMOKE_SPREAD: f32 = 0.42;
 const VAPOUR_LEAST: f32 = 0.0015;
-// How thick smoke is (`smokes_kind`), and its own lumps' share of its shade.
-const VAPOUR_SMOKE_THICK: f32 = 3.0;
-// How strong it is where it starts to thin away to its edge.
+// How strong smoke is where it starts to thin away to its edge, and its own lumps' share of its
+// shade.
 const VAPOUR_SMOKE_THIN: f32 = 0.9;
 const VAPOUR_SMOKE_LUMP: f32 = 1.0;
+// How much thicker the grains the march finds in dust make it, and snow's fine lumps it.
+const VAPOUR_DUST: f32 = 2.0;
+const VAPOUR_SNOW: f32 = 2.0;
 // The share of the lamps' light it takes where it is thin (deeper in, it shades them as it does the
 // sky), half of it gray.
 const VAPOUR_SMOKE_LAMPS: f32 = 0.5;
+// How much nearer a whirl's own light its march looks than its balls' middles are.
+const VAPOUR_WHIRL_LAMPS: f32 = 3.0;
 // How gently it thins out at its edge (`SMOKES_EDGE` is the march's).
 const VAPOUR_SMOKE_EDGE: f32 = 0.5;
 // How strong a body is over all a view crosses, beside its strongest there (a bell curve's own mean).
@@ -83,10 +87,16 @@ fn vapour_kind(i: u32) -> u32 {
     return (particles[i].material >> 23u) & PUFF_KINDS;
 }
 
+// Whether a kind is a creature's smoke, dust or whirl (`smoke.wgsl`'s), the last two in a crowd's
+// stead (`crowding.rs`).
+fn vapour_smokes(kind: u32) -> bool {
+    return kind >= PUFF_SMOKE && kind <= SMOKES_WHIRLING;
+}
+
 // A ball's shape: how far its middle is moved down (x), its spread across (y) and up (z), its
 // reach (w).
 fn vapour_shape_of(j: u32, kind: u32) -> vec4<f32> {
-    if (kind == PUFF_SMOKE) {
+    if (vapour_smokes(kind)) {
         let b = smokes_ball(j);
         return vec4<f32>(0.0, b.w * VAPOUR_SMOKE_SPREAD, b.w * VAPOUR_SMOKE_SPREAD, b.w);
     }
@@ -97,14 +107,14 @@ fn vapour_shape_of(j: u32, kind: u32) -> vec4<f32> {
         let wide = gas_wide(j);
         return vec4<f32>(2.0 * s * (1.0 - flat), s * wide, s * flat, b.w * wide);
     }
-    return vec4<f32>(0.0, s, s, b.w);
+    return vec4<f32>(0.0, s, s, b.w * select(1.0, SNOW_CUT, kind == PUFF_SNOW));
 }
 
 // How thick ball `j` is a metre at its middle (x), and its strength (y).
 fn vapour_thick(j: u32, kind: u32) -> vec2<f32> {
-    if (kind == PUFF_SMOKE) {
+    if (vapour_smokes(kind)) {
         let w = SMOKES_STRENGTH * clamp(particles[j].alpha, 0.0, 1.0);
-        return vec2<f32>(w / max(smokes_ball(j).w, 1e-3), w);
+        return vec2<f32>(w / max(smokes_ball(j).w, 1e-3) * select(1.0, VAPOUR_DUST, kind == PUFF_DUST), w);
     }
     let w = puff_weight(j);
     let s = max(puff_ball(j).w * PUFF_SPREAD, 1e-4);
@@ -114,7 +124,7 @@ fn vapour_thick(j: u32, kind: u32) -> vec2<f32> {
         let wide = gas_wide(j);
         thick *= GAS_POOL_THICKNESS / (wide * wide * flat);
     }
-    return vec2<f32>(thick, w);
+    return vec2<f32>(thick * select(1.0, VAPOUR_SNOW, kind == PUFF_SNOW), w);
 }
 
 @vertex
@@ -143,7 +153,7 @@ fn fs_vapour_light(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let kind = vapour_kind(j);
     let p = particles[j];
     let indoor = p.cell != 0u;
-    let smoke = kind == PUFF_SMOKE;
+    let smoke = vapour_smokes(kind);
     gas_sinks = false;
     if (kind == PUFF_GAS) {
         gas_sinks = puff_body_of(first).w > 0.5;
@@ -155,7 +165,7 @@ fn fs_vapour_light(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         if (smoke) {
             let fk = smokes_kind(kind);
             let hue = pow(puff_tint(p.flags), vec3<f32>(fk.lift));
-            let deep = max(mix(vec3<f32>(luma(hue)), hue, SMOKES_HUE), vec3<f32>(0.0));
+            let deep = max(mix(vec3<f32>(luma(hue)), hue, select(SMOKES_HUE, 1.0, fk.grit > 0.0)), vec3<f32>(0.0));
             return vec4<f32>(mix(vec3<f32>(SMOKES_DARKEST), vec3<f32>(1.0), deep) * fk.albedo, 0.0);
         }
         return steam_tint(kind, puff_seed(first));
@@ -248,8 +258,12 @@ fn fs_vapour_light(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
             lamps = lamps_held_open(lamp_light(here, up, up, 1.0, vec3<f32>(0.0),
                                                G_VOLUME_LIT | select(0u, G_INDOOR, indoor), max(view_depth_at(here), 0.1),
                                                select(frame.params.zw * 0.5, on, on.x >= 0.0), false).diffuse, indoor)
-                * SMOKES_LAMPS * VAPOUR_SMOKE_LAMPS;
-            lamps = mix(vec3<f32>(luma(lamps)), lamps, 0.5);
+                * SMOKES_LAMPS;
+            if (kind == PUFF_SMOKE) {
+                lamps = mix(vec3<f32>(luma(lamps)), lamps, 0.5) * VAPOUR_SMOKE_LAMPS;
+            } else if (kind == SMOKES_WHIRLING) {
+                lamps *= VAPOUR_WHIRL_LAMPS;
+            }
         } else {
             let body = puff_body_of(first);
             let foot = puff_body(first);
@@ -303,12 +317,46 @@ fn vapour_before(x: f32) -> f32 {
     return smoothstep(-2.2, 2.2, x);
 }
 
+// A whirl at `r` from its middle, as `smokes_at` winds it: where its noise is read, and how much
+// denser its arms and its heart are there.
+fn vapour_whirl(r: vec3<f32>, axis: vec3<f32>, size: f32, cells: f32) -> vec4<f32> {
+    let along = dot(r, axis);
+    let q = r - axis * along;
+    let rr = length(q);
+    let u = normalize(cross(axis, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(1e-4, 1e-4, 0.0));
+    let turn = atan2(dot(q, cross(axis, u)), dot(q, u)) - SMOKES_WHIRL.x * rr / size + frame.wind.w * SMOKES_WHIRL.y;
+    let ring = smokes_cs(turn) * SMOKES_WHIRL_RING;
+    let out = rr / size;
+    let arms = mix(1.0, mix(0.3, 1.0, 0.5 + 0.5 * cos(SMOKES_WHIRL_ARMS * turn)), smoothstep(0.1, 0.7, out));
+    let thick = max(size * (0.5 + 0.6 * out), 0.05);
+    return vec4<f32>(ring, (rr + frame.wind.w * SMOKES_WHIRL.z) * cells + along * cells * 0.5,
+                     arms * (1.0 + SMOKES_WHIRL_HEART * exp(-out / 0.3)) * exp(-(along * along) / (thick * thick)));
+}
+
 // How the noise wears ball of `kind` at `x` where the balls round it are `rho` strong: the share kept
 // (x), how its lobe there faces the sun (y) and the sky (z), and the noise there (w).
-fn vapour_worn(x: vec3<f32>, most: f32, kind: u32, foot: vec3<f32>, body: vec4<f32>, dir: vec3<f32>) -> vec4<f32> {
+fn vapour_worn(x: vec3<f32>, most: f32, kind: u32, first: u32, body: vec4<f32>, dir: vec3<f32>) -> vec4<f32> {
     let indoor = body.w > 0.5;
     let time = frame.wind.w;
-    if (kind == PUFF_SMOKE) {
+    let foot = puff_body(first);
+    if (kind == SMOKES_WHIRLING) {
+        let fk = smokes_kind(kind);
+        let size = max(body.x, 0.1);
+        let cells = min(fk.cells / size, SMOKES_FINEST);
+        let p = particles[first];
+        let axis = vec3<f32>(p.m1.y, p.m2.z, p.m2.x);
+        let toward = select(frame.sun_dir.xyz, vec3<f32>(0.0, 0.0, 1.0), indoor);
+        let here = vapour_whirl(x - foot, axis, size, cells);
+        let ahead = vapour_whirl(x - foot + toward * size * SMOKES_LUMP * 0.5, axis, size, cells);
+        let n = smoothstep(0.25, 0.75, vapour_noise_at(here.xyz).x);
+        let base = 1.0 - exp(-most * 2.0);
+        let erode = fk.erode * clamp(size / SMOKES_WISP, 0.35, 1.0);
+        let dense = smoothstep(0.0, VAPOUR_SMOKE_EDGE, base - erode * (1.0 - n)) * here.w;
+        let lump = smoothstep(0.0, SMOKES_EDGE,
+                              base - erode * (1.0 - smoothstep(0.25, 0.75, vapour_noise_at(ahead.xyz).x))) * ahead.w;
+        return vec4<f32>(dense, lump, lump * select(0.5, 1.0, indoor), n);
+    }
+    if (vapour_smokes(kind)) {
         let fk = smokes_kind(kind);
         let size = max(body.x, 0.05);
         let cells = min(fk.cells / size, SMOKES_FINEST);
@@ -323,7 +371,10 @@ fn vapour_worn(x: vec3<f32>, most: f32, kind: u32, foot: vec3<f32>, body: vec4<f
         let ahead = smoothstep(0.25, 0.75, vapour_noise_at(q + w + toward * size * SMOKES_LUMP * 0.5 * cells).x);
         let base = 1.0 - exp(-most * 2.0);
         let erode = fk.erode * clamp(size / SMOKES_WISP, 0.35, 1.0);
-        let dense = smoothstep(0.0, VAPOUR_SMOKE_EDGE, base - erode * (1.0 - n));
+        // Dust's streaks and grains fill it more evenly than one look does.
+        let dust = kind == PUFF_DUST;
+        let dense = smoothstep(0.0, VAPOUR_SMOKE_EDGE * select(1.0, 1.6, dust),
+                               base - erode * select(1.0, 0.75, dust) * (1.0 - n));
         let lump = smoothstep(0.0, SMOKES_EDGE, base - erode * (1.0 - ahead));
         return vec4<f32>(dense, lump, lump * select(0.5, 1.0, indoor), n);
     }
@@ -346,6 +397,18 @@ fn vapour_worn(x: vec3<f32>, most: f32, kind: u32, foot: vec3<f32>, body: vec4<f
         let n = clamp((vapour_noise_at(h + vec3<f32>(0.0, 0.0, -time * STEAM_CHURN)).x - 0.5) * 2.2 + 0.5, 0.0, 1.0);
         return vec4<f32>(mix(0.4, 1.4, n), 1.0, 1.0, n);
     }
+    if (kind == PUFF_SNOW) {
+        // As `snow_shape`: whirling and sinking, its edge eaten hard.
+        let p = (x - foot) / body.x;
+        let cs = smokes_cs(time * SNOW_WHIRL);
+        let h = vec3<f32>((cs.x * p.x - cs.y * p.y) * SNOW_CELLS.x, (cs.y * p.x + cs.x * p.y) * SNOW_CELLS.x,
+                          (p.z + time * SNOW_SINK) * SNOW_CELLS.y);
+        let n = clamp((vapour_noise_at(h).x - 0.5) * 2.6 + 0.5, 0.0, 1.0);
+        let toward = clamp((vapour_noise_at(h + frame.sun_dir.xyz * STEAM_LOBE * 2.0).x - 0.5) * 2.6 + 0.5, 0.0, 1.0);
+        let fold = clamp(1.0 + (n - toward) * STEAM_FOLD * min(rho, 1.5), 0.5, 1.5);
+        return vec4<f32>(max(rho - (1.0 - n) * SNOW_EROSION * 0.5, 0.0) / max(rho, 1e-4) * mix(0.6, 1.5, n * n),
+                         fold, mix(1.0, fold, 0.5), n);
+    }
     var q = (x - foot - vec3<f32>(frame.wind.xy * 0.25, rise) * time) / body.x * cells;
     q.z -= time * churn;
     let deep = select(VAPOUR_SWING.x, VAPOUR_SWING.y, kind == PUFF_GAS);
@@ -366,6 +429,17 @@ fn vapour_worn(x: vec3<f32>, most: f32, kind: u32, foot: vec3<f32>, body: vec4<f
     return vec4<f32>(keep, fold, mix(1.0, fold, 0.5), n);
 }
 
+// How much of its body's thickness shades a ball: a crowd's bodies are balls laid over one another,
+// of which the eye sees the lit front.
+fn vapour_shade(kind: u32) -> f32 {
+    switch kind {
+        case PUFF_DUST: { return 0.2; }
+        case SMOKES_WHIRLING: { return 0.05; }
+        case PUFF_SNOW: { return 0.15; }
+        default: { return 1.0; }
+    }
+}
+
 // The light a ball sends toward the eye from its place `off` from its middle: its table column's,
 // deeper in its own shade the further from the light, its lobes as `worn` (`vapour_worn`).
 fn vapour_lit(c: u32, kind: u32, off: vec3<f32>, foot_up: f32, worn: vec4<f32>, spread: f32,
@@ -383,16 +457,18 @@ fn vapour_lit(c: u32, kind: u32, off: vec3<f32>, foot_up: f32, worn: vec4<f32>, 
     let l = frame.sun_dir.xyz;
     let mu = dot(dir, l);
     // How much thicker or thinner it is toward the light than from its middle.
-    let to_sun = max(sun.w - own * dot(off, l) / max(spread, 1e-3), 0.0);
-    let to_sky = max(sky.w - own * off.z / max(spread, 1e-3), 0.0);
-    if (kind == PUFF_SMOKE) {
+    let to_sun = max(sun.w - own * dot(off, l) / max(spread, 1e-3), 0.0) * vapour_shade(kind);
+    let to_sky = max(sky.w - own * off.z / max(spread, 1e-3), 0.0) * vapour_shade(kind);
+    if (vapour_smokes(kind)) {
         let fk = smokes_kind(kind);
         let far = fk.thick * SMOKES_FAR;
         let lump = VAPOUR_SMOKE_LUMP;
         let phase = mix(smokes_phase(mu, 0.7), smokes_phase(mu, -0.2), 1.0 - fk.forward);
         let ts = to_sun * far + worn.y * lump;
         let tu = to_sky * far + worn.z * lump;
-        return tint.rgb * (sun.rgb * phase * smokes_through(ts) + (sky.rgb + lamps) * smokes_through(tu));
+        // Dust and whirls take the lamps whole, as the march gives them.
+        let taken = select(1.0, smokes_through(tu), kind == PUFF_SMOKE);
+        return tint.rgb * (sun.rgb * phase * smokes_through(ts) + sky.rgb * smokes_through(tu) + lamps * taken);
     }
     let sun_depth = to_sun * STEAM_SHADE_SHARE;
     let over_depth = to_sky * STEAM_SHADE_SHARE;
@@ -411,12 +487,17 @@ fn vapour_lit(c: u32, kind: u32, off: vec3<f32>, foot_up: f32, worn: vec4<f32>, 
         return max(falls * hue * FUME_ALBEDO, tint.rgb / pre)
             + mix(vec3<f32>(luma(hue)), hue, FUME_GLOW_HUE) * (tint.w / pre) * foot * worn.z;
     }
+    if (kind == PUFF_SNOW) {
+        // Rime where it is thin, ice where it is deep.
+        let ice = mix(SNOW_RIME, SNOW_ICE, smoothstep(0.7, SNOW_DEEP, worn.x + sun_depth * 0.25));
+        return falls * ice * STEAM_ALBEDO + tint.rgb * glow_of(vec3<f32>(1.0), tint.w) * skylit * 1.5;
+    }
     return falls * tint.rgb * STEAM_ALBEDO + tint.rgb * glow_of(vec3<f32>(1.0), tint.w) * skylit * 1.5;
 }
 
 // Whether a kind's balls fray out at their rims: gas, haze and smoke, but not steam's thin necks.
 fn vapour_frays(kind: u32) -> bool {
-    return kind == PUFF_GAS || kind == PUFF_HAZE || kind == PUFF_SMOKE;
+    return kind == PUFF_GAS || kind == PUFF_HAZE || vapour_smokes(kind);
 }
 
 // The balls `from`..`to` along pixel `px`'s view: their light, pre-exposed and premultiplied, and how
@@ -514,13 +595,13 @@ fn vapour_seen(px: vec2<f32>, start_at: u32, end_at: u32) -> vec4<f32> {
         }
         let body = vapour_row(ball[i].y, 7);
         let kind = u32(body.z);
-        worn[i] = vapour_worn(eye + dir * s.x, rho, kind, puff_body(vapour_of(ball[i].y).x), body, dir);
+        worn[i] = vapour_worn(eye + dir * s.x, rho, kind, vapour_of(ball[i].y).x, body, dir);
         if (vapour_frays(kind)) {
             // Its rim is ragged, further out where the noise is thick.
             tau[i] *= 1.0 - smoothstep(VAPOUR_RIM, 1.0, s.w + (0.5 - worn[i].w) * VAPOUR_RAGGED);
         }
         // Smoke is as thick whatever share of it each ball holds, but for its thin edge.
-        tau[i] *= worn[i].x * select(1.0, VAPOUR_SMOKE_THICK / max(rho, VAPOUR_SMOKE_THIN), kind == PUFF_SMOKE);
+        tau[i] *= worn[i].x * select(1.0, smokes_kind(kind).thick / max(rho, VAPOUR_SMOKE_THIN), vapour_smokes(kind));
         total += tau[i];
     }
     if (total < 1e-4) {
