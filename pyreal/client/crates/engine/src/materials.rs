@@ -42,14 +42,13 @@ struct Level<'a> {
     size: wgpu::Extent3d,
 }
 
-impl Level<'_> {
-    fn of<'t>(&self, texture: &'t wgpu::Texture) -> wgpu::TexelCopyTextureInfo<'t> {
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: self.mip,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        }
+/// Mip level `mip` of `texture`, as a copy's target.
+fn level_of(texture: &wgpu::Texture, mip: u32) -> wgpu::TexelCopyTextureInfo<'_> {
+    wgpu::TexelCopyTextureInfo {
+        texture,
+        mip_level: mip,
+        origin: wgpu::Origin3d::ZERO,
+        aspect: wgpu::TextureAspect::All,
     }
 }
 
@@ -91,34 +90,43 @@ fn empty_texture(device: &wgpu::Device, pixels: &TexturePixels) -> wgpu::Texture
     })
 }
 
-/// A picture's texture made on a worker thread, and the copy that fills it, for the frame's
-/// thread to submit ([`MaterialTable::place_textures`]).
+/// A picture's texture made on a worker thread, and the texels to fill it with, for the frame's
+/// thread to copy ([`MaterialTable::place_textures`]).
 #[derive(Debug)]
 pub struct MadeTexture {
     texture: wgpu::Texture,
-    copy: wgpu::CommandBuffer,
+    texels: wgpu::Buffer,
+    copies: Vec<LevelCopy>,
     bytes: u64,
+}
+
+/// Where one mip level lies in [`MadeTexture::texels`].
+#[derive(Debug)]
+struct LevelCopy {
+    mip: u32,
+    layout: wgpu::TexelCopyBufferLayout,
+    size: wgpu::Extent3d,
 }
 
 impl MadeTexture {
     /// `pixels` in a buffer of its own: the queue's own writes hold a lock the frame waits for.
-    /// `None` on a device that is lost.
+    /// It records no commands: wgpu keeps every encoder it ever made, each with the memory of the
+    /// most it recorded, so one a picture would never be given back. `None` on a device that is
+    /// lost.
     #[must_use]
     pub fn new(device: &wgpu::Device, pixels: &TexturePixels) -> Option<Self> {
         let pad = |row: u32| u64::from(row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
         let texture = empty_texture(device, pixels);
         let size: u64 = levels(pixels).map(|l| pad(l.row) * u64::from(l.rows)).sum();
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let texels = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("picture"),
             size,
             usage: wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: true,
         });
-        let mut copy = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("picture"),
-        });
+        let mut copies = Vec::with_capacity(pixels.levels.len());
         {
-            let mut to = buffer.slice(..).get_mapped_range_mut().ok()?;
+            let mut to = texels.slice(..).get_mapped_range_mut().ok()?;
             let mut at = 0;
             for l in levels(pixels) {
                 let step = pad(l.row);
@@ -129,26 +137,24 @@ impl MadeTexture {
                     to.slice(start..start + row.len()).copy_from_slice(row);
                     row_at += step;
                 }
-                copy.copy_buffer_to_texture(
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &buffer,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: at,
-                            #[allow(clippy::cast_possible_truncation)]
-                            bytes_per_row: Some(step as u32),
-                            rows_per_image: Some(l.rows),
-                        },
+                copies.push(LevelCopy {
+                    mip: l.mip,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: at,
+                        #[allow(clippy::cast_possible_truncation)]
+                        bytes_per_row: Some(step as u32),
+                        rows_per_image: Some(l.rows),
                     },
-                    l.of(&texture),
-                    l.size,
-                );
+                    size: l.size,
+                });
                 at += step * u64::from(l.rows);
             }
         }
-        buffer.unmap();
+        texels.unmap();
         Some(Self {
             texture,
-            copy: copy.finish(),
+            texels,
+            copies,
             bytes: pixels.byte_size() as u64,
         })
     }
@@ -440,7 +446,7 @@ impl MaterialTable {
         let texture = empty_texture(&gpu.device, pixels);
         for level in levels(pixels) {
             gpu.queue.write_texture(
-                level.of(&texture),
+                level_of(&texture, level.mip),
                 level.bytes,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
@@ -453,17 +459,30 @@ impl MaterialTable {
         self.place_texture(slot, texture, pixels.byte_size() as u64);
     }
 
-    /// Puts pictures made off the frame into their reserved slots.
+    /// Puts pictures made off the frame into their reserved slots, their copies recorded together.
     pub fn place_textures(&mut self, gpu: &Gpu, made: Vec<(u32, MadeTexture)>) {
         if made.is_empty() {
             return;
         }
-        let mut copies = Vec::with_capacity(made.len());
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("pictures"),
+            });
         for (slot, m) in made {
-            copies.push(m.copy);
+            for c in &m.copies {
+                enc.copy_buffer_to_texture(
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &m.texels,
+                        layout: c.layout,
+                    },
+                    level_of(&m.texture, c.mip),
+                    c.size,
+                );
+            }
             self.place_texture(slot, m.texture, m.bytes);
         }
-        gpu.queue.submit(copies);
+        gpu.queue.submit([enc.finish()]);
     }
 
     fn place_texture(&mut self, slot: u32, texture: wgpu::Texture, bytes: u64) {

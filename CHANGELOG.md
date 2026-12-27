@@ -7,6 +7,10 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+### Fixed
+
+- Pyreal no longer takes more and more memory as you travel. Since 0.6.1, each new picture left some memory behind that was never given back, so the game slowed down and stalled once the computer ran out, soonest on laptops and with several clients open.
+
 ## [0.6.1] - 2026-12-27
 
 ### Added
