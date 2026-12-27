@@ -369,6 +369,8 @@ pub struct Hud {
     health_bars_off_told: bool,
     /// DreamWeave was asked for the debuffs on creatures, once for each time in the world.
     debuffs_asked: bool,
+    /// And for their health.
+    healths_asked: bool,
     /// And for the quest givers' marks.
     quest_givers_asked: bool,
     /// And whether it is in a Thread.
@@ -1011,6 +1013,7 @@ impl Hud {
         self.low_health = crate::ui::low_health::LowHealth::default();
         self.plates.left_world();
         self.debuffs_asked = false;
+        self.healths_asked = false;
         self.quest_givers_asked = false;
         self.zone_asked = false;
         self.activity = crate::ui::activity::Activity::default();
@@ -1309,6 +1312,17 @@ impl Hud {
             self.debuffs_asked = true;
             out.requests.push(UiRequest::DreamWeaveMessage(
                 pyreal_client_model::server_feed::subscribe_debuffs(),
+            ));
+        }
+        // Nothing ends the asking, so once told the server goes on after the bars are turned off.
+        if standing
+            && !self.healths_asked
+            && bars
+            && crate::ui::panels::dreamweave::on_dreamweave(state)
+        {
+            self.healths_asked = true;
+            out.requests.push(UiRequest::DreamWeaveMessage(
+                pyreal_client_model::server_feed::healths::subscribe(),
             ));
         }
         if standing

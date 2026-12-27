@@ -2,7 +2,7 @@
 //! seen. The game sends a creature's health only for the selection, on each change and every few
 //! seconds, so only the target's name has a health bar; another shows its name, level and debuffs.
 //! A world with the health bars extension sends every creature's health, so every bar is live, and
-//! players have bars too. An assess
+//! players have bars too; DreamWeave sends that of monsters and pets. An assess
 //! gives the creature's level and, when it succeeds, its maximum health, so the bar can read
 //! "118 / 190". The player's own debuffs on it come from the game's "You cast ... on ..." lines,
 //! timed by the spell's duration in the data. A line names the creature only, so a debuff goes on
@@ -19,7 +19,7 @@ use crate::art::AcArt as _;
 use crate::ui::awareness::{HealthBars, Settings, PLATES_FEATURE};
 use crate::ui::game::{BlipKind, GameState, Nameplate, Relation};
 
-/// How long a creature that hit the player counts as an attacker, in seconds.
+/// How long one that hit the player counts as an attacker, in seconds.
 pub const ATTACKER_SECONDS: f64 = 20.0;
 /// The spell bit for a beneficial spell, which never shows as a debuff.
 const BENEFICIAL: u32 = 0x4;
@@ -339,14 +339,18 @@ impl Plates {
         let target = state.target.as_ref().filter(|t| t.id == plate.id);
         // A world that sends every creature's health has bars over players too.
         let feed = state.health_feed;
+        // A pet that can't be fought has one where DreamWeave sends its health.
+        let pet = !feed && state.healths.contains_key(&plate.id);
         let creature = match plate.kind {
             BlipKind::Creature => true,
             BlipKind::Player | BlipKind::Fellow => feed,
             BlipKind::Selected => target.is_some_and(|t| match t.relation {
                 Relation::Hostile | Relation::Engaged => true,
                 Relation::Player => feed,
-                _ => false,
+                Relation::Npc => pet,
+                Relation::Object => false,
             }),
+            BlipKind::Npc => pet,
             _ => false,
         };
         if !creature {
@@ -355,13 +359,18 @@ impl Plates {
         let shown = match settings.health_bars {
             HealthBars::Off => false,
             HealthBars::Target => plate.selected,
-            HealthBars::Attackers => plate.selected || self.attacker(plate),
+            // Any monster may attack; pets and players at peace wait for All Nearby.
+            HealthBars::Attackers => {
+                plate.selected || self.attacker(plate) || monster(plate, state)
+            }
             HealthBars::All => true,
         };
         if !shown {
             // A world that sends everyone's debuffs has them over the creatures with no bar too,
             // unless the player asked for the target's alone.
-            if settings.sent_debuffs(state).is_none() || settings.health_bars == HealthBars::Target
+            if settings.sent_debuffs(state).is_none()
+                || settings.health_bars == HealthBars::Target
+                || plate.kind == BlipKind::Npc
             {
                 return None;
             }
@@ -393,6 +402,11 @@ impl Plates {
             more,
         })
     }
+}
+
+/// Whether `plate` is over a monster: a creature that can be fought and is no one's pet.
+fn monster(plate: &Nameplate, state: &GameState) -> bool {
+    plate.kind == BlipKind::Creature && !state.pets_near.contains_key(&plate.id)
 }
 
 /// The spell and its target in the game's line for a spell the player cast on someone:
@@ -643,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn the_target_s_bar_is_live_and_an_attacker_away_from_it_shows_no_health() {
+    fn the_target_s_bar_is_live_and_a_monster_away_from_it_shows_no_health() {
         let art = crate::art::Art::empty();
         let mut plates = Plates::default();
         let settings = Settings::default();
@@ -677,50 +691,21 @@ mod tests {
             (live.share, live.numbers, live.level),
             (Some(0.5), Some((95, 190)), Some(48))
         );
-        // Another selected: Flamma keeps its name and level while it is an attacker, and no
-        // health, which the game no longer sends for it.
+        // Another selected: Flamma keeps its name and level, as any monster does whether it has
+        // attacked or not, and no health, which the game no longer sends for it.
         state.target = None;
-        state.new_chat = vec![ChatLine {
-            chat_type: u8::try_from(pyreal_client_model::chat::text_type::COMBAT_ENEMY)
-                .unwrap_or(0),
-            text: "Flamma burns your chest for 27 points of fire damage!".into(),
-            window: 0,
-        }];
         plates.follow(&state, 2.0, &art);
-        let away = plates
-            .bar(
-                &plate(7, "Flamma", BlipKind::Creature, false),
-                &state,
-                settings,
-                2.0,
-            )
-            .expect("an attacker's bar");
-        assert_eq!(
-            (away.share, away.numbers, away.level),
-            (None, None, Some(48))
-        );
-        // A creature that neither is the target nor hit the player has no bar by default.
-        assert_eq!(
-            plates.bar(
-                &plate(8, "Drudge", BlipKind::Creature, false),
-                &state,
-                settings,
-                2.0
-            ),
-            None
-        );
-        // Past the attacker time it drops out too.
-        state.new_chat.clear();
-        plates.follow(&state, 2.0 + ATTACKER_SECONDS, &art);
-        assert_eq!(
-            plates.bar(
-                &plate(7, "Flamma", BlipKind::Creature, false),
-                &state,
-                settings,
-                30.0
-            ),
-            None
-        );
+        let away = |id, state: &GameState| {
+            let plate = plate(id, "Flamma", BlipKind::Creature, false);
+            plates
+                .bar(&plate, state, settings, 2.0)
+                .map(|b| (b.share, b.numbers, b.level))
+        };
+        assert_eq!(away(7, &state), Some((None, None, Some(48))));
+        assert_eq!(away(8, &state), Some((None, None, None)));
+        // A pet is no monster, and has none by default.
+        state.pets_near.insert(ObjectId(8), false);
+        assert_eq!(away(8, &state), None);
     }
 
     #[test]
@@ -795,7 +780,40 @@ mod tests {
     }
 
     #[test]
-    fn a_creature_the_world_names_as_hitting_the_player_counts_as_an_attacker() {
+    fn dreamweave_s_health_has_bars_over_monsters_and_pets_and_none_over_players() {
+        let plates = Plates::default();
+        let mut state = GameState::default();
+        state.healths.insert(ObjectId(7), 0.25);
+        state.healths.insert(ObjectId(8), 1.0);
+        state.healths.insert(ObjectId(9), 0.6);
+        let bar = |id, kind, health_bars| {
+            let settings = Settings {
+                health_bars,
+                ..Settings::default()
+            };
+            plates
+                .bar(&plate(id, "Someone", kind, false), &state, settings, 0.0)
+                .map(|b| b.share)
+        };
+        let all = HealthBars::All;
+        assert_eq!(bar(7, BlipKind::Creature, all), Some(Some(0.25)));
+        assert_eq!(bar(8, BlipKind::Creature, all), Some(Some(1.0)));
+        assert_eq!(bar(9, BlipKind::Npc, all), Some(Some(0.6)), "a pet");
+        assert_eq!(bar(2, BlipKind::Npc, all), None, "a person");
+        assert_eq!(bar(3, BlipKind::Player, all), None);
+        // Target and Attackers has all the monsters and no pets; the choices under it neither.
+        let attackers = HealthBars::Attackers;
+        assert_eq!(bar(7, BlipKind::Creature, attackers), Some(Some(0.25)));
+        assert_eq!(bar(8, BlipKind::Creature, attackers), Some(Some(1.0)));
+        assert_eq!(bar(9, BlipKind::Npc, attackers), None);
+        for fewer in [HealthBars::Target, HealthBars::Off] {
+            assert_eq!(bar(7, BlipKind::Creature, fewer), None);
+            assert_eq!(bar(9, BlipKind::Npc, fewer), None);
+        }
+    }
+
+    #[test]
+    fn a_player_the_world_names_as_hitting_the_player_counts_as_an_attacker() {
         let art = crate::art::Art::empty();
         let mut plates = Plates::default();
         let settings = Settings::default();
@@ -816,7 +834,7 @@ mod tests {
         let twin = |id| {
             plates
                 .bar(
-                    &plate(id, "Drudge", BlipKind::Creature, false),
+                    &plate(id, "Borin", BlipKind::Player, false),
                     &state,
                     settings,
                     1.0,

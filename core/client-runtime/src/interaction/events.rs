@@ -1503,6 +1503,10 @@ pub fn apply_events_at_boundary(
                     .debuffs
                     .receive(body, inter.last_use_time.0);
             }
+            // And the health of the creatures about.
+            op if op.0 == pyreal_client_model::server_feed::healths::UPDATE => {
+                game.server_feed.healths.receive_dreamweave(body);
+            }
             // DreamWeave's marks for its quest givers.
             op if op.0 == pyreal_client_model::server_feed::quest_givers::UPDATE => {
                 game.server_feed

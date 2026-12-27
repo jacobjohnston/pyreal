@@ -400,14 +400,17 @@ fn appraised_health(world: &World, id: ObjectId) -> Value {
 
 /// What the client knows of `id`'s health: `{ current, max, fraction }` from the fellowship's
 /// figures for a fellow, from the last appraisal for a creature, or `{ fraction }` from the
-/// selected object's health bar when it is the one selected; nil when it knows nothing.
+/// selected object's health bar when it is the one selected or from DreamWeave's feed; nil when it
+/// knows nothing.
 #[must_use]
 pub fn health(world: &World, view: &dyn pyreal_client_contract::GameView, id: ObjectId) -> Value {
-    followed_health(world, view, id).unwrap_or_else(|| appraised_health(world, id))
+    followed_health(world, view, id)
+        .or_else(|| Some(shared_health(world, id, world.dreamweave_health(id)?)))
+        .unwrap_or_else(|| appraised_health(world, id))
 }
 
 /// [`health`], with the share a world with the health bars extension last sent for `id` before the
-/// one its last appraisal told.
+/// one its last appraisal told too.
 #[must_use]
 pub fn health_now(
     world: &World,
@@ -417,9 +420,20 @@ pub fn health_now(
     if let Some(followed) = followed_health(world, view, id) {
         return followed;
     }
-    let Some(share) = world.healths.named(id).map(f64::from) else {
-        return appraised_health(world, id);
-    };
+    world
+        .healths
+        .named(id)
+        .or_else(|| world.dreamweave_health(id))
+        .map_or_else(
+            || appraised_health(world, id),
+            |share| shared_health(world, id, share),
+        )
+}
+
+/// `share` of `id`'s health as the server sent it, with the points an appraisal's maximum makes
+/// of it.
+fn shared_health(world: &World, id: ObjectId, share: f32) -> Value {
+    let share = f64::from(share);
     let now = Value::map().with("fraction", share);
     match world
         .appraisal

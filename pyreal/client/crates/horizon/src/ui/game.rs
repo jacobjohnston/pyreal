@@ -665,9 +665,10 @@ pub struct GameState {
     /// What the game's assess told of the creatures with a name over them.
     pub assessed: std::collections::HashMap<ObjectId, crate::ui::plates::Assessed>,
     /// The health share of each body with a name over it, live, from a world that sends every
-    /// creature's health (the health bars extension); empty from any other.
+    /// creature's health (the health bars extension, or DreamWeave for monsters and pets); empty
+    /// from any other.
     pub healths: std::collections::HashMap<ObjectId, f32>,
-    /// The world sends every creature's health.
+    /// The world sends every creature's health and players' too (the health bars extension).
     pub health_feed: bool,
     /// Everyone's debuffs on the bodies with a name over them and the selection, each spell and
     /// its seconds left (`None` with no end), from a world that sends them (DreamWeave); `None`

@@ -19,6 +19,7 @@ use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_client_runtime::sight::{ArcShot, MissileShot};
 use pyreal_plugin_api::combat::{CombatEvent, DamageType, Height, Side};
 use pyreal_primitives::{ObjectId, Position};
+use pyreal_protocol::types::appraisal::CreatureAppraisalProfile;
 use pyreal_rules::slots::loc;
 use pyreal_rules::weenie::{bitfield, item_type};
 
@@ -61,6 +62,9 @@ pub const WATCHED_KEPT: f64 = 0.1;
 /// How long, seconds, the creatures of a name that struck the character are told of when the
 /// field leaves them out.
 pub const STRUCK_KEPT: f64 = 5.0;
+/// What a monster DreamWeave's feed has at 0 percent has left until it is seen to die: the feed
+/// sends whole percents, and one with a sliver left is still fought.
+const LAST_OF_ITS_HEALTH: f32 = 0.005;
 /// How long, seconds, a monster counts as vulned once the effect was seen on it: about as long as
 /// the higher levels last (`VulnedMs`).
 const VULNED_FOR: f64 = 240.0;
@@ -1141,6 +1145,34 @@ impl Fighting {
         }
     }
 
+    /// `id`'s health from 0 to 1: with DreamWeave's feed, the server's answer for the selection,
+    /// else the feed's; without it, what the fights' events last said, else its appraisal.
+    fn health_of(
+        &self,
+        world: &pyreal_client_model::World,
+        id: ObjectId,
+        profile: Option<&CreatureAppraisalProfile>,
+    ) -> Option<f32> {
+        let said = self.health.get(&id.0).copied();
+        // One seen to die stays dead, whatever the feed goes on saying of it.
+        if let Some(sent) = world
+            .server_feed
+            .healths
+            .share(id)
+            .filter(|_| said != Some(0.0))
+        {
+            let answered = world.selected_meters.health;
+            return answered
+                .filter(|_| world.selected == Some(id))
+                .or(Some(sent.max(LAST_OF_ITS_HEALTH)));
+        }
+        said.or_else(|| {
+            profile
+                .filter(|c| c.max_health > 0)
+                .map(|c| c.health as f32 / c.max_health as f32)
+        })
+    }
+
     /// The field as the client sees it now.
     pub fn build(&mut self, frame: &HookFrame<'_>) -> Field {
         let started = std::time::Instant::now();
@@ -1229,11 +1261,7 @@ impl Fighting {
                     .appraisal
                     .get(id)
                     .and_then(|a| a.creature_profile.as_ref());
-                let health = self.health.get(&id.0).copied().or_else(|| {
-                    profile
-                        .filter(|c| c.max_health > 0)
-                        .map(|c| c.health as f32 / c.max_health as f32)
-                });
+                let health = self.health_of(world, id, profile);
                 let into = if distance > self.near {
                     &mut far
                 } else {
@@ -2957,6 +2985,61 @@ mod tests {
             let frame = HookFrame::new(&NoView, &world, &table, 0.0, 0.0, &[], &[]);
             assert_eq!(Fighting::default().build(&frame).selected, fought);
         }
+    }
+
+    /// With DreamWeave's feed a monster's health is what the feed has now, over what was last said
+    /// of it when it was the selection; the selection's own answer and a death seen come first.
+    #[test]
+    fn a_monster_s_health_comes_from_dreamweave_s_feed_while_the_server_sends_it() {
+        let (one, two) = (ObjectId(7), ObjectId(8));
+        // An update of `kind`: the first monster at `percent`.
+        let update = |kind: u8, percent: u8| {
+            let mut b = vec![1, 0, 0, 0, kind, 0, 0, 0, 1, 0, 0, 0];
+            b.extend(one.0.to_le_bytes());
+            b.push(percent);
+            b
+        };
+        let assessed = CreatureAppraisalProfile {
+            health: 90,
+            max_health: 100,
+            ..CreatureAppraisalProfile::default()
+        };
+        let mut world = pyreal_client_model::World::new();
+        let mut fighting = Fighting::default();
+        // No feed: what the events last said, else the appraisal.
+        let said = |id, fraction| [CombatEvent::Health { id, fraction }];
+        fighting.note(&said(7, 0.8), 0.0);
+        assert_eq!(fighting.health_of(&world, one, Some(&assessed)), Some(0.8));
+        assert_eq!(fighting.health_of(&world, two, Some(&assessed)), Some(0.9));
+        assert_eq!(fighting.health_of(&world, two, None), None);
+        // The feed: its share, and full for one it never named.
+        let feed = &mut world.server_feed.healths;
+        assert!(feed.receive_dreamweave(&update(0, 30)));
+        assert_eq!(fighting.health_of(&world, one, Some(&assessed)), Some(0.3));
+        assert_eq!(fighting.health_of(&world, two, Some(&assessed)), Some(1.0));
+        // The selection's own answer, once it came.
+        world.selected = Some(one);
+        assert_eq!(fighting.health_of(&world, one, None), Some(0.3));
+        world.update_object_health(one, 0.296);
+        assert_eq!(fighting.health_of(&world, one, None), Some(0.296));
+        assert_eq!(fighting.health_of(&world, two, None), Some(1.0));
+        // At 0 percent it is not dead until it is seen to die, and then it is, whatever is sent.
+        world.selected = None;
+        let feed = &mut world.server_feed.healths;
+        assert!(feed.receive_dreamweave(&update(1, 0)));
+        assert_eq!(
+            fighting.health_of(&world, one, None),
+            Some(LAST_OF_ITS_HEALTH)
+        );
+        fighting.note(&said(7, 0.0), 1.0);
+        assert_eq!(fighting.health_of(&world, one, None), Some(0.0));
+        let feed = &mut world.server_feed.healths;
+        assert!(feed.receive_dreamweave(&update(1, 100)));
+        assert_eq!(fighting.health_of(&world, one, None), Some(0.0));
+        // Turned off, it is as without it.
+        let feed = &mut world.server_feed.healths;
+        assert!(feed.receive_dreamweave(&update(2, 0)));
+        assert_eq!(fighting.health_of(&world, two, Some(&assessed)), Some(0.9));
     }
 
     #[test]

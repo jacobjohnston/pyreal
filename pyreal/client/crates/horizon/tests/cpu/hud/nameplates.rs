@@ -454,6 +454,52 @@ fn the_game_is_told_of_the_health_bars_only_when_they_differ_from_shown() {
     assert!(told(&h.frame(&state).requests).is_empty());
 }
 
+/// DreamWeave is asked for the health of its creatures once each time in the world, while the
+/// health bars show; no other world is.
+#[test]
+fn dreamweave_is_asked_for_the_health_of_creatures_once_each_time_in_the_world() {
+    use pyreal_client_contract::UiRequest;
+    use pyreal_horizon::ui::awareness::HealthBars;
+    let asks = |h: &mut Harness, state: &GameState| -> usize {
+        let whole = [0x18, 0, 0x57, 0x44, 1, 0, 0, 0, 0, 0, 0, 0];
+        (0..4)
+            .flat_map(|_| h.frame(state).requests)
+            .filter(|r| matches!(r, UiRequest::DreamWeaveMessage(b) if *b == whole))
+            .count()
+    };
+    let mut state = GameState {
+        in_world: true,
+        connected: true,
+        name: "Tester".into(),
+        player_id: Some(ObjectId(0x5000_0001)),
+        ..GameState::default()
+    };
+    let mut h = Harness::new(Default::default());
+    assert_eq!(asks(&mut h, &state), 0, "another world");
+    let set = |h: &mut Harness, bars| {
+        h.ui.options.awareness.health_bars = bars;
+        h.ui.hud.awareness = h.ui.options.awareness;
+    };
+    set(&mut h, HealthBars::Off);
+    state.server_id = Some("dreamweave".into());
+    assert_eq!(asks(&mut h, &state), 0, "the bars off");
+    state.teleporting = true;
+    set(&mut h, HealthBars::All);
+    assert_eq!(asks(&mut h, &state), 0, "on the way in");
+    state.teleporting = false;
+    assert_eq!(asks(&mut h, &state), 1);
+    // Off and on again: it was told already.
+    set(&mut h, HealthBars::Off);
+    assert_eq!(asks(&mut h, &state), 0);
+    set(&mut h, HealthBars::Attackers);
+    assert_eq!(asks(&mut h, &state), 0);
+    // Out to the characters and in again: once more.
+    state.in_world = false;
+    assert_eq!(asks(&mut h, &state), 0);
+    state.in_world = true;
+    assert_eq!(asks(&mut h, &state), 1);
+}
+
 /// Three names, the farthest first, the first with a quest mark, each standing at its place of
 /// `at`; and how strongly each shows and how grey it is.
 fn crowd(at: [f32; 3], change: impl Fn(&mut GameState)) -> [(ObjectId, u32, f32); 3] {

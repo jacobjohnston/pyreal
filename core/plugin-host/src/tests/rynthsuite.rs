@@ -262,6 +262,47 @@ fn a_plugin_reads_the_health_the_world_sends_over_an_older_appraisal_and_the_run
     }
 }
 
+/// DreamWeave's health of creatures comes before an older appraisal, for the runner's metas and for
+/// a plugin: the share sent, and full for a monster never named. Nothing else is taken as full.
+#[test]
+fn the_runner_and_a_plugin_read_the_health_dreamweave_sends_over_an_older_appraisal() {
+    use pyreal_rules::weenie::{bitfield, item_type};
+    let main = "task.after(10, function()
+        local h = game.world:get(0x80000F02):health()
+        print(h.current, h.max, h.fraction)
+    end)";
+    // The feed's entries, whether the Drudge is a monster, and what is read.
+    let hurt: &[u8] = &[1, 0, 0, 0, 2, 0x0F, 0, 0x80, 25];
+    let none: &[u8] = &[0, 0, 0, 0];
+    for (sent, monster, told) in [
+        (hurt, true, "20\t80\t0.25"),
+        (none, true, "80\t80\t1"),
+        (none, false, "40\t80\t0.5"),
+    ] {
+        for id in [RUNNER, PLUGIN] {
+            let mut h = running(id, main);
+            let half = AppraisalProfile {
+                creature_profile: Some(CreatureAppraisalProfile {
+                    health: 40,
+                    max_health: 80,
+                    ..CreatureAppraisalProfile::default()
+                }),
+                ..AppraisalProfile::default()
+            };
+            h.world.appraisal.set(DRUDGE, half);
+            if let Some(w) = h.world.tables.weenies.get_mut(DRUDGE).filter(|_| monster) {
+                w.pwd.obj_type = item_type::CREATURE;
+                w.pwd.bitfield = bitfield::ATTACKABLE;
+            }
+            let snapshot = [&[1, 0, 0, 0, 0, 0, 0, 0], sent].concat();
+            assert!(h.world.server_feed.healths.receive_dreamweave(&snapshot));
+            h.frame();
+            h.frame();
+            assert_eq!(h.console(id), [told], "{id}");
+        }
+    }
+}
+
 /// Looks at the dagger after a selection the client never makes, which stays in flight.
 const LOOK: &str = "task.after(10, function()
     act.select(0x80000F02)

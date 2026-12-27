@@ -423,12 +423,13 @@ fn a_name_holds_six_debuffs_and_the_target_bar_all_of_them() {
 }
 
 #[test]
-fn a_world_s_debuffs_show_over_a_creature_that_has_no_bar() {
+fn a_world_s_debuffs_show_over_a_pet_that_has_no_bar() {
     let mut h = harness(1.0, &spells(1, 60.0));
     let mut state = ravener();
     state.target = None;
     state.nameplates[0].kind = BlipKind::Creature;
     state.nameplates[0].selected = false;
+    state.pets_near.insert(RAVENER, false);
     state.debuff_feed = Some([(RAVENER, vec![(1, Some(30.0))])].into());
     h.frame(&state);
     let bar = |h: &Harness, health_bars| {

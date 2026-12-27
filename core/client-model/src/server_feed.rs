@@ -2,9 +2,11 @@
 //! DreamWeave's (`0x4457xxxx`), which carry its quest tracker. Each is kept with a number that
 //! only grows, so a reader takes the ones after the last it read; the oldest go past `KEEP`.
 //! Its debuffs on creatures (`0x44570013`) are read here instead, into `Debuffs`, and its marks
-//! for quest givers (`0x44570004`), its word on Threads (`0x44570006`) and its word on
-//! automation (`0x44570017`) in `quest_givers`, `zone` and `rynth`.
+//! for quest givers (`0x44570004`), its word on Threads (`0x44570006`), its word on automation
+//! (`0x44570017`) and the health of creatures (`0x44570019`) in `quest_givers`, `zone`, `rynth`
+//! and `healths`.
 
+pub mod healths;
 pub mod quest_givers;
 pub mod rynth;
 pub mod zone;
@@ -47,6 +49,9 @@ pub struct ServerFeed {
     pub dreamweave: bool,
     /// The debuffs on creatures, once asked for.
     pub debuffs: Debuffs,
+    /// The health of the monsters and pets about, once asked for. Kept apart from
+    /// [`crate::World::healths`], which has players' too.
+    pub healths: crate::combat::Healths,
     /// The quest givers' marks, once asked for.
     pub quest_givers: quest_givers::QuestGivers,
     /// Whether the character is in a Thread, once asked.

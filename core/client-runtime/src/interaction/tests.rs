@@ -1853,9 +1853,10 @@ fn the_select_self_give_drop_and_main_pack_keys_act_on_the_selection() {
     assert!(said(&game, "You must pick that up first"));
 }
 
-/// DreamWeave's debuffs are read as they come, and never fill the messages kept for its quests.
+/// DreamWeave's debuffs and health are read as they come, and never fill the messages kept for its
+/// quests. Its health stays out of the health bars extension's.
 #[test]
-fn dreamweave_s_debuffs_are_read_apart_from_its_other_messages() {
+fn dreamweave_s_debuffs_and_health_are_read_apart_from_its_other_messages() {
     use pyreal_client_net::client_session::SessionEvent;
     let event = |op: u32, body: &[u8]| {
         let mut blob = op.to_le_bytes().to_vec();
@@ -1874,11 +1875,17 @@ fn dreamweave_s_debuffs_are_read_apart_from_its_other_messages() {
     debuffs.extend(30.0f32.to_le_bytes());
     let mut events = vec![event(0x4457_000D, &[6])];
     events.extend((0..100).map(|_| event(0x4457_0013, &debuffs)));
+    // A snapshot: the same creature at 45 percent.
+    let hurt = [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0x80, 45];
+    events.extend((0..100).map(|_| event(0x4457_0019, &hurt)));
     apply_events(&mut inter, &events, &mut game);
     let feed = &game.server_feed;
     assert!(feed.debuffs.sent());
     let on: Vec<_> = feed.debuffs.on(ObjectId(0x8000_0007), 110.0).collect();
     assert_eq!(on, [(1234, Some(20.0))]);
+    assert_eq!(feed.healths.named(ObjectId(0x8000_0007)), Some(0.45));
+    assert!(!game.healths.sent());
+    assert_eq!(game.healths.named(ObjectId(0x8000_0007)), None);
     let kept: Vec<u32> = feed.after(0).map(|m| m.opcode).collect();
     assert_eq!(kept, [0x4457_000D], "the quest message is still there");
 }

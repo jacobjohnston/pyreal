@@ -1332,6 +1332,49 @@ pub fn target_of(
     }
 }
 
+/// The health the world sends of the bodies with a name over them. DreamWeave's has monsters and
+/// pets alone, and also stands in for the selection's own until the server answers for it.
+pub fn take_healths(g: &mut GameState, model: &pyreal_client_model::World) {
+    let every = &model.healths;
+    g.health_feed = every.sent();
+    if g.health_feed {
+        g.healths = g
+            .nameplates
+            .iter()
+            .map(|n| n.id)
+            .chain(g.target.as_ref().map(|t| t.id))
+            .filter_map(|id| Some((id, every.share(id)?)))
+            .collect();
+        return;
+    }
+    let sent = &model.server_feed.healths;
+    let relation = g.target.as_ref().map(|t| t.relation);
+    g.healths = g
+        .nameplates
+        .iter()
+        .filter_map(|n| {
+            let share = match (n.kind, relation) {
+                (BlipKind::Creature, _)
+                | (BlipKind::Selected, Some(Relation::Hostile | Relation::Engaged)) => {
+                    sent.share(n.id)
+                }
+                // A pet that can't be fought looks like a person, whom the server never names.
+                (BlipKind::Npc, _) | (BlipKind::Selected, Some(Relation::Npc))
+                    if !g.pets_near.contains_key(&n.id) =>
+                {
+                    sent.named(n.id)
+                }
+                (BlipKind::Npc, _) | (BlipKind::Selected, Some(Relation::Npc)) => sent.share(n.id),
+                _ => None,
+            };
+            Some((n.id, share?))
+        })
+        .collect();
+    if let Some(t) = g.target.as_mut().filter(|t| t.relation != Relation::Player) {
+        t.health = t.health.or_else(|| sent.named(t.id));
+    }
+}
+
 /// What the game's assess told of each creature with a name over it and of the selection: its
 /// level, and its maximum health when the assess succeeded (the game shows only the share left
 /// after one that failed).
@@ -2188,5 +2231,78 @@ mod tests {
             ..d
         };
         assert_eq!(item_cooldown(&Held(Some(5.0)), &none), None, "no cooldown");
+    }
+
+    #[test]
+    fn dreamweave_s_health_is_the_monsters_and_pets_and_the_selection_s_until_it_is_told() {
+        use pyreal_client_model::World;
+        use pyreal_primitives::ObjectId;
+        let plate = |id: u32, kind| crate::ui::game::Nameplate {
+            id: ObjectId(id),
+            name: "Someone".into(),
+            x: 0.0,
+            y: 0.0,
+            kind,
+            selected: kind == BlipKind::Selected,
+            bounds: crate::draw::Rect::default(),
+            distance: None,
+            nearness: 1.0,
+        };
+        let state = |relation, health| GameState {
+            nameplates: vec![
+                plate(1, BlipKind::Selected),
+                plate(2, BlipKind::Creature),
+                plate(3, BlipKind::Creature),
+                plate(4, BlipKind::Npc),
+                plate(5, BlipKind::Npc),
+                plate(6, BlipKind::Player),
+                plate(7, BlipKind::Fellow),
+            ],
+            pets_near: [(ObjectId(5), true)].into(),
+            target: Some(Target {
+                id: ObjectId(1),
+                relation,
+                health,
+                ..Target::default()
+            }),
+            ..GameState::default()
+        };
+        let shares = |g: &GameState| {
+            let mut all: Vec<_> = g.healths.iter().map(|(id, h)| (id.0, *h)).collect();
+            all.sort_by_key(|(id, _)| *id);
+            all
+        };
+        let mut model = World::new();
+        // A server that has not answered: no share, and the selection's as the game has it.
+        let mut g = state(Relation::Hostile, None);
+        take_healths(&mut g, &model);
+        assert!(!g.health_feed && g.healths.is_empty());
+        assert_eq!(g.target.as_ref().and_then(|t| t.health), None);
+        // The selection at 40 percent and the first monster at 25; nothing else is hurt.
+        let snapshot = [
+            1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 40, 2, 0, 0, 0, 25,
+        ];
+        assert!(model.server_feed.healths.receive_dreamweave(&snapshot));
+        take_healths(&mut g, &model);
+        assert!(!g.health_feed, "players have no bars");
+        assert_eq!(shares(&g), [(1, 0.4), (2, 0.25), (3, 1.0), (5, 1.0)]);
+        assert_eq!(g.target.as_ref().and_then(|t| t.health), Some(0.4));
+        // The server's own answer for the selection comes first.
+        let mut g = state(Relation::Engaged, Some(0.37));
+        take_healths(&mut g, &model);
+        assert_eq!(g.target.as_ref().and_then(|t| t.health), Some(0.37));
+        // A player selected: neither a share nor a health from the feed.
+        let mut g = state(Relation::Player, None);
+        take_healths(&mut g, &model);
+        assert_eq!(shares(&g), [(2, 0.25), (3, 1.0), (5, 1.0)]);
+        assert_eq!(g.target.as_ref().and_then(|t| t.health), None);
+        // A world with the health bars extension has everyone's, and leaves the selection's alone.
+        model.healths.set_sent(true);
+        model.healths.note(ObjectId(1), 0.5);
+        let mut g = state(Relation::Hostile, None);
+        take_healths(&mut g, &model);
+        assert!(g.health_feed);
+        assert_eq!((g.healths.len(), g.healths[&ObjectId(1)]), (7, 0.5));
+        assert_eq!(g.target.as_ref().and_then(|t| t.health), None);
     }
 }

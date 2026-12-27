@@ -2199,7 +2199,8 @@ pub struct SelectedMeters {
 }
 
 /// Every creature's health share as a world with the health bars extension sends it
-/// ([`pyreal_protocol::extensions::Healths`]), for the bars over them.
+/// ([`pyreal_protocol::extensions::Healths`]), for the bars over them. DreamWeave's own feed fills
+/// one too ([`crate::server_feed::healths`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Healths {
     /// The world agreed to send them.
