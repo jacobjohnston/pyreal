@@ -18,6 +18,7 @@ dlss = ["pyreal-engine/dlss"]
 [dependencies]
 pyreal-engine.workspace = true
 pyreal-dat.workspace = true
+pyreal-world-render.workspace = true
 pyreal-primitives.workspace = true
 pyreal-world-data.workspace = true
 # The land's passability for --land-shade.

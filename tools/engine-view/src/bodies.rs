@@ -9,6 +9,7 @@ use pyreal_animation::parts::ObjDesc;
 use pyreal_animation::MotionCommand;
 use pyreal_dat::RetailDatStore;
 use pyreal_engine::body::Body;
+use pyreal_engine::waking::{State, WakingMeshes, Woken};
 use pyreal_engine::world::AssetLoader;
 use pyreal_engine::Engine;
 use pyreal_primitives::{DataId, Frame};
@@ -111,14 +112,67 @@ pub struct Pose {
     pub id: Option<u32>,
     /// The placement its description names (103 for an item on a house hook), in place of resting.
     pub placement: Option<u32>,
+    /// Held by an earlier body, by its place in the list, at that holding location of its setup
+    /// (1 the right hand, 2 the left, 3 the shield's): it moves with the hand.
+    pub held: Option<(usize, u32)>,
+    /// How far its pack model has woken, where it is one that wakes; `--wake`'s when not given.
+    pub wake: Option<Wake>,
     /// The camera is put at its eyes (`--eyes`).
     pub eyes: bool,
+}
+
+/// How far a pack model that wakes ([`pyreal_engine::waking`]) has woken: dull for good, that many
+/// seconds after it was woken (before it when negative), or glowing already.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Wake {
+    #[default]
+    Dull,
+    Since(f32),
+    Glowing,
+}
+
+/// `dull`, `glowing`, or the seconds since it was woken.
+pub fn wake(v: &str) -> Result<Wake, String> {
+    match v.trim() {
+        "dull" => Ok(Wake::Dull),
+        "glowing" => Ok(Wake::Glowing),
+        s => s
+            .parse()
+            .map(Wake::Since)
+            .map_err(|_| format!("{s}: wake takes dull, SECONDS or glowing")),
+    }
+}
+
+impl Wake {
+    /// `self` asked for at the last of the frames drawn, `lead` seconds after the first.
+    pub fn led(self, lead: f64) -> Self {
+        match self {
+            #[allow(clippy::cast_possible_truncation)]
+            Self::Since(s) => Self::Since(s - lead as f32),
+            w => w,
+        }
+    }
+
+    /// The state of `model` woken so, `t` seconds on.
+    fn state(self, model: &pyreal_engine::waking::Waking, t: f32) -> State {
+        let since = match self {
+            Self::Dull => return State::Dull,
+            Self::Glowing => return State::Glowing(t),
+            Self::Since(s) => s + t,
+        };
+        if since < 0.0 {
+            State::Dull
+        } else {
+            model.step(State::Waking(0.0), since)
+        }
+    }
 }
 
 /// A body spec's `;KEY=VALUE` tail (`stance`, `motion`, `facing`, `time`, `stride`, `swing`, `dress`,
 /// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `base=PALETTE`, `sub=PALETTE:OFFSET:LENGTH`
 /// and `part=INDEX:MODEL` (a creature's own palette and part rows, the last two repeated), `lift`, `fall`, `table`, `launch`, `preroll`, `translucency`, `state`, `fade`,
-/// `appear`, `vanish`, `hit`, `dissolve`, `id`, `placement`, `wcid`, `hidden`), split from the rest.
+/// `appear`, `vanish`, `hit`, `dissolve`, `id`, `placement`, `held=BODY:LOCATION`, `wcid`, `hidden`,
+/// `wake`), split from the rest.
 fn pose(spec: &str) -> Result<(&str, Pose), String> {
     let mut it = spec.split(';');
     let head = it.next().unwrap_or_default();
@@ -148,6 +202,12 @@ fn pose(spec: &str) -> Result<(&str, Pose), String> {
             "wcid" => p.wcid = v.trim().parse().map_err(|e| format!("{v}: {e}"))?,
             "hidden" => p.hidden = v.trim() == "1",
             "id" => p.id = Some(hex(v)?),
+            "wake" => p.wake = Some(wake(v)?),
+            "held" => {
+                let (k, l) = v.split_once(':').ok_or("held takes BODY:LOCATION")?;
+                let n = |v: &str| v.trim().parse::<u32>().map_err(|e| format!("{v}: {e}"));
+                p.held = Some((n(k)? as usize, n(l)?));
+            }
             "placement" => p.placement = Some(v.trim().parse().map_err(|e| format!("{v}: {e}"))?),
             "stride" => {
                 let (x, y) = v.split_once(',').ok_or("stride takes VX,VY")?;
@@ -779,7 +839,10 @@ pub fn gather(
             .map(|p| pyreal_engine::pack::brew_colour(engine.renderer.clock, p));
         // A Rolling Death ball has no emitters, only what it sheds.
         let rolling = pyreal_engine::rolling_death::element(&b.driver).is_some();
-        if !b.driver.particles.is_empty() || rolling {
+        // A model that wakes shows its effects and lights by its glow, as the client's.
+        let glow = glow_of(b.object);
+        let lit = glow.map_or(b.lit, |g| g > 0.0);
+        if (!b.driver.particles.is_empty() || rolling) && glow != Some(0.0) {
             for g in engine.particles.missing_sprites(&b.driver) {
                 pyreal_engine::particles::prepare_sprite(engine, loader, store, g);
             }
@@ -798,6 +861,7 @@ pub fn gather(
             engine.particles.colour = colour;
             engine.particles.own_lights = own_lights;
             engine.particles.object = b.object;
+            engine.particles.glow = glow.unwrap_or(1.0);
             engine.particles.gather(
                 &b.driver,
                 b.cell,
@@ -810,6 +874,7 @@ pub fn gather(
             engine.particles.show = pyreal_engine::appear::Show::Whole;
             engine.particles.colour = None;
             engine.particles.own_lights = false;
+            engine.particles.glow = 1.0;
             engine.particles.object = 0;
         }
         if b.setup.0 != 0 {
@@ -821,16 +886,16 @@ pub fn gather(
                 .and_then(|r| pyreal_engine::body::whole_with_part(&b.driver, r, b.driver.scale));
             let at =
                 follows.unwrap_or_else(|| pyreal_engine::asset::object::frame_affine(&b.frame));
-            let mut lamps = loader.lamps_at(store, b.setup, &at, b.cell, b.object, true, b.lit);
+            let mut lamps = loader.lamps_at(store, b.setup, &at, b.cell, b.object, true, lit);
             if let Some(c) = colour {
                 for l in &mut lamps {
                     l.colour = c;
                 }
             }
-            let shown = b.show.light();
+            let shown = b.show.light() * glow.unwrap_or(1.0);
             // The pack's own lights stand for its emitters' fire and glow.
             let own_lights = b.skinned.is_none()
-                && b.lit
+                && lit
                 && loader
                     .pack()
                     .is_some_and(|p| p.model(b.setup).is_some() && p.lights(b.setup));
@@ -878,7 +943,7 @@ pub fn place_all(
     loader: &mut AssetLoader,
     store: &RetailDatStore,
     bodies: &mut [Body],
-    ids: &[Option<u32>],
+    ids: &[(Option<u32>, Wake)],
     named: usize,
     block: u16,
 ) {
@@ -890,8 +955,9 @@ pub fn place_all(
         b.block = Some(block);
         let mut n = b.place(engine, loader, store);
         b.draw_skin(engine, loader);
-        let pick = ids.get(k).copied().flatten().unwrap_or(b.object);
-        let packed = whole(engine, loader, store, b, pick, block);
+        let (id, wake) = ids.get(k).copied().unwrap_or_default();
+        let pick = id.unwrap_or(b.object);
+        let packed = whole(engine, loader, store, b, (pick, wake), block);
         if packed {
             b.remove(&mut engine.scene);
             n = 0;
@@ -929,8 +995,37 @@ pub fn place_all(
     }
 }
 
-/// A body's whole model: its instance, its least scale and where its one part rests.
-type Whole = (u32, f32, Option<glam::Affine3A>);
+/// A body's whole model: its instance, its least scale, where its one part rests, and its pieces
+/// where it is one that wakes.
+type Whole = (u32, f32, Option<glam::Affine3A>, Option<Waker>);
+
+/// A body's model that wakes: how far it had woken when placed, and the seconds since.
+struct Waker {
+    meshes: WakingMeshes,
+    woken: Woken,
+    from: Wake,
+    clock: f32,
+}
+
+impl Waker {
+    /// Draws its pieces, and the still part `i`, `dt` seconds on.
+    fn draw(&mut self, engine: &mut Engine, b: &Body, frame: glam::Affine3A, i: u32, dt: f32) {
+        self.clock += dt;
+        let state = self.from.state(&self.meshes.model, self.clock);
+        self.woken.set(&self.meshes.model, state);
+        let left = b.show.left_out();
+        let word = pyreal_engine::scene::faded(b.cell, 0.0);
+        self.woken
+            .draw(engine, &self.meshes, frame, (b.object, word, left));
+        let sway = pyreal_engine::appear::show_word(left, self.woken.glow());
+        engine.scene.set_sway(i, sway);
+    }
+}
+
+/// How much body number `object`'s model glows, where it is one that wakes.
+fn glow_of(object: u32) -> Option<f32> {
+    WHOLE.with(|w| Some(w.borrow().get(&object)?.3.as_ref()?.woken.glow()))
+}
 
 std::thread_local! {
     /// Each body drawn whole as the pack's model, by its object number.
@@ -956,7 +1051,7 @@ fn whole(
     loader: &mut AssetLoader,
     store: &RetailDatStore,
     b: &Body,
-    pick: u32,
+    (pick, wake): (u32, Wake),
     block: u16,
 ) -> bool {
     if b.skinned.is_some() {
@@ -965,6 +1060,8 @@ fn whole(
     let Some(mesh) = loader.pack_object(engine, store, b.setup, pick, Some(block)) else {
         return false;
     };
+    let wakes = loader.pack_waking(engine, store, b.setup, pick, Some(block));
+    let mesh = wakes.as_ref().map_or(mesh, |w| w.still);
     let least = loader.pack_least_scale(store, b.setup, pick, Some(block));
     let rest = pyreal_engine::body::resting_part(store, b.setup);
     let frame = whole_frame(b, least, rest);
@@ -974,23 +1071,41 @@ fn whole(
     )) else {
         return false;
     };
-    WHOLE.with(|w| w.borrow_mut().insert(b.object, (i, least, rest)));
+    let waker = wakes.map(|meshes| {
+        let mut w = Waker {
+            meshes,
+            woken: Woken::new(false),
+            from: wake,
+            clock: 0.0,
+        };
+        w.draw(engine, b, frame, i, 0.0);
+        w
+    });
+    WHOLE.with(|w| w.borrow_mut().insert(b.object, (i, least, rest, waker)));
     true
 }
 
-/// Moves each body's whole model with it, as the client poses it each frame, and takes it away
-/// once its parts are hidden.
-fn pose_whole(engine: &mut Engine, b: &Body) {
+/// Moves each body's whole model with it, as the client poses it each frame, `seconds` on, and
+/// takes it away once its parts are hidden.
+fn pose_whole(engine: &mut Engine, b: &Body, seconds: f64) {
     WHOLE.with(|w| {
         let mut w = w.borrow_mut();
-        let Some(&(i, least, rest)) = w.get(&b.object) else {
+        let Some((i, least, rest, waker)) = w.get_mut(&b.object) else {
             return;
         };
         if pyreal_engine::body::whole_hidden(&b.driver) {
-            engine.scene.remove_instance(i);
+            engine.scene.remove_instance(*i);
+            if let Some(w) = waker {
+                w.woken.remove(engine);
+            }
             w.remove(&b.object);
         } else {
-            engine.scene.set_transform(i, whole_frame(b, least, rest));
+            let frame = whole_frame(b, *least, *rest);
+            engine.scene.set_transform(*i, frame);
+            if let Some(w) = waker {
+                #[allow(clippy::cast_possible_truncation)]
+                w.draw(engine, b, frame, *i, seconds as f32);
+            }
         }
     });
 }
@@ -1002,18 +1117,43 @@ pub fn advance(
     loader: &mut AssetLoader,
     store: &RetailDatStore,
     bodies: &mut [Body],
+    poses: &[Pose],
     seconds: f64,
 ) {
-    for b in bodies.iter_mut() {
+    for k in 0..bodies.len() {
+        hold(bodies, poses, k);
+        let b = &mut bodies[k];
         b.advance(seconds);
         run_scripts(b);
         if b.update(&mut engine.scene) {
             b.place(engine, loader, store);
         }
-        pose_whole(engine, b);
+        pose_whole(engine, b, seconds);
         b.draw_skin(engine, loader);
     }
     stand(engine, bodies);
+}
+
+/// Puts body `k` where its holder's hand is, when it is held.
+pub fn hold(bodies: &mut [Body], poses: &[Pose], k: usize) {
+    let Some((holder, location)) = poses.get(k).and_then(|p| p.held) else {
+        return;
+    };
+    let (before, rest) = bodies.split_at_mut(k);
+    let (Some(h), Some(b)) = (before.get(holder), rest.first_mut()) else {
+        return;
+    };
+    let array = &h.driver.part_array;
+    let Some(at) = array
+        .setup
+        .as_ref()
+        .and_then(|s| s.holding_locations.get(&location))
+    else {
+        return;
+    };
+    let parts: Vec<Frame> = array.parts.iter().map(|p| p.pos).collect();
+    b.frame = pyreal_client_runtime::models::child_frame(&h.frame, &parts, at);
+    b.cell = h.cell;
 }
 
 /// Tells the engine where the bodies stand, for the water, the grass and the cobwebs, and where

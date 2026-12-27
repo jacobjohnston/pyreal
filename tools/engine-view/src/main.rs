@@ -3,7 +3,7 @@
 //!
 //! **Depends on** `pyreal-engine` (everything it draws), `pyreal-dat` (opening the dats),
 //! `pyreal-primitives` (the ids of objects a report names), `pyreal-world-data` (the region and
-//! the animation assets), `pyreal-animation` (motion commands), `pyreal-chargen` with
+//! the animation assets), `pyreal-world-render` (retail's own sky), `pyreal-animation` (motion commands), `pyreal-chargen` with
 //! `pyreal-assets` (a character dressed as creation dresses one), `pyreal-navigation` (the
 //! passable land overlay), `pyreal-protocol` with `pyreal-client-runtime` (a creature's object
 //! description, read as the client reads it) and `pyreal-machine-lock` (a headless run's heavy hold on the machine). **Used by** nothing; people run it to work on the
@@ -25,12 +25,12 @@
 //!             [--landmarks off|landmarks|buildings] [--flurries] [--day-name NAME] [--day-fog NEAR,FAR,RRGGBB]
 //!             [--object SETUP[/MOTION_TABLE][*SCALE][@X,Y[,Z]][;KEY=VALUE]...] [--character male|female[@X,Y[,Z]][;KEY=VALUE]...]
 //!             [--stance HandCombat] [--motion WalkForward] [--time-in-anim SECONDS] [--facing DEG]
-//!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
+//!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T] [--wake dull|SECONDS|glowing]
 //!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
-//!             [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--nav-sink METRES]
-//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-magma] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
-//!             [--turn DEG] [--advance M] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--whole-shader] [--set-time FRAME:TIME] [--day-speed RATE] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
+//!             [--nav AHEAD,RIGHT;...] [--beacon AHEAD,RIGHT] [--beacon-spiral] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--nav-sink METRES]
+//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--retail-distances] [--retail-sky] [--retail-rain] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-magma] [--retail-armor] [--retail-spells] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+//!             [--turn DEG] [--advance M] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--whole-shader] [--set-time FRAME:TIME] [--change SECONDS:WEATHER:GROUP] [--day-speed RATE] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
 //! Scripted objects run their default scripts, and their emitters' particles are drawn;
@@ -89,12 +89,15 @@
 //! wire form and printed part by part; `fade` fades every part as the close camera fades the player; `appear` and
 //! `vanish` (seconds into the clip) have it come into view and be deleted as a server object is;
 //! `hit` has it stop there, hidden as a spell's impact hides it, and play its Explode script.
+//! `--wake` (or a body's own `wake`) says how far a pack model that wakes has: `dull` (the default),
+//! that many seconds after it was woken, at the last frame drawn, or `glowing`.
 //! `hidden=1` marks its weenie hidden from the interface, so `--select` and `--hover` pass it by.
 //! `--eyes` puts the camera at the first asked-for body's eyes, looking its way and tilted by
 //! `--pitch`, the body drawn only as its shadow, as the game's view from the character's eyes is.
 
 mod bodies;
 mod passing;
+mod retail_sky;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -114,6 +117,12 @@ use pyreal_primitives::DataId;
 
 /// A block-local place: x, y and the height (the ground's when not given).
 type Place = (f32, f32, Option<f32>);
+
+/// `--retail-distances`: the blocks of land laid, retail's highest Landscape Draw Distance
+/// (Extreme).
+const RETAIL_FAR: i32 = 25;
+/// `--retail-rain`: the size the curtain drawn over everything is stood at.
+const RAIN_NEAR: f32 = 0.01;
 
 #[derive(Debug, Clone)]
 struct Args {
@@ -245,6 +254,8 @@ struct Args {
     worn: Vec<bodies::Dress>,
     /// The asked-for bodies' physics-description translucency (a shadow's 0.5).
     translucency: Option<f32>,
+    /// How far the pack models that wake have, those that do not say it themselves.
+    wake: bodies::Wake,
     /// The art pack drawn over the dats.
     art_pack: Option<PathBuf>,
     /// The base pack the art pack is drawn over, as the client draws its built-in one.
@@ -268,6 +279,8 @@ struct Args {
     retail_portals: bool,
     /// Armour spells as retail's shields and glints.
     retail_armor: bool,
+    /// Spells as retail's pictures: no glow, frost, force or haze on bolts, no drawn rings.
+    retail_spells: bool,
     /// The intensity `--body-script` scripts play at, as a server sends with a spell's effect.
     body_intensity: Option<f32>,
     /// The client's mark on them (1: a Bludgeoning spell).
@@ -277,6 +290,13 @@ struct Args {
     retail_beams: bool,
     /// Retail's waterfall cards, not the falling sheets.
     retail_falls: bool,
+    /// Land, objects and their degrade levels as far as retail drew them.
+    retail_distances: bool,
+    /// Retail's own sky behind the land.
+    retail_sky: bool,
+    /// The rain retail's sky hangs round the eye on a rainy day group, the far curtain in
+    /// `--retail-sky`'s picture.
+    retail_rain: bool,
     /// Fall models to draw (`--fall-model FILE`, repeatable), and one to bake from the loaded
     /// land's falls in `bake_blocks` (`--bake-falls OUT --bake-blocks 0xF418,0xF518`), or in every
     /// landblock a fall starts in when none is named.
@@ -337,6 +357,8 @@ struct Args {
     date: Option<(i32, u8, u8)>,
     /// A frame at which the time of day is set, as `@tod` sets it, and the time.
     set_time: Option<(usize, f32)>,
+    /// The weather and the day group that come in so many seconds after the first frame.
+    changes: Vec<(f64, pyreal_engine::weather::Downfall, usize)>,
     /// How many times the game's speed the sun's time of day runs on at; 0 holds it.
     day_speed: f32,
     oit: bool,
@@ -369,6 +391,9 @@ struct Args {
     /// ahead of and right of the camera on the ground.
     nav: Vec<(f32, f32)>,
     nav_guide: Option<(f32, f32)>,
+    /// Where the waypoint's beacon stands: metres ahead of and right of the camera.
+    beacon: Option<(f32, f32)>,
+    beacon_spiral: bool,
     nav_crumbs: Vec<(f32, f32)>,
     /// How far under retail's ground they are recorded, metres.
     nav_sink: Option<f32>,
@@ -465,6 +490,7 @@ impl Default for Args {
             facing_deg: None,
             dress: Vec::new(),
             worn: Vec::new(),
+            wake: bodies::Wake::Dull,
             translucency: None,
             art_pack: None,
             base_pack: None,
@@ -477,11 +503,15 @@ impl Default for Args {
             no_volumes: false,
             retail_portals: false,
             retail_armor: false,
+            retail_spells: false,
             body_intensity: None,
             body_mark: 0,
             retail_beacons: false,
             retail_beams: false,
             retail_falls: false,
+            retail_distances: false,
+            retail_sky: false,
+            retail_rain: false,
             fall_models: Vec::new(),
             bake_falls: None,
             bake_blocks: Vec::new(),
@@ -511,6 +541,7 @@ impl Default for Args {
             whole_shader: false,
             date: None,
             set_time: None,
+            changes: Vec::new(),
             day_speed: 0.0,
             oit: false,
             scripts: Vec::new(),
@@ -527,6 +558,8 @@ impl Default for Args {
             waypoint: None,
             nav: Vec::new(),
             nav_guide: None,
+            beacon: None,
+            beacon_spiral: false,
             nav_crumbs: Vec::new(),
             nav_sink: None,
             hover: None,
@@ -640,7 +673,7 @@ const USAGE: &str =
             [--objects SETUP,BLOCK,X,Y[,Z];...] [--statics] [--art-pack <file>] [--base-pack <file>]
             [--object SETUP[/MOTION_TABLE][*SCALE][@X,Y[,Z]][;KEY=VALUE]...] [--character male|female[@X,Y[,Z]][;KEY=VALUE]...]
             [--stance HandCombat] [--motion WalkForward] [--time-in-anim SECONDS] [--facing DEG]
-            [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
+            [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T] [--wake dull|SECONDS|glowing]
             [--time 0.5] [--size 1280x720] [--radius 4] [--fov DEG] [--exposure 1.0]
             [--ev STOPS] [--retail] [--no-bloom] [--bloom 0-3] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
             [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx] [--day-group N] [--clock SECONDS] [--frames 8] [--fps 60] [--warm SECONDS]
@@ -649,9 +682,9 @@ const USAGE: &str =
             [--far BLOCKS] [--fog-end METRES] [--landmarks off|landmarks|buildings]
             [--flurries] [--day-name NAME] [--day-fog NEAR,FAR,RRGGBB]
             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
-            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--nav-sink METRES] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
-            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
-            [--turn DEG] [--advance M] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--whole-shader] [--set-time FRAME:TIME] [--day-speed RATE] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
+            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--nav AHEAD,RIGHT;...] [--beacon AHEAD,RIGHT] [--beacon-spiral] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--nav-sink METRES] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
+            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--retail-distances] [--retail-sky] [--retail-rain] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--retail-spells] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+            [--turn DEG] [--advance M] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--whole-shader] [--set-time FRAME:TIME] [--change SECONDS:WEATHER:GROUP] [--day-speed RATE] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
             [--faces-async] [--evict-at FRAME]
   --diagnose DIR                  reads the switches in DIR/diagnose.txt, for finding what hangs a card
   PYREAL_DX12_REMOVAL_RECORD=1    has Direct3D 12 say where a lost device stopped
@@ -831,6 +864,7 @@ fn parse() -> Result<Args, String> {
             "--facing" => a.facing_deg = Some(num(&val()?)?),
             "--dress" => a.dress.push(bodies::dress(&val()?)?),
             "--wear" => a.worn.push(bodies::dress(&val()?)?),
+            "--wake" => a.wake = bodies::wake(&val()?)?,
             "--translucency" => a.translucency = Some(num(&val()?)?),
             "--art-pack" => a.art_pack = Some(PathBuf::from(val()?)),
             "--base-pack" => a.base_pack = Some(PathBuf::from(val()?)),
@@ -851,11 +885,18 @@ fn parse() -> Result<Args, String> {
             }
             "--retail-portals" => a.retail_portals = true,
             "--retail-armor" => a.retail_armor = true,
+            "--retail-spells" => a.retail_spells = true,
             "--body-intensity" => a.body_intensity = Some(num(&val()?)?),
             "--body-mark" => a.body_mark = val()?.parse().map_err(|_| "--body-mark")?,
             "--retail-beacons" => a.retail_beacons = true,
             "--retail-beams" => a.retail_beams = true,
             "--retail-falls" => a.retail_falls = true,
+            "--retail-sky" => a.retail_sky = true,
+            "--retail-rain" => a.retail_rain = true,
+            "--retail-distances" => {
+                a.retail_distances = true;
+                (a.radius, a.far) = (RETAIL_FAR, RETAIL_FAR);
+            }
             "--fall-model" => a.fall_models.push(PathBuf::from(val()?)),
             "--bake-falls" => a.bake_falls = Some(PathBuf::from(val()?)),
             "--bake-blocks" => {
@@ -917,6 +958,15 @@ fn parse() -> Result<Args, String> {
                 let (f, t) = v.split_once(':').ok_or("--set-time takes FRAME:TIME")?;
                 a.set_time = Some((f.parse().map_err(|_| "--set-time")?, num(t)?));
             }
+            "--change" => {
+                let v = val()?;
+                let mut it = v.splitn(3, ':');
+                let mut next = || it.next().ok_or("--change takes SECONDS:WEATHER:GROUP");
+                let at = next()?.parse().map_err(|_| "--change")?;
+                let sent = downfall_of(next()?)?;
+                a.changes
+                    .push((at, sent, next()?.parse().map_err(|_| "--change")?));
+            }
             "--day-speed" => a.day_speed = num(&val()?)?,
             "--oit" => a.oit = true,
             "--script" => {
@@ -960,6 +1010,8 @@ fn parse() -> Result<Args, String> {
                 a.waypoint = Some((num(deg)?, num(radius)?));
             }
             "--nav" => a.nav = ground_points(&val()?)?,
+            "--beacon" => a.beacon = ground_points(&val()?)?.first().copied(),
+            "--beacon-spiral" => a.beacon_spiral = true,
             "--nav-guide" => a.nav_guide = ground_points(&val()?)?.first().copied(),
             "--nav-crumbs" => a.nav_crumbs = ground_points(&val()?)?,
             "--nav-sink" => a.nav_sink = Some(num(&val()?)?),
@@ -1214,6 +1266,8 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
     loader.polish = !a.retail;
     loader.round_rings = !a.retail;
     loader.lit_hearths = !a.retail;
+    loader.retail_reach = a.retail_distances;
+    engine.scene.hard_switches = a.retail_distances;
     if a.no_face_detail {
         pyreal_engine::face_detail::set_enabled(false);
     }
@@ -1512,6 +1566,45 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
             cell,
         );
     }
+    if a.retail_sky && a.retail {
+        let (bx, by) = (i32::from(a.block >> 8), i32::from(a.block & 0xFF));
+        let sky = retail_sky::paint(&retail_sky::Sight {
+            store: &v.store,
+            region: &v.region,
+            light: &v.light,
+            camera: &v.camera,
+            eye: v.camera.position - area.block_origin(bx, by),
+            clock: a.clock.unwrap_or(0.0),
+            rain: a.retail_rain,
+            size: a.size,
+        });
+        match engine.materials.add_texture(&engine.gpu, &sky) {
+            Ok(slot) => {
+                engine.materials.pin_texture(slot);
+                engine.renderer.backdrop = Some(slot);
+            }
+            Err(e) => eprintln!("retail sky: {e}"),
+        }
+    }
+    if a.retail_rain {
+        let eye = v.camera.position;
+        let foot = Vec3::new(eye.x, eye.y, pyreal_engine::heavens::RETAIL_RAIN_FLOOR);
+        let rain = pyreal_engine::heavens::retail_rain(&v.region, v.light.group, v.light.time);
+        println!("retail rain: {rain:?}");
+        for (id, over) in rain {
+            if !over && a.retail_sky {
+                continue;
+            }
+            // Drawn over everything: shrunk toward the eye, where it looks the same.
+            let k = if over { RAIN_NEAR } else { 1.0 };
+            let at = glam::Affine3A::from_scale_rotation_translation(
+                Vec3::splat(k),
+                glam::Quat::IDENTITY,
+                eye + (foot - eye) * k,
+            );
+            loader.place_object(engine, &v.store, id, at, false);
+        }
+    }
     let mut made = Vec::new();
     let mut made_setups = Vec::new();
     let mut poses = Vec::new();
@@ -1593,10 +1686,18 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
             Err(e) => println!("body: {e}"),
         }
     }
+    for k in 0..made.len() {
+        bodies::hold(&mut made, &poses, k);
+    }
     for (b, pose) in made.iter_mut().zip(&poses) {
         bodies::show(b, pose, 0.0, !a.no_appear);
     }
-    let ids: Vec<Option<u32>> = poses.iter().map(|p| p.id).collect();
+    #[allow(clippy::cast_precision_loss)]
+    let lead = (a.frames.max(1) - 1) as f64 * a.step;
+    let ids: Vec<_> = poses
+        .iter()
+        .map(|p| (p.id, p.wake.unwrap_or(a.wake).led(lead)))
+        .collect();
     bodies::place_all(
         engine,
         &mut loader,
@@ -1685,6 +1786,7 @@ fn lay_nav(engine: &mut Engine, v: &View, a: &Args) {
             next,
             joined,
             draped: false,
+            along: 0.0,
             ring_weight: 1.0,
             trail_weight: trail,
         };
@@ -1712,14 +1814,44 @@ fn lay_nav(engine: &mut Engine, v: &View, a: &Args) {
     }
 }
 
-/// The ground's height under render-space point `p`, in the view's area.
-fn render_ground(v: &View, a: &Args, p: Vec3) -> Option<f32> {
+/// The waypoint's beacon standing `ahead` of the camera and `side` right of it, metres, on the land
+/// or its water there.
+fn beacon_at(
+    engine: &Engine,
+    v: &View,
+    a: &Args,
+    (ahead, side): (f32, f32),
+) -> Option<pyreal_engine::waypoint_beacon::WaypointBeacon> {
+    use pyreal_engine::waypoint_beacon::{ground, height_on, WaypointBeacon};
+    let f = v.camera.forward();
+    let fwd = Vec3::new(f.x, f.y, 0.0).normalize_or(Vec3::Y);
+    let p = (v.camera.position + fwd * ahead + Vec3::new(fwd.y, -fwd.x, 0.0) * side).truncate();
+    let near = engine.land.as_ref().and_then(|l| height_on(l, p));
+    let z = near.or_else(|| {
+        let (block, x, y) = block_under(a, p)?;
+        ground(&v.store, &v.region, block, x, y)
+    })?;
+    Some(WaypointBeacon {
+        at: p.extend(z),
+        shown: 1.0,
+        spiral: a.beacon_spiral,
+    })
+}
+
+/// The landblock under render-space point `p`, and the metres into it.
+fn block_under(a: &Args, p: glam::Vec2) -> Option<(u16, f32, f32)> {
     let (cx, cy) = (i32::from(a.block >> 8), i32::from(a.block & 0xFF));
     let floor = pyreal_primitives::num::floor_to_i32;
     let (dx, dy) = (floor(p.x / 192.0), floor(p.y / 192.0));
     let block = u16::try_from(((cx + dx) << 8) | (cy + dy)).ok()?;
     #[allow(clippy::cast_precision_loss)]
     let (x, y) = (p.x - dx as f32 * 192.0, p.y - dy as f32 * 192.0);
+    Some((block, x, y))
+}
+
+/// The ground's height under render-space point `p`, in the view's area.
+fn render_ground(v: &View, a: &Args, p: Vec3) -> Option<f32> {
+    let (block, x, y) = block_under(a, p.truncate())?;
     ground_height(&v.store, &v.region, block, x, y)
 }
 
@@ -1956,6 +2088,8 @@ fn headless(a: &Args) -> Result<(), String> {
     engine.particles.smoke &= !a.no_volumes;
     engine.particles.portals &= !a.retail_portals;
     engine.particles.armour &= !a.retail_armor;
+    engine.particles.spells &= !a.retail_spells;
+    engine.particles.hoops &= !a.retail_spells;
     engine.particles.beacons &= !a.retail_beacons;
     engine.particles.fade_out = !a.no_appear;
     engine.particles.beams &= !a.retail_beams;
@@ -1966,7 +2100,13 @@ fn headless(a: &Args) -> Result<(), String> {
         engine.renderer.foliage_wind = 0.0;
     }
     engine.renderer.hiz = !a.no_hiz;
-    engine.renderer.lod_bias = a.lod_bias;
+    // Retail judged a level by its distance alone, however wide the view.
+    engine.renderer.lod_bias = if a.retail_distances {
+        let half = |deg: f32| pyreal_primitives::num::math::tanf(deg.to_radians() * 0.5);
+        half(a.vertical_fov()) / half(pyreal_engine::renderer::DEGRADE_FOV_Y)
+    } else {
+        a.lod_bias
+    };
     if let Some(px) = a.lod_pixels {
         engine.renderer.lod_pixels = px;
     }
@@ -1982,6 +2122,7 @@ fn headless(a: &Args) -> Result<(), String> {
     let (mut loader, mut bodies, poses) = load(&mut engine, &v, a);
     let statics = engine.lamps.len();
     lay_nav(&mut engine, &v, a);
+    engine.renderer.beacon = a.beacon.and_then(|p| beacon_at(&engine, &v, a, p));
     engine.renderer.cover_reach = a.cover_reach;
     if let Some(path) = &a.ui {
         let view = load_ui(&engine, path, a.size)?;
@@ -2033,6 +2174,8 @@ fn headless(a: &Args) -> Result<(), String> {
     let mut timings: Vec<(String, Vec<f64>)> = Vec::new();
     let mut spans = Vec::new();
     let mut cpu = Vec::new();
+    // Each frame's stepping of the bodies and its gathering of their particles, ms.
+    let mut body_ms = [Vec::new(), Vec::new()];
     let mut pixels = Vec::new();
     let mut camera = v.camera;
     let mut light = v.light;
@@ -2064,6 +2207,14 @@ fn headless(a: &Args) -> Result<(), String> {
         if let Some((at, time)) = a.set_time.filter(|&(at, _)| at == frame && step >= warm) {
             light = sky_light(a, &v.region, light.group, time);
             println!("frame {at}: the time of day set to {time:.3}");
+        }
+        for &(at, sent, group) in &a.changes {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let due = warm + (at / a.step).round() as usize;
+            if step == due {
+                engine.renderer.weather.sends(sent);
+                light = sky_light(a, &v.region, group, light.time);
+            }
         }
         if a.day_speed != 0.0 {
             #[allow(clippy::cast_precision_loss)]
@@ -2151,7 +2302,16 @@ fn headless(a: &Args) -> Result<(), String> {
                 }
                 bodies::show(b, pose, t, !a.no_appear);
             }
-            bodies::advance(&mut engine, &mut loader, &v.store, &mut bodies, a.step);
+            let began = Instant::now();
+            bodies::advance(
+                &mut engine,
+                &mut loader,
+                &v.store,
+                &mut bodies,
+                &poses,
+                a.step,
+            );
+            body_ms[0].push(began.elapsed().as_secs_f64() * 1e3);
             if a.eyes {
                 eyes(&mut bodies, &mut camera, &mut engine);
             }
@@ -2190,6 +2350,7 @@ fn headless(a: &Args) -> Result<(), String> {
                 around: Some(b.object),
             });
         }
+        let began = Instant::now();
         bodies::gather(
             &mut engine,
             &mut loader,
@@ -2198,6 +2359,7 @@ fn headless(a: &Args) -> Result<(), String> {
             statics,
             camera.position,
         );
+        body_ms[1].push(began.elapsed().as_secs_f64() * 1e3);
         loader.tick_sparks(&mut engine, &v.store);
         if a.evict_at == Some(frame) && step >= warm {
             let gone = pyreal_engine::evict::evict(&mut engine, &mut loader, []);
@@ -2305,6 +2467,17 @@ fn headless(a: &Args) -> Result<(), String> {
         steady.first().copied().unwrap_or(0.0),
         steady.last().copied().unwrap_or(0.0),
         steady.len()
+    );
+    let [stepped, gathered] = body_ms.map(|mut ms| {
+        ms.sort_by(f64::total_cmp);
+        (
+            ms.get(ms.len() / 2).copied().unwrap_or(0.0),
+            ms.last().copied().unwrap_or(0.0),
+        )
+    });
+    println!(
+        "bodies on the CPU, ms: stepped median {:.3}, max {:.3}; gathered median {:.3}, max {:.3}",
+        stepped.0, stepped.1, gathered.0, gathered.1
     );
     println!(
         "particles: {} hosts, {} live, {} drawn in {} draws; {:.2} ms on the CPU",
@@ -2650,7 +2823,8 @@ fn preview(
             if p.no_draw() || p.gfxobj_id.0 == 0 {
                 continue;
             }
-            let dress = pyreal_engine::world::Dress::of(p.surface_overrides.as_ref());
+            let mut dress = pyreal_engine::world::Dress::of(p.surface_overrides.as_ref());
+            dress.eyes = pyreal_engine::eye_glow::lights(store, setup.as_deref(), p.gfxobj_id);
             // As the creation screen dresses its figure: a part worn over the setup's own model
             // shaded inside it.
             let own = setup.as_ref().and_then(|s| s.parts.get(k)).copied();
@@ -2992,6 +3166,7 @@ fn load_layers(
                     position: [x as f32 / w * 2.0 - 1.0, 1.0 - y as f32 / h * 2.0, 0.0],
                     colour: 0xFFFF_FFFF,
                     uv: [x as f32 / w, y as f32 / h],
+                    grey: 0.0,
                 };
                 let (a, b, c, d) = (
                     corner(x0, y0),
@@ -3143,6 +3318,26 @@ fn apply_light(engine: &mut Engine, a: &Args) {
     }
 }
 
+/// The weather `--change` names.
+fn downfall_of(name: &str) -> Result<pyreal_engine::weather::Downfall, String> {
+    use pyreal_engine::weather::{Downfall, Fall, FLURRIES};
+    Ok(match name {
+        "clear" => Downfall::of(Fall::Nothing, false),
+        "rain" => Downfall::of(Fall::Rain, false),
+        "storm" => Downfall::of(Fall::Rain, true),
+        "snow" => Downfall::of(Fall::Snow, false),
+        "blizzard" => Downfall {
+            lightning: false,
+            ..Downfall::of(Fall::Snow, true)
+        },
+        "flurries" => Downfall {
+            amount: FLURRIES,
+            ..Downfall::of(Fall::Snow, false)
+        },
+        _ => return Err(format!("--change: no weather {name}")),
+    })
+}
+
 /// The weather run a second a step up to the first frame: dry, then `--rained` seconds of what
 /// the day sends, then `--dried` seconds of nothing.
 fn settle_weather(engine: &mut Engine, a: &Args) {
@@ -3211,6 +3406,7 @@ mod window {
         loader: super::AssetLoader,
         view: super::View,
         bodies: Vec<Body>,
+        poses: Vec<bodies::Pose>,
         /// The lamps that stand still, before the bodies'.
         statics: usize,
         held: Vec<KeyCode>,
@@ -3283,7 +3479,7 @@ mod window {
             engine.renderer.weather.soft_types = pyreal_engine::weather::soft_types(&v.region);
             engine.renderer.weather.hard_types = pyreal_engine::weather::hard_types(&v.region);
             engine.renderer.weather.glowing_types = pyreal_engine::lava::glowing_types(&v.region);
-            let (loader, bodies, _) = load(&mut engine, &v, a);
+            let (loader, bodies, poses) = load(&mut engine, &v, a);
             let statics = engine.lamps.len();
             Ok(Running {
                 window,
@@ -3294,6 +3490,7 @@ mod window {
                 loader,
                 view: v,
                 bodies,
+                poses,
                 statics,
                 held: Vec::new(),
                 looking: false,
@@ -3335,6 +3532,7 @@ mod window {
                 &mut self.loader,
                 &self.view.store,
                 &mut self.bodies,
+                &self.poses,
                 f64::from(dt),
             );
             bodies::gather(

@@ -68,12 +68,18 @@ pub fn near_mesh(store: &RetailDatStore, gfxobj: DataId) -> Option<DataId> {
     (chosen.0 != 0).then_some(chosen)
 }
 
+/// The far end of retail's Degrade Distance slider, metres (its default was 50).
+pub const FARTHEST_DEGRADE: f32 = 100.0;
+
 /// One coarser level of a part: its mesh (`None` draws nothing), the distance from which it is
 /// drawn, and how it turns to the eye (the dats' `degrade_mode`: 1 not at all, 2 to 5 a card).
+/// `last` is where it came at retail's best settings: its detail bias full and
+/// [`FARTHEST_DEGRADE`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DegradeLevel {
     pub mesh: Option<DataId>,
     pub switch: f32,
+    pub last: f32,
     pub mode: u32,
 }
 
@@ -127,6 +133,7 @@ pub fn degrade_chain(store: &RetailDatStore, gfxobj: DataId) -> Vec<DegradeLevel
         out.push(DegradeLevel {
             mesh,
             switch,
+            last: degrades[i - 1].max_dist + FARTHEST_DEGRADE,
             mode: u32::try_from(degrades[i].degrade_mode).unwrap_or(1),
         });
         current = mesh;

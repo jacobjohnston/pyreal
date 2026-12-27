@@ -140,6 +140,8 @@ pub struct DeckNow {
 pub struct HeavensNow {
     pub moons: Vec<MoonNow>,
     pub deck: Option<DeckNow>,
+    /// Another day's deck thinning out as [`Self::deck`] forms, and how far that has gone, 0 to 1.
+    pub leaving: Option<(DeckNow, f32)>,
     /// The time of day, 0 to 1, which turns the stars.
     pub time: f32,
 }
@@ -413,6 +415,22 @@ impl Heavens {
         c
     }
 
+    /// [`Self::at`] as the sky turns: the deck forming and the one thinning out before it, unless
+    /// both are laid and drift alike.
+    #[must_use]
+    pub fn turning(&self, turning: &crate::turning::Turning, time: f32, clock: f64) -> HeavensNow {
+        let (group, leaving) = turning.decks();
+        let mut now = self.at(group, time, clock);
+        now.leaving = leaving
+            .and_then(|(g, t)| Some((self.at(g, time, clock).deck?, t)))
+            .filter(|(d, _)| {
+                now.deck.is_some_and(|n| {
+                    (n.deck, n.texture, n.velocity) != (d.deck, d.texture, d.velocity)
+                })
+            });
+        now
+    }
+
     /// The moons and the deck of day group `group` at `time` (0 to 1), the game clock `clock`
     /// (seconds) drifting the deck.
     #[must_use]
@@ -522,4 +540,26 @@ impl Heavens {
         now.moons.truncate(2);
         now
     }
+}
+
+/// The height retail stands a sky's rain at, whatever the land's.
+pub const RETAIL_RAIN_FLOOR: f32 = -120.0;
+
+/// The curtains of rain retail hangs round the eye on day group `group` at `time`: each one's
+/// graphics object, and whether it is drawn after the land and over everything.
+#[must_use]
+pub fn retail_rain(region: &Region, group: usize, time: f32) -> Vec<(DataId, bool)> {
+    let Some(g) = region
+        .sky_info
+        .as_ref()
+        .and_then(|s| s.day_groups.get(group))
+    else {
+        return Vec::new();
+    };
+    pyreal_world_render::sky::get_sky(g, time.rem_euclid(1.0))
+        .iter()
+        // Weather that follows the eye's height too draws no curtain (properties, bit 3).
+        .filter(|p| p.gfx_id.0 >> 24 == 0x01 && p.properties & 0xC == 4 && p.transparent < 100.0)
+        .map(|p| (p.gfx_id, p.properties & 1 != 0))
+        .collect()
 }

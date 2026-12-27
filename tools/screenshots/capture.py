@@ -25,7 +25,8 @@ Needs the viewer built in the test-release profile (cargo build --profile test-r
 pyreal-engine-view; -p pyreal-client too for a shot drawn by the client), the base pack (cargo
 xtask base-pack build), ImageMagick, and the data folders: PYREAL_TEST_DAT_DIR (End of Retail), PYREAL_TEST_PRETOD_DAT_DIR
 (February 2005) and PYREAL_TEST_LAUNCH_DAT_DIR (the 1999 launch) for shots in those worlds.
-CARGO_TARGET_DIR and BASE_PACK are read when set.
+CARGO_TARGET_DIR and BASE_PACK are read when set. A capture drawn with BASE_PACK also needs
+BASE_PACK_VERSION, the version its shots are recorded with.
 """
 
 import argparse
@@ -58,10 +59,12 @@ HOURS = ["Darktide", "Darktide-and-Half", "Foredawn", "Foredawn-and-Half", "Dawn
 # The retail look: no pack, the client's own light, and every Pyreal addition off.
 RETAIL = ["--retail", "--no-surfaces", "--no-shadows", "--no-ao", "--no-bounce", "--no-cover",
           "--no-lamp-rays", "--no-water", "--clouds", "0", "--no-volumes", "--no-webs",
-          "--no-face-detail", "--no-weather", "--retail-falls", "--lod-bias", "0", "--warm", "3"]
-# engine-view keeps every model at its finest level (--lod-bias 0): a still would catch the screen
-# door two levels crossfade through half done. Its particles run 3 s first (--warm), so a fall's
-# cards and spray are out.
+          "--no-face-detail", "--no-weather", "--retail-falls", "--retail-spells",
+          "--retail-distances", "--retail-sky", "--warm", "3"]
+# The retail side draws the day's own sky (--retail-sky), and land, objects and their coarser
+# levels as far as retail did at its highest Landscape Draw Distance. The Pyreal side keeps every model at its finest level (--lod-bias 0): a
+# still would catch the screen door two levels crossfade through half done. The particles run 3 s
+# first (--warm), so a fall's cards and spray are out.
 # The Ultra preset: the client's settings, and engine-view as near them as it goes.
 ULTRA = ["Render.LandscapeDrawDistance=127", "Fidelity.CloudDetail=2", "Fidelity.WaterDetail=2",
          "Fidelity.GroundCoverDrawDistance=500", "Fidelity.LightDrawDistance=500",
@@ -75,7 +78,8 @@ WEATHER = {"clear": [], "rain": ["--rain"], "storm": ["--storm"], "snow": ["--sn
 # Each world's data folder, and the End of Retail files an older world opens beside its own.
 WORLDS = {"eor": ("PYREAL_TEST_DAT_DIR", False), "2005": ("PYREAL_TEST_PRETOD_DAT_DIR", True),
           "launch": ("PYREAL_TEST_LAUNCH_DAT_DIR", True)}
-POSE_KEYS = ("stance", "motion", "time", "lift", "translucency")
+POSE_KEYS = ("stance", "motion", "time", "lift", "translucency", "wake", "state", "placement",
+             "table", "launch", "preroll")
 
 
 def fail(message):
@@ -171,6 +175,9 @@ def scene_flags(shot, frames):
     ends = {}
     for b in scene.get("bodies", []):
         ends[b.get("name", "")] = place(cam, b)
+    # A thing in a hand ("held": [holder's name, holding location]) names its holder by its place
+    # in engine-view's list, which keeps the bodies' order.
+    order = [b.get("name", "") for b in scene.get("bodies", [])]
     flags = []
     clip = (frames - 1) * FRAME_STEP
     for b in scene.get("bodies", []):
@@ -194,6 +201,8 @@ def scene_flags(shot, frames):
         tail += [f"{k}={b[k]}" for k in POSE_KEYS if k in b]
         if stride:
             tail.append(f"stride={stride[0]:.3f},{stride[1]:.3f}")
+        if "held" in b:
+            tail.append(f"held={order.index(b['held'][0])}:{b['held'][1]}")
         tail += [f"dress={d}" for d in b.get("dress", [])]
         tail += [f"wear={d}" for d in b.get("wear", [])]
         tail += [f"script={s}" for s in b.get("scripts", [])]
@@ -246,8 +255,10 @@ def draw(shot, work, size, side):
     if side == "retail":
         # Outdoors no lamp light: the viewer has no copy of the original's lamp light on the land.
         outdoors = hexed(shot["camera"]["cell"]) & 0xFFFF < 0x100
+        # Retail's own rain, which falls only on a rainy day group (`retail.flags`, --day-group).
+        rain = ["--retail-rain"] if shot.get("weather") in ("rain", "storm") else []
         cmd = [str(viewer)] + common + RETAIL + (["--no-lamps"] if outdoors else []) + weather \
-            + staged + shot.get("retail", {}).get("flags", []) + ["--out", str(out)]
+            + rain + staged + shot.get("retail", {}).get("flags", []) + ["--out", str(out)]
     elif staged or shot.get("pyreal", {}).get("renderer", "engine-view") == "engine-view":
         cmd = [str(viewer)] + common + ["--base-pack", str(pack)] + PYREAL_VIEW + weather \
             + ["--exposure", str(exposure(shot))] + staged \
@@ -310,6 +321,8 @@ def git(*args):
 
 
 def pack_version():
+    if "BASE_PACK" in os.environ:
+        return os.environ.get("BASE_PACK_VERSION") or fail("BASE_PACK is set: set BASE_PACK_VERSION too")
     m = re.search(r'^version = "([^"]+)"', (ROOT / "base-pack.toml").read_text(), re.M)
     return m.group(1) if m else "unknown"
 
@@ -319,6 +332,7 @@ def capture(manifest, slugs, draft, size):
     for slug in slugs:
         if slug not in shots:
             fail(f"no shot named {slug} in {MANIFEST.relative_to(ROOT)}")
+    version = None if draft else pack_version()
     folder = Path(draft) if draft else DOCS
     folder.mkdir(parents=True, exist_ok=True)
     for slug in slugs:
@@ -338,7 +352,7 @@ def capture(manifest, slugs, draft, size):
             captured = {
                 "date": datetime.date.today().isoformat(),
                 "commit": git("rev-parse", "--short=8", "HEAD"),
-                "base_pack": pack_version(),
+                "base_pack": version,
             }
             for s in latest["shots"]:
                 if s["slug"] == slug:
