@@ -43,6 +43,15 @@ files!(
     "map-places-launch.tsv",
     "map-places-infiltration.tsv",
     "map-places-eor.tsv",
+    "crafting-launch.tsv",
+    "crafting-infiltration.tsv",
+    "crafting-eor.tsv",
+    "takers-launch.tsv",
+    "takers-infiltration.tsv",
+    "takers-eor.tsv",
+    "turn-ins-launch.tsv",
+    "turn-ins-infiltration.tsv",
+    "turn-ins-eor.tsv",
 );
 
 /// The interface's art as a host hands it over: each of [`FILES`] by its name.

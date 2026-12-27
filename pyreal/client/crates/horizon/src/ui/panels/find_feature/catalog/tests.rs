@@ -230,6 +230,26 @@ fn the_count_line_reads_as_rynthais() {
 }
 
 #[test]
+fn the_augmentations_window_is_found_by_its_players_words() {
+    let c = build(&FILES, OVERLAY);
+    for q in [
+        "lum auras",
+        "lum aug",
+        "luminance",
+        "aura",
+        "seer",
+        "nalicana",
+        "augs",
+    ] {
+        let found = search(&c, q);
+        assert!(
+            found.iter().any(|(f, _)| f.open == "window:augmentations"),
+            "{q}"
+        );
+    }
+}
+
+#[test]
 fn the_overlay_hides_changes_and_adds_entries() {
     let file = r#"{"area":"RynthAi","features":[
         {"id":"ai.a","name":"A","plugin":"RynthAi","group":"Help","summary":"s","where":["x"],"keywords":["k"]},

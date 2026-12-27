@@ -117,6 +117,16 @@ leaves the atlases alone. A new icon is a shape function added to the script.
 python3 -I tools/ui-icons/gold_icons.py [--only coins,stamp] [--preview FILE] [--no-pack]
 ```
 
+## `ui-icons/quest_marks.py`: the medallions over quest givers
+
+Draws the medallions over DreamWeave's quest givers and their lights with the gold icons' recipe,
+and packs them into the same atlases as `quest.<name>`. `--preview <file>` shows them side by side,
+and `--no-pack` leaves the atlases alone.
+
+```text
+python3 -I tools/ui-icons/quest_marks.py [--preview FILE] [--no-pack]
+```
+
 ## `pyreal-gpu-probe`: what the GPU layer can do here
 
 Asks the high-performance adapter for a device with every feature and limit it offers, and for
@@ -201,3 +211,48 @@ The packs: Empyrean's era layers (`empyrean-import fetch --world dereth-eor|dere
 ACE's end of retail (`empyrean-import fetch --world patches --pack`, which gives the same list as
 Empyrean's), and the AC1999 server's world (`empyrean-import ac1999 --revision <commit> --source
 <AC1999 checkout> --target source --allow-incomplete`).
+
+## `sender-lists`: the people who send a character on when talked to
+
+`sender-lists/` writes `core/navigation/data/senders-<era>.tsv`, the people (and the statues and
+vines used like one) that send a character somewhere when talked to, with what they ask first.
+Navigate and the journeys go by them on every world, beside its portals. Like `turn-in-lists` it
+reads the released Empyrean worlds only and builds against a Dereth checkout beside this one. The
+launch worlds have nobody of the kind.
+
+```text
+cargo run --release --manifest-path tools/sender-lists/Cargo.toml -- <folder of world packs> core/navigation/data
+```
+
+It lists only those a plain talk is all there is to: they send to one place, and take, give and
+change nothing. It prints who is left out and why, and what counts is said at the top of its
+`src/main.rs`.
+
+## `turn-in-lists`: who takes which item for a reward, and what is used in crafting
+
+`turn-in-lists/` writes `pyreal/client/crates/horizon/pieces/turn-ins-<era>.tsv`, every item a
+person in that era's world takes for a reward and who takes it, which item tooltips show as
+"Give this to a Collector for a reward.", and `takers-<era>.tsv`, where those people stand, which
+makes their names links in the examine window. It reads the released Empyrean worlds only, never a
+server's database. Like `portal-lists` it builds against a Dereth checkout beside this one. One
+command writes them for all three eras, and the crafting lists below:
+
+```text
+cargo run --release --manifest-path tools/turn-in-lists/Cargo.toml -- <folder of world packs> pyreal/client/crates/horizon/pieces
+```
+
+The folder is where Empyrean keeps the worlds it has fetched
+(`~/Library/Caches/Empyrean/world-database` on a Mac); `empyrean-import fetch --world
+dereth-eor|dereth-infiltration|dereth-launch --latest --pack` fetches one. A newer release has a new
+file name: put it in `WORLDS` in `src/main.rs`. What counts as a turn-in is said at the top of that
+file.
+
+`turn-in-lists/names.tsv` settles the names. A person's own name takes no article, and a name whose
+last word is a `role` there takes "a" or "an". To correct one, add an `article` line, or a `leave`
+line to keep someone out, and write the lists again. A `guide` line names a gift that is no reward,
+such as the guide books the Society Agents give to anyone who shows them a letter.
+
+It also writes `crafting-<era>.tsv` beside them: the type of crafting each item is used in by that
+era's recipes, such as cooking, which tooltips tell as a rumor. Which recipes count is said at the
+top of `turn-in-lists/src/crafting.rs`. The words of the rumors are in
+`pyreal/client/crates/horizon/src/ui/item_notes/crafting.rs`.

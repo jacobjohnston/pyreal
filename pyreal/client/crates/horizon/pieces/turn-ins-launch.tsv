@@ -1,0 +1,108 @@
+# Launch: empyrean-world v0.1.2 (base). The AC1999 server's world has all of these too.
+# Items people take for a reward: 105 items, 48 people. Written by tools/turn-in-lists; do not edit.
+# wcid	item	takers	their wcids
+266	Auroch Horn	an Ivory Crafter|Lilly of Glenden Wood|a Trophy Smith	3925,3926|2607|3931,3932
+1077	Welcome Letter	Ahyara|Ji Ra Ping|Lou Ei|others	5177|5120|5064
+1434	A note from Iquba	Tibri the Cavedweller	3607
+3669	Drudge Charm	a Collector|Hardunna|Lou Ka|others	3917,3918,3920,4794,4796,5047|5034|5195
+3670	Copper Heart	a Stone Collector|a Trophy Smith	3921|3931,3932
+3671	Granite Heart	a Stone Collector|a Trophy Smith	3921|3931,3932
+3672	Iron Heart	a Stone Collector|a Trophy Smith	3921|3931,3932
+3673	Wood Heart	Raxanza Folthid|a Stone Collector|a Trophy Smith	5024|3921|3931,3932
+3674	Ash Gromnie Tooth	an Ivory Crafter	3925,3926
+3675	Ivory Gromnie Tooth	an Ivory Crafter	3925,3926
+3676	Jade Gromnie Tooth	an Ivory Crafter	3925,3926
+3677	Swamp Gromnie Tooth	an Ivory Crafter	3925,3926
+3679	Olthoi Claw	an Olthoi Hunter	3930
+3680	Olthoi Head	an Olthoi Hunter	3930
+3681	Black Rat Tail	a Collector|Saqat|Worcer	3917,3918,3920,4794,4796,5047|5138|5035
+3682	Brown Rat Tail	a Collector|Saqat|Worcer	3917,3918,3920,4794,4796,5047|5138|5035
+3683	Grey Rat Tail	a Collector|Saqat|Worcer	3917,3918,3920,4794,4796,5047|5138|5035
+3684	Red Rat Tail	a Collector|Saqat|Worcer	3917,3918,3920,4794,4796,5047|5138|5035
+3685	White Rat Tail	a Collector|Saqat|Worcer	3917,3918,3920,4794,4796,5047|5138|5035
+3686	Black Rock	a Stone Collector|a Trophy Smith	3921|3931,3932
+3687	Skeleton's Skull	an Ivory Crafter	3925,3926
+3688	Bronze Armoredillo Spine	a Collector|Hardunna|Saqat|a Trophy Smith	3917,3918,3920,4794,4796,5047|5034|5138|3931,3932
+3689	Grey Spine	a Collector|Hardunna|Saqat|a Trophy Smith	3917,3918,3920,4794,4796,5047|5034|5138|3931,3932
+3690	Sandy Armoredillo Spine	a Collector|Hardunna|Saqat|a Trophy Smith	3917,3918,3920,4794,4796,5047|5034|5138|3931,3932
+3691	Shore Armoredillo Spine	a Collector|Hardunna|Saqat|a Trophy Smith	3917,3918,3920,4794,4796,5047|5034|5138|3931,3932
+3692	Black Stone	a Stone Collector|a Trophy Smith	3921|3931,3932
+3693	Banderling Scalp	a Collector|Saqat|a Stone Collector	3917,3918,3920,4794,4796,5047|5138|3921
+3694	Swamp Stone	a Collector|Saqat|a Stone Collector	3917,3918,3920,4794,4796,5047|5138|3921
+3695	Gold Tumerok Insignia	a Tumerok Collector	3922
+3696	Blue Jewel	a Jewel Collector|a Stone Collector	3919|3921
+3697	Red Jewel	a Jewel Collector|a Stone Collector	3919|3921
+3698	White Jewel	a Jewel Collector|a Stone Collector	3919|3921
+3699	Blue Phyntos Wasp Wing	a Collector|Hardunna|Lou Ka|others	3917,3918,3920,4794,4796,5047|5034|5195
+3700	Gold Phyntos Wasp Wing	a Collector|Hardunna|Lou Ka|others	3917,3918,3920,4794,4796,5047|5034|5195
+3701	Green Phyntos Wasp Wing	a Collector|Hardunna|Lou Ka|others	3917,3918,3920,4794,4796,5047|5034|5195
+3702	Mire Phyntos Wasp Wing	a Collector|Hardunna|Lou Ka|others	3917,3918,3920,4794,4796,5047|5034|5195
+3703	Red Phyntos Wasp Wing	a Collector|Hardunna|Lou Ka|others	3917,3918,3920,4794,4796,5047|5034|5195
+3710	Gem of Black Fire	a Jewel Collector	3919
+3713	Swamp Gem	a Jewel Collector	3919
+3717	Obsidian Jewel	a Jewel Collector|an Obsidian Enchanter|an Obsidian Enchantress	3919|3927|3929,4789
+3720	Obsidian Sphere	an Obsidian Enchanter|an Obsidian Enchantress	3927|3929,4789
+3933	Dull Gem	a Jewel Collector	3919
+4121	Lich Skull	Le-Ai Rea	4122
+4133	Tan Rat Tail	a Collector|Saqat|Worcer	3917,3918,3920,4794,4796,5047|5138|5035
+4134	Russet Rat Tail	a Collector|Saqat|Worcer	3917,3918,3920,4794,4796,5047|5138|5035
+4232	Small Armoredillo Hide	a Leather Crafter	4213,4214,4215
+4233	Armoredillo Hide	a Leather Crafter	4213,4214,4215
+4234	Large Armoredillo Hide	a Leather Crafter	4213,4214,4215
+4235	Thin Gromnie Hide	a Leather Crafter	4213,4214,4215
+4236	Ivory Gromnie Hide	a Leather Crafter	4213,4214,4215
+4237	Thick Gromnie Hide	a Leather Crafter	4213,4214,4215
+4238	Small Reedshark Hide	a Leather Crafter	4213,4214,4215
+4239	Reedshark Hide	a Leather Crafter	4213,4214,4215
+4240	Small Mattekar Hide	a Leather Crafter	4213,4214,4215
+4241	Mattekar Hide	a Leather Crafter	4213,4214,4215
+4792	Celcynd's Ring	Brentsella the Collector|Mindorla the Collector	4794|4796
+4797	Letter to Celcynd	Celcynd the Dour	4795
+4798	Letter to Celcynd	Celcynd the Dour	4795
+4889	Distillery Ambrosia	Jilsaya bint Dah|Lord Aleval	5152|5046
+4891	Distillery Nectar	Jilsaya bint Dah|Lord Aleval	5152|5046
+5023	Old Nectar	Raxanza Folthid	5024
+5026	Antique Platter	Worcer	5035
+5027	Brogord's Axe	Flinrala Ryndmad	5033
+5032	Wedding Band	Hardunna	5034
+5040	Hasty note	Flinrala Ryndmad	5033
+5041	Scrap of parchment	Flinrala Ryndmad	5033
+5043	Theories about Wings	Ercel the Wing Collector	5048
+5051	Beltslora's Pretty Shirt	Beltslora the Collector	5047
+5052	Lou Ei's bracelet	Lou Ei	5064
+5059	Writings	Dai Ya the Scholar	5063
+5060	Writings	Dai Ya the Scholar	5063
+5061	Writings	Dai Ya the Scholar	5063
+5062	Writings	Dai Ya the Scholar	5063
+5084	Calling Stone	a Training Master	5094,5095,5096
+5123	Inuo-Kon Kou's Book	Inuo KonKou	5119
+5124	Broken Taper	Inuo KonKou|Shin Ro	5119|5121
+5125	Letter to Shin Ro	Shin Ro	5121
+5126	Bottle of Water	Shin Ro	5121
+5129	The Hundred Trackless Paths	Rubid al-Jurma	5137
+5139	Flask of Well Water	Saqat	5138
+5158	Rusted Knife	Nurbaha bint Dah	5153
+5159	Hasty Note	Jilsaya bint Dah	5152
+5160	Lazily Scrawled Note	Jilsaya bint Dah	5152
+5161	Cove Apple	Lubziklan al-Luq	5178
+5168	Congratulations	Nasun ibn Tifar	5180
+5169	Congratulations	Mara al-Luq	5179
+5170	Congratulations	Ahyara	5177
+5171	Congratulations	Mara al-Luq	5179
+5172	Thank You Note	Ahyara	5177
+5173	Thank You Note	Nasun ibn Tifar	5180
+5175	Perfectly Aged Cider	Lubziklan al-Luq|Nen Ai	5178|5197
+5176	Warm Apple Pie	Lubziklan al-Luq	5178
+5181	Stone of Humility	Oi-Tong Ye	5193
+5182	Stone of Discipline	Oi-Tong Ye	5193
+5183	Stone of Compassion	Oi-Tong Ye	5193
+5184	Stone of Detachment	Oi-Tong Ye	5193
+5186	Bai Den's Gem	Bai Den	5194
+5190	Lou Ka's Yaoji	Lou Ka	5195
+5361	Abmim's Jambiya	Ma'yad ibn Ibsar	5366
+5363	Scrawled Note	Akyafi ibn Sumwar	5365
+5498	Water of Lethe	Celcynd the Dour	4795
+5613	Scrawled Note	Le-Ai Rea	4122
+5642	A Crabbed Note	Celcynd the Dour	4795
+5666	Letter	Kuyiza bint Zayi	5695
+5681	The Reign of Alfrega	Harlune the Misanthrope	5542

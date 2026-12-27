@@ -1,0 +1,153 @@
+# Launch: empyrean-world v0.1.2 (base). The AC1999 server's world has all of these too.
+# The type of crafting items are used in: 150 items. Written by tools/turn-in-lists; do not edit.
+# wcid	item	types, | between
+258	Apple	cooking
+259	Bread	cooking
+260	Cabbage	cooking
+261	Cheese	cooking
+262	Chicken	cooking
+263	Fish	cooking
+264	Grapes	cooking
+265	Meat	cooking
+546	Egg	cooking
+547	Brimstone-cap Mushroom	cooking
+620	Cake	cooking
+753	Brimstone	alchemy
+756	Cobalt	alchemy
+757	Colcothar	alchemy
+758	Gypsum	alchemy
+759	Quicksilver	alchemy
+760	Realgar	alchemy
+762	Turpeth	alchemy
+764	Vitriol	alchemy
+2413	Agate	alchemy
+2414	Azurite	alchemy
+2415	Lapis Lazuli	alchemy
+2416	Malachite	alchemy
+2417	Smoky Quartz	alchemy
+2419	Turquoise	alchemy
+2426	Amber	alchemy
+2427	Bloodstone	alchemy
+2428	Carnelian	alchemy
+2430	Hematite	alchemy
+2431	Moonstone	alchemy
+2432	Onyx	alchemy
+2457	Health Draught	alchemy
+2460	Mana Draught	alchemy
+2463	Milk	cooking
+4585	Bundle of Arrowshafts	fletching
+4586	Bundle of Arrowheads	fletching
+4709	Apple Pie	cooking
+4711	Beef Noodle	cooking
+4713	Beef Stew	cooking
+4715	Chicken Noodle	cooking
+4716	Chicken Pie	cooking
+4717	Chicken Piece	cooking
+4719	Chicken Stew	cooking
+4722	Fish Filet	cooking
+4724	Fish Noodle	cooking
+4725	Fish Pie	cooking
+4726	Fish Stew	cooking
+4734	Meat Pie	cooking
+4736	Mushroom Noodle	cooking
+4737	Mushroom Pie	cooking
+4741	Pizza	cooking
+4742	Steak	cooking
+4746	Water	cooking
+4747	Alembic	alchemy
+4748	Aqua Incanta	alchemy
+4749	Fire Infusion	alchemy
+4750	Fire Oil	fletching
+4751	Mortar and Pestle	alchemy
+4752	Batter	cooking
+4753	Side of Beef	cooking
+4754	Baking Pan	cooking
+4755	Brine	cooking
+4756	Cake Batter	cooking
+4757	Carving Knife	cooking
+4758	Cookie Dough	cooking
+4759	Cooking Pot	cooking
+4760	Dough	cooking
+4761	Flour	cooking
+4762	Frying Pan	cooking
+4763	Honey	cooking
+4764	Noodle Cutter	cooking
+4765	Raw Noodles	cooking
+4766	Rennet	cooking
+4767	Skewer	cooking
+4768	Uncooked Rice	cooking
+5208	Mushroom Stew	cooking
+5210	Rabbit Noodle	cooking
+5211	Rabbit Pie	cooking
+5212	Rabbit Piece	cooking
+5214	Rabbit Stew	cooking
+5215	Healing Apple Pie	cooking
+5216	Healing Beef Noodle	cooking
+5217	Healing Meat Pie	cooking
+5218	Healing Beef Stew	cooking
+5219	Healing Cake	cooking
+5220	Healing Chicken Noodle	cooking
+5221	Healing Chicken Pie	cooking
+5222	Healing Chicken Stew	cooking
+5223	Healing Fish Noodle	cooking
+5224	Healing Fish Pie	cooking
+5225	Healing Fish Stew	cooking
+5226	Healing Mushroom Noodle	cooking
+5227	Healing Mushroom Pie	cooking
+5228	Healing Mushroom Stew	cooking
+5229	Healing Pizza	cooking
+5230	Healing Rabbit Noodle	cooking
+5231	Healing Rabbit Pie	cooking
+5232	Healing Rabbit Stew	cooking
+5233	Mana Beef Noodle	cooking
+5234	Mana Meat Pie	cooking
+5235	Mana Beef Stew	cooking
+5236	Mana Cake	cooking
+5237	Mana Chicken Noodle	cooking
+5238	Mana Chicken Pie	cooking
+5239	Mana Chicken Stew	cooking
+5240	Mana Fish Noodle	cooking
+5241	Mana Fish Pie	cooking
+5242	Mana Fish Stew	cooking
+5243	Mana Mushroom Noodle	cooking
+5244	Mana Mushroom Pie	cooking
+5245	Mana Mushroom Stew	cooking
+5246	Mana Pizza	cooking
+5247	Mana Rabbit Noodle	cooking
+5248	Mana Rabbit Pie	cooking
+5249	Mana Rabbit Stew	cooking
+5322	Acid Infusion	alchemy
+5323	Frost Infusion	alchemy
+5324	Lightning Infusion	alchemy
+5325	Health Infusion	alchemy
+5326	Mana Infusion	alchemy
+5328	Victual Infusion	alchemy
+5329	Bloodseeker Infusion	alchemy
+5330	Acid Oil	fletching
+5331	Frost Oil	fletching
+5332	Lightning Oil	fletching
+5333	Health Oil	cooking
+5334	Mana Oil	cooking
+5336	Victual Oil	cooking
+5337	Bloodseeker Oil	fletching
+5338	Neutral Balm	alchemy
+5339	Bundle of Quarrelshafts	fletching
+5340	Bundle of Acid Arrowheads	fletching
+5341	Bundle of Fire Arrowheads	fletching
+5342	Bundle of Frost Arrowheads	fletching
+5343	Bundle of Lightning Arrowheads	fletching
+5344	Bundle of Blunt Arrowheads	fletching
+5345	Bundle of Broad Arrowheads	fletching
+5346	Bundle of Frog Crotch Arrowheads	fletching
+5347	Bundle of Armor Piercing Arrowheads	fletching
+5348	Bundle of Greater Arrowheads	fletching
+5349	Bundle of Greater Acid Arrowheads	fletching
+5350	Bundle of Greater Fire Arrowheads	fletching
+5351	Bundle of Greater Frost Arrowheads	fletching
+5352	Bundle of Greater Lightning Arrowheads	fletching
+5353	Bundle of Greater Blunt Arrowheads	fletching
+5354	Bundle of Greater Broad Arrowheads	fletching
+5355	Bundle of Greater Frog Crotch Arrowheads	fletching
+5356	Bundle of Greater Armor Piercing Arrowheads	fletching
+5616	Mana Apple Pie	cooking
+5633	Rabbit Carcass	cooking

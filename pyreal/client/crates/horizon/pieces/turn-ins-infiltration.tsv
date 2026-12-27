@@ -1,0 +1,1706 @@
+# February 2005: empyrean-world v0.1.2 (2005-02-infiltration), the same as ACE-World-16PY v0.8.8.
+# Items people take for a reward: 1703 items, 330 people. Written by tools/turn-in-lists; do not edit.
+# wcid	item	takers	their wcids
+56	Leather Gauntlets	Nanoc, Basher of Bugs	24242
+244	Wood	Jordan Ibn'Ikia	12239
+258	Apple	Putiputipuh	10924
+263	Fish	a Tackle Master	23336
+266	Auroch Horn	an Ivory Crafter|a Black Hill Trophy Smith|Lilly of Glenden Wood|a Trophy Smith	3925,3926,24575|24216|2607|3931,3932
+338	Quarter Staff	Narg	24243
+686	Copper Scarab	Master Yado	9149
+687	Gold Scarab	Master Yado	9149
+688	Silver Scarab	Master Yado	9149
+689	Iron Scarab	Master Yado	9149
+690	Pyreal Scarab	Master Yado	9149
+691	Lead Scarab	Master Yado	9149
+1077	Welcome Letter	Ahyara|Ji Ra Ping|Lou Ei|others	5177|5120|5064
+1434	A note from Iquba	Tibri the Cavedweller	3607
+1435	Ice Tachi	an Ivory Crafter	3925,3926,24575
+1439	Acid Axe	an Ivory Crafter	3925,3926,24575
+2024	Lilitha's Bow	Eldrista the Adventurer	22818
+2471	Stout	Ulgrim the Unpleasant	6873
+3645	Tibri's Fire Spear	Tibri the Cavedweller	3607
+3669	Drudge Charm	a Collector|a Black Hill Collector|Sarqah bint Ak	3917,3918,3920,11345,11346,11347,21338,24573|24215|5154
+3670	Copper Heart	a Black Hill Trophy Smith|Issk|Vincadi|others	24216|24858|24859
+3671	Granite Heart	a Black Hill Trophy Smith|Issk|Vincadi|others	24216|24858|24859
+3672	Iron Heart	a Black Hill Trophy Smith|Issk|Vincadi|others	24216|24858|24859
+3673	Wood Heart	a Tackle Master|Barnar the Tinker|a Black Hill Trophy Smith|others	23336|7240|24216
+3674	Ash Gromnie Tooth	an Ivory Crafter|Issk|Vincadi	3925,3926,24575|24858|24859
+3675	Ivory Gromnie Tooth	an Ivory Crafter	3925,3926,24575
+3676	Jade Gromnie Tooth	an Ivory Crafter	3925,3926,24575
+3677	Swamp Gromnie Tooth	an Ivory Crafter	3925,3926,24575
+3678	Olthoi Carapace	an Olthoi Hunter	3930
+3679	Olthoi Claw	Aun Mareura the Collector|an Olthoi Hunter	11348|3930
+3680	Olthoi Head	Issk|Vincadi|an Olthoi Hunter	24858|24859|3930
+3681	Black Rat Tail	a Collector|a Black Hill Collector|Fazyad ibn Raymar|Wa Shi	3917,3918,3920,21338,24573|24215|8229|5122
+3682	Brown Rat Tail	a Collector|a Black Hill Collector|Fazyad ibn Raymar|Wa Shi	3917,3918,3920,21338,24573|24215|8229|5122
+3683	Grey Rat Tail	a Collector|a Black Hill Collector|Fazyad ibn Raymar|Wa Shi	3917,3918,3920,21338,24573|24215|8229|5122
+3684	Red Rat Tail	a Collector|a Black Hill Collector|Fazyad ibn Raymar|Wa Shi	3917,3918,3920,21338,24573|24215|8229|5122
+3685	White Rat Tail	a Collector|a Black Hill Collector|Fazyad ibn Raymar|Wa Shi	3917,3918,3920,21338,24573|24215|8229|5122
+3686	Black Rock	a Black Hill Trophy Smith|a Stone Collector|a Trophy Smith	24216|3921,24574|3931,3932
+3687	Skeleton's Skull	an Ivory Crafter|Alexander the Deft|Alexander's Apprentice|others	3925,3926,24575|8404|12203
+3688	Bronze Armoredillo Spine	a Collector|a Black Hill Collector|a Black Hill Trophy Smith|a Trophy Smith	3917,3918,3920,21338,24573|24215|24216|3931,3932
+3689	Grey Spine	a Collector|a Black Hill Collector|a Black Hill Trophy Smith|a Trophy Smith	3917,3918,3920,21338,24573|24215|24216|3931,3932
+3690	Sandy Armoredillo Spine	a Collector|a Black Hill Collector|a Black Hill Trophy Smith|a Trophy Smith	3917,3918,3920,21338,24573|24215|24216|3931,3932
+3691	Shore Armoredillo Spine	a Collector|a Black Hill Collector|a Black Hill Trophy Smith|a Trophy Smith	3917,3918,3920,21338,24573|24215|24216|3931,3932
+3692	Black Stone	a Black Hill Trophy Smith|a Stone Collector|a Trophy Smith	24216|3921,24574|3931,3932
+3693	Banderling Scalp	a Collector|a Black Hill Collector|Fazyad ibn Raymar|a Stone Collector	3917,3918,3920,21338,24573|24215|8229|3921,24574
+3694	Swamp Stone	a Collector|a Black Hill Collector|a Stone Collector	3917,3918,3920,21338,24573|24215|3921,24574
+3695	Gold Tumerok Insignia	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades|a Tumerok Collector	11809|11811|11810|3922
+3696	Blue Gem	a Jewel Collector|a Stone Collector	3919|3921,24574
+3697	Red Jewel	a Jewel Collector|a Stone Collector	3919|3921,24574
+3698	White Jewel	a Jewel Collector|a Stone Collector	3919|3921,24574
+3699	Blue Phyntos Wasp Wing	a Collector|a Black Hill Collector|a Wing Collector	3917,3918,3920,21338,24573|24215|3923,3924
+3700	Gold Phyntos Wasp Wing	a Collector|a Black Hill Collector|a Wing Collector	3917,3918,3920,21338,24573|24215|3923,3924
+3701	Green Phyntos Wasp Wing	a Collector|a Black Hill Collector|a Wing Collector	3917,3918,3920,21338,24573|24215|3923,3924
+3702	Mire Phyntos Wasp Wing	a Collector|a Black Hill Collector|a Wing Collector	3917,3918,3920,21338,24573|24215|3923,3924
+3703	Red Phyntos Wasp Wing	a Collector|a Black Hill Collector|a Wing Collector	3917,3918,3920,21338,24573|24215|3923,3924
+3708	Ash Tooth Dagger	an Ivory Crafter	3925,3926,24575
+3710	Gem of Black Fire	a Jewel Collector	3919
+3713	Swamp Gem	a Jewel Collector|a Stone Collector	3919|3921,24574
+3715	Olthoi Helm	an Olthoi Hunter	3930
+3717	Obsidian Jewel	a Jewel Collector|an Obsidian Enchanter|an Obsidian Enchantress|a Stone Collector	3919|3927|3929,4789|3921,24574
+3718	Golem Jo	a Tackle Master	23336
+3720	Obsidian Sphere	an Obsidian Enchanter|an Obsidian Enchantress	3927|3929,4789
+3933	Dull Gem	a Jewel Collector|a Stone Collector	3919|3921,24574
+4121	Lich Skull	an Ivory Crafter|Le-Ai Rea	3925,3926,24575|4122
+4133	Tan Rat Tail	a Collector|a Black Hill Collector|Fazyad ibn Raymar|Wa Shi	3917,3918,3920,21338,24573|24215|8229|5122
+4134	Russet Rat Tail	a Collector|a Black Hill Collector|Fazyad ibn Raymar|Wa Shi	3917,3918,3920,21338,24573|24215|8229|5122
+4231	Mattekar Hide Coat	Yi Yo-Jin	5898
+4232	Small Armoredillo Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+4233	Armoredillo Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+4234	Large Armoredillo Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+4235	Thin Gromnie Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+4236	Ivory Gromnie Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+4237	Thick Gromnie Hide	an Agent of the Arcanum|a Leather Crafter|Agent Dravos|others	12050|4213,4214,4215,24576|24577
+4238	Small Reedshark Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+4239	Reedshark Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+4240	Small Mattekar Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+4241	Mattekar Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+4715	Chicken Noodle	an Apprentice Cook	27743
+4724	Fish Noodle	an Apprentice Cook	27745
+4736	Mushroom Noodle	an Apprentice Cook	27744
+4792	Celcynd's Ring	Brentsella|Mindorla	4794|4796
+4797	Letter to Celcynd	Celcynd the Dour	4795
+4798	Letter to Celcynd	Celcynd the Dour	4795
+4889	Distillery Ambrosia	Jilsaya bint Dah|Lord Aleval	5152|5046
+4890	Distillery Dew	Jilsaya bint Dah|Lord Aleval	5152|5046
+4891	Distillery Nectar	Jilsaya bint Dah|Lord Aleval	5152|5046
+5023	Old Nectar	Raxanza Folthid	5024
+5026	Antique Platter	Worcer	5035
+5027	Brogord's Axe	Flinrala Ryndmad	5033
+5032	Wedding Band	Worcer	5035
+5043	Theories about Wings	Ercel	5048
+5049	Beltslora's recommendation letter	Lord Aleval	5046
+5050	Ercel's recommendation letter	Lord Aleval	5046
+5051	Beltslora's Pretty Shirt	Beltslora	5047
+5052	Lou Ei's bracelet	Lou Ei	5064
+5059	Writings	Dai Ya the Scholar	5063
+5060	Writings	Dai Ya the Scholar	5063
+5061	Writings	Dai Ya the Scholar	5063
+5062	Writings	Dai Ya the Scholar	5063
+5084	Calling Stone	a Greeter	12723
+5123	Inuo-Kon Kou's Book	Inuo KonKou	5119
+5124	Broken Taper	Inuo KonKou|Shin Ro	5119|5121
+5125	Letter to Shin Ro	Shin Ro	5121
+5126	Bottle of Water	Shin Ro	5121
+5129	The Hundred Trackless Paths	Rubid al-Jurma	5137
+5139	Flask of Well Water	Saqat	5138
+5158	Rusted Knife	Nurbaha bint Dah	5153
+5159	Hasty Note	Jilsaya bint Dah	5152
+5160	Lazily Scrawled Note	Jilsaya bint Dah	5152
+5161	Cove Apple	Lubziklan al-Luq	5178
+5168	Congratulations	Nasun ibn Tifar	5180
+5169	Congratulations	Mara al-Luq	5179
+5170	Congratulations	Ahyara	5177
+5171	Congratulations	Mara al-Luq	5179
+5172	Thank You Note	Ahyara	5177
+5173	Thank You Note	Nasun ibn Tifar	5180
+5175	Perfectly Aged Cider	Lubziklan al-Luq	5178
+5181	Stone of Humility	Oi-Tong Ye	5193
+5182	Stone of Discipline	Oi-Tong Ye	5193
+5183	Stone of Compassion	Oi-Tong Ye	5193
+5184	Stone of Detachment	Oi-Tong Ye	5193
+5186	Bai Den's Gem	Lou Ka	5195
+5190	Lou Ka's Yaoji	Lou Ka	5195
+5322	Acid Infusion	an Apprentice Alchemist	27742
+5323	Frost Infusion	an Apprentice Alchemist	27740
+5324	Lightning Infusion	an Apprentice Alchemist	27741
+5340	Bundle of Acid Arrowheads	an Apprentice Fletcher	27748
+5342	Bundle of Frost Arrowheads	an Apprentice Fletcher	27746
+5343	Bundle of Lightning Arrowheads	an Apprentice Fletcher	27747
+5349	Bundle of Greater Acid Arrowheads	an Apprentice Fletcher	28189
+5351	Bundle of Greater Frost Arrowheads	an Apprentice Fletcher	28188
+5352	Bundle of Greater Lightning Arrowheads	an Apprentice Fletcher	28190
+5361	Abmim's Jambiya	Ma'yad ibn Ibsar	5366
+5362	A Note to Ma'yad	Ma'yad ibn Ibsar	5366
+5363	Scrawled Note	Akyafi ibn Sumwar	5365
+5498	Water of Lethe	Celcynd the Dour	4795
+5613	Scrawled Note	Le-Ai Rea	4122
+5633	Rabbit Carcass	William Witty	12127
+5642	A Crabbed Note	Celcynd the Dour	4795
+5655	Black Gem	Tazal al-Ashfai	5763
+5666	Letter	Kuyiza bint Zayi the Translator	5695
+5681	The Reign of Alfrega	Harlune the Misanthrope	22081
+5783	Spiced Apple Pie	an Apprentice Cook	28186
+5796	Hot Kimchi	an Apprentice Cook	28185
+5802	Flaming Kimchi	an Apprentice Cook	28187
+5819	Carol's Carrot Soup	Karwin, the Lunatic	5836
+5828	Slimy Note	Kuyiza bint Zayi the Translator	5695
+5829	Dark Note	Fanzen San the Translator	5694
+5830	Dusty Volume	Bretself the Translator	5693
+5831	Nelvaine's Olde Ispar Stout	Gormling the Sneaky Seneschal|Jourgensson	6889|5838
+5840	Jourgensson's Letter	MacDugal|MacNiall the Unruled	5839|8490
+5841	Gwillim's Alchemy Notes	Lady Tallial	5644
+5844	Gwillim's Alchemy Bag	Gwillim, the Apprentice	5837
+5849	Complete Rune Transcription	Kuyiza bint Zayi the Translator	5695
+5873	Seal	a Collector|a Black Hill Collector	3917,3918,3920,21338,24573|24215
+5880	An Old Book	Kuyiza bint Zayi the Translator	5695
+5882	An Ancient Book	Fanzen San the Translator	5694
+5883	Gelidite Standing Stone Translation	Mairisa bint Fuda	5874
+5892	Hoary Mattekar Hide	Gillian the Poacher|Yi Yo-Jin	8654|5898
+5896	An Old Volume	Bretself the Translator	5693
+5936	Broken Staff	Harlune the Misanthrope	22081
+5939	Slag	Harlune the Misanthrope	22081
+6027	Introduction to Devana	Devana bint Hamudi	6026
+6028	Devana's Note	Hamud ibn Rafik	6025
+6032	Ancient Pyreal Dagger	Hamud ibn Rafik	6025
+6055	Cracked Shard	Gersan the Sureshot	8124
+6056	Small Shard	Gersan the Sureshot	8124
+6057	Tiny Shard	Gersan the Sureshot	8124
+6329	Pyreal Bar	Feruza ibn Salaq	7560
+6330	Pyreal Ingot	an Agent of the Arcanum|Agent Dravos	12050|24577
+6331	Quality Pyreal Ingot	an Agent of the Arcanum|Agent Dravos	12050|24577
+6332	Quality Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6333	Quality Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6334	Quality Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6335	Quality Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6336	Quality Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6337	Quality Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6338	Quality Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6339	Superb Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6340	Superb Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6341	Superb Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6342	Superb Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6343	Superb Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6344	Superb Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6345	Superb Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6346	Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6347	Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6348	Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6349	Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6350	Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6351	Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6352	Infused Pyreal Ingot	Silencia's Magma Golem	6356
+6354	Pyreal Nugget	Feruza ibn Salaq	7560
+6405	Carefully Printed Note	Bretself the Translator	5693
+6407	Textbook	Bretself the Translator	5693
+6409	Hastily Scrawled Note	Bretself the Translator	5693
+6411	Elaborate Scroll	Bretself the Translator	5693
+6413	Textbook	Bretself the Translator	5693
+6415	Soiled Parchment	Bretself the Translator	5693
+6593	Celdon Shadow Breastplate	Alean the Steel Forger	6625
+6595	Lesser Celdon Shadow Breastplate	Alean the Steel Forger	6625
+6596	Koujia Shadow Breastplate	Koga Hideki	6626
+6598	Lesser Koujia Shadow Breastplate	Koga Hideki	6626
+6599	Amuli Shadow Coat	Jibril ibn Rashid	6592
+6601	Lesser Amuli Shadow Coat	Jibril ibn Rashid	6592
+6602	Celdon Shadow Girth	Alean the Steel Forger	6625
+6604	Lesser Celdon Shadow Girth	Alean the Steel Forger	6625
+6605	Amuli Shadow Leggings	Jibril ibn Rashid	6592
+6607	Lesser Amuli Shadow Leggings	Jibril ibn Rashid	6592
+6608	Celdon Shadow Leggings	Alean the Steel Forger	6625
+6610	Lesser Celdon Shadow Leggings	Alean the Steel Forger	6625
+6611	Koujia Shadow Leggings	Koga Hideki	6626
+6613	Lesser Koujia Shadow Leggings	Koga Hideki	6626
+6614	Celdon Shadow Sleeves	Alean the Steel Forger	6625
+6616	Lesser Celdon Shadow Sleeves	Alean the Steel Forger	6625
+6617	Koujia Shadow Sleeves	Koga Hideki	6626
+6619	Lesser Koujia Shadow Sleeves	Koga Hideki	6626
+6620	Glimmering Gem	Alean the Steel Forger|Jibril ibn Rashid|Koga Hideki	6625|6592|6626
+6621	Scintillating Gem	Alean the Steel Forger|Jibril ibn Rashid|Koga Hideki	6625|6592|6626
+6622	Sparkling Gem	Alean the Steel Forger|Jibril ibn Rashid|Koga Hideki	6625|6592|6626
+6660	The Ruby Al-Shajar	Leikotha	6771
+6661	The Ruby Al-Khur	Leikotha	6771
+6662	The Ruby Mahwan	Leikotha	6771
+6663	The Ruby Yujazik	Leikotha	6771
+6664	The Ruby Sulmada	Leikotha	6771
+6777	Broken Haft	Kayna bint Iswas	6770
+6778	Repaired Haft	Kayna bint Iswas|Leikotha	6770|6771
+6807	Nexus Core Gem	Alean the Steel Forger|Jibril ibn Rashid|Koga Hideki	6625|6592|6626
+6809	Nexus Note	Bretself the Translator|Fanzen San the Translator|Kuyiza bint Zayi the Translator	5693|5694|5695
+6876	Sturdy Iron Key	Jonas	27317
+6878	Hamud's Last Testament	Devana bint Hamudi	6026
+6879	Dansha-Ki's Belongings	Dansha-Ki	6848
+6886	Gormling's Note	Jourgensson	5838
+6891	Reflections of a Portal	Miyako Nujou-Wah	6890
+7039	Fire Auroch Horn	an Ivory Crafter|Yuan Hanzu|Lilly of Glenden Wood	3925,3926,24575|7241|2607
+7040	Ravener Guts	a Collector|a Black Hill Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24215|24858|24859
+7041	Undead Thighbone	an Ivory Crafter	3925,3926,24575
+7042	Small Lugian Sinew	a Collector|a Black Hill Collector	3917,3918,3920,21338,24573|24215
+7043	Large Lugian Sinew	a Collector|a Black Hill Collector	3917,3918,3920,21338,24573|24215
+7044	Great Mattekar Horn	an Ivory Crafter|Yuan Hanzu|Lilly of Glenden Wood	3925,3926,24575|7241|2607
+7045	Dark Revenant Thighbone	an Ivory Crafter	3925,3926,24575
+7046	Sclavus Tongue	a Collector|a Black Hill Collector	3917,3918,3920,21338,24573|24215
+7299	Diamond Scarab	Master Yado	9149
+7338	Diamond Heart	a Black Hill Trophy Smith|a Stone Collector|a Trophy Smith	24216|3921,24574|3931,3932
+7379	Singed Note	Bretself the Translator	5693
+7380	Sheets of Paper	Kuyiza bint Zayi the Translator	5695
+7382	Charred Book	Bretself the Translator	5693
+7399	Black Boulder	a Black Hill Trophy Smith|a Stone Collector|a Trophy Smith	24216|3921,24574|3931,3932
+7411	Pyreal Forge Bellows	a Smithing Golem	7405
+7412	Sluice Gate Bar	a Repair Golem	7404
+7419	White Fire Infusion	Lilly of Glenden Wood	2607
+7420	Blue Fire Infusion	Lilly of Glenden Wood	2607
+7442	Red Fire Infusion	Lilly of Glenden Wood	2607
+7528	Chunk of Low-Grade Chorizite	Feruza ibn Salaq	7560
+7529	Chunk of Medium-Grade Chorizite	Feruza ibn Salaq	7560
+7530	Chunk of High-Grade Chorizite	Feruza ibn Salaq	7560
+7535	Infused High-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7536	Infused High-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7537	Infused High-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7538	Infused High-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7539	Infused High-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7540	Infused High-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7541	Infused High-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7542	Infused Low-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7543	Infused Low-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7544	Infused Low-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7545	Infused Low-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7546	Infused Low-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7547	Infused Low-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7548	Infused Low-Grade Chorizite Ore	Silencia's Magma Golem	6356
+7597	Refined High-Grade Chorizite	Leandra	20916
+7603	White Phyntos Wasp Wing	a Collector|a Black Hill Collector|a Wing Collector	3917,3918,3920,21338,24573|24215|3923,3924
+7604	Yellow Jewel	Aun Mareura the Collector|a Jewel Collector|a Stone Collector	11348|3919|3921,24574
+7628	Greater Celdon Shadow Breastplate	Alean the Steel Forger	6625
+7633	Lesser Celdon Shadow Breastplate	Alean the Steel Forger	6625
+7638	Celdon Shadow Breastplate	Alean the Steel Forger	6625
+7643	Greater Koujia Shadow Breastplate	Koga Hideki	6626
+7648	Lesser Koujia Shadow Breastplate	Koga Hideki	6626
+7653	Koujia Shadow Breastplate	Koga Hideki	6626
+7658	Greater Amuli Shadow Coat	Jibril ibn Rashid	6592
+7663	Lesser Amuli Shadow Coat	Jibril ibn Rashid	6592
+7668	Amuli Shadow Coat	Jibril ibn Rashid	6592
+7674	Greater Celdon Shadow Girth	Alean the Steel Forger	6625
+7679	Lesser Celdon Shadow Girth	Alean the Steel Forger	6625
+7684	Celdon Shadow Girth	Alean the Steel Forger	6625
+7689	Greater Amuli Shadow Leggings	Jibril ibn Rashid	6592
+7694	Lesser Amuli Shadow Leggings	Jibril ibn Rashid	6592
+7699	Amuli Shadow Leggings	Jibril ibn Rashid	6592
+7705	Greater Celdon Shadow Leggings	Alean the Steel Forger	6625
+7710	Lesser Celdon Shadow Leggings	Alean the Steel Forger	6625
+7715	Celdon Shadow Leggings	Alean the Steel Forger	6625
+7720	Greater Koujia Shadow Leggings	Koga Hideki	6626
+7725	Lesser Koujia Shadow Leggings	Koga Hideki	6626
+7730	Koujia Shadow Leggings	Koga Hideki	6626
+7735	Greater Celdon Shadow Sleeves	Alean the Steel Forger	6625
+7740	Lesser Celdon Shadow Sleeves	Alean the Steel Forger	6625
+7745	Celdon Shadow Sleeves	Alean the Steel Forger	6625
+7750	Greater Koujia Shadow Sleeves	Koga Hideki	6626
+7755	Lesser Koujia Shadow Sleeves	Koga Hideki	6626
+7760	Koujia Shadow Sleeves	Koga Hideki	6626
+7770	Mi Krau-Li's Jitte	Mi Krau-Li	7773
+7817	Skull of High Acolyte	an Ivory Crafter|Le-Ai Rea	3925,3926,24575|4122
+7898	Tattered Note	Kuyiza bint Zayi the Translator	5695
+7900	Decayed Note	Kuyiza bint Zayi the Translator	5695
+7902	Fleshy Lump	Bretself the Translator	5693
+7906	Amorphous Lump	Bretself the Translator	5693
+7910	Sandy Note	Kuyiza bint Zayi the Translator	5695
+7914	Pulsing Lump	Bretself the Translator	5693
+7916	Complete Dispatch	Kuyiza bint Zayi the Translator	5695
+7977	Vial of Hennacin Dye	Miko Li, Jojii Adherent	25827
+7998	Caulnalain Crystal Bow	Gersan the Sureshot	8124
+7999	Fenmalain Crystal Bow	Gersan the Sureshot	8124
+8000	Shendolain Crystal Bow	Gersan the Sureshot	8124
+8004	Caulnalain Crystal Crossbow	Gersan the Sureshot	8124
+8005	Fenmalain Crystal Crossbow	Gersan the Sureshot	8124
+8006	Shendolain Crystal Crossbow	Gersan the Sureshot	8124
+8019	Caulnalain Key	a Collector|a Black Hill Collector	3917,3918,3920,21338,24573|24215
+8020	Fenmalain Key	a Collector|a Black Hill Collector	3917,3918,3920,21338,24573|24215
+8021	Shendolain Key	a Collector|a Black Hill Collector	3917,3918,3920,21338,24573|24215
+8022	Caulnalain Crystal Orb	Gervena the Oblique	8125
+8023	Fenmalain Crystal Orb	Gervena the Oblique	8125
+8024	Shendolain Crystal Orb	Gervena the Oblique	8125
+8028	Caulnalain Crystal Shield	Gerloc the Defender	8126
+8029	Fenmalain Crystal Shield	Gerloc the Defender	8126
+8030	Shendolain Crystal Shield	Gerloc the Defender	8126
+8083	Throbbing Lump	Bretself the Translator	5693
+8085	Oozing Lump	Bretself the Translator	5693
+8087	Urgently Written Note	Kuyiza bint Zayi the Translator	5695
+8089	Petulantly Written Note	Kuyiza bint Zayi the Translator	5695
+8111	Caulnalain Gem	Gerloc the Defender|Gersan the Sureshot|Gervena the Oblique	8126|8124|8125
+8112	Caulnalain Soul Gem	Gerloc the Defender|Gersan the Sureshot|Gervena the Oblique	8126|8124|8125
+8113	Fenmalain Gem	Gerloc the Defender|Gersan the Sureshot|Gervena the Oblique	8126|8124|8125
+8114	Fenmalain Soul Gem	Gerloc the Defender|Gersan the Sureshot|Gervena the Oblique	8126|8124|8125
+8118	Shendolain Gem	Gerloc the Defender|Gersan the Sureshot|Gervena the Oblique	8126|8124|8125
+8119	Shendolain Soul Gem	Gerloc the Defender|Gersan the Sureshot|Gervena the Oblique	8126|8124|8125
+8134	Ashbane	Leikotha	6771
+8144	Banderling Head	Alexander the Deft|Alexander's Apprentice|Janda Sulifiya|others	8404|12203|8403
+8145	Drudge Head	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+8146	Mosswart Head	Alexander the Deft|Alexander's Apprentice|Janda Sulifiya|others	8404|12203|8403
+8147	Tusker Head	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+8148	Banderling Mask	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+8149	Drudge Mask	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+8150	Mosswart Mask	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+8151	Skull Mask	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+8152	Tusker Mask	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+8153	Virindi Mask	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+8154	Broken Virindi Mask	Diyas al-Yat|Leopold	8266|8155
+8208	Forgotten Text	Bretself the Translator	5693
+8223	Xarabydun Swamp Rat Tail	Fazyad ibn Raymar|Wa Shi	8229|5122
+8261	Sotiris Obsidian Shard	Diyas al-Yat	8266
+8263	Tumideon Obsidian Shard	Diyas al-Yat	8266
+8366	Banderling Ceremonial Weapon	Olivier Rognath	8362
+8369	Crystal Nodule	Aino Lunnan-Shin	8370
+8371	Kireth Gown with Band	a Leather Crafter	4213,24576
+8424	Island Armoredillo Spine	a Collector|a Black Hill Collector|a Black Hill Trophy Smith|a Trophy Smith	3917,3918,3920,21338,24573|24215|24216|3931,3932
+8425	Idol Gem	MacNiall the Unruled|Rumuba the Mosswart	8490|8614
+8426	Jungle Phyntos Wasp Wing	a Collector|a Black Hill Collector|a Wing Collector	3917,3918,3920,21338,24573|24215|3923,3924
+8471	Sturdy Armoredillo Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+8505	Damp Scroll	Bretself the Translator	5693
+8507	Heavy Book of Notes	Kuyiza bint Zayi the Translator	5695
+8509	Tear-Stained Parchment	Bretself the Translator	5693
+8641	Vial of Lapyan Dye	Miko Li, Jojii Adherent	25827
+8656	Shreth Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+8657	Large Shreth Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+8658	Small Shreth Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+8664	Large Ursuin Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+8665	Ursuin Scalp	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+8666	Pulsating Wisp Heart	Gillian the Poacher	8654
+8667	Glowing Wisp Heart	Gillian the Poacher	8654
+8668	Sickly Wisp Heart	Gillian the Poacher	8654
+8674	Small Ursuin Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+8701	Lucky Gold Letter	a Collector|a Black Hill Collector	3917,3918,3920,21338,24573|24215
+8702	Scarlet Red Letter	a Collector|a Black Hill Collector	3917,3918,3920,21338,24573|24215
+8717	Stamped Al Arqas Lucky Gold Letter	Celcynd the Dour|Dai Ya the Scholar|Flinrala Ryndmad|others	4795|5063|5033
+8718	Stamped Al Arqas Scarlet Red Letter	Celcynd the Dour|Dai Ya the Scholar|Flinrala Ryndmad|others	4795|5063|5033
+8719	Stamped Holtburg Lucky Gold Letter	Dai Ya the Scholar|Jilsaya bint Dah|Mara al-Luq|others	5063|5152|5179
+8720	Stamped Holtburg Scarlet Red Letter	Dai Ya the Scholar|Jilsaya bint Dah|Mara al-Luq|others	5063|5152|5179
+8721	Stamped Lytelthorpe Lucky Gold Letter	Dai Ya the Scholar|Jilsaya bint Dah|Mara al-Luq|others	5063|5152|5179
+8722	Stamped Lytelthorpe Scarlet Red Letter	Dai Ya the Scholar|Jilsaya bint Dah|Mara al-Luq|others	5063|5152|5179
+8723	Stamped Nanto Lucky Gold Letter	Celcynd the Dour|Flinrala Ryndmad|Jilsaya bint Dah|others	4795|5033|5152
+8724	Stamped Nanto Scarlet Red Letter	Celcynd the Dour|Flinrala Ryndmad|Jilsaya bint Dah|others	4795|5033|5152
+8725	Stamped Rithwic Lucky Gold Letter	Dai Ya the Scholar|Jilsaya bint Dah|Mara al-Luq|others	5063|5152|5179
+8726	Stamped Rithwic Scarlet Red Letter	Dai Ya the Scholar|Jilsaya bint Dah|Mara al-Luq|others	5063|5152|5179
+8727	Stamped Samsur Lucky Gold Letter	Celcynd the Dour|Dai Ya the Scholar|Flinrala Ryndmad|others	4795|5063|5033
+8728	Stamped Samsur Scarlet Red Letter	Celcynd the Dour|Dai Ya the Scholar|Flinrala Ryndmad|others	4795|5063|5033
+8729	Stamped Shoushi Lucky Gold Letter	Celcynd the Dour|Flinrala Ryndmad|Jilsaya bint Dah|others	4795|5033|5152
+8730	Stamped Shoushi Scarlet Red Letter	Celcynd the Dour|Flinrala Ryndmad|Jilsaya bint Dah|others	4795|5033|5152
+8731	Stamped Yanshi Lucky Gold Letter	Celcynd the Dour|Flinrala Ryndmad|Jilsaya bint Dah|others	4795|5033|5152
+8732	Stamped Yanshi Scarlet Red Letter	Celcynd the Dour|Flinrala Ryndmad|Jilsaya bint Dah|others	4795|5033|5152
+8733	Stamped Yaraq Lucky Gold Letter	Celcynd the Dour|Dai Ya the Scholar|Flinrala Ryndmad|others	4795|5063|5033
+8734	Stamped Yaraq Scarlet Red Letter	Celcynd the Dour|Dai Ya the Scholar|Flinrala Ryndmad|others	4795|5063|5033
+8753	A Society Yumi	Lord Aleval|Oi-Tong Ye	5046|5193
+8754	An Explorer Yumi	Lord Aleval|Oi-Tong Ye	5046|5193
+8781	Dark Crucible	Chosen of Asheron	8765,8766,8767
+8793	Great Work Soul Crystal Shard	Chosen of Asheron	8765,8766,8767
+8794	Nexus Soul Crystal Shard	Chosen of Asheron	8765,8766,8767
+8795	Fenmalain Soul Crystal Shard	Chosen of Asheron	8765,8766,8767
+8796	Caulnalain Soul Crystal Shard	Chosen of Asheron	8765,8766,8767
+8797	Shendolain Soul Crystal Shard	Chosen of Asheron	8765,8766,8767
+8798	Herald's Soul Crystal Shard	Chosen of Asheron	8765,8766,8767
+8810	Geraux's Life Magic Scroll	Diyas al-Yat	8266
+8811	Nelamar's War Magic Scroll	Diyas al-Yat	8266
+8812	Esard's Life Magic Scroll	Diyas al-Yat	8266
+8897	Platinum Scarab	Master Yado	9149
+8901	Bandit Cousins' Letter	MacDugal	5839
+8909	Blood of the Hopeslayer	Lilly of Glenden Wood	2607
+9010	Unreadable Scroll	Kuyiza bint Zayi the Translator	5695
+9043	Large Pale Crystal	Eaushi the Trainer	9056
+9044	Small Pale Crystal	Eaushi the Trainer	9056
+9045	Pale Crystal	Eaushi the Trainer	9056
+9046	Sunstone Geode	Eaushi the Trainer	9056
+9063	Slip of Paper	Bretself the Translator	5693
+9065	Blue Orb	Eaushi the Trainer	9056
+9081	Decoded Untranslated Text	Bretself the Translator	5693
+9098	Vial of Organic Acid	Lilly of Glenden Wood	2607
+9115	Singularity Axe	a Beaten Virindi|a Virindi Castaway	9131|27814
+9116	Glowing Virindi Cloak	an Atlatl Minion|a Beaten Virindi|a Bow Minion|others	23524|9131|14469
+9125	Virindi Essence	Lilly of Glenden Wood	2607
+9126	Singularity Mace	a Conquered Virindi|a Virindi Castaway	9133|27814
+9127	Glowing Mosswart Shroud	a Broken Virindi	9132
+9129	Singularity Spear	a Leashed Virindi|a Virindi Castaway	9134|27814
+9130	Singularity Sword	a Tamed Virindi|a Virindi Castaway	9135|27814
+9169	Plush Tusker	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9170	Velveteen Olthoi	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9171	Pack Mosswart	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9172	Pack Drudge	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9173	Pack Ursuin	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9174	Pack Lugian	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9175	Pack Cow	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9176	Pack Grievver	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9177	Pack Scarecrow	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9178	Pack Virindi	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9179	Pack Golem	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9180	Pack Idol	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+9194	Scrawled Note	Fanzen San the Translator	5694
+9225	Obsidian Shard	Diyas al-Yat	8266
+9258	Sclavus Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+9259	Large Sclavus Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+9260	Small Sclavus Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+9261	Ursuin Fang	a Leather Crafter|an Ivory Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|3925,3926,24575|8654|5898
+9262	Large Ursuin Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+9263	Small Ursuin Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+9292	Virindi Singularity Key	Aun Mareura the Collector	11348
+9294	Singularity Key	Josef	20913
+9310	A Large Mnemosyne	Anid Al-Fadee|Gabal Feteh|Renselm|Ya-Bint-Al-Hawa	9227|9226|9307|9228
+9311	An Unlocked Large Mnemosyne	Anid Al-Fadee|Gabal Feteh|Renselm|Ya-Bint-Al-Hawa	9227|9226|9307|9228
+9312	A Small Mnemosyne	Anid Al-Fadee|Gabal Feteh|Hahnain|Ya-Bint-Al-Hawa	9227|9226|9308|9228
+9313	An Unlocked Small Mnemosyne	Anid Al-Fadee|Gabal Feteh|Hahnain|Ya-Bint-Al-Hawa	9227|9226|9308|9228
+9314	A Tiny Mnemosyne	Anid Al-Fadee|Gabal Feteh|Saelar|Ya-Bint-Al-Hawa	9227|9226|9309|9228
+9315	An Unlocked Tiny Mnemosyne	Anid Al-Fadee|Gabal Feteh|Saelar|Ya-Bint-Al-Hawa	9227|9226|9309|9228
+9324	Obsidian Heart	a Black Hill Trophy Smith|Issk|Vincadi|others	24216|24858|24859
+9344	Concentrated Bloodseeker Oil	an Apprentice Alchemist	28183
+9348	Concentrated Frost Oil	an Apprentice Alchemist	28184
+9352	Concentrated Lightning Oil	an Apprentice Alchemist	28182
+9385	Virindi Envoy's Obsidian Shard	Diyas al-Yat	8266
+9389	Bastion of Tukal	Master Ulkas	9407
+9390	Lugian Armor	Master Ulkas	9407
+9391	Lugian Crest	Master Ulkas	9407
+9392	Helm of the Crag	Master Ulkas	9407
+9394	Lugian Pauldron	Master Ulkas	9407
+9395	Crest of Kings	Master Ulkas	9407
+9412	Dire Mattekar Paw	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+9413	Dread Mattekar Paw	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+9419	Scepter of Might	Master Ulkas	9407
+9421	Lugian Scepter	Master Ulkas	9407
+9468	Blade of the Heart	Aurutis	9467
+9469	Cloth of the Arm	Aurutis	9467
+9470	Sceptre of the Mind	Aurutis	9467
+9480	Monty's High-Stakes Gambling Token	an Aluvian High-Stakes Gamesmaster	9495
+9481	Arshid's High-Stakes Gambling Token	a Gharu'ndim High-Stakes Gamesmaster	9496
+9482	Gan-Zo's High-Stakes Gambling Token	a Sho High-Stakes Gamesmaster	9497
+9483	Monty's Low-Stakes Gambling Token	an Aluvian Low-Stakes Gamesmaster	9498
+9484	Arshid's Low-Stakes Gambling Token	a Gharu'ndim Low-Stakes Gamesmaster	9499
+9485	Gan-Zo's Low-Stakes Gambling Token	a Sho Low-Stakes Gamesmaster	9500
+9486	Monty's Mid-Stakes Gambling Token	an Aluvian Mid-Stakes Gamesmaster	9501
+9487	Arshid's Mid-Stakes Gambling Token	a Gharu'ndim Mid-Stakes Gamesmaster	9502
+9488	Gan-Zo's Mid-Stakes Gambling Token	a Sho Mid-Stakes Gamesmaster	9503
+9489	Sleeves of Inexhaustibility	Aurutis	9467
+9490	Spear of Purity	Aurutis	9467
+9491	Staff of Clarity	Aurutis	9467
+9565	Completed Alchemy Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9566	Completed Axe Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9567	Completed Bow Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9568	Completed Cooking Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9569	Completed Creature Enchantment Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9570	Completed Fletching Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9571	Completed Item Enchantment Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9572	Completed Life Magic Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9573	Completed Mace Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9574	Completed Spear Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9575	Completed Staff Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9576	Completed Sword Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9577	Completed Thrown Weapons Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9578	Completed Unarmed Combat Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9579	Completed War Magic Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9580	Completed Crossbow Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+9618	Completed Dagger Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+10703	Niffis Shell	a Leather Crafter|an Ivory Crafter|Gillian the Poacher	4213,4214,4215,24576|3925,3926,24575|8654
+10704	Small Niffis Shell	a Leather Crafter|an Ivory Crafter|Gillian the Poacher	4213,4214,4215,24576|3925,3926,24575|8654
+10705	Niffis Pearl	an Agent of the Arcanum|an Ivory Crafter|Agent Dravos	12050|3925,3926,24575|24577
+10728	Inculcation Cells Message Shard	Diyas al-Yat	8266
+10729	Staging Complex Message Shard	Diyas al-Yat	8266
+10759	Muddy Towel	a Leather Crafter|a Collector|a Black Hill Collector|others	4213,4214,4215,24576|3917,3918,3920,21338,24573|24215
+10760	Wet Towel	a Leather Crafter|a Collector|a Black Hill Collector|others	4213,4214,4215,24576|3917,3918,3920,21338,24573|24215
+10761	Guidebook Brochure	Celcynd the Dour|Dai Ya the Scholar|Flinrala Ryndmad|others	4795|5063|5033
+10766	Shackles of Obedience	Josef	20913
+10803	Obsidian Shard	Diyas al-Yat	8266
+10804	Obsidian Shard	Diyas al-Yat	8266
+10805	Obsidian Shard	Diyas al-Yat	8266
+10843	Eviscerator Pincer	Behdo Yii	10842
+10844	Gardener Pincer	Behdo Yii	10842
+10845	Harvester Pincer	Behdo Yii	10842
+10846	Legionary Pincer	Behdo Yii	10842
+10847	Soldier Pincer	Behdo Yii	10842
+10859	Eviscerator Token	Behdo Yii	10842
+10860	Gardener Token	Behdo Yii	10842
+10861	Harvester Token	Behdo Yii	10842
+10862	Legionary Token	Behdo Yii	10842
+10863	Soldier Token	Behdo Yii	10842
+10864	Olthoi Ichor	Lilly of Glenden Wood|an Olthoi Hunter	2607|3930
+10867	Treated Canescent Mattekar Pelt	Mazur ibn Stounis	10866
+10869	Treated Canescent Mattekar Pelt	Mazur ibn Stounis	10866
+10870	Canescent Mattekar Robe	Balarazo	28258
+10871	Canescent Mattekar Robe	Balarazo	28258
+10872	Singularity Axe	an Executor Assistant	10879
+10873	Singularity Bow	an Executor Assistant	10879
+10874	Singularity Crossbow	an Executor Assistant	10879
+10875	Singularity Dagger	an Executor Assistant	10879
+10877	Singularity Katar	an Executor Assistant	10879
+10878	Singularity Mace	an Executor Assistant	10879
+10882	Singularity Spear	an Executor Assistant	10879
+10883	Singularity Staff	an Executor Assistant	10879
+10884	Singularity Sword	an Executor Assistant	10879
+10885	Singularity Bow	a Bow Minion|a Virindi Castaway	14469|27814
+10886	Singularity Crossbow	a Crossbow Minion|a Virindi Castaway	14470|27814
+10887	Singularity Dagger	a Dagger Minion|a Virindi Castaway	14471|27814
+10888	Singularity Katar	an Unarmed Minion|a Virindi Castaway	14473|27814
+10889	Singularity Staff	a Staff Minion|a Virindi Castaway	14472|27814
+10917	Mysterious Tumerok Artifact	Tekapuapuh	10923
+10918	Mysterious Tumerok Artifact	Tekapuapuh	10923
+10919	Mysterious Tumerok Artifact	Tekapuapuh	10923
+10960	Clay Figurine	Hea Arantah	10978
+10962	Hea Totem	Aun Kiriona|Aun Rukuona|Aun Turiona|Aun Hareltah	24055|24054|24052|10979,10980,10981
+10969	Awakener	Aun Ngationa	24053
+10994	Crop	Aun Ngationa	24053
+10996	Ebon Spine Harpoon	Aun Ngationa	24053
+11001	Exquisite Elari Wood Bow	Aun Ngationa	24053
+11007	Virindi Scalpel	Aun Ngationa	24053
+11019	Pyreal Bell	Bartholomew Steiner|Aun Aanaua|Aun Gehaua|others	12238|11201|11200
+11144	Clay Totem	Hea Arantah	10978
+11145	Clay Totem	Hea Arantah	10978
+11146	Clay Totem	Hea Arantah	10978
+11147	Clay Totem	Hea Arantah	10978
+11148	Clay Totem	Hea Arantah	10978
+11150	The Queen's Head	Aun Hareltah	10979,10980,10981
+11151	Rubble	Aun Ngationa|Aun Aanaua	24053|11201
+11152	Rubble	Aun Ngationa|Aun Laiaua	24053|11204
+11153	Rubble	Aun Ngationa|Aun Tanaua	24053|11203
+11154	Rubble	Aun Ngationa|Aun Gehaua	24053|11200
+11155	Rubble	Aun Ngationa|Aun Kahmaula	24053|11202
+11157	Alchemy Tessera	Aun Hareltah	10979,10980,10981
+11158	Arcane Lore Tessera	Aun Hareltah	10979,10980,10981
+11159	Armor Tinkering Tessera	Aun Hareltah	10979,10980,10981
+11160	Axe Tessera	Aun Hareltah	10979,10980,10981
+11161	Bow Tessera	Aun Hareltah	10979,10980,10981
+11162	Cooking Tessera	Aun Hareltah	10979,10980,10981
+11163	Creature Assessment Tessera	Aun Hareltah	10979,10980,10981
+11164	Creature Enchantment Tessera	Aun Hareltah	10979,10980,10981
+11165	Crossbow Tessera	Aun Hareltah	10979,10980,10981
+11166	Dagger Tessera	Aun Hareltah	10979,10980,10981
+11167	Deception Tessera	Aun Hareltah	10979,10980,10981
+11168	Fletching Tessera	Aun Hareltah	10979,10980,10981
+11169	Healing Tessera	Aun Hareltah	10979,10980,10981
+11170	Item Tinkering Tessera	Aun Hareltah	10979,10980,10981
+11171	Item Enchantment Tessera	Aun Hareltah	10979,10980,10981
+11172	Jump Tessera	Aun Hareltah	10979,10980,10981
+11173	Leadership Tessera	Aun Hareltah	10979,10980,10981
+11174	Life Magic Tessera	Aun Hareltah	10979,10980,10981
+11175	Lockpick Tessera	Aun Hareltah	10979,10980,10981
+11176	Loyalty Tessera	Aun Hareltah	10979,10980,10981
+11177	Mace Tessera	Aun Hareltah	10979,10980,10981
+11178	Magic Item Tinkering Tessera	Aun Hareltah	10979,10980,10981
+11179	Magic Resistance Tessera	Aun Hareltah	10979,10980,10981
+11180	Mana Conversion Tessera	Aun Hareltah	10979,10980,10981
+11181	Melee Defense Tessera	Aun Hareltah	10979,10980,10981
+11182	Missile Defense Tessera	Aun Hareltah	10979,10980,10981
+11183	Person Assessment Tessera	Aun Hareltah	10979,10980,10981
+11184	Run Tessera	Aun Hareltah	10979,10980,10981
+11185	Spear Tessera	Aun Hareltah	10979,10980,10981
+11186	Staff Tessera	Aun Hareltah	10979,10980,10981
+11187	Sword Tessera	Aun Hareltah	10979,10980,10981
+11188	Thrown Weapons Tessera	Aun Hareltah	10979,10980,10981
+11189	Unarmed Combat Tessera	Aun Hareltah	10979,10980,10981
+11190	War Magic Tessera	Aun Hareltah	10979,10980,10981
+11191	Weapon Tinkering Tessera	Aun Hareltah	10979,10980,10981
+11232	Timaru Totem	Aun Hareltah	10979,10980,10981
+11233	Carenzi Totem	Aun Hareltah	10979,10980,10981
+11234	Siraluun Totem	Aun Hareltah	10979,10980,10981
+11235	Storm Totem	Aun Hareltah	10979,10980,10981
+11236	Tonk Totem	Aun Hareltah	10979,10980,10981
+11329	Aun Tanua's War Taiaha	Bachus Flufens	11322
+11335	Aun Papileona's Amulet	Aun Papileona	11330
+11336	Raeta's Necklace	Aun Papileona	11330
+11339	Carenzi Burrower Pelt	Shalon ibn Mayar the Collector	11346
+11340	Carenzi Pouchling Pelt	Merlonna Farel the Collector	11345
+11341	Rabid Carenzi Pelt	Aun Mareura the Collector	11348
+11342	Carenzi Sentry Pelt	Ling Xiao the Collector	11347
+11350	Elaniwood Golem Heart	Hea Riketura the Collector	11343
+11351	Mud Golem Heart	a Black Hill Trophy Smith|Merlonna Farel the Collector|a Stone Collector|a Trophy Smith	24216|11345|3921,24574|3931,3932
+11352	Sand Golem Heart	Shalon ibn Mayar the Collector	11346
+11353	Vapor Golem Heart	Aun Mareura the Collector|a Black Hill Trophy Smith|a Stone Collector|a Trophy Smith	11348|24216|3921,24574|3931,3932
+11354	Water Golem Heart	a Black Hill Trophy Smith|Ling Xiao the Collector|a Stone Collector|a Trophy Smith	24216|11347|3921,24574|3931,3932
+11355	Aun Pendant	Aun Mareura the Collector|Hea Riketura the Collector	11348|11343
+11356	Embroidered Bag	Aun Whethura the Crafter	11349
+11360	Embroidered Bag	Aun Whethura the Crafter	11349
+11363	Small Bundle of Kithless Siraluun Feathers	Aun Whethura the Crafter	11349
+11366	Littoral Siraluun Claw	Aun Arenura the Crafter|Shalon ibn Mayar the Collector	29858|11346
+11367	Marsh Siraluun Claw	Aun Arenura the Crafter|Merlonna Farel the Collector	29858|11345
+11368	Strand Siraluun Claw	Aun Arenura the Crafter|Hea Ihipura the Crafter	29858|11344
+11369	Tidal Siraluun Claw	Aun Arenura the Crafter|Ling Xiao the Collector	29858|11347
+11370	Timber Siraluun Claw	Aun Mareura the Collector|Hea Riketura the Collector	11348|11343
+11373	Note from Aun Bernawa to Hea Toneawa	Hea Toneawa	11371
+11374	Note from Hea Toneawa to Aun Mariona	Aun Bernawa	11372
+11454	Totem of Audetaunga	Aun Shimauri	11410
+11455	Totem of Tanae	Aun Shimauri	11410
+11456	Totem of Volkama	Aun Shimauri	11410
+11471	Vial of Relanim Dye	Miko Li, Jojii Adherent	25827
+11626	Quiddity Ingot	a Crafter of Arbelests|a Crafter of Atlatls|a Crafter of Axes|others	11633|23523|11636
+11656	Completed Advanced Crossbow Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11657	Completed Advanced War Magic Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11658	Completed Advanced Unarmed Combat Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11659	Completed Advanced Thrown Weapons Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11660	Completed Advanced Sword Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11661	Completed Advanced Staff Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11662	Completed Advanced Spear Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11663	Completed Advanced Mace Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11664	Completed Advanced Life Magic Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11665	Completed Advanced Item Enchantment Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11666	Completed Advanced Fletching Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11667	Completed Advanced Dagger Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11668	Completed Advanced Creature Enchantment Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11669	Completed Advanced Cooking Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11670	Completed Advanced Bow Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11671	Completed Advanced Axe Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11673	Completed Advanced Alchemy Skill Puzzle	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+11687	Little Green Seeds	Terese	11637
+11688	Little Green Seeds	Terese	11637
+11689	Little Green Seeds	Terese	11637
+11690	Little Green Seeds	Terese	11637
+11691	Little Green Seeds	Terese	11637
+11692	Little Green Seeds	Terese	11637
+11737	Falcon Banner	Jordan Ibn'Ikia|Jubei Minawoto|Lieutenant Kenneth|others	12239|12240|11809
+11738	Gromnie Banner	Jordan Ibn'Ikia|Jubei Minawoto|Lieutenant Kenneth|others	12239|12240|11809
+11739	Hafted Falcon Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11740	Hafted Gromnie Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11741	Hafted Mask Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11742	Hafted Reedshark Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11743	Hafted Serpent Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11744	Hafted Shreth Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11745	Hafted Falcon Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11746	Hafted Gromnie Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11747	Hafted Mask Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11748	Hafted Reedshark Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11749	Hafted Serpent Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11750	Hafted Shreth Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11751	Hafted Falcon Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11752	Hafted Gromnie Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11753	Hafted Mask Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11754	Hafted Reedshark Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11755	Hafted Serpent Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11756	Hafted Shreth Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11757	Hafted Falcon Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11758	Hafted Gromnie Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11759	Hafted Mask Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11760	Hafted Reedshark Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11761	Hafted Serpent Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11762	Hafted Shreth Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11763	Mask Banner	Jordan Ibn'Ikia|Jubei Minawoto|Lieutenant Kenneth|others	12239|12240|11809
+11764	Reedshark Banner	Jordan Ibn'Ikia|Jubei Minawoto|Lieutenant Kenneth|others	12239|12240|11809
+11765	Reinforced Falcon Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11766	Reinforced Gromnie Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11767	Reinforced Mask Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11768	Reinforced Reedshark Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11769	Reinforced Serpent Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11770	Reinforced Shreth Banner with Crest	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11771	Reinforced Falcon Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11772	Reinforced Gromnie Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11773	Reinforced Mask Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11774	Reinforced Reedshark Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11775	Reinforced Serpent Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11776	Reinforced Shreth Banner	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11777	Reinforced Falcon Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11778	Reinforced Gromnie Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11779	Reinforced Mask Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11780	Reinforced Reedshark Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11781	Reinforced Serpent Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11782	Reinforced Shreth Spear	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11783	Reinforced Falcon Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11784	Reinforced Gromnie Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11785	Reinforced Mask Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11786	Reinforced Reedshark Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11787	Reinforced Serpent Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11788	Reinforced Shreth Banner with Symbol	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11789	Serpent Banner	Jordan Ibn'Ikia|Jubei Minawoto|Lieutenant Kenneth|others	12239|12240|11809
+11790	Shreth Banner	Jordan Ibn'Ikia|Jubei Minawoto|Lieutenant Kenneth|others	12239|12240|11809
+11942	Gromnie Token	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11944	Mask Token	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11945	Reedshark Token	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11946	Shreth Token	Lieutenant Kenneth|Shosa Kiroji Matanui|Ufet, Prophet of Blades	11809|11811|11810
+11998	Virindi Inquisitor's Mask	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+11999	Broken Virindi Inquisitor Mask	Diyas al-Yat|Leopold	8266|8155
+12003	Tundra Mattekar Hide	Gillian the Poacher|Yi Yo-Jin	8654|5898
+12011	Basalt Blade	a Collector|a Black Hill Collector|a Black Hill Trophy Smith|a Trophy Smith	3917,3918,3920,21338,24573|24215|24216|3931,3932
+12022	Scroll of Dark Rain	Fanzen San the Translator	5694
+12128	White Rabbit Carcass	William Witty	12127
+12141	Asteliary Crafter's Message Shard	Diyas al-Yat	8266
+12143	Northern Infiltrator Message Shard	Diyas al-Yat	8266
+12145	Southern Infiltrator Message Shard	Diyas al-Yat	8266
+12206	Doll Mask	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+12215	Pumpkin Head	Alexander the Deft|Alexander's Apprentice|Janda Sulifiya|others	8404|12203|8403
+12216	Sclavus Head	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+12219	Ursuin Head	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+12225	Zombie Head	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+12235	Carenzi Stalker Pelt	Hea Riketura the Collector	11343
+12278	Singular Chorizite Message Shard	Diyas al-Yat	8266
+12280	Singular Obsidian Message Shard	Diyas al-Yat	8266
+12282	Singular Pyreal Message Shard	Diyas al-Yat	8266
+12682	A Near Illegible Note	an Arcanum Envoy	12686
+12688	Nuhmudira's Token	an Agent of the Arcanum|Agent Dravos|an Arcanum Envoy	12050|24577|12686
+12689	Diamond Powder	an Agent of the Arcanum|Agent Dravos|a Jewel Collector|a Stone Collector	12050|24577|3919|3921,24574
+12709	Academy Token	a Guard	12724
+12710	Bellows	an Academy Blacksmith	12719
+13089	Carpenter Wasp Wing	an Academy Foreman	13088
+13222	Peppermint Stick	a Blind Snowman|Ulgrim the Unappreciated|Ulgrim the Unpleasant	22829|26457|6873
+13225	A Crumpled Note	a Sentry	12733,12735,12737
+13236	Application Form	a Greeter	12723
+14422	Human Husk	Dame Tsaya	14415
+14424	Glass Spherule	Sir Rylanan	14413
+14425	Folded Guard's Uniform	Sir Tenshin	14414
+14438	Menacet's Orders	Dame Tsaya|Sir Rylanan|Sir Tenshin	14415|14413|14414
+14439	Sir Rylanan's Letter to Sir Tenshin	Sir Tenshin	14414
+14440	Sir Rylanan's Letter to Sir Tenshin	Sir Tenshin	14414
+14441	Sir Tenshin's Letter to Dame Tsaya	Dame Tsaya	14415
+14442	Sir Tenshin's Letter to Dame Tsaya	Dame Tsaya	14415
+14443	Dame Tsaya's Letter to Sir Rylanan	Sir Rylanan	14413
+14444	Dame Tsaya's Letter to Sir Rylanan	Sir Rylanan|Sir Tenshin	14413|14414
+14445	A Cryptic Note	Sir Rylanan	14413
+14523	Fragment of the Acid Prism	an Agent of the Arcanum|Agent Dravos	12050|24577
+14524	Fragment of the Fire Prism	an Agent of the Arcanum|Agent Dravos	12050|24577
+14525	Fragment of the Ice Prism	an Agent of the Arcanum|Agent Dravos	12050|24577
+14526	Fragment of the Lightning Prism	an Agent of the Arcanum|Agent Dravos	12050|24577
+14566	Akiekie Ember	Aun Tanua	14575
+14567	Burning Akiekie Ember	Aun Aulakhe	14571
+14568	Buadren	Aun Aulakhe	14571
+14569	Invoker	Aun Saritea	14578
+14589	Ebon Mattekar Hide	Aun Tikakhe	14577
+14823	Greater Celdon Shadow Breastplate	Alean the Steel Forger	6625
+14824	Greater Celdon Shadow Breastplate	Alean the Steel Forger	6625
+14825	Greater Celdon Shadow Breastplate	Alean the Steel Forger	6625
+14826	Greater Celdon Shadow Breastplate	Alean the Steel Forger	6625
+14827	Greater Koujia Shadow Breastplate	Koga Hideki	6626
+14828	Greater Koujia Shadow Breastplate	Koga Hideki	6626
+14829	Greater Koujia Shadow Breastplate	Koga Hideki	6626
+14830	Greater Koujia Shadow Breastplate	Koga Hideki	6626
+14831	Greater Amuli Shadow Coat	Jibril ibn Rashid	6592
+14832	Greater Amuli Shadow Coat	Jibril ibn Rashid	6592
+14833	Greater Amuli Shadow Coat	Jibril ibn Rashid	6592
+14834	Greater Amuli Shadow Coat	Jibril ibn Rashid	6592
+14835	Greater Celdon Shadow Girth	Alean the Steel Forger	6625
+14836	Greater Celdon Shadow Girth	Alean the Steel Forger	6625
+14837	Greater Celdon Shadow Girth	Alean the Steel Forger	6625
+14838	Greater Celdon Shadow Girth	Alean the Steel Forger	6625
+14839	Greater Amuli Shadow Leggings	Jibril ibn Rashid	6592
+14840	Greater Amuli Shadow Leggings	Jibril ibn Rashid	6592
+14841	Greater Amuli Shadow Leggings	Jibril ibn Rashid	6592
+14842	Greater Amuli Shadow Leggings	Jibril ibn Rashid	6592
+14843	Greater Celdon Shadow Leggings	Alean the Steel Forger	6625
+14844	Greater Celdon Shadow Leggings	Alean the Steel Forger	6625
+14845	Greater Celdon Shadow Leggings	Alean the Steel Forger	6625
+14846	Greater Celdon Shadow Leggings	Alean the Steel Forger	6625
+14847	Greater Koujia Shadow Leggings	Koga Hideki	6626
+14848	Greater Koujia Shadow Leggings	Koga Hideki	6626
+14849	Greater Koujia Shadow Leggings	Koga Hideki	6626
+14850	Greater Koujia Shadow Leggings	Koga Hideki	6626
+14851	Greater Celdon Shadow Sleeves	Alean the Steel Forger	6625
+14852	Greater Celdon Shadow Sleeves	Alean the Steel Forger	6625
+14853	Greater Celdon Shadow Sleeves	Alean the Steel Forger	6625
+14854	Greater Celdon Shadow Sleeves	Alean the Steel Forger	6625
+14855	Greater Koujia Shadow Sleeves	Koga Hideki	6626
+14856	Greater Koujia Shadow Sleeves	Koga Hideki	6626
+14857	Greater Koujia Shadow Sleeves	Koga Hideki	6626
+14858	Greater Koujia Shadow Sleeves	Koga Hideki	6626
+14861	Buadren	Aun Tikakhe	14577
+14903	Symbol of Marriage	Grand Sentinel Ehcac|Grand Sentinel Muroba|Grand Sentinel Tretia	14923|14921|14922
+15715	Sunflower	Lilly of Glenden Wood	2607
+15760	Ruined Amulet of the Atlatl	Balthazar, Royal Guardian	15774
+15761	Ruined Amulet of the Axe	Balthazar, Royal Guardian	15774
+15762	Ruined Amulet of the Bow	Balthazar, Royal Guardian	15774
+15763	Ruined Amulet of the Left Hand	Balthazar, Royal Guardian	15774
+15764	Ruined Amulet of the Crossbow	Balthazar, Royal Guardian	15774
+15765	Ruined Amulet of the Dagger	Balthazar, Royal Guardian	15774
+15766	Ruined Amulet of the Right Hand	Balthazar, Royal Guardian	15774
+15767	Ruined Amulet of the Heart	Balthazar, Royal Guardian	15774
+15768	Ruined Amulet of the Mace	Balthazar, Royal Guardian	15774
+15769	Ruined Amulet of the Spear	Balthazar, Royal Guardian	15774
+15770	Ruined Amulet of the Staff	Balthazar, Royal Guardian	15774
+15771	Ruined Amulet of the Sword	Balthazar, Royal Guardian	15774
+15772	Ruined Amulet of the Pugilist	Balthazar, Royal Guardian	15774
+15773	Ruined Amulet of the Arm	Balthazar, Royal Guardian	15774
+15795	Linaural Urilaentai	Bretself the Translator|Fanzen San the Translator|Kuyiza bint Zayi the Translator	5693|5694|5695
+15797	Miadun hu Okardunai	Bretself the Translator|Fanzen San the Translator|Kuyiza bint Zayi the Translator	5693|5694|5695
+15799	A Letter of Grief	Glysander Cartoth	15810
+15800	Elysa Strathelar's Letter to Lania Cartoth	Glysander Cartoth	15810
+15801	A Letter of Correspondence	Glysander Cartoth	15810
+15802	A Letter of Correspondence	Glysander Cartoth	15810
+15803	A faithful copy of Elysa Strathelar's Letter to Lania Cartoth.	Glysander Cartoth	15810
+15804	Elysa Strathelar's Letter to Lania Cartoth	Glysander Cartoth	15810
+15806	A Certificate of Permission	Brontynn Marshad	15809
+15818	Wax Mould	Lia Tze	15811
+15819	Wax Mould	Tai Wo	15812
+15854	Unreadable Tome	an Oubliette Gatekeeper	16912
+15855	Gelidite Dais	Slithe Tradittor	20204
+15866	Bronze Cragstone's Shield	an Arcanum Researcher	16892
+15867	Bronze Large Kite Shield	an Arcanum Researcher	16892
+15868	Bronze Round Shield	an Arcanum Researcher	16892
+15869	Bronze Tower Shield	an Arcanum Researcher	16892
+15882	Bronze Atlatl	an Arcanum Researcher	16892
+15883	Bronze Battle Axe	an Arcanum Researcher	16892
+15884	Cragstone's Axe	an Arcanum Researcher	16892
+15885	Bronze Quintessence Sickle	an Arcanum Researcher	16892
+15886	Bronze Longbow	an Arcanum Researcher	16892
+15887	Bronze Cestus	an Arcanum Researcher	16892
+15888	Bronze Heavy Crossbow	an Arcanum Researcher	16892
+15889	Bronze Dagger	an Arcanum Researcher	16892
+15890	Bronze Morning Star	an Arcanum Researcher	16892
+15891	Bronze Quarter Staff	an Arcanum Researcher	16892
+15892	Zharalim Simi	an Arcanum Researcher	16892
+15893	Bronze Spear	an Arcanum Researcher	16892
+15894	Bronze Long Sword	an Arcanum Researcher	16892
+15895	Bronze Short Sword	an Arcanum Researcher	16892
+15896	Ben Ten's Tachi	an Arcanum Researcher	16892
+16921	Silk	Verdentine Magnan	19127
+19209	Bronze Coil from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19210	Bronze Coil from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19211	Bronze Coil from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer|Slithe Tradittor	16892|19354|20204
+19212	Bronze Coil from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19213	Bronze Coil from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19214	Bronze Coil from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19215	Bronze Gear from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19216	Bronze Gear from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19217	Bronze Gear from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19218	Bronze Gear from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer|Slithe Tradittor	16892|19354|20204
+19249	Bronze Nuts and Bolts from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19250	Bronze Nuts and Bolts from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19251	Bronze Nuts and Bolts from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19252	Bronze Spring from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19253	Bronze Spring from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19254	Bronze Spring from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer|Slithe Tradittor	16892|19354|20204
+19255	Bronze Spring from a Statue	an Arcanum Researcher|Bhab, Arcanum Tinkerer	16892|19354
+19411	Unimbued Green Pyreal Gorget	Hiro, Arcanum Artificer	19460
+19412	Unimbued Red Pyreal Gorget	Hiro, Arcanum Artificer	19460
+19413	Unimbued Blue Pyreal Gorget	Hiro, Arcanum Artificer	19460
+19421	Sunflower Oil	Coron Usgin	19464
+19475	Large Ursuin Hide with head	Gillian the Poacher	8654
+19476	Grievver Tibia	an Ivory Crafter	3925,3926,24575
+19477	Undead Femur bone	an Ivory Crafter	3925,3926,24575
+19478	Sharp Tusker Slave Tusk	an Ivory Crafter	3925,3926,24575
+19485	Quality Isparian Atlatl Ingot	Silencia's Magma Golem	6356
+19486	Good Isparian Atlatl Ingot	Silencia's Magma Golem	6356
+19487	Perfect Isparian Atlatl Ingot	Silencia's Magma Golem	6356
+19488	Superb Isparian Atlatl Ingot	Silencia's Magma Golem	6356
+19489	Quality Isparian Axe Ingot	Silencia's Magma Golem	6356
+19490	Good Isparian Axe Ingot	Silencia's Magma Golem	6356
+19491	Perfect Isparian Axe Ingot	Silencia's Magma Golem	6356
+19492	Superb Isparian Axe Ingot	Silencia's Magma Golem	6356
+19493	Quality Isparian Bow Ingot	Silencia's Magma Golem	6356
+19494	Good Isparian Bow Ingot	Silencia's Magma Golem	6356
+19495	Perfect Isparian Bow Ingot	Silencia's Magma Golem	6356
+19496	Superb Isparian Bow Ingot	Silencia's Magma Golem	6356
+19497	Quality Isparian Claw Ingot	Silencia's Magma Golem	6356
+19498	Good Isparian Claw Ingot	Silencia's Magma Golem	6356
+19499	Perfect Isparian Claw Ingot	Silencia's Magma Golem	6356
+19500	Superb Isparian Claw Ingot	Silencia's Magma Golem	6356
+19501	Quality Isparian Crossbow Ingot	Silencia's Magma Golem	6356
+19502	Good Isparian Crossbow Ingot	Silencia's Magma Golem	6356
+19503	Perfect Isparian Crossbow Ingot	Silencia's Magma Golem	6356
+19504	Superb Isparian Crossbow Ingot	Silencia's Magma Golem	6356
+19505	Quality Isparian Dagger Ingot	Silencia's Magma Golem	6356
+19506	Good Isparian Dagger Ingot	Silencia's Magma Golem	6356
+19507	Perfect Isparian Dagger Ingot	Silencia's Magma Golem	6356
+19508	Superb Isparian Dagger Ingot	Silencia's Magma Golem	6356
+19509	Quality Isparian Mace Ingot	Silencia's Magma Golem	6356
+19510	Good Isparian Mace Ingot	Silencia's Magma Golem	6356
+19511	Perfect Isparian Mace Ingot	Silencia's Magma Golem	6356
+19512	Superb Isparian Mace Ingot	Silencia's Magma Golem	6356
+19517	Quality Isparian Spear Ingot	Silencia's Magma Golem	6356
+19518	Good Isparian Spear Ingot	Silencia's Magma Golem	6356
+19519	Perfect Isparian Spear Ingot	Silencia's Magma Golem	6356
+19520	Superb Isparian Spear Ingot	Silencia's Magma Golem	6356
+19521	Quality Isparian Staff Ingot	Silencia's Magma Golem	6356
+19522	Good Isparian Staff Ingot	Silencia's Magma Golem	6356
+19523	Perfect Isparian Staff Ingot	Silencia's Magma Golem	6356
+19524	Superb Isparian Staff Ingot	Silencia's Magma Golem	6356
+19525	Quality Isparian Sword Ingot	Silencia's Magma Golem	6356
+19526	Good Isparian Sword Ingot	Silencia's Magma Golem	6356
+19527	Perfect Isparian Sword Ingot	Silencia's Magma Golem	6356
+19528	Superb Isparian Sword Ingot	Silencia's Magma Golem	6356
+19529	Good Isparian Wand Ingot	Silencia's Magma Golem	6356
+19530	Perfect Isparian Wand Ingot	Silencia's Magma Golem	6356
+19531	Superb Isparian Wand Ingot	Silencia's Magma Golem	6356
+19532	Quality Isparian Wand Ingot	Silencia's Magma Golem	6356
+19728	Unique Bronze Coil from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19729	Unique Bronze Coil from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19730	Unique Bronze Coil from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19731	Unique Bronze Coil from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19732	Unique Bronze Coil from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19733	Unique Bronze Coil from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19734	Unique Bronze Gear from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19735	Unique Bronze Gear from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19736	Unique Bronze Gear from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19737	Unique Bronze Gear from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19755	Unique Bronze Nuts and Bolts from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19756	Unique Bronze Nuts and Bolts from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19757	Unique Bronze Nuts and Bolts from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19758	Unique Bronze Spring from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19759	Unique Bronze Spring from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19760	Unique Bronze Spring from a Native Cast	Bhab, Arcanum Tinkerer	19354
+19761	Unique Bronze Spring from a Native Cast	Bhab, Arcanum Tinkerer	19354
+20020	Kai's Reward Gem	Kai Mallan, Sho Enchanter	15860
+20184	Imaging Crystal- Arcane Pedestal imprinted	Slithe Tradittor	20204
+20197	Unframed map of Dereth	Jordan Ibn'Ikia	12239
+20956	Cerulean Book	Bretself the Translator	5693
+20958	Untranslated Yalaini Reports	Bretself the Translator	5693
+20980	Salvaged Alabaster	Kreavon	24213
+20981	Salvaged Armoredillo Hide	Aun Teverea	24214
+20982	Salvaged Bronze	Caelis Renning	24212
+20983	Salvaged Ceramic	Kreavon	24213
+20984	Salvaged Gold	Caelis Renning	24212
+20985	Salvaged Granite	Kreavon	24213
+20986	Salvaged Iron	Caelis Renning	24212
+20987	Salvaged Linen	Aun Teverea	24214
+20988	Salvaged Mahogany	Caelis Renning	24212
+20989	Salvaged Oak	Caelis Renning	24212
+20990	Salvaged Pine	Caelis Renning	24212
+20991	Salvaged Reedshark Hide	Aun Teverea	24214
+20992	Salvaged Satin	Aun Teverea	24214
+20993	Salvaged Steel	Caelis Renning	24212
+20994	Salvaged Velvet	Aun Teverea	24214
+20995	Salvaged Wool	Aun Teverea	24214
+21034	Salvaged Agate	Kreavon	24213
+21035	Salvaged Amber	Kreavon	24213
+21036	Salvaged Amethyst	Kreavon	24213
+21037	Salvaged Aquamarine	Kreavon	24213
+21038	Salvaged Azurite	Kreavon	24213
+21039	Salvaged Black Garnet	Kreavon	24213
+21040	Salvaged Black Opal	Kreavon	24213
+21041	Salvaged Bloodstone	Kreavon	24213
+21042	Salvaged Brass	Caelis Renning	24212
+21043	Salvaged Carnelian	Kreavon	24213
+21044	Salvaged Citrine	Kreavon	24213
+21045	Salvaged Copper	Caelis Renning	24212
+21046	Salvaged Diamond	Kreavon	24213
+21047	Salvaged Ebony	Caelis Renning	24212
+21048	Salvaged Emerald	Kreavon	24213
+21049	Salvaged Fire Opal	Kreavon	24213
+21050	Salvaged Green Garnet	Kreavon	24213
+21051	Salvaged Green Jade	Kreavon	24213
+21052	Salvaged Gromnie Hide	Aun Teverea	24214
+21053	Salvaged Hematite	Kreavon	24213
+21054	Salvaged Imperial Topaz	Kreavon	24213
+21055	Salvaged Ivory	Kreavon	24213
+21056	Salvaged Jet	Kreavon	24213
+21057	Salvaged Lapis Lazuli	Kreavon	24213
+21058	Salvaged Lavender Jade	Kreavon	24213
+21059	Salvaged Leather	Aun Teverea	24214
+21060	Salvaged Malachite	Kreavon	24213
+21061	Salvaged Marble	Kreavon	24213
+21062	Salvaged Moonstone	Kreavon	24213
+21063	Salvaged Obsidian	Kreavon	24213
+21064	Salvaged Onyx	Kreavon	24213
+21065	Salvaged Opal	Kreavon	24213
+21066	Salvaged Peridot	Kreavon	24213
+21067	Salvaged Porcelain	Kreavon	24213
+21068	Salvaged Pyreal	Caelis Renning	24212
+21069	Salvaged Red Garnet	Kreavon	24213
+21070	Salvaged Red Jade	Kreavon	24213
+21071	Salvaged Rose Quartz	Kreavon	24213
+21072	Salvaged Ruby	Kreavon	24213
+21073	Salvaged Sandstone	Kreavon	24213
+21074	Salvaged Sapphire	Kreavon	24213
+21075	Salvaged Serpentine	Kreavon	24213
+21076	Salvaged Silk	Aun Teverea	24214
+21077	Salvaged Silver	Caelis Renning	24212
+21078	Salvaged Smoky Quartz	Kreavon	24213
+21079	Salvaged Sunstone	Kreavon	24213
+21080	Salvaged Teak	Caelis Renning	24212
+21081	Salvaged Tiger Eye	Kreavon	24213
+21082	Salvaged Tourmaline	Kreavon	24213
+21083	Salvaged Turquoise	Kreavon	24213
+21084	Salvaged White Jade	Kreavon	24213
+21085	Salvaged White Quartz	Kreavon	24213
+21086	Salvaged White Sapphire	Kreavon	24213
+21087	Salvaged Yellow Garnet	Kreavon	24213
+21088	Salvaged Yellow Topaz	Kreavon	24213
+21089	Salvaged Zircon	Kreavon	24213
+21342	Infused Mid-Grade Chorizite Ore	Silencia's Magma Golem	6356
+21434	Iasparailaun	an Agent of the Arcanum|Agent Dravos	12050|24577
+21437	Ebuillant Tome	Bretself the Translator	5693
+21439	Fiery Tome	Bretself the Translator	5693
+21441	Icy Tome	Bretself the Translator	5693
+21443	Charged Tome	Bretself the Translator	5693
+21445	Leather Bound Tome	Bretself the Translator	5693
+21447	Decrepit Tome	Bretself the Translator	5693
+21531	Imbued Pyreal Nugget	a Platinum Golem	21979,21980,21981,21982
+21920	Ornate Seal	Asheron's Platinum Golem	21489
+21966	Infused High-Grade Chorizite Ore	Silencia's Magma Golem	6356
+21967	Infused High-Grade Chorizite Ore	Silencia's Magma Golem	6356
+21968	Infused High-Grade Chorizite Ore	Silencia's Magma Golem	6356
+21969	Infused Low-Grade Chorizite Ore	Silencia's Magma Golem	6356
+21970	Infused Low-Grade Chorizite Ore	Silencia's Magma Golem	6356
+21971	Infused Low-Grade Chorizite Ore	Silencia's Magma Golem	6356
+22014	Virindi Profatrix Mask	Alexander the Deft|Alexander's Apprentice|Janda Sulifiya|others	8404|12203|8403
+22055	Mu-miyah Body	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+22056	Sclavus Body	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+22057	Skeletal Body	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+22058	Undead Body	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+22059	Eviscerator Head	an Olthoi Hunter	3930
+22061	Broken Virindi Profatrix Mask	Leopold|Vincadi	8155|24859
+22062	Ash Gromnie Tooth Brush	Copper Vanurp	22075
+22063	Ivory Gromnie Tooth Brush	Copper Vanurp	22075
+22064	Jade Gromnie Tooth Brush	Copper Vanurp	22075
+22065	Swamp Gromnie Tooth Brush	Copper Vanurp	22075
+22066	Ash Gromnie Tooth Paste	Tiffany Comfore	22074
+22067	Ivory Gromnie Tooth Paste	Tiffany Comfore	22074
+22068	Jade Gromnie Tooth Paste	Tiffany Comfore	22074
+22069	Swamp Gromnie Tooth Paste	Tiffany Comfore	22074
+22070	Ash Gromnie Tooth Pick	Wils Morrem	22076
+22071	Ivory Gromnie Tooth Pick	Wils Morrem	22076
+22072	Jade Gromnie Tooth Pick	Wils Morrem	22076
+22073	Swamp Gromnie Tooth Pick	Wils Morrem	22076
+22092	Chronicle of Archeological Site Celadon	Frest Greelving	22088
+22093	An Old Chronicle	Bretself the Translator	5693
+22097	Mu-miyah Body with a head.	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+22132	Harbinger Arm Token	Emissary of Asheron	21136
+22134	Antique Platter	Frest Greelving	22088
+22135	Frest Greelving's Emerald	Frest Greelving	22088
+22136	Frest Greelving's Puffy Shirt	Frest Greelving	22088
+22168	Quarter Staff	Narg	24243
+22198	Gaerlan Token	an Agent of the Arcanum|Agent Dravos	12050|24577
+22204	Harbinger Arm Token	Emissary of Asheron	21136
+22253	Ulgrim's Scroll	Ulgrim the Unappreciated|Ulgrim the Unpleasant	26457|6873
+22419	Armored Tusker Tusk	Brighteyes, the Tailor	22642
+22420	Assailer Tusk	Brighteyes, the Tailor	22642
+22421	Tusker Crimsonback Tusk	Brighteyes, the Tailor	22642
+22422	Devastator Tusk	Brighteyes, the Tailor	22642
+22423	Female Tusker Tusk	Brighteyes, the Tailor	22642
+22424	Goldenback Tusker Tusk	Brighteyes, the Tailor	22642
+22425	Tusker Guard Tusk	Brighteyes, the Tailor	22642
+22426	Tusker Liberator Tusk	Brighteyes, the Tailor	22642
+22427	Male Tusker Tusk	Brighteyes, the Tailor	22642
+22428	Plated Tusker Tusk	Brighteyes, the Tailor	22642
+22429	Rampager Tusk	Brighteyes, the Tailor	22642
+22430	Tusker Redeemer Tusk	Brighteyes, the Tailor	22642
+22431	Silver Tusker Tusk	Brighteyes, the Tailor	22642
+22432	Tusker Slave Tusk	Brighteyes, the Tailor	22642
+22578	Bunch of Nanners	Mayor Ko Ko	22640
+22621	Tusker Title Token	Brighteyes, the Tailor	22642
+22622	Tusker Title Token	Brighteyes, the Tailor	22642
+22623	Tusker Title Token	Brighteyes, the Tailor	22642
+22624	Tusker Title Token	Brighteyes, the Tailor	22642
+22625	Tusker Title Token	Brighteyes, the Tailor	22642
+22626	Tusker Title Token	Brighteyes, the Tailor	22642
+22627	Tusker Title Token	Brighteyes, the Tailor	22642
+22628	Tusker Title Token	Brighteyes, the Tailor	22642
+22629	Tusker Title Token	Brighteyes, the Tailor	22642
+22630	Tusker Title Token	Brighteyes, the Tailor	22642
+22631	Tusker Title Token	Brighteyes, the Tailor	22642
+22632	Tusker Title Token	Brighteyes, the Tailor	22642
+22633	Tusker Title Token	Brighteyes, the Tailor	22642
+22634	Tusker Title Token	Brighteyes, the Tailor	22642
+22825	A Lump of Coal	a Blind Snowman	22829
+22826	Daichroic Crystal	Anasha	22934
+22888	Chrysoberyl compound	Aun Paritea	22890
+22889	Iolite Gem	Aun Paritea	22890
+22950	Hoary Armoredillo Spine	a Collector|a Black Hill Collector|a Black Hill Trophy Smith|a Trophy Smith	3917,3918,3920,21338,24573|24215|24216|3931,3932
+22951	Plate Armoredillo Spine	a Collector|a Black Hill Collector|a Black Hill Trophy Smith|a Trophy Smith	3917,3918,3920,21338,24573|24215|24216|3931,3932
+23036	Dark Tree Crystal	Aun Talamura	22936
+23037	An unknown crystal	a Student	22893
+23038	Valara Crystal	Aun Talamura	23040
+23096	Swarthy Mattekar Hide	Yi Yo-Jin	5898
+23111	Aerbax's Message Shard	Diyas al-Yat	8266
+23113	Corroding Message Shard	Diyas al-Yat	8266
+23115	Pristine Message Shard	Diyas al-Yat	8266
+23117	Chipped Message Shard	Diyas al-Yat	8266
+23119	Warped Message Shard	Diyas al-Yat	8266
+23121	Twisted Message Shard	Diyas al-Yat	8266
+23123	Shimmering Message Shard	Diyas al-Yat	8266
+23125	Misty Message Shard	Diyas al-Yat	8266
+23200	Queenslayer Title Token	Aun Hareltah	10979,10980,10981
+23201	Glacial Golem Heart	a Black Hill Trophy Smith|a Stone Collector|a Trophy Smith	24216|3921,24574|3931,3932
+23202	Platinum Golem Heart	a Black Hill Trophy Smith|a Stone Collector|a Trophy Smith	24216|3921,24574|3931,3932
+23203	Pyreal Golem Heart	a Black Hill Trophy Smith|a Stone Collector|a Trophy Smith	24216|3921,24574|3931,3932
+23218	Aqua Fish	a Tackle Master	23336
+23219	Black Fish	a Tackle Master	23336
+23220	Blue Fish	a Tackle Master	23336
+23221	Brown Fish	a Tackle Master	23336
+23234	Green Fish	a Tackle Master	23336
+23235	Large Aqua Fish	a Tackle Master	23336
+23236	Large Black Fish	a Tackle Master	23336
+23237	Large Blue Fish	a Tackle Master	23336
+23238	Large Brown Fish	a Tackle Master	23336
+23239	Large Green Fish	a Tackle Master	23336
+23240	Large Orange Fish	a Tackle Master	23336
+23241	Large Pink Fish	a Tackle Master	23336
+23242	Large Purple Fish	a Tackle Master	23336
+23243	Large Red Fish	a Tackle Master	23336
+23244	Large Silver Fish	a Tackle Master	23336
+23245	Large White Fish	a Tackle Master	23336
+23246	Large Yellow Fish	a Tackle Master	23336
+23247	Orange Fish	a Tackle Master	23336
+23248	Pink Fish	a Tackle Master	23336
+23249	Purple Fish	a Tackle Master	23336
+23250	Red Fish	a Tackle Master	23336
+23251	Silver Fish	a Tackle Master	23336
+23252	White Fish	a Tackle Master	23336
+23253	Yellow Fish	a Tackle Master	23336
+23259	Aqua Guppy	a Tackle Master	23336
+23260	Black Guppy	a Tackle Master	23336
+23261	Blue Guppy	a Tackle Master	23336
+23262	Brown Guppy	a Tackle Master	23336
+23263	Gold Guppy	a Tackle Master	23336
+23264	Green Guppy	a Tackle Master	23336
+23265	Orange Guppy	a Tackle Master	23336
+23266	Pink Guppy	a Tackle Master	23336
+23267	Purple Guppy	a Tackle Master	23336
+23268	Red Guppy	a Tackle Master	23336
+23269	Silver Guppy	a Tackle Master	23336
+23271	White Guppy	a Tackle Master	23336
+23272	Aqua Minnow	a Tackle Master	23336
+23273	Black Minnow	a Tackle Master	23336
+23274	Blue Minnow	a Tackle Master	23336
+23275	Brown Minnow	a Tackle Master	23336
+23276	Yellow Minnow	a Tackle Master	23336
+23277	Green Minnow	a Tackle Master	23336
+23278	Orange Minnow	a Tackle Master	23336
+23279	Pink Minnow	a Tackle Master	23336
+23280	Purple Minnow	a Tackle Master	23336
+23281	Red Minnow	a Tackle Master	23336
+23282	Silver Minnow	a Tackle Master	23336
+23283	White Minnow	a Tackle Master	23336
+23284	Aqua Molly	a Tackle Master	23336
+23285	Black Molly	a Tackle Master	23336
+23286	Blue Molly	a Tackle Master	23336
+23287	Brown Molly	a Tackle Master	23336
+23288	Gold Molly	a Tackle Master	23336
+23289	Green Molly	a Tackle Master	23336
+23290	Orange Molly	a Tackle Master	23336
+23291	Pink Molly	a Tackle Master	23336
+23292	Purple Molly	a Tackle Master	23336
+23293	Red Molly	a Tackle Master	23336
+23294	Silver Molly	a Tackle Master	23336
+23295	White Molly	a Tackle Master	23336
+23353	Journal of Tamian Wilmot	Astara Duskshield	23348
+23467	Fish Title Token	a Tackle Master	23336
+23468	Large Fish Title Token	a Tackle Master	23336
+23470	Guppy Title Token	a Tackle Master	23336
+23471	Minnow Title Token	a Tackle Master	23336
+23472	Molly Title Token	a Tackle Master	23336
+23517	A Note from Tamian Wilmot	Astara Duskshield	23348
+23529	Caulnalain Crystal Atlatl	Gersan the Sureshot	8124
+23530	Fenmalain Crystal Atlatl	Gersan the Sureshot	8124
+23531	Shendolain Crystal Atlatl	Gersan the Sureshot	8124
+23532	Singularity Atlatl	an Executor Assistant	10879
+23538	Basalt Blade	a Collector|a Black Hill Collector|a Black Hill Trophy Smith|a Trophy Smith	3917,3918,3920,21338,24573|24215|24216|3931,3932
+23544	Singularity Atlatl	an Atlatl Minion|a Virindi Castaway	23524|27814
+23622	Pyreal Bell	Bartholomew Steiner	12238
+23773	Ulgrim's Home Brew	Ulgrim the Unappreciated	26457
+24051	Attenuated Awakener	Aun Ngationa	24053
+24100	Sword of Frozen Fury	Weaponsmith Omaro Nagate	24069
+24107	Weathered Tome	Bretself the Translator|Olcris, Nuhmudira's Student	5693|23997
+24109	Withered Tome	Bretself the Translator|Olcris, Nuhmudira's Student	5693|23997
+24111	Aged Tome	Bretself the Translator|Olcris, Nuhmudira's Student	5693|23997
+24113	Old Tome	Bretself the Translator|Olcris, Nuhmudira's Student	5693|23997
+24115	Encrusted Tome	Bretself the Translator|Olcris, Nuhmudira's Student	5693|23997
+24117	Hidden Tome	Bretself the Translator|Olcris, Nuhmudira's Student	5693|23997
+24119	Worn Tome	Bretself the Translator|Olcris, Nuhmudira's Student	5693|23997
+24121	Decrepit Tome	Bretself the Translator|Olcris, Nuhmudira's Student	5693|23997
+24123	Moldy Tome	Bretself the Translator|Olcris, Nuhmudira's Student	5693|23997
+24125	Well Drawn Letter	Bretself the Translator|Olcris, Nuhmudira's Student	5693|23997
+24127	Minnow Title Token	a Tackle Master	23336
+24128	A Virindi Signet	Mage Syltyn Rillon	24068
+24135	Virindi Obsidian Shard	Diyas al-Yat	8266
+24136	Obsidian Shard from Aerbax	Diyas al-Yat	8266
+24141	Sweet Smelling Bark	Celcynd the Dour	4795
+24142	Half Empty Cider	Ulgrim the Unappreciated|Ulgrim the Unpleasant	26457|6873
+24143	Empty Mug	Celcynd the Dour	4795
+24144	Strands of Silk	Ro Bi-Jor, Apprentice Tailor	24160
+24176	Jaleh's Wedding Ring	Aaminah	24153
+24177	Jaleh's Silk Shirt	Aaminah	24153
+24178	Jaleh's Slippers	Aaminah	24153
+24180	Jaleh's Turban	Aaminah	24153
+24194	Letter to Ro Bi-Jor	Ro Bi-Jor, Apprentice Tailor	24160
+24209	Miner Title Token	Kreavon	24213
+24210	Timberman Title Token	Caelis Renning	24212
+24211	Trapper Title Token	Aun Teverea	24214
+24234	Olthoi Crest	Nanoc, Basher of Bugs|Narg	24242|24243
+24235	Olthoi Femur	Pincer Danta	24244
+24236	Olthoi Long Claw	Teela	24247
+24237	Olthoi Stab Claw	Pincer Danta	24244
+24252	Note from a Scout	a Royal Guard	24248
+24253	Note from a Scout	a Royal Guard	24248
+24254	Note from a Scout	a Royal Guard	24248
+24255	Note from a Scout	a Royal Guard	24248
+24256	Note from a Scout	a Royal Guard	24248
+24257	Note from a Scout	a Royal Guard	24248
+24258	Note from a Scout	a Royal Guard	24248
+24259	A Note from a Scout	a Royal Guard	24248
+24269	Small Olthoi Grub	Mandible|Pincer Danta	24327|24244
+24354	Brood Matron Carapace	an Olthoi Hunter	3930
+24355	Brood Matron Claw	an Olthoi Hunter	3930
+24356	Brood Matron Crest	an Olthoi Hunter	3930
+24357	Brood Matron Pincer	an Olthoi Hunter	3930
+24470	Harker's Head	Hibdin Velos	20912
+24473	Virindi Shard	Diyas al-Yat	8266
+24642	Adolescent Brood Matron Tail	an Olthoi Hunter	3930
+24643	Young Brood Matron Tail	an Olthoi Hunter	3930
+24644	Adolescent Brood Matron Tarsus	an Olthoi Hunter	3930
+24645	Young Brood Matron Tarsus	an Olthoi Hunter	3930
+24646	Adolescent Brood Matron Tibia	an Olthoi Hunter	3930
+24647	Young Brood Matron Tibia	an Olthoi Hunter	3930
+24648	Adolescent Brood Queen Carapace	an Olthoi Hunter	3930
+24649	Young Brood Queen Carapace	an Olthoi Hunter	3930
+24650	Adolescent Brood Queen Claw	an Olthoi Hunter	3930
+24651	Young Brood Queen Claw	an Olthoi Hunter	3930
+24652	Adolescent Brood Queen Crest	an Olthoi Hunter	3930
+24653	Young Brood Queen Crest	an Olthoi Hunter	3930
+24654	Adolescent Brood Queen Femur	an Olthoi Hunter	3930
+24655	Young Brood Queen Femur	an Olthoi Hunter	3930
+24656	Adolescent Brood Queen Head	an Olthoi Hunter	3930
+24657	Young Brood Queen Head	an Olthoi Hunter	3930
+24658	Adolescent Brood Queen Metathorax	an Olthoi Hunter	3930
+24659	Young Brood Queen Metathorax	an Olthoi Hunter	3930
+24828	Plate Armoredillo Hide	a Leather Crafter|Gillian the Poacher|Issk|others	4213,4214,4215,24576|8654|24858
+24829	Banderling Savage Arm	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24830	Banderling Bone Ring	an Ivory Crafter|Issk|Vincadi	3925,3926,24575|24858|24859
+24831	Banderling Aggressor Scalp	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24832	Banderling Antagonist Scalp	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24833	Banderling Predator Scalp	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24834	Banderling Slayer Scalp	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24835	Bloodletter Drudge Charm	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24836	Cabalist Drudge Charm	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24837	Gloom Drudge Charm	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24838	Murk Drudge Charm	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24839	Mystic Drudge Charm	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24840	Peerless Drudge Charm	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24841	Sage Drudge Charm	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24842	Telumiat Hollow Minion Essence	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24843	Bloodthirsty Monouga Idol	an Ivory Crafter|Issk|Vincadi	3925,3926,24575|24858|24859
+24844	Insidious Monouga Idol	an Ivory Crafter|Issk|Vincadi	3925,3926,24575|24858|24859
+24845	Merciless Monouga Idol	an Ivory Crafter|Issk|Vincadi	3925,3926,24575|24858|24859
+24846	Mutilator Head	Issk|Vincadi|an Olthoi Hunter	24858|24859|3930
+24847	Reaper Reedshark Hide	a Leather Crafter|Gillian the Poacher|Issk|others	4213,4214,4215,24576|8654|24858
+24848	Slasher Reedshark Hide	a Leather Crafter|Gillian the Poacher|Issk|others	4213,4214,4215,24576|8654|24858
+24849	Gauloth Shreth Hide	a Leather Crafter|Gillian the Poacher|Issk|others	4213,4214,4215,24576|8654|24858
+24850	Rendeath Shreth Hide	a Leather Crafter|Gillian the Poacher|Issk|others	4213,4214,4215,24576|8654|24858
+24851	Primeval Skeleton Shin Bone	an Ivory Crafter|Issk|Vincadi	3925,3926,24575|24858|24859
+24852	Skull of a Skeletal Hero	an Ivory Crafter|Issk|Vincadi	3925,3926,24575|24858|24859
+24853	Essence of a Phantasm	a Collector|Issk|Vincadi	3917,3918,3920,21338,24573|24858|24859
+24854	Skull of a Dark Master	an Ivory Crafter|Issk|Vincadi	3925,3926,24575|24858|24859
+24879	Virindi Profatrix Mask	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+24919	Brood Matron Elder Tail	an Olthoi Hunter	3930
+24920	Brood Matron Nymph Tail	an Olthoi Hunter	3930
+24921	Brood Matron Elder Tarsus	an Olthoi Hunter	3930
+24922	Brood Matron Nymph Tarsus	an Olthoi Hunter	3930
+24923	Brood Matron Elder Tibia	an Olthoi Hunter	3930
+24924	Brood Matron Nymph Tibia	an Olthoi Hunter	3930
+24925	Brood Queen Elder Carapace	an Olthoi Hunter	3930
+24926	Brood Queen Nymph Carapace	an Olthoi Hunter	3930
+24927	Brood Queen Elder Claw	an Olthoi Hunter	3930
+24928	Brood Queen Nymph Claw	an Olthoi Hunter	3930
+24929	Brood Queen Elder Crest	an Olthoi Hunter	3930
+24930	Brood Queen Nymph Crest	an Olthoi Hunter	3930
+24931	Brood Queen Elder Femur	an Olthoi Hunter	3930
+24932	Brood Queen Nymph Femur	an Olthoi Hunter	3930
+24933	Brood Queen Elder Head	an Olthoi Hunter	3930
+24934	Brood Queen Nymph Head	an Olthoi Hunter	3930
+24935	Brood Queen Elder Metathorax	an Olthoi Hunter	3930
+24936	Brood Queen Nymph Metathorax	an Olthoi Hunter	3930
+25023	Hero of Dereth Token	Xavier, Royal Guard	25682
+25024	Warden of Dereth Token	Xavier, Royal Guard	25682
+25025	Defender of Dereth Token	Xavier, Royal Guard	25682
+25026	Guardian of Dereth Token	Xavier, Royal Guard	25682
+25027	Keeper of Dereth Token	Xavier, Royal Guard	25682
+25028	Warlord of Dereth Token	Xavier, Royal Guard	25682
+25315	Alloy Device	an Undead Mechanic	25314
+25316	Alloy Apparatus	an Undead Mechanic	25314
+25317	Alloy Instrument	an Undead Mechanic	25314
+25318	Alloy Tool	an Undead Mechanic	25314
+25319	Alloy Contraption	an Undead Mechanic	25314
+25320	Alloy Implement	an Undead Mechanic	25314
+25321	Alloy Utensil	an Undead Mechanic	25314
+25322	Alloy Mechanism	an Undead Mechanic	25314
+25323	Alloy Cogwheel	an Undead Mechanic	25314
+25324	Alloy Contrivance	an Undead Mechanic	25314
+25325	Alloy Sprocket	an Undead Mechanic	25314
+25326	Alloy Cylinder	an Undead Mechanic	25314
+25327	Alloy Dynamo	an Undead Mechanic	25314
+25328	Alloy Piston	an Undead Mechanic	25314
+25329	Alloy Fan	an Undead Mechanic	25314
+25330	Alloy Pinion	an Undead Mechanic	25314
+25331	Alloy Engine	an Undead Mechanic	25314
+25332	Alloy Motor	an Undead Mechanic	25314
+25333	Alloy Generator	an Undead Mechanic	25314
+25334	Alloy Turbine	an Undead Mechanic	25314
+25335	Virindi Consul Mask	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25339	Broken Virindi Consul Mask	Vincadi	24859
+25340	Broken Virindi Observer Mask	Diyas al-Yat|Leopold	8266|8155
+25350	Living Tome	Fanzen San the Translator	5694
+25407	Poison	an Agent of the Arcanum|Agent Dravos	12050|24577
+25408	Explorer Title Token	an Undead Mechanic	25314
+25427	Blue Vellum Binder	an Undead Mechanic	25314
+25467	Whispering Venom crystal	Darhy, Assistant to Nuhmudira	25483
+25468	Royal Olthoi Jelly	an Agent of the Arcanum|Agent Dravos	12050|24577
+25469	Hiyp the Toad's pickaxe	Hiyp the Toad	25486
+25498	Olthoi Chitin	Sergeant Maloth	25493
+25535	Aggressor Token	a Collector	3917,3918,3920,21338,24573
+25536	Antagonist Token	a Collector	3917,3918,3920,21338,24573
+25537	Predator Token	a Collector	3917,3918,3920,21338,24573
+25538	Slayer Token	a Collector	3917,3918,3920,21338,24573
+25551	Olthoi Abdomen Fragment	an Olthoi Hunter	3930
+25558	Whole Chicken	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25559	Hollow Minion's Face	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25560	Knath Husk	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25561	Moarsman Head	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25575	Obsidian Shard	Diyas al-Yat	8266
+25591	Book of Memories	Talira Dain	25584
+25592	A Poorly Translated Journal	Dalius Kendmar	25585
+25593	Falatacot Tome	Fanzen San the Translator	5694
+25678	Repugnant Bracelet	Aurten Rhell	25672
+25679	Bewren's Journal	Aurten Rhell	25672
+25680	Jaeget's Journal	Aurten Rhell	25672
+25690	Missive to the World Shaper	Xavier, Royal Guard	25682
+25691	Untranslated Note	Kuyiza bint Zayi the Translator|Xavier, Royal Guard	5695|25682
+25692	Second Missive to the World Shaper	Xavier, Royal Guard	25682
+25693	Untranslated Note	Kuyiza bint Zayi the Translator|Xavier, Royal Guard	5695|25682
+25694	Third Missive to the World Shaper	Xavier, Royal Guard	25682
+25695	Untranslated Note	Kuyiza bint Zayi the Translator|Xavier, Royal Guard	5695|25682
+25696	Fourth Missive to the World Shaper	Xavier, Royal Guard	25682
+25697	Untranslated Note	Kuyiza bint Zayi the Translator|Xavier, Royal Guard	5695|25682
+25698	Fifth Missive to the World Shaper	Xavier, Royal Guard	25682
+25699	Untranslated Note	Kuyiza bint Zayi the Translator|Xavier, Royal Guard	5695|25682
+25702	Bandit Mask	Dame Brinna O'Shea	25715
+25706	Broken Fishing Pole	Dame Brinna O'Shea	25715
+25707	Gumshoe Token	Dame Brinna O'Shea	25715
+25728	Confession	Dame Brinna O'Shea	25715
+25730	Banyan Talisman	Master Yado	9149
+25737	Knath Husk	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25738	Knath Husk	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25739	Knath Husk	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25740	Knath Husk	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25741	Knath Husk	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25742	Knath Husk	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25743	Knath Husk	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25744	Knath Husk	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+25752	Odd Scroll Case	Dame Brinna O'Shea	25715
+25784	Honorary Snowman Token	The Mayor	25792
+25798	Scold's Heart	Chef Pleist|Elijah|Emma|others	25788|25793|25794
+25894	Nefane Pearl	an Agent of the Arcanum|Agent Dravos	12050|24577
+25897	Carenzi Fangs	an Ivory Crafter	3925,3926,24575
+25898	Snarl's Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+25899	Mite Leg Bone	an Ivory Crafter	3925,3926,24575
+25900	Scourge's Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+25901	Doomshark Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+25902	Plaguefang's Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+25903	Nefane Shell	an Ivory Crafter	3925,3926,24575
+25958	Woven Tassel of Sound Mind	Ufet, Prophet of Blades	11810
+25959	Woven Tassel of Discord	Ufet, Prophet of Blades	11810
+25960	Woven Tassel of Far Sight	Ufet, Prophet of Blades	11810
+25977	Crest of the Shagar Zharala	Yalik Ibn Ujsef	25974
+25979	Zharalim Foreman's Journal	Ufet, Prophet of Blades	11810
+25980	Zharalim Master's Journal	Ufet, Prophet of Blades	11810
+25995	Lucky Rabbit's Foot	Larry the Rabbit Master	9527
+26467	Splinter of Wood	Ulgrim the Unpleasant	6873
+26660	Scarred Fleshy Journal	Translator Aun Laokhe	27117
+26662	Fleshy Tome	Translator Aun Laokhe	27117
+26664	Marked Fleshy Journal	Translator Aun Laokhe	27117
+26666	Etched Fleshy Journal	Translator Aun Laokhe	27117
+27093	Little Green Seeds	Terese	11637
+27118	Foul-Smelling Hide	Translator Aun Laokhe	27117
+27121	Smelly Hide	Translator Aun Laokhe	27117
+27249	Spring Cleaner Title Token	an Agent of the Arcanum	12050
+27269	Tracker Title Token	Aun Aukherea	27262
+27270	Artic Adventurer Title Token	Aun Maerirea	27265
+27271	Honorary Windreave Title Token	Aun Tiulerea	27264
+27272	Hunter Title Token	Aun Autuorea	27263
+27273	Mudslinger Title Token	Aun Akuarea	27266
+27274	Platinum Prowler Title Token	Aun Khekierea	27267
+27314	Rusted Brass Key	Jonas	27317
+27435	Large Golden Coin	Binthura the Beggar|Dinsmal the Beggar|Orcud the Beggar	2225|2224|2223
+27436	Philanthropist Title Token	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+27438	Head of the Homunculus	Grearrk, Mosswart Emissary	26536
+27440	Grave Robber Title Token	Darsida al-Qawa|Eluard the Namer|Jaizen Tan	9545|9544|9546
+27483	Mutual Assistance Pact	Translator Aun Laokhe	27117
+27484	Orders to Contact the Burun	Translator Aun Laokhe	27117
+27485	Fortress Construction	Translator Aun Laokhe	27117
+27486	Aerbax's Valley	Translator Aun Laokhe	27117
+27514	Painbringer's Head	Brighteyes, the Tailor	22642
+27526	Burun Idol	Translator Aun Laokhe	27117
+27528	Mosswart Mourning Stone	Translator Aun Laokhe	27117
+27530	Mosswart Thanking Stone	Translator Aun Laokhe	27117
+27531	Diplomat Token	Translator Aun Laokhe	27117
+27574	Mutilator Token	Behdo Yii	10842
+27575	Warrior Token	Behdo Yii	10842
+27576	Worker Token	Behdo Yii	10842
+27589	Mutilator Pincer	Behdo Yii	10842
+27590	Warrior Pincer	Behdo Yii	10842
+27591	Worker Pincer	Behdo Yii	10842
+27592	Ebon Spine Harpoon	Aun Ngationa	24053
+27593	Sharpened Virindi Scalpel	Aun Ngationa	24053
+27594	Sublime Elari Wood Bow	Aun Ngationa	24053
+27595	Note from Aun Mariona to Hea Toneawa	Hea Toneawa	11371
+27705	A Fetid muck-covered Note	Translator Aun Laokhe	27117
+27749	Barbed Crop	Aun Ngationa	24053
+27766	Jade Dais	Hiro, Arcanum Artificer	19460
+27767	Aquamarine Prisms	Fanzen San the Translator	5694
+27783	Blackened Tome	Fanzen San the Translator	5694
+27785	Rotting Tome	Fanzen San the Translator	5694
+27787	Decaying Tome	Fanzen San the Translator	5694
+27789	Filthy Tome	Fanzen San the Translator	5694
+27791	Muddy Tome	Fanzen San the Translator	5694
+27810	Warding Ring	Kleeoh	22461
+27816	Singularity Atlatl	a Virindi Castaway	27814
+27817	Bound Singularity Atlatl	an Executor Assistant	10879
+27819	Singularity Axe	a Virindi Castaway	27814
+27820	Bound Singularity Axe	an Executor Assistant	10879
+27822	Singularity Bow	a Virindi Castaway	27814
+27823	Bound Singularity Bow	an Executor Assistant	10879
+27825	Singularity Crossbow	a Virindi Castaway	27814
+27826	Bound Singularity Crossbow	an Executor Assistant	10879
+27828	Singularity Dagger	a Virindi Castaway	27814
+27829	Bound Singularity Dagger	an Executor Assistant	10879
+27831	Singularity Katar	a Virindi Castaway	27814
+27832	Bound Singularity Katar	an Executor Assistant	10879
+27834	Singularity Mace	a Virindi Castaway	27814
+27835	Bound Singularity Mace	an Executor Assistant	10879
+27836	Singularity Scepter of Life Magic	a Virindi Castaway	27814
+27837	Bound Singularity Scepter of Life Magic	an Executor Assistant	10879
+27840	Singularity Scepter of War Magic	a Virindi Castaway	27814
+27841	Bound Singularity Scepter of War Magic	an Executor Assistant	10879
+27843	Singularity Spear	a Virindi Castaway	27814
+27844	Bound Singularity Spear	an Executor Assistant	10879
+27846	Singularity Staff	a Virindi Castaway	27814
+27847	Bound Singularity Staff	an Executor Assistant	10879
+27849	Singularity Sword	a Virindi Castaway	27814
+27850	Bound Singularity Sword	an Executor Assistant	10879
+27894	Mosswart Thanking Stone	Arshid al-Qiyid|Mi Gan-Zo|Monty the Munificent	9493|9494|9492
+27900	Mire Witch Loincloth	Bleeargh, Mosswart Swamp Lord	27899
+27901	Hand of Vagurat	Bleeargh, Mosswart Swamp Lord	27899
+27902	Necklace of Leerargh	Bleeargh, Mosswart Swamp Lord	27899
+27903	Eye of Drageerg	Bleeargh, Mosswart Swamp Lord	27899
+27904	Spear of Kreerg	Bleeargh, Mosswart Swamp Lord	27899
+27905	Mosswart War Paint	Bleeargh, Mosswart Swamp Lord	27899
+28044	Unfinished Fetish of the Dark Idols	a Lighthouse Hermit	27806
+28066	Ashbane	Leikotha	6771
+28067	Superior Ashbane	Leikotha	6771
+28120	Report to Niarltah	Ydnew	28094
+28121	Report to Niarltah	Ydnew	28094
+28122	Report to Niarltah	Ydnew	28094
+28123	Report to Niarltah	Ydnew	28094
+28124	Report to Niarltah	Ydnew	28094
+28125	Report to Niarltah	Ydnew	28094
+28126	Report to Niarltah	Ydnew	28094
+28127	Report to Niarltah	Ydnew	28094
+28128	Report to Niarltah	Ydnew	28094
+28129	Report to Niarltah	Ydnew	28094
+28130	Unusable Scroll	Translator Aun Laokhe	27117
+28131	Unusable Scroll	Translator Aun Laokhe	27117
+28132	Unusable Scroll	Translator Aun Laokhe	27117
+28133	Unusable Scroll	Translator Aun Laokhe	27117
+28134	Unusable Scroll	Translator Aun Laokhe	27117
+28135	Unusable Scroll	Translator Aun Laokhe	27117
+28136	Unusable Scroll	Translator Aun Laokhe	27117
+28137	Unusable Scroll	Translator Aun Laokhe	27117
+28138	Unusable Scroll	Translator Aun Laokhe	27117
+28139	Unusable Scroll	Translator Aun Laokhe	27117
+28140	Unusable Scroll	Translator Aun Laokhe	27117
+28141	Unusable Scroll	Translator Aun Laokhe	27117
+28164	Azure Gromnie Tooth Brush	Copper Vanurp	22075
+28165	Brass Gromnie Tooth Brush	Copper Vanurp	22075
+28166	Copper Gromnie Tooth Brush	Copper Vanurp	22075
+28167	Ebon Gromnie Tooth Brush	Copper Vanurp	22075
+28168	Rust Gromnie Tooth Brush	Copper Vanurp	22075
+28169	Sable Gromnie Tooth Brush	Copper Vanurp	22075
+28170	Azure Gromnie Tooth Paste	Tiffany Comfore	22074
+28171	Brass Gromnie Tooth Paste	Tiffany Comfore	22074
+28172	Copper Gromnie Tooth Paste	Tiffany Comfore	22074
+28173	Ebon Gromnie Tooth Paste	Tiffany Comfore	22074
+28174	Rust Gromnie Tooth Paste	Tiffany Comfore	22074
+28175	Sable Gromnie Tooth Paste	Tiffany Comfore	22074
+28176	Azure Gromnie Tooth Pick	Wils Morrem	22076
+28177	Brass Gromnie Tooth Pick	Wils Morrem	22076
+28178	Copper Gromnie Tooth Pick	Wils Morrem	22076
+28179	Ebon Gromnie Tooth Pick	Wils Morrem	22076
+28180	Rust Gromnie Tooth Pick	Wils Morrem	22076
+28181	Sable Gromnie Tooth Pick	Wils Morrem	22076
+28191	Amethyst Gromnie Eye	a Jewel Collector	3919
+28192	Adolescent Ash Gromnie Eye	a Jewel Collector	3919
+28193	Adolescent Azure Gromnie Eye	a Jewel Collector	3919
+28194	Emerald Gromnie Eye	a Jewel Collector	3919
+28195	Adolescent Ivory Gromnie Eye	a Jewel Collector	3919
+28196	Ruby Gromnie Eye	a Jewel Collector	3919
+28197	Adolescent Rust Gromnie Eye	a Jewel Collector	3919
+28198	Sapphire Gromnie Eye	a Jewel Collector	3919
+28199	Rugged Gromnie Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+28200	Resilient Gromnie Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+28201	Hardy Gromnie Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+28202	Durable Gromnie Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+28203	Ruddy Gromnie Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+28204	Sturdy Gromnie Hide	a Leather Crafter|Gillian the Poacher|Yi Yo-Jin	4213,4214,4215,24576|8654|5898
+28205	Azure Gromnie Tooth	an Ivory Crafter	3925,3926,24575
+28206	Brass Gromnie Tooth	an Ivory Crafter	3925,3926,24575
+28207	Copper Gromnie Tooth	an Ivory Crafter	3925,3926,24575
+28208	Ebon Gromnie Tooth	an Ivory Crafter	3925,3926,24575
+28209	Rust Gromnie Tooth	an Ivory Crafter	3925,3926,24575
+28210	Sable Gromnie Tooth	an Ivory Crafter	3925,3926,24575
+28211	Ash Gromnie Wings	a Wing Collector	3923,3924
+28212	Azure Gromnie Wings	a Wing Collector	3923,3924
+28213	Ivory Gromnie Wings	a Wing Collector	3923,3924
+28214	Rust Gromnie Wings	a Wing Collector	3923,3924
+28256	Canescent Mattekar Robe	Balarazo	28258
+28257	Canescent Mattekar Robe	Balarazo	28258
+28318	Untranslated Writing	Translator Aun Laokhe	27117
+28319	Untranslated Writing	Translator Aun Laokhe	27117
+28330	Caulnalain Crystal Bow	Gersan the Sureshot	8124
+28331	Fenmalain Crystal Bow	Gersan the Sureshot	8124
+28332	Shendolain Crystal Bow	Gersan the Sureshot	8124
+28487	Morgluuk's Head	Alec|Aun Faranua|Captain K'rank|others	28475|28472|28515
+28488	Morgluuk's Flesh	Alec|Aun Faranua|Captain K'rank|others	28475|28472|28515
+28499	Toberik's Report	Captain K'rank	28515
+28517	Lugian Coins	Captain K'rank	28515
+28518	Golem Heart Crate	Captain K'rank	28515
+28519	Sclavus Cataloguing Crate	Captain K'rank	28515
+28521	Treated Herbs	MacNiall the Unruled	8490
+28522	Refined Ore	Feruza ibn Salaq	7560
+28523	Armoredillo Hide Collection Bag	Captain K'rank	28515
+28524	Sealed Missive	Captain K'rank	28515
+28525	Sealed Missive	Captain K'rank	28515
+28526	Wheel Cart	Kreavon	24213
+28527	Full Wheel Cart	Captain K'rank	28515
+28528	Well-Balanced Lugian Axe	Gorak	28516
+28866	Left Peg Leg	Onda Nakoza	8491
+28883	Armored Skeletal Body	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+28884	Armored Undead Body	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+28885	Scarecrow Body	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+28886	Burun Guruk Head	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+28887	Burun Ruuk Head	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+28888	Chittick Head	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+28889	Mite Head	Alexander the Deft|Janda Sulifiya|Tsua Kagemata	8404|8403|8402
+28902	Copper Lodestone	a Journeyman Alchemist	28919
+28903	Iron Lodestone	a Journeyman Alchemist	28917
+28904	Lead Lodestone	a Journeyman Alchemist	28918
+28908	Hollow Arrowshaft	a Journeyman Fletcher	28924
+28910	Hollow Atlatl Dartshaft	a Journeyman Fletcher	28925
+28912	Hollow Quarrelshaft	a Journeyman Fletcher	28923
+28914	Fried Anchovy Dough	a Journeyman Cook	28922
+28915	Fried Cinnamon Dough	a Journeyman Cook	28920
+28916	Fried Mushroom Rice Dough	a Journeyman Cook	28921
+28983	Hand-Written Journal	Camryn, Nuhmudira's Student|Nuhmudira	28979|28972
+28985	Remains of Xi Ru	Camryn, Nuhmudira's Student|Nuhmudira	28979|28972
+28986	Burial Urn	Camryn, Nuhmudira's Student|Nuhmudira	28979|28972
+29233	Ishaq's Lost Key	Ishaq the Philosopher	29229
+29234	Ruined Notes	Tanami Kei	30509
+29561	Broodu's Hide	Guard Hamdyn	29766
+29562	Browerk's Hide	Guard Haigh	29767
+29563	Keerik's Hide	Guard Sorchia	29768
+29564	Kiree's Hide	Guard Fassel	29770
+29569	Reeshan's Hide	Guard Ellyon	29771
+29570	Rehir's Hide	Guard Lo Pan	29772
+29803	Title Token 'Broodu Killer'	Guard Hamdyn	29766
+29804	Title Token 'Browerk Killer'	Guard Haigh	29767
+29805	Title Token 'Keerik Killer'	Guard Sorchia	29768
+29806	Title Token 'Kingslayer'	Guard Devon	29769
+29807	Title Token 'Kiree Killer'	Guard Fassel	29770
+29808	Title Token 'Reeshan Killer'	Guard Ellyon	29771
+29809	Title Token 'Rehir Killer'	Guard Lo Pan	29772
+29826	Badlands Siraluun Claw Hairbrush	Aun Ihmenaura	29860
+29827	Kithless Siraluun Claw Hairbrush	Aun Ihmenaura	29860
+29828	Littoral Siraluun Claw Hairbrush	Aun Ihmenaura	29860
+29829	Marsh Siraluun Claw Hairbrush	Aun Ihmenaura	29860
+29830	Strand Siraluun Claw Hairbrush	Aun Ihmenaura	29860
+29831	Tidal Siraluun Claw Hairbrush	Aun Ihmenaura	29860
+29832	Timber Siraluun Claw Hairbrush	Aun Ihmenaura	29860
+29833	Untamed Siraluun Claw Hairbrush	Aun Ihmenaura	29860
+29834	Badlands Siraluun Claw Hairgel	Aun Kahuiura	29861
+29835	Kithless Siraluun Claw Hairgel	Aun Kahuiura	29861
+29836	Littoral Siraluun Claw Hairgel	Aun Kahuiura	29861
+29837	Marsh Siraluun Claw Hairgel	Aun Kahuiura	29861
+29838	Strand Siraluun Claw Hairgel	Aun Kahuiura	29861
+29839	Tidal Siraluun Claw Hairgel	Aun Kahuiura	29861
+29840	Timber Siraluun Claw Hairgel	Aun Kahuiura	29861
+29841	Untamed Siraluun Claw Hairgel	Aun Kahuiura	29861
+29842	Badlands Siraluun Claw Hairpin	Aun Nireeura	29859
+29843	Kithless Siraluun Claw Hairpin	Aun Nireeura	29859
+29844	Littoral Siraluun Claw Hairpin	Aun Nireeura	29859
+29845	Marsh Siraluun Claw Hairpin	Aun Nireeura	29859
+29846	Strand Siraluun Claw Hairpin	Aun Nireeura	29859
+29847	Tidal Siraluun Claw Hairpin	Aun Nireeura	29859
+29848	Timber Siraluun Claw Hairpin	Aun Nireeura	29859
+29849	Untamed Siraluun Claw Hairpin	Aun Nireeura	29859
+29850	Badlands Siraluun Claw Scissors	Aun Pitamaura	29862
+29851	Kithless Siraluun Claw Scissors	Aun Pitamaura	29862
+29852	Littoral Siraluun Claw Scissors	Aun Pitamaura	29862
+29853	Marsh Siraluun Claw Scissors	Aun Pitamaura	29862
+29854	Strand Siraluun Claw Scissors	Aun Pitamaura	29862
+29855	Tidal Siraluun Claw Scissors	Aun Pitamaura	29862
+29856	Timber Siraluun Claw Scissors	Aun Pitamaura	29862
+29857	Untamed Siraluun Claw Scissors	Aun Pitamaura	29862
+29863	Embroidered Bag	Aun Whethura the Crafter	11349
+29867	Embroidered Bag	Aun Whethura the Crafter	11349
+29868	Embroidered Bag	Aun Arenura the Crafter	29858
+29872	Embroidered Bag	Aun Arenura the Crafter	29858
+29873	Embroidered Bag	Aun Arenura the Crafter	29858
+29877	Embroidered Bag	Aun Arenura the Crafter	29858
+29878	Embroidered Bag	Aun Arenura the Crafter	29858
+29882	Embroidered Bag	Aun Arenura the Crafter	29858
+29883	Embroidered Bag	Aun Arenura the Crafter	29858
+29887	Embroidered Bag	Aun Arenura the Crafter	29858
+29888	Embroidered Bag	Aun Whethura the Crafter	11349
+29892	Embroidered Bag	Aun Whethura the Crafter	11349
+29893	Embroidered Bag	Aun Whethura the Crafter	11349
+29897	Embroidered Bag	Aun Whethura the Crafter	11349
+29898	Small Bundle of Badlands Siraluun Feathers	Aun Whethura the Crafter	11349
+29899	Small Bundle of Littoral Siraluun Feathers	Aun Arenura the Crafter	29858
+29900	Small Bundle of Marsh Siraluun Feathers	Aun Arenura the Crafter	29858
+29901	Small Bundle of Strand Siraluun Feathers	Aun Arenura the Crafter	29858
+29902	Small Bundle of Tidal Siraluun Feathers	Aun Arenura the Crafter	29858
+29903	Small Bundle of Timber Siraluun Feathers	Aun Whethura the Crafter	11349
+29904	Small Bundle of Untamed Siraluun Feathers	Aun Whethura the Crafter	11349
+29905	Badlands Siraluun Claw	Aun Mareura the Collector	11348
+29906	Kithless Siraluun Claw	Aun Mareura the Collector	11348
+29907	Untamed Siraluun Claw	Aun Mareura the Collector	11348
+30259	Combined Kukuur Hides	Guard Devon	29769
+30396	Heartfelt Plea	Reijiri	30389
+30397	Note to Baijin	Suzuhara Baijin	30387
+30399	Suzuhara Baijin's Care Package	Suzuhara Sheshumi	30386
+30474	Southern Forge Essence	an Agent of the Arcanum|Agent Dravos	12050|24577
+30475	Western Forge Essence	an Agent of the Arcanum|Agent Dravos	12050|24577
+30476	Northern Forge Essence	an Agent of the Arcanum|Agent Dravos	12050|24577
+30480	Antique Mug	Worcer	5035
+30481	Antique Bowl	Worcer	5035
+30482	Antique Goblet	Worcer	5035
+30483	Bronze Lamp	Worcer	5035
+30484	Bronze Candlestick	Worcer	5035
+30485	Bronze Handbell	Worcer	5035
+30486	Robber Baron Head	Alfrin	30479
+30487	Bag of Corn Seed	Alfrin	30479
+30488	Bag of Rye Seed	Alfrin	30479
+30489	Bag of Wheat Seed	Alfrin	30479
+30492	Letter to Ryndya	Flinrala Ryndmad	5033
+30493	Bai Den's Ring	Lou Ka	5195
+30494	Bai Den's Bracelet	Lou Ka	5195
+30495	Bai Den's Necklace	Lou Ka	5195
+30496	Lou Ka's Trident	Lou Ka	5195
+30497	Lou Ka's Katar	Lou Ka	5195
+30498	Lou Ka's Shouken	Lou Ka	5195
+30499	Greenmire Cider	Nen Ai	5197
+30500	Greenmire Cheese	Nen Ai	5197
+30502	Aged Cove Apple Cider	Lubziklan al-Luq	5178
+30503	Hard Cove Apple Cider	Lubziklan al-Luq	5178
+30504	Perfect Cove Apple	Lubziklan al-Luq	5178
+30505	Cove Apple Wine	Lubziklan al-Luq	5178
+30506	Mad Star Marionette's Head	Akyafi ibn Sumwar	5365
+30537	Hot Apple Pie	Lubziklan al-Luq	5178
+30543	Cove Apple Baking Pan	Lubziklan al-Luq	5178
+30544	Cove Apple Paring Knife	Lubziklan al-Luq	5178
+30654	Drudge Key	Aludi al-Jaladh	30629
+30655	Drudge Key	Aludi al-Jaladh	30629
+30656	Drudge Key	Aludi al-Jaladh	30629
+30657	Drudge Key	Aludi al-Jaladh	30629
+30659	Flying Machine Plans	Aludi al-Jaladh	30629
+30697	Tursh Totem Shard	Tirenia	30696
+30698	Tursh Totem Shard	Tirenia	30696
+30700	Tursh Totem Shard	Tirenia	30696
+30701	Tursh Totem Shard	Tirenia	30696
+30747	Oily Stone	Cyphis Suldow	30627
+30799	Corrupted Skull	an Agent of the Arcanum|Agent Dravos	12050|24577
+30800	Black Glass Array	an Agent of the Arcanum|Agent Dravos	12050|24577
+30801	Blood Fang Jewel	an Agent of the Arcanum|Agent Dravos	12050|24577
+30802	Soul Chalice	an Agent of the Arcanum|Agent Dravos	12050|24577
+30803	Desolate Seed	an Agent of the Arcanum|Agent Dravos	12050|24577
+30808	Seething Skull	an Agent of the Arcanum|Agent Dravos	12050|24577
+30809	Warrior's Emblem	an Agent of the Arcanum|Agent Dravos	12050|24577
+30810	Shadow Cursed Totem	an Agent of the Arcanum|Agent Dravos	12050|24577
+30811	Burning Veil	an Agent of the Arcanum|Agent Dravos	12050|24577
+30812	Antiquated Compass	an Agent of the Arcanum|Agent Dravos	12050|24577
+30813	Black Luster Pearl	an Agent of the Arcanum|Agent Dravos	12050|24577
+30823	Broken Black Marrow Key	Samuel, Former Guardian	25896
+30829	A Patch of Balor's Fur	Lord Kresovus	9406
+30830	Coda	Lord Kresovus	9406
+30858	Sezzherei Slayer Token	an Agent of the Arcanum|Agent Dravos	12050|24577
+30916	Halaetan Magic	Antius Blackmoor|Carlo di Cenza	30906|30388
+30918	Bloody Tooth	Antius Blackmoor	30906
+30919	Broken Poniard	Antius Blackmoor	30906
+30920	Severed Olthoi Head	Antius Blackmoor	30906

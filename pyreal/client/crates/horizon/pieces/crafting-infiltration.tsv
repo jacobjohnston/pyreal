@@ -1,0 +1,1441 @@
+# February 2005: empyrean-world v0.1.2 (2005-02-infiltration), the same as ACE-World-16PY v0.8.8.
+# The type of crafting items are used in: 1438 items. Written by tools/turn-in-lists; do not edit.
+# wcid	item	types, | between
+258	Apple	cooking
+259	Bread	cooking
+260	Cabbage	cooking
+261	Cheese	cooking
+262	Chicken	cooking
+263	Fish	cooking
+264	Grapes	cooking
+265	Meat	cooking
+377	Potion of Healing	alchemy
+379	Mana Potion	alchemy
+546	Egg	cooking
+547	Brimstone-cap Mushroom	cooking
+620	Cake	cooking
+626	Powdered Hematite	alchemy
+686	Copper Scarab	alchemy
+689	Iron Scarab	alchemy
+691	Lead Scarab	alchemy
+753	Brimstone	alchemy
+754	Cadmia	alchemy
+755	Cinnabar	alchemy
+756	Cobalt	alchemy
+757	Colcothar	alchemy
+758	Gypsum	alchemy
+759	Quicksilver	alchemy
+760	Realgar	alchemy
+761	Stibnite	alchemy
+762	Turpeth	alchemy
+763	Verdigris	alchemy
+764	Vitriol	alchemy
+765	Amaranth	alchemy
+770	Eyebright	alchemy
+771	Frankincense	alchemy
+773	Henbane	alchemy
+782	Powdered Agate	alchemy
+783	Powdered Amber	alchemy
+785	Powdered Bloodstone	alchemy
+786	Powdered Carnelian	alchemy
+787	Powdered Lapis Lazuli	alchemy
+788	Powdered Malachite	alchemy
+789	Powdered Moonstone	alchemy
+790	Powdered Onyx	alchemy
+791	Powdered Quartz	alchemy
+792	Powdered Turquoise	alchemy
+1427	Sword of Lost Light	crafting
+2413	Agate	alchemy
+2414	Azurite	alchemy
+2415	Lapis Lazuli	alchemy
+2416	Malachite	alchemy
+2417	Smoky Quartz	alchemy
+2419	Turquoise	alchemy
+2426	Amber	alchemy
+2427	Bloodstone	alchemy
+2428	Carnelian	alchemy
+2430	Hematite	alchemy
+2431	Moonstone	alchemy
+2432	Onyx	alchemy
+2454	Coffee	cooking
+2456	Green Tea	cooking
+2457	Health Draught	alchemy
+2460	Mana Draught	alchemy
+2463	Milk	cooking
+2467	Red Wine	cooking
+3670	Copper Heart	crafting
+3671	Granite Heart	crafting
+3672	Iron Heart	crafting
+3673	Wood Heart	crafting
+3674	Ash Gromnie Tooth	alchemy|cooking|fletching
+3675	Ivory Gromnie Tooth	alchemy|cooking|fletching
+3676	Jade Gromnie Tooth	alchemy|cooking|fletching
+3677	Swamp Gromnie Tooth	alchemy|cooking|fletching
+3681	Black Rat Tail	cooking
+3682	Brown Rat Tail	cooking
+3683	Grey Rat Tail	cooking
+3684	Red Rat Tail	cooking
+3685	White Rat Tail	cooking
+3688	Bronze Armoredillo Spine	crafting
+3689	Grey Spine	crafting
+3690	Sandy Armoredillo Spine	crafting
+3691	Shore Armoredillo Spine	crafting
+3718	Golem Jo	crafting
+4133	Tan Rat Tail	cooking
+4134	Russet Rat Tail	cooking
+4585	Bundle of Arrowshafts	fletching
+4586	Bundle of Arrowheads	fletching
+4709	Apple Pie	cooking
+4711	Beef Noodle	cooking
+4713	Beef Stew	cooking
+4715	Chicken Noodle	cooking
+4716	Chicken Pie	cooking
+4717	Chicken Piece	cooking
+4719	Chicken Stew	cooking
+4722	Fish Filet	cooking
+4724	Fish Noodle	cooking
+4725	Fish Pie	cooking
+4726	Fish Stew	cooking
+4733	Kimchi	cooking
+4734	Meat Pie	cooking
+4736	Mushroom Noodle	cooking
+4737	Mushroom Pie	cooking
+4738	Mushroom Rice	cooking
+4740	Pickled Fish	cooking
+4741	Pizza	cooking
+4742	Steak	cooking
+4746	Water	cooking
+4747	Alembic	alchemy
+4748	Aqua Incanta	alchemy
+4749	Fire Infusion	alchemy
+4750	Fire Oil	cooking|fletching
+4751	Mortar and Pestle	alchemy|cooking|magic item tinkering
+4752	Batter	cooking
+4753	Side of Beef	cooking
+4754	Baking Pan	cooking
+4755	Brine	cooking
+4756	Cake Batter	cooking
+4757	Carving Knife	cooking|item tinkering
+4758	Cookie Dough	cooking
+4759	Cooking Pot	cooking
+4760	Dough	cooking
+4761	Flour	cooking
+4762	Frying Pan	cooking
+4763	Honey	cooking
+4764	Noodle Cutter	cooking
+4765	Raw Noodles	cooking
+4766	Rennet	cooking
+4767	Skewer	cooking
+4768	Uncooked Rice	cooking
+5208	Mushroom Stew	cooking
+5210	Rabbit Noodle	cooking
+5211	Rabbit Pie	cooking
+5212	Rabbit Piece	cooking
+5214	Rabbit Stew	cooking
+5215	Healing Apple Pie	cooking
+5216	Healing Beef Noodle	cooking
+5217	Healing Meat Pie	cooking
+5218	Healing Beef Stew	cooking
+5219	Healing Cake	cooking
+5220	Healing Chicken Noodle	cooking
+5221	Healing Chicken Pie	cooking
+5222	Healing Chicken Stew	cooking
+5223	Healing Fish Noodle	cooking
+5224	Healing Fish Pie	cooking
+5225	Healing Fish Stew	cooking
+5226	Healing Mushroom Noodle	cooking
+5227	Healing Mushroom Pie	cooking
+5228	Healing Mushroom Stew	cooking
+5229	Healing Pizza	cooking
+5230	Healing Rabbit Noodle	cooking
+5231	Healing Rabbit Pie	cooking
+5232	Healing Rabbit Stew	cooking
+5233	Mana Beef Noodle	cooking
+5234	Mana Meat Pie	cooking
+5235	Mana Beef Stew	cooking
+5236	Mana Cake	cooking
+5237	Mana Chicken Noodle	cooking
+5238	Mana Chicken Pie	cooking
+5239	Mana Chicken Stew	cooking
+5240	Mana Fish Noodle	cooking
+5241	Mana Fish Pie	cooking
+5242	Mana Fish Stew	cooking
+5243	Mana Mushroom Noodle	cooking
+5244	Mana Mushroom Pie	cooking
+5245	Mana Mushroom Stew	cooking
+5246	Mana Pizza	cooking
+5247	Mana Rabbit Noodle	cooking
+5248	Mana Rabbit Pie	cooking
+5249	Mana Rabbit Stew	cooking
+5322	Acid Infusion	alchemy
+5323	Frost Infusion	alchemy
+5324	Lightning Infusion	alchemy
+5325	Health Infusion	alchemy
+5326	Mana Infusion	alchemy
+5328	Victual Infusion	alchemy
+5329	Bloodseeker Infusion	alchemy
+5330	Acid Oil	fletching
+5331	Frost Oil	fletching
+5332	Lightning Oil	fletching
+5333	Health Oil	cooking
+5334	Mana Oil	cooking
+5336	Victual Oil	cooking
+5337	Bloodseeker Oil	alchemy|fletching
+5338	Neutral Balm	alchemy
+5339	Bundle of Quarrelshafts	fletching
+5340	Bundle of Acid Arrowheads	fletching
+5341	Bundle of Fire Arrowheads	fletching
+5342	Bundle of Frost Arrowheads	fletching
+5343	Bundle of Lightning Arrowheads	fletching
+5344	Bundle of Blunt Arrowheads	fletching
+5345	Bundle of Broad Arrowheads	fletching
+5346	Bundle of Frog Crotch Arrowheads	fletching
+5347	Bundle of Armor Piercing Arrowheads	fletching
+5348	Bundle of Greater Arrowheads	fletching
+5349	Bundle of Greater Acid Arrowheads	fletching
+5350	Bundle of Greater Fire Arrowheads	fletching
+5351	Bundle of Greater Frost Arrowheads	fletching
+5352	Bundle of Greater Lightning Arrowheads	fletching
+5353	Bundle of Greater Blunt Arrowheads	fletching
+5354	Bundle of Greater Broad Arrowheads	fletching
+5355	Bundle of Greater Frog Crotch Arrowheads	fletching
+5356	Bundle of Greater Armor Piercing Arrowheads	fletching
+5616	Mana Apple Pie	cooking
+5633	Rabbit Carcass	cooking
+5758	Carrot	cooking
+5768	Poofy Snowball	crafting
+5778	Whittling Knife	fletching|weapon tinkering
+5779	Strange Stick	cooking|fletching
+5780	Cinnamon Bark	alchemy
+5781	Cinnamon	cooking
+5782	Spiced Apple Filling	cooking
+5783	Spiced Apple Pie	cooking
+5784	Healing Spiced Apple Pie	cooking
+5785	Mana Spiced Apple Pie	cooking
+5789	Brown Lump	cooking
+5790	Spiced Lump	cooking
+5791	Spiced Lumpy Flour	cooking
+5792	Rich Lumpy Flour	cooking
+5793	Fruitcake Batter	cooking
+5794	Hot Pepper	alchemy
+5795	Hot Sauce	cooking
+5796	Hot Kimchi	cooking
+5797	Healing Hot Kimchi	cooking
+5798	Mana Hot Kimchi	cooking
+5803	Oregano	cooking
+5804	Famous Pizza	cooking
+5805	Healing Famous Pizza	cooking
+5806	Mana Famous Pizza	cooking
+5810	Carrot Cake Batter	cooking
+5811	Carrot Cake	cooking
+5812	Healing Carrot Cake	cooking
+5813	Mana Carrot Cake	cooking
+5817	Carrot Stock	cooking
+5818	Rich Carrot Stock	cooking
+5819	Carol's Carrot Soup	cooking
+5820	Healing Carrot Soup	cooking
+5821	Mana Carrot Soup	cooking
+5845	Bandit Rune Transcription	crafting
+5846	Stonehold Rune Transcription	crafting
+5847	Neydisa Rune Transcription	crafting
+5848	Partial Rune Transcription	crafting
+5872	Shattered Key	crafting
+5894	Fez	crafting
+5904	Crystal Device	crafting
+5938	Iron Ore	alchemy
+5940	Smelting Pot	alchemy
+6055	Cracked Shard	crafting
+6056	Small Shard	crafting
+6057	Tiny Shard	crafting
+6058	Dark Shard	crafting
+6059	Dark Sliver	crafting
+6060	Dark Speck	crafting
+6117	Pile of Long Sticks	fletching
+6118	Pile of Short Sticks	fletching
+6127	Stone Tool	crafting
+6132	Peerless Atlan Staff	crafting
+6137	Superior Atlan Staff	crafting
+6142	Fine Atlan Staff	crafting
+6144	Peerless Atlan Axe	crafting
+6153	Superior Atlan Axe	crafting
+6162	Fine Atlan Axe	crafting
+6171	Peerless Atlan Claw	crafting
+6180	Superior Atlan Claw	crafting
+6189	Fine Atlan Claw	crafting
+6199	Peerless Atlan Dagger	crafting
+6208	Superior Atlan Dagger	crafting
+6217	Fine Atlan Dagger	crafting
+6226	Peerless Atlan Mace	crafting
+6235	Superior Atlan Mace	crafting
+6244	Fine Atlan Mace	crafting
+6253	Peerless Atlan Spear	crafting
+6262	Superior Atlan Spear	crafting
+6271	Fine Atlan Spear	crafting
+6291	Peerless Atlan Sword	crafting
+6300	Superior Atlan Sword	crafting
+6309	Fine Atlan Sword	crafting
+6322	Axe Glyph	crafting
+6323	Claw Glyph	crafting
+6324	Dagger Glyph	crafting
+6325	Mace Glyph	crafting
+6326	Spear Glyph	crafting
+6327	Staff Glyph	crafting
+6328	Sword Glyph	crafting
+6329	Pyreal Bar	alchemy
+6330	Pyreal Ingot	crafting
+6331	Quality Pyreal Ingot	crafting
+6353	Pyreal Mote	alchemy
+6354	Pyreal Nugget	alchemy
+6355	Pyreal Sliver	alchemy
+6357	Shadow Stone	crafting
+6358	Peerless Shadow Atlan Axe	crafting
+6359	Superior Shadow Atlan Axe	crafting
+6360	Fine Shadow Atlan Axe	crafting
+6361	Peerless Shadow Atlan Claw	crafting
+6362	Superior Shadow Atlan Claw	crafting
+6363	Fine Shadow Atlan Claw	crafting
+6364	Peerless Shadow Atlan Dagger	crafting
+6365	Superior Shadow Atlan Dagger	crafting
+6366	Fine Shadow Atlan Dagger	crafting
+6367	Peerless Shadow Atlan Mace	crafting
+6368	Superior Shadow Atlan Mace	crafting
+6369	Fine Shadow Atlan Mace	crafting
+6370	Peerless Shadow Atlan Spear	crafting
+6371	Superior Shadow Atlan Spear	crafting
+6372	Fine Shadow Atlan Spear	crafting
+6373	Peerless Shadow Atlan Staff	crafting
+6374	Superior Shadow Atlan Staff	crafting
+6375	Fine Shadow Atlan Staff	crafting
+6376	Peerless Shadow Atlan Sword	crafting
+6377	Superior Shadow Atlan Sword	crafting
+6378	Fine Shadow Atlan Sword	crafting
+6620	Glimmering Gem	crafting
+6622	Sparkling Gem	crafting
+6623	Crystal Fragment	crafting
+6624	Shadow Fragment	crafting
+6778	Repaired Haft	crafting
+6814	Eastern Spires Key Front	crafting
+6815	Spire Key Chunk - Cragstone	crafting
+6816	Spire Key Chunk - Eastham	crafting
+6817	Spire Key Chunk - Khayyaban	crafting
+6818	Spire Key Chunk - Sawato	crafting
+6819	Spire Key Chunk - Tou Tou	crafting
+6820	Spire Key Chunk - Tufa	crafting
+6822	Western Spires Key Front	crafting
+6895	Composite Bow	crafting
+6899	Composite Bow	crafting
+6903	Composite Bow	crafting
+6907	Composite Bow	crafting
+6911	Composite Bow	crafting
+6915	Composite Bow	crafting
+6919	Composite Bow	crafting
+6923	Composite Bow	crafting
+6927	Composite Bow	crafting
+6931	Composite Bow	crafting
+6935	Composite Bow	crafting
+6939	Composite Bow	crafting
+6943	Composite Bow	crafting
+6947	Composite Bow	crafting
+6951	Composite Bow	crafting
+6955	Composite Bow	crafting
+6959	Composite Bow	crafting
+6963	Composite Bow	crafting
+6967	Composite Crossbow	crafting
+6971	Composite Crossbow	crafting
+6975	Composite Crossbow	crafting
+6979	Composite Crossbow	crafting
+6983	Composite Crossbow	crafting
+6987	Composite Crossbow	crafting
+6991	Composite Crossbow	crafting
+6995	Composite Crossbow	crafting
+6999	Composite Crossbow	crafting
+7003	Composite Crossbow	crafting
+7007	Composite Crossbow	crafting
+7011	Composite Crossbow	crafting
+7015	Composite Crossbow	crafting
+7019	Composite Crossbow	crafting
+7023	Composite Crossbow	crafting
+7027	Composite Crossbow	crafting
+7031	Composite Crossbow	crafting
+7035	Composite Crossbow	crafting
+7040	Ravener Guts	cooking
+7041	Undead Thighbone	fletching
+7042	Small Lugian Sinew	cooking
+7043	Large Lugian Sinew	cooking
+7045	Dark Revenant Thighbone	fletching
+7046	Sclavus Tongue	crafting
+7047	Composite Arm	crafting
+7048	Composite Arm	crafting
+7049	Composite Arm	crafting
+7050	Composite Arm	crafting
+7051	Composite Arm	crafting
+7052	Composite Arm	crafting
+7053	Bone Handle	crafting
+7054	Bone Handle	crafting
+7055	Bone Handle	crafting
+7056	Composite Stave	crafting
+7057	Composite Stave	crafting
+7058	Composite Stave	crafting
+7059	Composite Stave	crafting
+7060	Composite Stave	crafting
+7061	Composite Stave	crafting
+7062	Oiled String	crafting
+7063	Fine Oiled String	crafting
+7064	Excellent Oiled String	crafting
+7065	Crossbow Stock with Stave	crafting
+7066	Crossbow Stock with Stave	crafting
+7067	Crossbow Stock with Stave	crafting
+7068	Crossbow Stock with Stave	crafting
+7069	Crossbow Stock with Stave	crafting
+7070	Crossbow Stock with Stave	crafting
+7071	Cured Small Lugian Sinew	crafting
+7072	Cured Lugian Sinew	crafting
+7073	Cured Large Lugian Sinew	crafting
+7074	Braided Drudge Ravener Guts	alchemy
+7075	Twisted Drudge Ravener Guts	crafting
+7076	Shaped Fire Auroch Horn	crafting
+7077	Shaped Great Mattekar Horn	crafting
+7078	Crossbow Stock	crafting
+7079	Braided Sclavus Tongues	alchemy
+7080	Twisted Sclavus Tongues	crafting
+7338	Diamond Heart	crafting
+7435	Sword of Lost Light	crafting
+7436	Sword of Lost Light	crafting
+7437	Sword of Lost Light	crafting
+7438	Sword of Lost Light	crafting
+7439	Sword of Lost Light	crafting
+7440	Sword of Lost Light	crafting
+7441	Sword of Lost Light	crafting
+7531	Deposit of Low-Grade Chorizite Ore	crafting
+7532	Deposit of Medium-Grade Chorizite Ore	crafting
+7533	Deposit of High-Grade Chorizite Ore	crafting
+7534	Ground Chorizite	alchemy
+7549	Lugian Pick Axe	crafting
+7563	Hollow Axe	crafting
+7564	Ravenous Axe	crafting
+7565	Hollow Dagger	crafting
+7566	Ravenous Dagger	crafting
+7567	Hollow Katar	crafting
+7568	Ravenous Katar	crafting
+7569	Hollow Mace	crafting
+7570	Ravenous Mace	crafting
+7571	Hollow Staff	crafting
+7572	Ravenous Staff	crafting
+7573	Hollow Spear	crafting
+7574	Ravenous Spear	crafting
+7575	Hollow Sword	crafting
+7576	Ravenous Sword	crafting
+7581	Chorizite	alchemy
+7595	Refined Low-Grade Chorizite	crafting
+7596	Refined Medium-Grade Chorizite	crafting
+7597	Refined High-Grade Chorizite	crafting
+7598	Chorizite Oil	alchemy
+7599	Concentrated Chorizite Oil	alchemy
+7600	Condensed Chorizite Oil	alchemy
+7601	Strong Chorizite Oil	alchemy
+7605	Coral Heart	crafting
+7823	Heavy Grinder	cooking
+7824	Metal Press	cooking
+7825	Brown Beans	cooking
+7826	Roasted Beans	cooking
+7827	Chocolate Liquor	cooking
+7828	Cocoa Powder	cooking
+7829	Cocoa Mixture	cooking
+7830	Bar of Dark Chocolate	cooking
+7831	Milky Cocoa Mixture	cooking
+7832	Bar of Milk Chocolate	cooking
+7833	Bitter Milk	cooking
+7835	Magic Iceball	crafting
+7836	Frozen Cream	cooking
+7837	Ice Cream	cooking
+7838	Healing Ice Cream	cooking
+7839	Mana Ice Cream	cooking
+7844	Frozen Green Tea	cooking
+7845	Green Tea Ice Cream	cooking
+7846	Healing Green Tea Ice Cream	cooking
+7847	Mana Green Tea Ice Cream	cooking
+7851	Mocha Base	cooking
+7852	Mocha	cooking
+7853	Rich Mocha	cooking
+7856	Crushed Ice	cooking
+7857	Chocolate Cake Batter	cooking
+7859	Ground Meat	cooking
+7860	Holtburger	cooking
+7861	Healing Holtburger	cooking
+7862	Mana Holtburger	cooking
+7866	Applesauce	cooking
+7867	Healing Applesauce	cooking
+7868	Mana Applesauce	cooking
+7872	Spiced Applesauce	cooking
+7873	Healing Spiced Applesauce	cooking
+7874	Mana Spiced Applesauce	cooking
+7878	Sausage	cooking
+7903	Small Fleshy Lump	crafting
+7904	Small Fleshy Lump	crafting
+7907	Small Amorphous Lump	crafting
+7908	Small Amorphous Lump	crafting
+7917	Tattered Scrap of Paper	crafting
+7918	Dusty Scrap of Paper	crafting
+7919	Decayed Scrap of Paper	crafting
+7920	Partial Dispatch	crafting
+7922	Ground Rabbit	cooking
+7975	Vial of Berimphur Dye	cooking
+7976	Vial of Verdalim Dye	cooking
+7977	Vial of Hennacin Dye	cooking
+7996	Bundle of Crystal Arrowheads	fletching
+7998	Caulnalain Crystal Bow	crafting
+7999	Fenmalain Crystal Bow	crafting
+8000	Shendolain Crystal Bow	crafting
+8001	Caulnalain Soul Crystal Bow	crafting
+8002	Fenmalain Soul Crystal Bow	crafting
+8003	Shendolain Soul Crystal Bow	crafting
+8037	Verdalim Plant	alchemy
+8038	Crushed Verdalim Plant	alchemy
+8039	Hennacin Plant	alchemy
+8040	Crushed Hennacin Plant	alchemy
+8041	Berimphur Plant	alchemy
+8042	Crushed Berimphur Plant	alchemy
+8205	Shadow's Garb	crafting
+8232	Pumpkin	cooking
+8233	Cooked Pumpkin	cooking
+8234	Pumpkin Liquid	cooking
+8235	Pumpkin Pie Filling	cooking
+8236	Spiced Pumpkin	cooking
+8237	Sweetened Pumpkin	cooking
+8238	Healing Pumpkin Pie	cooking
+8239	Healing Pumpkin Soup	cooking
+8246	Mana Pumpkin Pie	cooking
+8247	Mana Pumpkin Soup	cooking
+8248	Pumpkin Pie	cooking
+8249	Pumpkin Soup	cooking
+8283	Splitting Tool	fletching
+8284	Amaranth Pea	crafting
+8285	Bistort Pea	crafting
+8286	Comfrey Pea	crafting
+8287	Damiana Pea	crafting
+8288	Dragonsblood Pea	crafting
+8289	Eyebright Pea	crafting
+8290	Frankincense Pea	crafting
+8291	Ginseng Pea	crafting
+8292	Hawthorn Pea	crafting
+8293	Henbane Pea	crafting
+8294	Hyssop Pea	crafting
+8295	Mandrake Pea	crafting
+8296	Mugwort Pea	crafting
+8297	Myrrh Pea	crafting
+8298	Saffron Pea	crafting
+8299	Vervain Pea	crafting
+8300	Wormwood Pea	crafting
+8301	Yarrow Pea	crafting
+8302	Brimstone Pea	alchemy
+8303	Cadmia Pea	crafting
+8304	Cinnabar Pea	crafting
+8305	Cobalt Pea	alchemy
+8306	Colcothar Pea	alchemy
+8307	Gypsum Pea	alchemy
+8308	Quicksilver Pea	alchemy
+8309	Realgar Pea	alchemy
+8310	Stibnite Pea	alchemy
+8311	Turpeth Pea	alchemy
+8312	Verdigris Pea	crafting
+8313	Vitriol Pea	alchemy
+8314	Powdered Agate Pea	crafting
+8315	Powdered Amber Pea	crafting
+8316	Powdered Azurite Pea	crafting
+8317	Powdered Bloodstone Pea	crafting
+8318	Powdered Carnelian Pea	crafting
+8319	Powdered Hematite Pea	crafting
+8320	Powdered Lapis Lazuli Pea	crafting
+8321	Powdered Malachite Pea	crafting
+8322	Powdered Moonstone Pea	crafting
+8323	Powdered Onyx Pea	crafting
+8324	Powdered Quartz Pea	crafting
+8325	Powdered Turquoise Pea	crafting
+8326	Copper Pea	crafting
+8327	Gold Pea	crafting
+8328	Iron Pea	crafting
+8329	Lead Pea	crafting
+8330	Pyreal Pea	crafting
+8331	Silver Pea	crafting
+8332	Alder Pea	crafting
+8333	Ashwood Pea	crafting
+8334	Birch Pea	crafting
+8335	Blackthorn Pea	crafting
+8336	Cedar Pea	crafting
+8337	Ebony Pea	crafting
+8338	Elder Pea	crafting
+8339	Hazel Pea	crafting
+8340	Hemlock Pea	crafting
+8341	Oak Pea	crafting
+8342	Poplar Pea	crafting
+8343	Rowan Pea	crafting
+8344	Willow Pea	crafting
+8345	Yew Pea	crafting
+8346	Blue Pea	crafting
+8347	Brown Pea	crafting
+8348	Green Pea	crafting
+8349	Grey Pea	crafting
+8350	Indigo Pea	crafting
+8351	Orange Pea	crafting
+8352	Pink Pea	crafting
+8353	Red Pea	crafting
+8354	Turquoise Pea	crafting
+8355	Violet Pea	crafting
+8356	White Pea	crafting
+8357	Yellow Pea	crafting
+8364	Banderling Mace Head	crafting
+8365	Banderling Mace Shaft	crafting
+8424	Island Armoredillo Spine	crafting
+8520	Broken Silver Key	crafting
+8521	Snapped Silver Key	crafting
+8522	Split Silver Key	crafting
+8523	Partial Silver Key	crafting
+8528	Splintered Staff	crafting
+8529	Splintered Staff	crafting
+8613	Rumuba's Jade Spearhead	crafting
+8641	Vial of Lapyan Dye	cooking
+8642	Vial of Minalim Dye	cooking
+8643	Vial of Argenory Dye	cooking
+8644	Lapyan Plant	alchemy
+8645	Crushed Lapyan Plant	alchemy
+8646	Minalim Plant	alchemy
+8647	Crushed Minalim Plant	alchemy
+8648	Argenory Plant	alchemy
+8649	Crushed Argenory Plant	alchemy
+8701	Lucky Gold Letter	crafting
+8702	Scarlet Red Letter	crafting
+8716	Al Arqas Town Stamp	crafting
+8735	Holtburg Town Stamp	crafting
+8736	Lytelthorpe Town Stamp	crafting
+8737	Nanto Town Stamp	crafting
+8738	Rithwic Town Stamp	crafting
+8739	Samsur Town Stamp	crafting
+8740	Shoushi Town Stamp	crafting
+8741	Yanshi Town Stamp	crafting
+8742	Yaraq Town Stamp	crafting
+8777	Skull of Avoren Palacost	crafting
+8778	Heart of Shadow	crafting
+8779	Fragment of the Singularity	crafting
+8780	Dark Singularity	crafting
+8786	Barbed Fletching Tool	fletching
+8791	Staff of the Lightbringer	crafting
+8792	Helm of the Lightbringer	crafting
+8793	Great Work Soul Crystal Shard	crafting
+8794	Nexus Soul Crystal Shard	crafting
+8795	Fenmalain Soul Crystal Shard	crafting
+8796	Caulnalain Soul Crystal Shard	crafting
+8797	Shendolain Soul Crystal Shard	crafting
+8798	Herald's Soul Crystal Shard	crafting
+8824	Bundle of Barbed Arrowheads	fletching
+8825	Bundle of Greater Barbed Arrowheads	fletching
+8900	Unfinished Bandit Blade Hilt	crafting
+8909	Blood of the Hopeslayer	crafting
+8997	Water of Ithaenc	crafting
+9026	Peculiar Old Dagger	crafting
+9032	Exarch Plate Coat	crafting
+9033	Exarch Plate Coat	crafting
+9034	Exarch Plate Coat	crafting
+9035	Exarch Plate Girth	crafting
+9036	Exarch Plate Girth	crafting
+9037	Exarch Plate Girth	crafting
+9038	Exarch Plate Leggings	crafting
+9039	Exarch Plate Leggings	crafting
+9040	Exarch Plate Leggings	crafting
+9066	Puzzle Box	crafting
+9076	Sea Blue Kindling Stone	crafting
+9077	Sea Grey Kindling Stone	crafting
+9078	Silver Kindling Stone	crafting
+9080	Unreadable Text	crafting
+9082	Thaumaturgic Plate Coat	crafting
+9083	Thaumaturgic Plate Coat	crafting
+9084	Thaumaturgic Plate Coat	crafting
+9085	Thaumaturgic Plate Girth	crafting
+9086	Thaumaturgic Plate Girth	crafting
+9087	Thaumaturgic Plate Girth	crafting
+9088	Thaumaturgic Plate Leggings	crafting
+9089	Thaumaturgic Plate Leggings	crafting
+9090	Thaumaturgic Plate Leggings	crafting
+9094	Unkindled Thaumaturgic Plate Coat	crafting
+9095	Unkindled Thaumaturgic Plate Girth	crafting
+9096	Unkindled Thaumaturgic Plate Leggings	crafting
+9098	Vial of Organic Acid	crafting
+9101	A Boot	crafting
+9102	Another Boot	crafting
+9117	Tattered Virindi Cloak	crafting
+9125	Virindi Essence	crafting
+9128	Torn Mosswart Shroud	crafting
+9233	Bloodletter Arrowhead	fletching
+9234	Fleshripper Arrowhead	fletching
+9235	Soulrender Arrowhead	fletching
+9290	Virindi Directive Key	crafting
+9291	Virindi Master Key	crafting
+9292	Virindi Singularity Key	crafting
+9295	Intricate Carving Tool	crafting
+9310	A Large Mnemosyne	crafting
+9312	A Small Mnemosyne	crafting
+9314	A Tiny Mnemosyne	crafting
+9316	Intricate Obsidian Key	crafting
+9317	Intricate Copper Key	crafting
+9318	Intricate Wooden Key	crafting
+9324	Obsidian Heart	crafting
+9340	Concentrated Acid Infusion	alchemy
+9341	Concentrated Acid Oil	alchemy|fletching
+9342	Concentrated Aqua Incanta	alchemy
+9343	Concentrated Bloodseeker Infusion	alchemy
+9344	Concentrated Bloodseeker Oil	alchemy|fletching
+9345	Concentrated Fire Infusion	alchemy
+9346	Concentrated Fire Oil	alchemy|fletching
+9347	Concentrated Frost Infusion	alchemy
+9348	Concentrated Frost Oil	alchemy|fletching
+9349	Concentrated Health Infusion	alchemy
+9350	Concentrated Health Oil	alchemy
+9351	Concentrated Lightning Infusion	alchemy
+9352	Concentrated Lightning Oil	alchemy|fletching
+9353	Concentrated Mana Infusion	alchemy
+9354	Concentrated Mana Oil	alchemy
+9355	Concentrated Stamina Infusion	alchemy
+9356	Concentrated Stamina Oil	alchemy
+9357	Concentrated Victual Infusion	alchemy
+9358	Concentrated Victual Oil	alchemy
+9359	Wrapped Bundle of Arrowheads	fletching
+9360	Wrapped Bundle of Acid Arrowheads	fletching
+9361	Wrapped Bundle of Armor Piercing Arrowheads	fletching
+9362	Wrapped Bundle of Blunt Arrowheads	fletching
+9363	Wrapped Bundle of Broad Arrowheads	fletching
+9364	Wrapped Bundle of Lightning Arrowheads	fletching
+9365	Wrapped Bundle of Fire Arrowheads	fletching
+9366	Wrapped Bundle of Frog Crotch Arrowheads	fletching
+9367	Wrapped Bundle of Frost Arrowheads	fletching
+9368	Wrapped Bundle of Greater Arrowheads	fletching
+9369	Wrapped Bundle of Greater Acid Arrowheads	fletching
+9370	Wrapped Bundle of Greater Armor Piercing Arrowheads	fletching
+9371	Wrapped Bundle of Greater Blunt Arrowheads	fletching
+9372	Wrapped Bundle of Greater Broad Arrowheads	fletching
+9373	Wrapped Bundle of Greater Lightning Arrowheads	fletching
+9374	Wrapped Bundle of Greater Fire Arrowheads	fletching
+9375	Wrapped Bundle of Greater Frog Crotch Arrowheads	fletching
+9376	Wrapped Bundle of Greater Frost Arrowheads	fletching
+9377	Wrapped Bundle of Arrowshafts	fletching
+9378	Wrapped Bundle of Quarrelshafts	fletching
+9379	Eye Dropper	alchemy
+9471	Spear of the Heart	crafting
+9472	Sleeves of the Arm	crafting
+9473	Staff of the Mind	crafting
+9474	Calm Strength	crafting
+9475	Benevolent Calm	crafting
+9476	Strong Benevolence	crafting
+9539	Green Marshmallow Eep	cooking
+9540	Purple Marshmallow Eep	cooking
+9541	Pink Marshmallow Eep	cooking
+9562	Alchemy Skill Puzzle Piece	crafting
+9563	Axe Skill Puzzle Piece	crafting
+9564	Bow Skill Puzzle Piece	crafting
+9581	Cooking Skill Puzzle Piece	crafting
+9582	Creature Enchantment Skill Puzzle Piece	crafting
+9583	Fletching Skill Puzzle Piece	crafting
+9584	Item Enchantment Skill Puzzle Piece	crafting
+9585	Life Magic Skill Puzzle Piece	crafting
+9586	Mace Skill Puzzle Piece	crafting
+9587	Spear Skill Puzzle Piece	crafting
+9588	Staff Skill Puzzle Piece	crafting
+9589	Sword Skill Puzzle Piece	crafting
+9590	Thrown Weapons Skill Puzzle Piece	crafting
+9591	Unarmed Combat Skill Puzzle Piece	crafting
+9592	War Magic Skill Puzzle Piece	crafting
+9593	Crossbow Skill Puzzle Piece	crafting
+9594	Skill Puzzle Base Piece	crafting
+9619	Dagger Skill Puzzle Piece	crafting
+10701	Niffis Shell Helm	crafting
+10703	Niffis Shell	crafting
+10712	Northern Quiddity Fragment	crafting
+10713	Southern Quiddity Fragment	crafting
+10864	Olthoi Ichor	crafting
+10868	Canescent Mattekar Pelt	crafting
+10991	Crop Handle	crafting
+10992	Crop End	crafting
+10999	Greenwood Haft	crafting
+11000	Gromnie Sinew Bowstring	crafting
+11005	Glittering Blade	crafting
+11006	Flimsy Hilt	crafting
+11016	Sheet of Curved Metal	crafting
+11017	Piece of Curved Metal	crafting
+11018	Broken Pyreal Bell	crafting
+11123	Olthoi Carrot Cake Batter	cooking
+11124	Chocolate Olthoi Cake Batter	cooking
+11125	Olthoi Cake Batter	cooking
+11126	Olthoi Batter	cooking
+11127	Olthoi Carrot Cake	cooking
+11128	Chocolate Olthoi Cake	cooking
+11134	Olthoi Cake	cooking
+11138	Marinated Olthoi Egg	cooking
+11140	Olthoi Egg	cooking
+11141	Olthoi Pumpkin Pie Filling	cooking
+11237	Pyreal Mace	crafting
+11327	Wooden Tumerok Figurine	crafting
+11328	Tumerok Spear	crafting
+11366	Littoral Siraluun Claw	tinkering
+11367	Marsh Siraluun Claw	tinkering
+11368	Strand Siraluun Claw	tinkering
+11369	Tidal Siraluun Claw	tinkering
+11370	Timber Siraluun Claw	tinkering
+11448	Double Totem of Audetaunga	crafting
+11449	Double Totem of Tanae and Audetaunga	crafting
+11450	Double Totem of Tanae	crafting
+11451	Double Totem of Tanae and Volkama	crafting
+11452	Double Totem of Volkama and Audetaunga	crafting
+11453	Double Totem of Volkama	crafting
+11454	Totem of Audetaunga	crafting
+11455	Totem of Tanae	crafting
+11456	Totem of Volkama	crafting
+11457	Audetaunga's Totem of the Mountains	crafting
+11458	Tanae's Totem of the Forests	crafting
+11459	Palenqual's Totem of the Vortex	crafting
+11460	Palenqual's Totem of the Heights	crafting
+11461	Palenqual's Totem of the Chase	crafting
+11462	Volkama's Totem of the Rivers	crafting
+11463	Tewhate	crafting
+11464	Okane	crafting
+11465	Waaika	crafting
+11466	Taiaha	crafting
+11467	Hoeroa	crafting
+11469	Vial of Thananim Dye	cooking
+11470	Vial of Colban Dye	cooking
+11471	Vial of Relanim Dye	cooking
+11472	Crushed Thananim Plant	alchemy
+11473	Crushed Colban Plant	alchemy
+11474	Crushed Relanim Plant	alchemy
+11553	Thananim Plant	alchemy
+11554	Colban Plant	alchemy
+11555	Relanim Plant	alchemy
+11640	Advanced Spear Skill Puzzle Piece	crafting
+11641	Advanced Mace Skill Puzzle Piece	crafting
+11642	Advanced Life Magic Skill Puzzle Piece	crafting
+11643	Advanced Item Enchantment Skill Puzzle Piece	crafting
+11644	Advanced Fletching Skill Puzzle Piece	crafting
+11645	Advanced Dagger Skill Puzzle Piece	crafting
+11646	Advanced Creature Enchantment Skill Puzzle Piece	crafting
+11647	Advanced Cooking Skill Puzzle Piece	crafting
+11648	Advanced Bow Skill Puzzle Piece	crafting
+11649	Advanced Axe Skill Puzzle Piece	crafting
+11650	Advanced Crossbow Skill Puzzle Piece	crafting
+11651	Advanced War Magic Skill Puzzle Piece	crafting
+11652	Advanced Unarmed Combat Skill Puzzle Piece	crafting
+11653	Advanced Thrown Weapons Skill Puzzle Piece	crafting
+11654	Advanced Sword Skill Puzzle Piece	crafting
+11655	Advanced Staff Skill Puzzle Piece	crafting
+11675	Advanced Alchemy Skill Puzzle Piece	crafting
+11737	Falcon Banner	crafting
+11738	Gromnie Banner	crafting
+11745	Hafted Falcon Banner	crafting
+11746	Hafted Gromnie Banner	crafting
+11747	Hafted Mask Banner	crafting
+11748	Hafted Reedshark Banner	crafting
+11749	Hafted Serpent Banner	crafting
+11750	Hafted Shreth Banner	crafting
+11763	Mask Banner	crafting
+11764	Reedshark Banner	crafting
+11771	Reinforced Falcon Banner	crafting
+11772	Reinforced Gromnie Banner	crafting
+11773	Reinforced Mask Banner	crafting
+11774	Reinforced Reedshark Banner	crafting
+11775	Reinforced Serpent Banner	crafting
+11776	Reinforced Shreth Banner	crafting
+11789	Serpent Banner	crafting
+11790	Shreth Banner	crafting
+11812	Falcon Crest	crafting
+11813	Gromnie Crest	crafting
+11814	Mask Crest	crafting
+11815	Reedshark Crest	crafting
+11816	Serpent Crest	crafting
+11817	Shreth Crest	crafting
+11821	Falcon Spear-Head	crafting
+11822	Falcon Symbol	crafting
+11832	Gromnie Spear-Head	crafting
+11833	Gromnie Symbol	crafting
+11834	Sturdy Banner Haft	crafting
+11835	Durable Banner Haft	crafting
+11836	Banner Haft	crafting
+11837	Plated Banner Haft	crafting
+11838	Perfect Banner Haft	crafting
+11839	Reinforced Banner Haft	crafting
+11841	Mask Spear-Head	crafting
+11842	Mask Symbol	crafting
+11861	Reedshark Spear-Head	crafting
+11862	Reedshark Symbol	crafting
+11863	Serpent Spear-Head	crafting
+11864	Serpent Symbol	crafting
+11865	Shreth Spear-Head	crafting
+11866	Shreth Symbol	crafting
+12128	White Rabbit Carcass	crafting
+12136	Bunny Slipper	crafting
+12137	White Bunny Slipper	crafting
+12138	Helm of the Simulacra	crafting
+12147	Asteliary Orb	crafting
+12155	Shield of the Simulacra	crafting
+12157	Asteliary Gem	crafting
+12253	Monougat	cooking
+12256	Sliver of Singular Chorizite	crafting
+12257	Sliver of Singular Obsidian	crafting
+12258	Sliver of Singular Pyreal	crafting
+12270	Singularity Calyx	crafting
+12689	Diamond Powder	alchemy
+12711	Oil of Rendering	crafting
+12739	Training Dagger	crafting
+12740	Training Hand Axe	crafting
+12741	Training Shortbow	crafting
+12742	Training Cestus	crafting
+12743	Training Staff	crafting
+12744	Training Mace	crafting
+12745	Training Spear	crafting
+12746	Training Atlatl	crafting
+12747	Training Short Sword	crafting
+12748	Training Wand	crafting
+12749	Light Training Crossbow	crafting
+13204	Snowman	crafting
+13206	Headless Snowman	crafting
+13207	Unarmed Snowman	crafting
+13208	Noseless Snowman	crafting
+13222	Peppermint Stick	cooking
+14527	Jewel of Acid and Lightning	crafting
+14528	Jewel of Fire and Ice	crafting
+14529	Prismatic Plume	crafting
+14530	Craftable Prism Fragment of Acid	crafting
+14531	Craftable Prism Fragment of Fire	crafting
+14532	Craftable Prism Fragment of Ice	crafting
+14533	Craftable Prism Fragment of Lightning	crafting
+14550	Tanned Mattekar Hide	crafting
+14551	Tanning Oil	crafting
+14552	Leather Straps	crafting
+14553	Hollowed-Out Tree Trunk	crafting
+14554	Wrapped Hollowed-Out Tree Trunk	crafting
+14587	Fire Shreth Hide	crafting
+14588	Tree Trunk	crafting
+14589	Ebon Mattekar Hide	crafting
+14754	Cheese Sandwich	cooking
+14769	Hot Chocolate	cooking
+14775	Slice of Bread	cooking
+14776	Carrot Cake Cubes	cooking
+14777	Cookie Cutter	cooking
+14778	Cookie Cutter	cooking
+14779	Cookie Cutter	cooking
+14780	Chocolate Cookie Dough	cooking
+14781	Peppermint Chocolate Cookie Dough	cooking
+14782	Peppermint Cookie Dough	cooking
+14783	Ginger Bread Dough	cooking
+14784	Uncooked Ginger Bread Drudge	cooking
+14785	Uncooked Ginger Bread Lugian	cooking
+14786	Uncooked Ginger Bread Man	cooking
+14787	Rice Dough	cooking
+14788	Rice Flour	cooking
+14789	Ginger	cooking
+14790	Hot Milk	cooking
+14791	Sweetened Hot Milk	cooking
+14792	Spiced Milk	cooking
+14793	Stemless Mushroom	cooking
+14794	Cheese Filled Mushroom	cooking
+14795	Nutmeg	cooking
+14796	Raw Egg Noodles	cooking
+14823	Greater Celdon Shadow Breastplate	crafting
+14827	Greater Koujia Shadow Breastplate	crafting
+14831	Greater Amuli Shadow Coat	crafting
+14835	Greater Celdon Shadow Girth	crafting
+14839	Greater Amuli Shadow Leggings	crafting
+14843	Greater Celdon Shadow Leggings	crafting
+14847	Greater Koujia Shadow Leggings	crafting
+14851	Greater Celdon Shadow Sleeves	crafting
+14855	Greater Koujia Shadow Sleeves	crafting
+14859	Ground Ginger	cooking
+14860	Ground Nutmeg	cooking
+14882	Ring of a Singularity Key	crafting
+14883	Teeth of a Singularity Key	crafting
+14897	Wedding Cake Figures	cooking
+14898	Wedding Cake Knife	crafting
+14899	Symbol of Commitment	crafting
+14900	Symbol of Friendship	crafting
+14901	Symbol of Honor	crafting
+14902	Symbol of Love	crafting
+14910	Wedding Cake	crafting
+15296	Bundle of Atlatl Dart Shafts	fletching
+15297	Pile of Longer Sticks	fletching
+15298	Wrapped Bundle of Atlatl Dartshafts	fletching
+15407	Bloodhunter Infusion	alchemy
+15408	Bloodhunter Oil	crafting
+15409	Concentrated Bloodhunter Infusion	alchemy
+15410	Concentrated Bloodhunter Oil	alchemy|fletching
+15411	Bundle of Deadly Arrowheads	fletching
+15412	Bundle of Deadly Acid Arrowheads	fletching
+15413	Bundle of Deadly Armor Piercing Arrowheads	fletching
+15414	Bundle of Deadly Blunt Arrowheads	fletching
+15415	Bundle of Deadly Broad Arrowheads	fletching
+15416	Bundle of Deadly Lightning Arrowheads	fletching
+15417	Bundle of Deadly Fire Arrowheads	fletching
+15418	Bundle of Deadly Frog Crotch Arrowheads	fletching
+15419	Bundle of Deadly Frost Arrowheads	fletching
+15420	Wrapped Bundle of Deadly Arrowheads	fletching
+15421	Wrapped Bundle of Deadly Acid Arrowheads	fletching
+15422	Wrapped Bundle of Deadly Armor Piercing Arrowheads	fletching
+15423	Wrapped Bundle of Deadly Blunt Arrowheads	fletching
+15424	Wrapped Bundle of Deadly Broad Arrowheads	fletching
+15425	Wrapped Bundle of Deadly Lightning Arrowheads	fletching
+15426	Wrapped Bundle of Deadly Fire Arrowheads	fletching
+15427	Wrapped Bundle of Deadly Frog Crotch Arrowheads	fletching
+15428	Wrapped Bundle of Deadly Frost Arrowheads	fletching
+15715	Sunflower	crafting
+15716	Crystal Vase	crafting
+15717	Crystal Vase with a Sunflower	crafting
+15718	Crystal Vase with Sunflowers	crafting
+15719	Crystal Vase with Sunflowers	crafting
+15720	Crystal Vase with Sunflowers	crafting
+15721	Crystal Vase with Sunflowers	crafting
+15740	Elixir of Spring	crafting
+15741	Elixir of Preservation	crafting
+15742	Elixir of Misty Form	crafting
+15743	Elixir of Nimbleness	crafting
+15744	Elixir of Vigor	crafting
+15745	Elixir of Summer	crafting
+15746	Elixir of the Single Mind	crafting
+15747	Elixir of Winter	crafting
+15748	Elixir of Autumn	crafting
+15749	Elixir of Plasmic Being	crafting
+15751	Elixir of Speed	crafting
+15752	Elixir of Crystal Skin	crafting
+15753	Elixir of Might	crafting
+15754	Elixir of Resolve	crafting
+15760	Ruined Amulet of the Atlatl	crafting
+15761	Ruined Amulet of the Axe	crafting
+15762	Ruined Amulet of the Bow	crafting
+15763	Ruined Amulet of the Left Hand	crafting
+15764	Ruined Amulet of the Crossbow	crafting
+15765	Ruined Amulet of the Dagger	crafting
+15766	Ruined Amulet of the Right Hand	crafting
+15767	Ruined Amulet of the Heart	crafting
+15768	Ruined Amulet of the Mace	crafting
+15769	Ruined Amulet of the Spear	crafting
+15770	Ruined Amulet of the Staff	crafting
+15771	Ruined Amulet of the Sword	crafting
+15772	Ruined Amulet of the Pugilist	crafting
+15773	Ruined Amulet of the Arm	crafting
+15781	A Hastily Scrawled Note	crafting
+15788	A Hastily Scrawled Note	crafting
+15825	Pedestal	crafting
+15852	Book Binding	crafting
+15853	Empty Binding	crafting
+19353	Etheric Seal	crafting
+19400	New Atlatl Glyph	crafting
+19401	New Axe Glyph	crafting
+19402	New Bow Glyph	crafting
+19403	New Claw Glyph	crafting
+19404	New Crossbow Glyph	crafting
+19405	New Dagger Glyph	crafting
+19406	New Mace Glyph	crafting
+19407	New Spear Glyph	crafting
+19408	New Staff Glyph	crafting
+19409	New Sword Glyph	crafting
+19410	New Wand Glyph	crafting
+19411	Unimbued Green Pyreal Gorget	crafting
+19412	Unimbued Red Pyreal Gorget	crafting
+19413	Unimbued Blue Pyreal Gorget	crafting
+19414	Horn of Vigilance Base	crafting
+19418	An incomplete Horn of Vigilance	crafting
+19419	An incomplete Horn of Vigilance	crafting
+19420	An incomplete Horn of Vigilance	crafting
+19422	Upper Pipe One	crafting
+19423	Upper Pipe Two	crafting
+19424	Upper Pipe Three	crafting
+19476	Grievver Tibia	crafting
+19477	Undead Femur bone	crafting
+19478	Sharp Tusker Slave Tusk	crafting
+19483	Decanter of Essence	alchemy
+19513	Quality Diamond Infused Pyreal Ingot	crafting
+19514	Good Diamond Infused Pyreal Ingot	crafting
+19515	Perfect Diamond Infused Pyreal Ingot	crafting
+19516	Superb Diamond Infused Pyreal Ingot	crafting
+19533	Thick Diamond Oil	crafting
+19534	Thin Diamond Oil	crafting
+19536	Oil of Nullification	crafting
+19695	Nuhmudira's Bestowment of Coordination	crafting
+19696	Nuhmudira's Benefaction of Coordination	crafting
+19697	Nuhmudira's Endowment of Coordination	crafting
+19698	Nuhmudira's Bestowment of Endurance	crafting
+19699	Nuhmudira's Benefaction of Endurance	crafting
+19700	Nuhmudira's Endowment of Endurance	crafting
+19701	Nuhmudira's Bestowment of Focus	crafting
+19702	Nuhmudira's Benefaction of Focus	crafting
+19703	Nuhmudira's Endowment of Focus	crafting
+19704	Nuhmudira's Bestowment of Quickness	crafting
+19705	Nuhmudira's Benefaction of Quickness	crafting
+19706	Nuhmudira's Endowment of Quickness	crafting
+19707	Nuhmudira's Bestowment of Self	crafting
+19708	Nuhmudira's Benefaction of Self	crafting
+19709	Nuhmudira's Endowment of Self	crafting
+19710	Nuhmudira's Bestowment of Strength	crafting
+19711	Nuhmudira's Benefaction of Strength	crafting
+19712	Nuhmudira's Endowment of Strength	crafting
+20022	Treated Diamond Heart	crafting
+20909	Unfashioned Prismatic Stone	crafting
+20963	Prismatic Pea	crafting
+21344	Chorizite Fletching Tool	crafting
+21346	Fletching Tool Glyph	crafting
+21378	Seal Fragment	crafting
+21379	Seal Fragment	crafting
+21380	Seal Fragment	crafting
+21381	Seal Fragment	crafting
+21922	Combined Seal Fragment	crafting
+21923	Combined Seal Fragment	crafting
+21972	Atlatl Glyph	crafting
+21973	Bow Glyph	crafting
+21974	Crossbow Glyph	crafting
+21997	Bundle of Chorizite Arrowheads	fletching
+21998	Bundle of Deadly Chorizite Arrowheads	fletching
+21999	Wrapped Bundle of Chorizite Arrowheads	fletching
+22000	Wrapped Bundle of Deadly Chorizite Arrowheads	fletching
+22025	Mu-miyah Arm	crafting
+22026	Sclavus Arm	crafting
+22027	Skeletal Arm	crafting
+22028	Undead Arm	crafting
+22029	Mu-miyah Leg	crafting
+22030	Sclavus Leg	crafting
+22031	Skeletal Leg	crafting
+22032	Undead Leg	crafting
+22033	Mu-miyah Torso with an Arm	crafting
+22034	Mu-miyah Torso with Arms	crafting
+22035	Sclavus Torso with an Arm	crafting
+22036	Sclavus Torso with Arms	crafting
+22037	Skeletal Torso with an Arm	crafting
+22038	Skeletal Torso with Arms	crafting
+22039	Undead Torso with an Arm	crafting
+22040	Undead Torso with Arms	crafting
+22041	Mu-miyah Body with one Leg	crafting
+22042	Sclavus Body with one Leg	crafting
+22043	Skeletal Body with one Leg	crafting
+22044	Undead Body with one Leg	crafting
+22045	Mu-miyah Torso	crafting
+22046	Sclavus Torso	crafting
+22047	Skeletal Torso	crafting
+22048	Undead Torso	crafting
+22060	Mu-miyah Torso with a Head	crafting
+22094	Mu-miyah Torso with an Arm	crafting
+22095	Mu-miyah Torso with Arms	crafting
+22096	Mu-miyah Body with one Leg	crafting
+22247	Great Pumpkin	crafting
+22445	Soft Bandages	crafting
+22446	Combined Hyssop and Mandrake	crafting
+22447	Treated Hyssop	crafting
+22448	Treated Mandrake	crafting
+22578	Bunch of Nanners	cooking
+22579	Mushed Nanners	cooking
+22728	Coconut	fletching
+22770	Nanner Covered in Chocolate	cooking
+22771	Nanners and Ice Cream	cooking
+22772	Nanner Dough	cooking
+22773	Nanner Halves	cooking
+22774	Sliced Nanners	cooking
+22837	Snowflower	crafting
+22839	Crystal Vase with a Snowflower	crafting
+22840	Crystal Vase with Snowflowers	crafting
+22841	Crystal Vase with Snowflowers	crafting
+22842	Crystal Vase with Snowflowers	crafting
+22843	Crystal Vase with Snowflowers	crafting
+22864	Marshmallows	cooking
+22937	Gem of Lowering Coordination	crafting
+22938	Gem of Lowering Endurance	crafting
+22939	Gem of Lowering Focus	crafting
+22940	Gem of Lowering Quickness	crafting
+22941	Gem of Lowering Self	crafting
+22942	Gem of Lowering Strength	crafting
+22943	Gem of Raising Coordination	crafting
+22944	Gem of Raising Endurance	crafting
+22945	Gem of Raising Focus	crafting
+22946	Gem of Raising Quickness	crafting
+22947	Gem of Raising Self	crafting
+22948	Gem of Raising Strength	crafting
+22950	Hoary Armoredillo Spine	crafting
+22951	Plate Armoredillo Spine	crafting
+23107	Mangled Dark Key	crafting
+23108	Twisted Dark Key	crafting
+23201	Glacial Golem Heart	crafting
+23202	Platinum Golem Heart	crafting
+23203	Pyreal Golem Heart	crafting
+23326	Elaborate Dried Rations	cooking
+23327	Simple Dried Rations	cooking
+23342	Glass Token Half	crafting
+23343	Glass Token Half	crafting
+23361	Chorizite Formula	crafting
+23362	Deteriorated Aegis	crafting
+23363	Deteriorated Aegis	crafting
+23364	Deteriorated Aegis	crafting
+23365	Deteriorated Aegis	crafting
+23366	Deteriorated Aegis	crafting
+23849	Scored Shard	crafting
+23850	Brilliant Shard	crafting
+23851	Solid Shard	crafting
+23852	Plated Shard	crafting
+23853	Seared Shard	crafting
+23854	Chilled Shard	crafting
+23855	Charged Shard	crafting
+23856	Hardened Shard	crafting
+23857	Bundle of Spiketails	fletching
+23858	Bundle of Wrapped Spiketails	fletching
+23945	Runic Helm of Knorr	crafting
+23960	Orb of Infusion	crafting
+23961	Orb of Infusion	crafting
+23962	Orb of Infusion	crafting
+24467	Sunstone Gauntlets	crafting
+24543	Bundle of Deadly Barbed Arrowheads	fletching
+24544	Wrapped Bundle of Barbed Arrowheads	fletching
+24545	Wrapped Bundle of Deadly Barbed Arrowheads	fletching
+24546	Wrapped Bundle of Greater Barbed Arrowheads	fletching
+24598	Sword of Lost Light	crafting
+24607	Sword of Lost Light	crafting
+24608	Sword of Lost Light	crafting
+24609	Sword of Lost Light	crafting
+24610	Sword of Lost Light	crafting
+24611	Sword of Lost Light	crafting
+24612	Sword of Lost Light	crafting
+24613	Sword of Lost Light	crafting
+24683	Aqua Vitae	alchemy
+24684	Crucible	alchemy
+24685	Brimstone and Amaranth Crucible	alchemy
+24686	Stibnite and Amaranth Crucible	alchemy
+24687	Verdigris and Amaranth Crucible	alchemy
+24688	Turpeth and Amaranth Crucible	alchemy
+24689	Colcothar and Amaranth Crucible	alchemy
+24690	Vitriol and Amaranth Crucible	alchemy
+24691	Cobalt and Amaranth Crucible	alchemy
+24692	Gypsum and Amaranth Crucible	alchemy
+24693	Quicksilver and Amaranth Crucible	alchemy
+24694	Cadmia and Amaranth Crucible	alchemy
+24695	Cinnabar and Amaranth Crucible	alchemy
+24696	Brimstone and Eyebright Crucible	alchemy
+24697	Stibnite and Eyebright Crucible	alchemy
+24698	Verdigris and Eyebright Crucible	alchemy
+24699	Turpeth and Eyebright Crucible	alchemy
+24700	Colcothar and Eyebright Crucible	alchemy
+24701	Vitriol and Eyebright Crucible	alchemy
+24702	Cobalt and Eyebright Crucible	alchemy
+24704	Quicksilver and Eyebright Crucible	alchemy
+24705	Cadmia and Eyebright Crucible	alchemy
+24706	Cinnabar and Eyebright Crucible	alchemy
+24707	Brimstone and Frankincense Crucible	alchemy
+24708	Stibnite and Frankincense Crucible	alchemy
+24709	Verdigris and Frankincense Crucible	alchemy
+24710	Turpeth and Frankincense Crucible	alchemy
+24711	Colcothar and Frankincense Crucible	alchemy
+24712	Vitriol and Frankincense Crucible	alchemy
+24713	Cobalt and Frankincense Crucible	alchemy
+24714	Gypsum and Frankincense Crucible	alchemy
+24715	Quicksilver and Frankincense Crucible	alchemy
+24716	Cadmia and Frankincense Crucible	alchemy
+24717	Cinnabar and Frankincense Crucible	alchemy
+24718	Brimstone and Henbane Crucible	alchemy
+24719	Stibnite and Henbane Crucible	alchemy
+24720	Verdigris and Henbane Crucible	alchemy
+24721	Turpeth and Henbane Crucible	alchemy
+24722	Colcothar and Henbane Crucible	alchemy
+24723	Vitriol and Henbane Crucible	alchemy
+24724	Cobalt and Henbane Crucible	alchemy
+24725	Gypsum and Henbane Crucible	alchemy
+24726	Quicksilver and Henbane Crucible	alchemy
+24727	Cadmia and Henbane Crucible	alchemy
+24728	Cinnabar and Henbane Crucible	alchemy
+24729	Crucible with Brimstone Potion	alchemy
+24730	Crucible with Stibnite Potion	alchemy
+24731	Crucible with Verdigris Potion	alchemy
+24732	Crucible with Turpeth Potion	alchemy
+24733	Crucible with Colcothar Potion	alchemy
+24734	Crucible with Vitriol Potion	alchemy
+24735	Crucible with Cobalt Potion	alchemy
+24736	Crucible with Gypsum Potion	alchemy
+24737	Crucible with Quicksilver Potion	alchemy
+24738	Crucible with Cadmia Potion	alchemy
+24739	Crucible with Cinnabar Potion	alchemy
+24740	Treated Brimstone and Amaranth Crucible	alchemy
+24741	Treated Stibnite and Amaranth Crucible	alchemy
+24742	Treated Verdigris and Amaranth Crucible	alchemy
+24743	Treated Turpeth and Amaranth Crucible	alchemy
+24744	Treated Colcothar and Amaranth Crucible	alchemy
+24745	Treated Vitriol and Amaranth Crucible	alchemy
+24746	Treated Cobalt and Amaranth Crucible	alchemy
+24747	Treated Gypsum and Amaranth Crucible	alchemy
+24748	Treated Quicksilver and Amaranth Crucible	alchemy
+24749	Treated Cadmia and Amaranth Crucible	alchemy
+24750	Treated Cinnabar and Amaranth Crucible	alchemy
+24751	Treated Brimstone and Eyebright Crucible	alchemy
+24752	Treated Stibnite and Eyebright Crucible	alchemy
+24753	Treated Verdigris and Eyebright Crucible	alchemy
+24754	Treated Turpeth and Eyebright Crucible	alchemy
+24755	Treated Colcothar and Eyebright Crucible	alchemy
+24756	Treated Vitriol and Eyebright Crucible	alchemy
+24757	Treated Cobalt and Eyebright Crucible	alchemy
+24758	Gypsum and Eyebright Crucible	alchemy
+24759	Treated Quicksilver and Eyebright Crucible	alchemy
+24760	Treated Cadmia and Eyebright Crucible	alchemy
+24761	Treated Cinnabar and Eyebright Crucible	alchemy
+24762	Treated Brimstone and Frankincense Crucible	alchemy
+24763	Treated Stibnite and Frankincense Crucible	alchemy
+24764	Treated Verdigris and Frankincense Crucible	alchemy
+24765	Treated Turpeth and Frankincense Crucible	alchemy
+24766	Treated Colcothar and Frankincense Crucible	alchemy
+24767	Treated Vitriol and Frankincense Crucible	alchemy
+24768	Treated Cobalt and Frankincense Crucible	alchemy
+24769	Treated Gypsum and Frankincense Crucible	alchemy
+24770	Treated Quicksilver and Frankincense Crucible	alchemy
+24771	Treated Cadmia and Frankincense Crucible	alchemy
+24772	Treated Cinnabar and Frankincense Crucible	alchemy
+24773	Treated Brimstone and Henbane Crucible	alchemy
+24774	Treated Stibnite and Henbane Crucible	alchemy
+24775	Treated Verdigris and Henbane Crucible	alchemy
+24776	Treated Turpeth and Henbane Crucible	alchemy
+24777	Treated Colcothar and Henbane Crucible	alchemy
+24778	Treated Vitriol and Henbane Crucible	alchemy
+24779	Treated Cobalt and Henbane Crucible	alchemy
+24780	Treated Gypsum and Henbane Crucible	alchemy
+24781	Treated Quicksilver and Henbane Crucible	alchemy
+24782	Treated Cadmia and Henbane Crucible	alchemy
+24783	Treated Cinnabar and Henbane Crucible	alchemy
+25678	Repugnant Bracelet	crafting
+25813	Brazier of Power	crafting
+25814	Crystals of Grace	crafting
+25819	Grace and Power	crafting
+25820	Power, Grace and Splendor	crafting
+25821	Rock of Splendor	crafting
+25822	Pure Water	crafting
+25958	Woven Tassel of Sound Mind	crafting
+25959	Woven Tassel of Discord	crafting
+25960	Woven Tassel of Far Sight	crafting
+26504	Sacrificial Bones	crafting
+26505	Gem of Appeasement	crafting
+26506	Offering Plate	crafting
+26511	Satchel	crafting
+27368	Atlatl	crafting
+27369	Panaq	crafting
+27370	Korua	crafting
+27371	Buadren	crafting
+27372	Ukira	crafting
+27373	Kalindan	crafting
+27456	A Broken Insignia Ring	crafting
+27457	A Broken Insignia Ring	crafting
+27660	Refined Chorizite Chunk	crafting
+27762	Powdered Adjanite Amethyst	crafting
+27763	Onyx Cutting Tool	crafting
+27764	Emerald Clasp	crafting
+27765	Amethyst Cradle	crafting
+27766	Jade Dais	crafting
+27767	Aquamarine Prisms	crafting
+27769	Beholding Adjanite Gem	crafting
+27770	Decorated Adjanite Gem	crafting
+27771	Entrancing Adjanite Gem	crafting
+27772	Adjanite Gem	crafting
+27775	Adjanite Cameo	crafting
+27793	Blood-soaked Cord	crafting
+27794	Woven Assailer Fur	crafting
+27796	Incomplete Fetish of the Dark Idols	crafting
+27797	Vial of Black Blood	crafting
+27807	Ancient Diamond Idol	crafting
+27808	Great Elariwood Idol	crafting
+28205	Azure Gromnie Tooth	alchemy|cooking|fletching
+28206	Brass Gromnie Tooth	alchemy|cooking|fletching
+28207	Copper Gromnie Tooth	alchemy|cooking|fletching
+28208	Ebon Gromnie Tooth	alchemy|cooking|fletching
+28209	Rust Gromnie Tooth	alchemy|cooking|fletching
+28210	Sable Gromnie Tooth	alchemy|cooking|fletching
+28330	Caulnalain Crystal Bow	crafting
+28331	Fenmalain Crystal Bow	crafting
+28332	Shendolain Crystal Bow	crafting
+28340	Small Bloodstone Fragment	crafting
+28341	Fused Bloodstone Chunk	crafting
+28342	Small Bloodstone Shard	crafting
+28343	Sharp Bloodstone Fragment	crafting
+28345	Brittle Bone	crafting
+28352	Fragment of Ancient Amber	crafting
+28353	Fragment of Solidified Blood	crafting
+28354	Fragment of Polished Serpentine	crafting
+28355	Fragment of Charred Wood	crafting
+28374	Empty Satchel	crafting
+28471	Noble Sceptre	crafting
+28489	Noble Brace	crafting
+28490	Noble War Maul	crafting
+28491	Noble Longbow	crafting
+28492	Noble Crossbow	crafting
+28493	Noble Stilleto	crafting
+28494	Noble Katar	crafting
+28495	Noble Morning Star	crafting
+28496	Noble Swordstaff	crafting
+28497	Noble Quarterstaff	crafting
+28498	Noble Rapier	crafting
+28867	Modified Left Peg Leg	crafting
+28868	Right Peg Leg	crafting
+28871	Armored Skeletal Arm	crafting
+28872	Armored Undead Arm	crafting
+28873	Scarecrow Arm	crafting
+28874	Armored Skeletal Legs	crafting
+28875	Armored Undead Legs	crafting
+28876	Scarecrow Legs	crafting
+28890	Armored Skeletal Body with two arms	crafting
+28891	Armored Undead Body with two arms	crafting
+28892	Armored Skeletal Torso	crafting
+28893	Armored Undead Torso	crafting
+28894	Scarecrow Body with two arms	crafting
+28895	Armored Skeletal Body with one arm	crafting
+28896	Armored Undead Body with one arm	crafting
+28897	Scarecrow Body with one arm	crafting
+28898	Scarecrow Torso	crafting
+28899	Powdered Copper	alchemy
+28900	Powdered Iron	alchemy
+28901	Powdered Lead	alchemy
+28905	Anchovy Dough	cooking
+28906	Cinnamon Dough	cooking
+28907	Mushroom and Rice Dough	cooking
+28909	Lightweight Arrowshaft	fletching
+28911	Lightweight Atlatl Dartshaft	fletching
+28913	Lightweight Quarrelshaft	fletching
+28927	Soul Stone	crafting
+28928	Burun Soaked Soul Stone	crafting
+28984	Bloodied Burun Hide	crafting
+28987	Burun Slaying Brace	crafting
+28988	Burun Slaying War Maul	crafting
+28989	Burun Slaying Longbow	crafting
+28990	Burun Slaying Crossbow	crafting
+28991	Burun Slaying Stiletto	crafting
+28992	Burun Slaying Katar	crafting
+28993	Burun Slaying Morning Star	crafting
+28994	Burun Slaying Sceptre	crafting
+28995	Burun Slaying Swordstaff	crafting
+28996	Burun Slaying Quarterstaff	crafting
+28997	Burun Slaying Rapier	crafting
+29221	Simple Dried Health Rations	cooking
+29222	Elaborate Dried Health Rations	cooking
+29225	Simple Dried Mana Rations	cooking
+29226	Elaborate Dried Mana Rations	cooking
+29514	Noble Coat	crafting
+29521	Noble Gauntlets	crafting
+29528	Noble Helm	crafting
+29535	Noble Leggings	crafting
+29545	Noble Sollerets	crafting
+29552	Gem of Perfect Balance	crafting
+29553	Gem of Damage Addition	crafting
+29554	Gem of Damage Modification	crafting
+29555	Gem of Perfect Health	crafting
+29556	Gem of Inner Brilliance	crafting
+29557	Gem of Mana Management	crafting
+29558	Gem of Perfect Speed	crafting
+29559	Gem of Inner Will	crafting
+29560	Gem of Inner Might	crafting
+29564	Kiree's Hide	crafting
+29569	Reeshan's Hide	crafting
+29905	Badlands Siraluun Claw	tinkering
+29906	Kithless Siraluun Claw	tinkering
+29907	Untamed Siraluun Claw	tinkering
+30630	Murky Gem	crafting
+30631	Ringed Emblem	crafting
+30632	Ring of Vines	crafting
+30633	Stone Emblem	crafting
+30823	Broken Black Marrow Key	crafting
+30909	Halaetan Magic Page 4	crafting
+30912	Halaetan Magic Page 7	crafting
+30915	Halaetan Magic Page 10	crafting
+30917	Halaetan Magic Page 1	crafting
+30921	A Nearly Empty Book	crafting
+30924	A Somewhat Complete Book	crafting
+30927	A Nearly Complete Book	crafting
+30928	Empty Book Binding	crafting

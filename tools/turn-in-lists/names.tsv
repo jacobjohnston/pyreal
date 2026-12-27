@@ -1,0 +1,81 @@
+# How the turn-in lists name people. Edit this file to correct a name, then write the lists again.
+# role	<last word>: a name ending in this word (before any "of" or "to") is a role: a Collector.
+#   A name with a comma, a "the" or a leading "Someone's" is one person's all the same.
+# article	<name>	<a, an or ->: what goes before this name, whatever the rule says; - for nothing.
+# leave	<name>	<why>: this one is no one to turn things in to.
+# guide	<item>	<why>: this gift is no reward, so whoever gives only this is not named.
+role	agent
+role	alchemist
+role	apprentice
+role	arbitrator
+role	armorsmith
+role	assistant
+role	avatar
+role	blacksmith
+role	bookie
+role	castaway
+role	chamberlain
+role	challenger
+role	collector
+role	commander
+role	constructor
+role	cook
+role	crafter
+role	craftsmaster
+role	delegate
+role	emissary
+role	enchanter
+role	enchantress
+role	envoy
+role	exchanger
+role	fletcher
+role	foreman
+role	gamesmaster
+role	gatekeeper
+role	golem
+role	greeter
+role	guard
+role	guardian
+role	herbalist
+role	hermit
+role	hunter
+role	huntsman
+role	jailer
+role	keeper
+role	knight
+role	knight-commander
+role	leader
+role	lieutenant
+role	mana-smith
+role	master
+role	mechanic
+role	minion
+role	officer
+role	racer
+role	researcher
+role	scout
+role	sentry
+role	servitor
+role	smith
+role	snowman
+role	soldier
+role	spymaster
+role	student
+role	vendor
+role	virindi
+role	warden
+article	Avatar of the Deru	-
+article	Emissary of Asheron	-
+article	Majestic Pumpkin	a
+leave	Flames of Charity	a flame on an altar
+leave	Flames of Courage	a flame on an altar
+leave	Flames of Honesty	a flame on an altar
+leave	Flames of Honor	a flame on an altar
+leave	Flames of Humility	a flame on an altar
+leave	Flames of Loyalty	a flame on an altar
+leave	Flames of Patience	a flame on an altar
+leave	Flames of Temperance	a flame on an altar
+leave	Sergeant Shanks	eats any food and only talks
+guide	A Book of Quests for New Explorers	Society Agents give it to anyone who shows them a letter or a Town Stamp
+guide	A Book of Quests for Young Explorers	Society Agents give it to anyone who shows them a letter or a Town Stamp
+guide	Nexus Town Information Guide	Society Agents give it to anyone who shows them a letter or a Town Stamp
