@@ -16,7 +16,7 @@ and what the Asheron's Call client does, written down so the code can be checked
 | [MAP_PLACES.md](MAP_PLACES.md) | Where the map's places come from, and their document |
 | [automation-files.md](automation-files.md) | The automation's own settings files, and how other tools' files are read |
 | [creature-types.md](creature-types.md) | The creature types' numbers and names, for species in a monster rule's expression |
-| [character-backup.md](character-backup.md) | The record of a character and what it carries, written at each log in and log out |
+| [character-backup.md](character-backup.md) | The record of a character and what it carries, written at log in, every minute and at log out |
 | [screenshots/README.md](screenshots/README.md) | Retail beside Pyreal at eight places |
 | [../tools/README.md](../tools/README.md) | The workspace's programs: xtask, the art tool, the engine's viewer and the rest |
 

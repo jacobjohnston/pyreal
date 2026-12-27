@@ -2,6 +2,37 @@
 
 use super::*;
 
+/// Where a mark in the world stands: a place, or an object by the place it has there.
+#[derive(Debug, Clone, Copy)]
+pub struct PlaceMark<'a> {
+    pub place: &'a pyreal_primitives::Position,
+    /// The object it marks, whose drawn height it follows; none for the place alone.
+    pub of: Option<pyreal_primitives::ObjectId>,
+    /// Metres over the place.
+    pub over: f32,
+}
+
+impl<'a> PlaceMark<'a> {
+    /// A mark at `place` itself.
+    #[must_use]
+    pub fn at(place: &'a pyreal_primitives::Position) -> Self {
+        Self::on(place, None)
+    }
+
+    /// A mark at `place` on object `of`, where it marks one.
+    #[must_use]
+    pub fn on(
+        place: &'a pyreal_primitives::Position,
+        of: Option<pyreal_primitives::ObjectId>,
+    ) -> Self {
+        Self {
+            place,
+            of,
+            over: 0.0,
+        }
+    }
+}
+
 /// Seconds in whole milliseconds.
 fn ms(secs: f64) -> u64 {
     u64::try_from(pyreal_primitives::num::to_i64_f64(secs.max(0.0) * 1000.0)).unwrap_or(0)
@@ -58,7 +89,8 @@ impl<S: Shell> App<S> {
     /// What the window and its drawing show this frame, for the frame hook: the object under the
     /// pointer, the window, whether the player is typing or pointing at the interface, the radar's
     /// place, and the camera the world is drawn with (the same viewer, field of view and viewport a click picks
-    /// with, so a place the camera projects lands where [`Self::screen_point`] says).
+    /// with, so a place the camera projects lands where [`Self::screen_point`] says, but for how far the
+    /// presentation draws that place and its own camera off theirs).
     pub(super) fn hook_screen_facts(&self, shell: &mut S) -> crate::frame_hook::ScreenFacts {
         let (width, height) = self.present.size();
         let over_interface = self.last_cursor.is_some_and(|(x, y)| {
@@ -263,9 +295,11 @@ impl<S: Shell> App<S> {
         // A portal a plugin uses (a route's portal point) is watched for where it sends the
         // character, and learned as a journey's use is.
         if let Some(c) = self.world.as_ref().and_then(|w| w.character.as_ref()) {
+            let senders = self.travel.senders_near(&c.position());
             for (r, _) in &requests {
                 if let pyreal_client_contract::UiRequest::Use(id) = r {
-                    if let Some(seen) = super::nav_portal(&self.objects.world, c, *id, None) {
+                    let seen = super::nav_portal(&self.objects.world, c, *id, None, &senders);
+                    if let Some(seen) = seen {
                         let name = self
                             .objects
                             .world
@@ -292,22 +326,19 @@ impl<S: Shell> App<S> {
     /// drawn there sits on what a click there would pick. `None` behind the camera, outside the
     /// game view, or with no world drawn.
     #[must_use]
-    pub fn screen_point(&self, pos: &pyreal_primitives::Position) -> Option<(f32, f32)> {
-        self.screen_point_depth(pos, 0.0).map(|(x, y, _)| (x, y))
+    pub fn screen_point(&self, at: &PlaceMark<'_>) -> Option<(f32, f32)> {
+        self.screen_point_depth(at, 0.0).map(|(x, y, _)| (x, y))
     }
 
     /// Where a place in the world falls in the world's own drawing space this frame (Z up), for a
-    /// mark drawn in the world. `None` with no world drawn.
+    /// mark drawn in the world: up with the ground or the object it is on, as those are drawn.
+    /// `None` with no world drawn.
     #[must_use]
-    pub fn render_point(&self, pos: &pyreal_primitives::Position) -> Option<[f32; 3]> {
-        let at = self
-            .world
-            .as_ref()?
-            .character
-            .as_ref()?
-            .render_frame_of(*pos)
-            .origin;
-        Some([at.x, at.y, at.z])
+    pub fn render_point(&self, at: &PlaceMark<'_>) -> Option<[f32; 3]> {
+        let world = self.world.as_ref()?;
+        let p = world.character.as_ref()?.render_frame_of(*at.place).origin;
+        let lift = self.present.drawn_lift(world, at.place, at.of);
+        Some([p.x, p.y, p.z + lift + at.over])
     }
 
     /// [`Self::screen_point`] with the place's depth as the world's drawing stores it (0 at the
@@ -315,13 +346,10 @@ impl<S: Shell> App<S> {
     /// The depth is taken `toward` metres nearer the camera, so that a label is not hidden by
     /// the very thing it names.
     #[must_use]
-    pub fn screen_point_depth(
-        &self,
-        pos: &pyreal_primitives::Position,
-        toward: f32,
-    ) -> Option<(f32, f32, f32)> {
+    pub fn screen_point_depth(&self, at: &PlaceMark<'_>, toward: f32) -> Option<(f32, f32, f32)> {
         let world = self.world.as_ref()?;
-        let at = world.character.as_ref()?.render_frame_of(*pos).origin;
+        let [x, y, z] = self.render_point(at)?;
+        let at = pyreal_primitives::Vec3::new(x, y, z - self.present.eye_lift());
         let scene = self.present.scene(Some(world))?;
         let pick = scene.as_pick_scene();
         let viewer = pick.viewer();
@@ -352,12 +380,19 @@ impl<S: Shell> App<S> {
     }
 
     /// The session's phase and the account's characters, for the frame hook.
-    fn hook_session_facts(&self) -> crate::frame_hook::SessionFacts {
+    pub(super) fn hook_session_facts(&self) -> crate::frame_hook::SessionFacts {
         let Some(link) = self.link.as_ref() else {
             return crate::frame_hook::SessionFacts::default();
         };
+        // The character list waits for the data update to end, as the screens' does.
+        let phase = match crate::frame_hook::SessionPhase::of(link.net.session_state()) {
+            crate::frame_hook::SessionPhase::CharacterSelect if !self.host_state.patch_finished => {
+                crate::frame_hook::SessionPhase::Connecting
+            }
+            phase => phase,
+        };
         crate::frame_hook::SessionFacts {
-            phase: crate::frame_hook::SessionPhase::of(link.net.session_state()),
+            phase,
             characters: link
                 .net
                 .characters()

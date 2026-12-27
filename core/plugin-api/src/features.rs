@@ -46,6 +46,8 @@ pub const CLIENT_FEATURES: &[ClientFeature] = &[
     f("nameplates", "Health bars over monsters"),
     f("travel", "Travel planner"),
     f("walk_to", "Walk to a place"),
+    // Session
+    f("reconnect", "Reconnect after a lost connection"),
 ];
 
 /// The player's name for the feature `key`, when it is one this client has.

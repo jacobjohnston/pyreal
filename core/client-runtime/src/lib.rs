@@ -80,6 +80,9 @@ pub mod models;
 /// Which records two eras' portal files share by id are the same object in both.
 pub mod object_identity;
 
+/// What DreamWeave says of the account's characters at character select.
+pub mod dreamweave_characters;
+
 /// The dropped-opcode ledger.
 pub mod dropped;
 
@@ -178,6 +181,7 @@ pub mod object_step;
 /// predicates.
 pub mod allegiance_log;
 pub mod allegiance_view;
+pub mod background;
 pub mod character_backup;
 pub mod cursor;
 /// The questions the game asks the player, whatever UI shows them.

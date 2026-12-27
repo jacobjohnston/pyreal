@@ -17,7 +17,7 @@ fn described(desc: PublicWeenieDesc, instance: u16) -> ObjectCreatePayload {
 }
 
 /// An answer that says the sword was tinkered `times`.
-fn tinkered(times: i32) -> AppraisalProfile {
+pub(super) fn tinkered(times: i32) -> AppraisalProfile {
     let mut p = full_answer();
     p.spell_book = Some(vec![2101]);
     p.weapon_enchantment = Some(0);
@@ -240,7 +240,7 @@ fn a_damaged_file_loses_answers_and_never_makes_them_up() {
         let stamp = Stamp::of(&sword_desc(PLAYER));
         s.keep(ObjectId(i), stamp, Place::Carried, &full_answer());
     }
-    let bytes = s.to_bytes();
+    let bytes = to_bytes(&s.entries);
     let whole = AppraisalStore::parse(&bytes);
     assert_eq!(whole.len(), 3);
     for cut in 0..bytes.len() {

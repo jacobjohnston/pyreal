@@ -236,6 +236,7 @@ impl<S: Shell> App<S> {
         self.ddd = crate::world_overlay::patcher(&self.store, &self.cfg);
         // The screens before any world had no data check; this session waits for the server's.
         self.host_state.patch_finished = false;
+        self.held_log_on = None;
         self.fetch_map_places();
         self.server_stub = None;
         self.connect_failure = None;
@@ -371,7 +372,7 @@ impl<S: Shell> App<S> {
                 PackState::Refused(why) => {
                     self.art_pack_accepted = false;
                     self.objects.world.scroll.add_feedback_to_scroll(
-                        &format!("The world's art pack could not be used: {why}."),
+                        &format!("The server's art pack could not be used ({why})."),
                         pyreal_client_model::scroll::LOCAL_ERROR_TYPE,
                         true,
                         0,
@@ -475,6 +476,7 @@ impl<S: Shell> App<S> {
         self.last_net_error = None;
         self.last_link_status = None;
         self.last_rejected = 0;
+        self.last_server_line = None;
         self.script = EnterWorldScript::default();
         self.playable_at = None;
         self.position =
@@ -510,6 +512,50 @@ impl<S: Shell> App<S> {
     /// The error that refused the last login, once, when a refusal ended the session.
     pub fn take_session_end_refusal(&mut self) -> Option<pyreal_transport::conn::NetErrorCode> {
         self.session_end_refusal.take()
+    }
+
+    /// Seconds since the world's server was last heard, as of the last frame; `None` with no
+    /// connection to it, and on the 1999 wire.
+    #[must_use]
+    pub fn server_quiet(&self) -> Option<f64> {
+        let now = pyreal_primitives::LocalTime(self.timer.local_time);
+        self.link.as_ref()?.net.server_quiet(now)
+    }
+
+    /// Call the link lost, as the transport does after its own longer silence: the server is told
+    /// goodbye and the session ends with the server-died notice.
+    pub fn link_lost(&mut self) {
+        if let Some(link) = self.link.as_mut() {
+            tracing::warn!("the server has gone quiet: the link is called lost");
+            link.net.link_lost();
+        }
+    }
+
+    /// Ask to enter the world again as the character last asked for, after the server refused
+    /// the entry because the character is still in the world (character error 13 or 16). The
+    /// refusal's notice is taken down. Returns whether it asked.
+    pub fn enter_world_again(&mut self) -> bool {
+        use pyreal_client_contract::pregame::DisconnectNotice;
+        if !matches!(
+            self.host_state.disconnect,
+            Some(DisconnectNotice::CharacterError(13 | 16))
+        ) {
+            return false;
+        }
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        let Some(gid) = link.net.session.selected_character() else {
+            return false;
+        };
+        let account = link.net.characters().account.clone();
+        tracing::info!("asking to enter the world again as {:#010X}", gid.0);
+        self.host_state.error = None;
+        self.host_state.disconnect = None;
+        self.host_state.disconnect_line = None;
+        link.net.enter_world(gid, &account);
+        self.script = EnterWorldScript::Entering;
+        true
     }
 
     /// End the session a failed login left owed, at the end of the frame that found it.

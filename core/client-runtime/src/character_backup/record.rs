@@ -39,6 +39,8 @@ pub struct About {
 pub enum Occasion {
     /// A short while after the character came into the world.
     LogIn,
+    /// Every minute while the character stays in the world.
+    Periodic,
     /// As the character left it, before the world was cleared.
     LogOut(Left),
 }
@@ -66,6 +68,7 @@ impl Occasion {
     pub fn word(self) -> &'static str {
         match self {
             Self::LogIn => "log-in",
+            Self::Periodic => "periodic",
             Self::LogOut(_) => "log-out",
         }
     }
@@ -86,7 +89,8 @@ impl Left {
 }
 
 /// The record of the character in `world`, made at `wall` (Unix seconds) and `now` (the local
-/// clock enchantments are timed by); `None` with no character in the world.
+/// clock enchantments are timed by); `None` with no character in the world. `rest` is called after
+/// each item, for a thread that takes its time.
 #[must_use]
 pub fn record(
     world: &World,
@@ -94,12 +98,16 @@ pub fn record(
     occasion: Occasion,
     wall: u64,
     now: f64,
+    rest: &mut dyn FnMut(),
 ) -> Option<Value> {
     let player = world.player?;
     let me = world.weenie(player)?;
     let items: Vec<Value> = carried(world, player)
         .into_iter()
-        .filter_map(|c| item(world, &c))
+        .filter_map(|c| {
+            rest();
+            item(world, &c)
+        })
         .collect();
     let full = items
         .iter()
@@ -733,20 +741,26 @@ fn details(world: &World, id: ObjectId, w: Option<&Weenie>, out: &mut Map<String
 }
 
 /// `parts` into `record` under `server_data`, each item a part lists by `id` (in its `items`)
-/// with what the client knows of it, as a carried item is.
-pub fn add_parts(record: &mut Value, world: &World, parts: &BTreeMap<String, Value>) {
+/// with what the client knows of it, as a carried item is. `rest` as in [`record`].
+pub fn add_parts(
+    record: &mut Value,
+    world: &World,
+    parts: &super::gather::Parts,
+    rest: &mut dyn FnMut(),
+) {
     if parts.is_empty() {
         return;
     }
     let mut data = Map::new();
     for (name, part) in parts {
-        let mut part = part.clone();
+        let mut part = Value::clone(part);
         if let Some(items) = part.get_mut("items").and_then(Value::as_array_mut) {
             for i in items.iter_mut().filter_map(Value::as_object_mut) {
                 let Some(id) = i.get("id").and_then(Value::as_u64) else {
                     continue;
                 };
                 let id = ObjectId(u32::try_from(id).unwrap_or(0));
+                rest();
                 details(world, id, world.weenie(id), i);
             }
         }

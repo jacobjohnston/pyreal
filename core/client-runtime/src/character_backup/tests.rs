@@ -12,6 +12,9 @@ use serde_json::Value;
 
 use super::*;
 
+mod gathering;
+pub(crate) mod large;
+
 const PLAYER: ObjectId = ObjectId(0x5000_0001);
 const SWORD: ObjectId = ObjectId(0x8000_0010);
 const GEM: ObjectId = ObjectId(0x8000_0011);
@@ -150,7 +153,15 @@ fn entry(list: &Value, id: u32) -> &Value {
 #[test]
 fn a_record_has_the_character_s_stats_and_every_item_it_carries_in_every_pack() {
     let world = character();
-    let r = record::record(&world, &about(), Occasion::LogIn, 1_765_000_000, 0.0).unwrap();
+    let r = record::record(
+        &world,
+        &about(),
+        Occasion::LogIn,
+        1_765_000_000,
+        0.0,
+        &mut || {},
+    )
+    .unwrap();
     assert_eq!(r["format"], record::FORMAT);
     assert_eq!(r["format_version"], record::FORMAT_VERSION);
     assert_eq!(r["world"]["name"], "Test World");
@@ -211,7 +222,7 @@ fn an_item_the_pack_lists_have_not_reached_is_still_recorded() {
     let mut world = character();
     let ring = ObjectId(0x8000_0020);
     add(&mut world, ring, "Ring", 30, Some(SACK));
-    let r = record::record(&world, &about(), Occasion::LogIn, 0, 0.0).unwrap();
+    let r = record::record(&world, &about(), Occasion::LogIn, 0, 0.0, &mut || {}).unwrap();
     assert_eq!(entry(&r["items"], ring.0)["container"], SACK.0);
     assert_eq!(r["counts"]["items"], 6);
 }
@@ -265,9 +276,9 @@ fn the_log_out_record_is_written_zipped_as_the_world_is_cleared() {
 
 #[test]
 fn a_zipped_record_is_a_small_part_of_its_json() {
-    let r = record::record(&character(), &about(), Occasion::LogIn, 0, 0.0).unwrap();
+    let r = record::record(&character(), &about(), Occasion::LogIn, 0, 0.0, &mut || {}).unwrap();
     let json = serde_json::to_vec_pretty(&r).unwrap();
-    let zipped = zip::one_file("Ardent.json", &json, 1_765_000_000).unwrap();
+    let zipped = zip::one_file("Ardent.json", &json, 1_765_000_000, &mut || {}).unwrap();
     assert!(
         zipped.len() * 3 < json.len(),
         "{} of {}",
