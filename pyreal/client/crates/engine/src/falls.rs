@@ -964,15 +964,12 @@ pub fn heard(brinks: &[crate::land::Brink], loud: &[Loud], eye: Vec3, right: Vec
 /// nothing falling (`wet`, the rain's or the snow's share), fading out as the sun sets and by night.
 #[must_use]
 pub fn bow_of(light: &crate::sky::SkyLight, wet: f32) -> f32 {
-    let clear = matches!(
-        light.weather,
-        crate::sky::Weather::Clear | crate::sky::Weather::Sunny
-    );
+    let clear = 1.0 - (light.air().overcast / 0.45).min(1.0);
     let s = |lo: f32, hi: f32, x: f32| {
         let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    f32::from(u8::from(clear))
+    clear
         * s(0.5, 0.9, light.daylight)
         * s(0.02, 0.12, light.sun_dir.z)
         * (1.0 - wet.clamp(0.0, 1.0))

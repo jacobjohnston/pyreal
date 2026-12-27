@@ -74,6 +74,7 @@ fn half_faded_in_its_look_is_drawn_half_way() {
     let half = Now {
         look: look(),
         weight: 0.5,
+        centre: glam::Vec2::ZERO,
     };
     let [zenith, horizon, grade, clouds] = half.frame_words();
     assert_eq!(zenith[3], 0.5);
@@ -104,6 +105,7 @@ fn faded_out_it_changes_nothing() {
     let out = Now {
         look: look(),
         weight: 0.0,
+        centre: glam::Vec2::ZERO,
     };
     let none = Now::none_words();
     assert_eq!(out.frame_words()[0][3], none[0][3]);
@@ -129,6 +131,7 @@ fn test_light() -> pyreal_engine::sky::SkyLight {
         group: 0,
         time: 0.5,
         weather: pyreal_engine::sky::Weather::Sunny,
+        turning: None,
         floor: Vec3::ZERO,
     }
 }
@@ -169,6 +172,7 @@ fn its_glow_colours_the_lamps_and_their_flames() {
     let full = Now {
         look: look(),
         weight: 1.0,
+        centre: glam::Vec2::ZERO,
     };
     full.lamp(&mut lamp);
     assert!((luma(lamp.colour) - luma(before.colour)).abs() < 1e-5);
@@ -184,6 +188,7 @@ fn its_glow_colours_the_lamps_and_their_flames() {
     let out = Now {
         look: look(),
         weight: 0.0,
+        centre: glam::Vec2::ZERO,
     };
     let mut kept = before;
     out.lamp(&mut kept);

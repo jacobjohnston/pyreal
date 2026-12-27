@@ -3,7 +3,8 @@
 //!
 //! **Depends on** `pyreal-primitives`, `pyreal-dat` and `pyreal-assets` (the records),
 //! `pyreal-terrain` and `pyreal-world-data` (the landscape's meshes, scenery, landblock ids and rooms),
-//! `pyreal-world-render` (the sky's time-of-day light), `pyreal-animation` (a part's detail level,
+//! `pyreal-landscape` (how far land joins its neighbours), `pyreal-world-render` (the sky's
+//! time-of-day light), `pyreal-animation` (a part's detail level,
 //! and the motion driver that poses a body), `pyreal-codecs` (the texture codecs) and
 //! `pyreal-art-pack` (the art pack, opened by the client's own reader). **Used by** the client's
 //! drawn world (`pyreal-scene`, whose bridge hands it the runtime's world) and the engine viewer
@@ -47,6 +48,7 @@
 //! | [`overlay`] | a client's interface drawn as textured triangles into the UI's picture |
 //! | [`portal`] | portal space: the tunnel flown through, drawn and shown on a thread of its own |
 //! | [`preview`] | small scenes of pool meshes with their own camera and light, for the UI |
+//! | [`waypoint_beacon`] | the waypoint's beacon: a pillar or spiral of light at the place a player set, drawn by the tone map |
 //! | [`above`] | the world from straight above with nothing that moves, for the radar |
 
 pub mod above;
@@ -65,11 +67,13 @@ pub mod camera;
 pub mod cells;
 pub mod clouds;
 pub mod cover;
+pub mod crowding;
 pub mod diagnose;
 pub mod dlss;
 pub mod drawn;
 pub mod drift;
 pub mod evict;
+pub mod eye_glow;
 pub mod face_detail;
 pub mod faces;
 pub mod falls;
@@ -121,6 +125,7 @@ pub mod shadows;
 pub mod shore;
 pub mod skin;
 pub mod sky;
+pub mod sky_bolts;
 pub mod snow;
 pub mod snowed;
 pub mod sparks;
@@ -136,11 +141,15 @@ pub mod spell_marks;
 pub mod spell_ring;
 pub mod spell_sigil;
 pub mod stream;
+pub mod syrup;
 pub mod temporal;
 pub mod terrain;
+pub mod turning;
 pub mod vapour;
 pub mod vendor_scale;
+pub mod waking;
 pub mod water;
+pub mod waypoint_beacon;
 pub mod wear_patterns;
 pub mod weather;
 pub mod webs;
@@ -179,8 +188,13 @@ pub struct Engine {
     pub visibility: cells::Visibility,
     /// The far terrain, when loaded.
     pub far: Option<far::FarTerrain>,
+    /// The far terrain the picture from above draws past the exact cells ([`above`]), when it
+    /// reaches past them: its own, so the Landscape Draw Distance never cuts it short.
+    pub above_land: Option<far::FarTerrain>,
     /// The region's sky objects, when loaded.
     pub heavens: Option<heavens::Heavens>,
+    /// The sky turning from one day's weather to another's.
+    pub turning: turning::Turning,
     /// The art pack's ambiences, and the one the eye stands in.
     pub ambience: ambience::Ambience,
     /// The room volumes the ground is cut by.
@@ -248,7 +262,9 @@ impl Engine {
             cells: cells::CellGraph::default(),
             visibility: cells::Visibility::everything(1),
             far: None,
+            above_land: None,
             heavens: None,
+            turning: turning::Turning::default(),
             ambience: ambience::Ambience::default(),
             cuts: Vec::new(),
             lamps: Vec::new(),
@@ -296,10 +312,12 @@ impl Engine {
                 }
             })
             .collect();
+        let eyes = zones.iter().map(|z| ambience::eye(z, store)).collect();
         self.ambience = ambience::Ambience {
             zones,
             places,
             outlines,
+            eyes,
             now: None,
         };
     }
@@ -315,6 +333,7 @@ impl Engine {
         self.cells = cells::CellGraph::default();
         self.visibility = cells::Visibility::everything(1);
         self.far = None;
+        self.above_land = None;
         self.lamps.clear();
         self.flames.placed.clear();
         self.flames.hearths.clear();
@@ -391,7 +410,7 @@ impl Engine {
         for c in &mut self.clearings {
             *c += delta.truncate().extend(0.0);
         }
-        if let Some(f) = self.far.as_mut() {
+        for f in self.far.iter_mut().chain(&mut self.above_land) {
             f.translate(&self.gpu, delta);
         }
         if let Some(l) = self.land.as_mut() {
@@ -489,6 +508,18 @@ impl Engine {
         size: (u32, u32),
         overlay: Option<&overlay::Overlay>,
     ) -> Result<(), EngineError> {
+        // The sky turns to a new day's weather in its own time, but as retail's in its look.
+        let turns = self.renderer.calibration == renderer::Calibration::Physical;
+        // The flat deck has no sheet to hide it.
+        let closing = self.renderer.atmosphere.cloud_detail > 0 && self.renderer.weather.closing();
+        let (turned, jumped) = self
+            .turning
+            .step(light, self.renderer.clock, turns, closing);
+        self.renderer.deck_overcast = self.turning.overcast();
+        if jumped {
+            self.renderer.weather.settle();
+        }
+        let light = &turned;
         let t = std::time::Instant::now();
         self.particles.lava =
             self.renderer.calibration == renderer::Calibration::Physical && self.renderer.magma_on;
@@ -742,11 +773,15 @@ impl Engine {
         let heavens = self
             .heavens
             .as_ref()
-            .map(|h| h.at(light.group, light.time, self.renderer.clock));
+            .map(|h| h.turning(&self.turning, light.time, self.renderer.clock));
         if self.particles.on {
             self.particles.step(self.renderer.clock, camera.position);
             self.particles.pose(&mut self.scene);
             crate::rolling_death::rehome(&mut self.particles.rolling, &self.cells);
+            self.particles.crowd_view = self
+                .renderer
+                .sums_vapour()
+                .then(|| camera.view_projection(aspect));
             self.particles
                 .collect(camera.position, &camera.frustum(aspect), seen);
             crate::rolling_death::place(

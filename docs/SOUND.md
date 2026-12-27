@@ -53,5 +53,6 @@ Besides the sound tables and the server's events, three inputs come from the wor
 - **The weather's sound.** The scene hands the engine's rain, storm, gusts and indoors to the
   rain and wind synthesis (`pyreal_audio::WeatherBed`) through `Scene::weather_sound`. It is
   heard outdoors, muffled in a building's room and not at all in a dungeon (the echo's `Room`).
-- **Thunder.** Each lightning strike the engine draws is heard as one of the six thunder peals one
-  to five seconds later, only where the rain is: quieter in a building, never in a dungeon.
+- **Thunder.** Each lightning strike the engine draws is heard as one of the six thunder peals, as
+  long after it as sound takes from where it struck (`Strike::thunder`, 3 to 11 seconds) and
+  quieter from farther off, only where the rain is: quieter in a building, never in a dungeon.

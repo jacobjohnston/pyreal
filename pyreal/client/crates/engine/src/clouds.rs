@@ -7,8 +7,9 @@
 //! history of their own that follows the camera's turn (`cloud_resolve.wgsl`): premultiplied
 //! light in scene units and how much of what lies behind them they hide; the lighting lays it
 //! over the heavens where nothing is drawn. Off, the dats' flat deck is drawn as it is. `@clouds`
-//! sets [`CloudKnobs`]. A storm (or a wet day's overcast) closes the cover into a low, heavy,
-//! darker deck.
+//! sets [`CloudKnobs`]. A storm brings them low and dark. Steady rain or snow and a storm
+//! close them into one unbroken sheet ([`shut`]), which stops the light in few steps and so costs
+//! less than broken cloud.
 
 use glam::{Vec2, Vec3, Vec4};
 
@@ -41,7 +42,7 @@ pub const CLOUD_BOUNCE: f32 = 0.1;
 /// kilometres off along the ground.
 pub const SHADOW_SUN: (f32, f32) = (8.0, 20.0);
 /// The constant rows the clouds add to the air's block.
-pub const ROWS: usize = 8;
+pub const ROWS: usize = 13;
 /// The clouds' shadow map: its texels a side, and how far it reaches each way, metres.
 pub const SHADOW_SIZE: u32 = 512;
 pub const SHADOW_REACH: f32 = 6000.0;
@@ -49,6 +50,16 @@ pub const SHADOW_REACH: f32 = 6000.0;
 /// The share of the dats' deck drift the clouds take: laid as large as they are at their height,
 /// the deck's own rate would carry them at about 135 m/s; this keeps them near a breezy 13.
 pub const DRIFT: f64 = 0.1;
+/// The closed sheet's own drift, picture units a second as the decks' are: the rainy days' deck's,
+/// whichever deck lies over it.
+pub const SHEET_DRIFT: Vec2 = Vec2::new(0.013, -0.013);
+/// How fast an ambience's own clouds turn about its middle, radians a second, and the seconds in
+/// which those near the eye of it are wound on past the rest before they are laid afresh.
+pub const VORTEX_TURN: f64 = 0.08;
+pub const VORTEX_CYCLE: f64 = 36.0;
+/// The most the broken clouds thicken and close before rain or snow, 0 to 1: past it the sheet
+/// forming under them closes the sky.
+pub const BROKEN_CLOSE: f32 = 0.35;
 
 /// How the clouds are drawn, as `@clouds` may ask.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,15 +107,44 @@ pub struct CloudFrame {
     pub on: bool,
     /// Where render space's origin lies in the world, metres.
     pub world_origin: Vec2,
-    /// How far a storm has come in (dark, low cloud), 0 to 1, and the lightning.
+    /// How far the sky has closed into one sheet ([`shut`]), and how much of a storm's (dark, low
+    /// cloud) that sheet is ([`storm`]), 0 to 1.
+    pub closed: f32,
     pub storm: f32,
+    /// How overcast the broken clouds are, 0 to 1, and the lightning.
+    pub overcast: f32,
     pub flash: f32,
-    /// How far the rain has closed the sky over, 0 to 1.
+    /// Where in the clouds the lightning starts, render space.
+    pub struck: Vec2,
+    /// How much of the clouds that rain or snow have gathered, 0 to 1.
     pub close: f32,
+    /// How far they are an ambience's own rather than the weather's, 0 to 1 ([`Self::under`]).
+    pub own: f32,
+    /// The middle of that ambience, which they turn about, render space.
+    pub eye: Vec2,
     /// The clouds' picture's height, pixels.
     pub height: u32,
     /// The frames laid into their history so far, 0 to start it afresh.
     pub history: u32,
+}
+
+impl CloudFrame {
+    /// The clouds of an ambience covering `cover` of the sky, as far as they have taken it over
+    /// from the weather's (`own`, 0 to 1): one low, dark sheet turning about `eye` (render space),
+    /// whatever the weather does.
+    #[must_use]
+    pub fn under(self, cover: f32, own: f32, eye: Vec2) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * own.clamp(0.0, 1.0);
+        Self {
+            closed: mix(self.closed, 1.0),
+            storm: mix(self.storm, cover),
+            overcast: mix(self.overcast, cover),
+            close: mix(self.close, 0.0),
+            own,
+            eye,
+            ..self
+        }
+    }
 }
 
 /// `v` brought into `0..period`.
@@ -126,11 +166,18 @@ pub fn laying(deck: &DeckNow, knobs: &CloudKnobs) -> [f32; 4] {
     [a, b / k, c, d / k]
 }
 
+/// How high over the eye the clouds' base lies with a storm `storm` (0 to 1) come in, metres.
+#[must_use]
+pub fn base_over_eye(knobs: &CloudKnobs, storm: f32) -> f32 {
+    knobs.height * (1.0 - 0.45 * storm.clamp(0.0, 1.0))
+}
+
 /// The clouds' rows of the air's block (see `air_model.wgsl`): all zero when they are not drawn.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn rows(
     deck: Option<&DeckNow>,
+    leaving: Option<&(DeckNow, f32)>,
     knobs: &CloudKnobs,
     detail: u32,
     light: &SkyLight,
@@ -148,32 +195,45 @@ pub fn rows(
         f64::from(lay[1]).abs().max(1e-9),
         f64::from(lay[3]).abs().max(1e-9),
     );
-    let (period_x, period_y) = (1.0 / b, 1.0 / d);
-    // The deck's drift in metres, so the billows drift with the cover.
+    // A deck's drift in metres, so the billows drift with the cover.
     let speed = f64::from(knobs.speed) * DRIFT;
-    let drift = |vel: f32, step: f32| clock * f64::from(vel) * speed / f64::from(step);
-    let offset = Vec2::new(
-        wrap(
-            f64::from(frame.world_origin.x) + drift(deck.velocity.x, lay[1]),
-            period_x,
-        ),
-        wrap(
-            f64::from(frame.world_origin.y) + drift(deck.velocity.y, lay[3]),
-            period_y,
-        ),
-    );
+    let along = |origin: f32, vel: f32, step: f32| {
+        let drift = clock * f64::from(vel) * speed / f64::from(step);
+        let period = 1.0 / f64::from(step).abs().max(1e-9);
+        wrap(f64::from(origin) + drift, period)
+    };
+    let drifted = |vel: Vec2, lay: [f32; 4]| {
+        Vec2::new(
+            along(frame.world_origin.x, vel.x, lay[1]),
+            along(frame.world_origin.y, vel.y, lay[3]),
+        )
+    };
+    let offset = drifted(deck.velocity, lay);
     #[allow(clippy::cast_precision_loss)]
     let steps = STEPS[level] as f32;
     #[allow(clippy::cast_precision_loss)]
     let octaves = level as f32;
-    // A storm brings the base down; rain thickens the layer.
-    let storm = frame.storm.clamp(0.0, 1.0);
-    r[0] = Vec4::new(
-        steps,
-        knobs.cover,
-        knobs.height * (1.0 - 0.45 * storm),
-        knobs.depth.max(50.0) * (1.0 + 0.5 * frame.close.clamp(0.0, 1.0)),
+    // The broken clouds and the sheet, each at its own height, marched as one layer over both
+    // while the sky closes or opens: neither slides up or down into the other.
+    let closed = frame.closed.clamp(0.0, 1.0);
+    let close = frame.close.clamp(0.0, BROKEN_CLOSE);
+    let depth = knobs.depth.max(50.0);
+    let broken = (
+        base_over_eye(knobs, frame.overcast),
+        depth * (1.0 + 0.5 * close),
     );
+    let sheet = (base_over_eye(knobs, frame.storm), depth * 1.5);
+    let (base, top) = if closed <= 0.0 {
+        (broken.0, broken.0 + broken.1)
+    } else if closed >= 1.0 {
+        (sheet.0, sheet.0 + sheet.1)
+    } else {
+        (
+            broken.0.min(sheet.0),
+            (broken.0 + broken.1).max(sheet.0 + sheet.1),
+        )
+    };
+    r[0] = Vec4::new(steps, knobs.cover, base, top - base);
     r[1] = Vec4::from_array(lay);
     let turned = wrap(clock / DETAIL_PERIOD, 1.0);
     r[2] = Vec4::new(offset.x, offset.y, turned, octaves);
@@ -211,12 +271,7 @@ pub fn rows(
     let shadows = knobs.shadows * light.daylight * rise * rise * (3.0 - 2.0 * rise);
     #[allow(clippy::cast_precision_loss)]
     let history = (frame.history % (1 << 20)) as f32;
-    r[6] = Vec4::new(
-        frame.storm.clamp(0.0, 1.0),
-        frame.flash,
-        frame.close.clamp(0.0, 1.0),
-        history,
-    );
+    r[6] = Vec4::new(frame.storm.clamp(0.0, 1.0), frame.flash, close, history);
     // The shadow map over the clouds' base where the sun's line from the eye meets it, its texels
     // fixed to the world so the shadows hold still on the land as the eye moves.
     let sun_dir = light.sun_dir;
@@ -226,6 +281,22 @@ pub fn rows(
     let world = camera.position.truncate() + sun_dir.truncate() * rise_to + frame.world_origin;
     let centre = (world / texel).round() * texel - frame.world_origin;
     r[7] = Vec4::new(centre.x, centre.y, SHADOW_REACH, shadows);
+    r[8] = Vec4::new(broken.0, broken.1, sheet.0, sheet.1);
+    // The deck thinning out, and how much of it and of the one forming shows.
+    let (old, shares) = leaving.map_or((deck, (0.0, 1.0)), |(d, t)| (d, deck_shares(*t)));
+    let old_lay = laying(old, knobs);
+    let old_offset = drifted(old.velocity, old_lay);
+    r[9] = Vec4::from_array(old_lay);
+    r[10] = Vec4::new(old_offset.x, old_offset.y, shares.0, shares.1);
+    // The sheet's own place.
+    let place = drifted(SHEET_DRIFT, lay);
+    r[11] = Vec4::new(place.x, place.y, frame.own.clamp(0.0, 1.0), 0.0);
+    r[12] = Vec4::new(
+        frame.eye.x,
+        frame.eye.y,
+        wrap(clock * VORTEX_TURN, std::f64::consts::TAU),
+        wrap(clock / VORTEX_CYCLE, 1.0),
+    );
     r
 }
 
@@ -688,10 +759,91 @@ fn gradient(p: [f32; 3], cells: i32, seed: u32) -> f32 {
     lerp(lerp(x00, x10, u[1]), lerp(x01, x11, u[1]), u[2])
 }
 
-/// How far a storm has come in for the clouds, 0 to 1: the rain's share of a stormy day, a
-/// lighter share of a plain rainy one, a wet day's overcast, or `asked` if more.
+/// How hard it falls as the broken clouds start to close into one sheet, and as they have.
+pub const SHUT: (f32, f32) = (0.35, 0.8);
+
+/// How far a sky that sends down `amount` (0 to 1) closes into one sheet of cloud, 0 to 1: under
+/// steady rain or snow wholly, under flurries not at all.
 #[must_use]
-pub fn storm(rain: f32, stormy: bool, overcast: f32, asked: f32) -> f32 {
-    let wet = rain * if stormy { 1.0 } else { 0.35 };
-    wet.max(overcast * 0.5).max(asked).clamp(0.0, 1.0)
+pub fn shut(amount: f32) -> f32 {
+    let t = ((amount - SHUT.0) / (SHUT.1 - SHUT.0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How dark and low the closed sheet lies, 0 to 1: as far as it is a storm's (`fierce`), a lighter
+/// share in plain rain or snow.
+#[must_use]
+pub fn storm(fierce: f32) -> f32 {
+    0.35 + 0.65 * fierce.clamp(0.0, 1.0)
+}
+
+/// How much of the deck thinning out and of the one forming shows, `t` (0 to 1) of the way from
+/// one to the other: each keeps its own cover for a while, so the sky never empties between them.
+#[must_use]
+pub fn deck_shares(t: f32) -> (f32, f32) {
+    let ease = |t: f32| {
+        let t = (t / 0.8).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    (ease(1.0 - t), ease(t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steady_rain_and_snow_close_the_sky_and_flurries_leave_it_broken() {
+        assert_eq!(shut(1.0), 1.0, "steady rain or snow, a storm's too");
+        assert_eq!(shut(crate::weather::FLURRIES), 0.0, "flurries");
+        assert_eq!(shut(0.0), 0.0, "nothing");
+        let half = shut(0.55);
+        assert!(half > 0.2 && half < 0.8, "closing between: {half}");
+    }
+
+    #[test]
+    fn an_ambiences_own_clouds_stand_in_for_any_weathers() {
+        let sky = |closed: f32, storm: f32, overcast: f32, close: f32| CloudFrame {
+            on: true,
+            world_origin: Vec2::ZERO,
+            closed,
+            storm,
+            overcast,
+            flash: 0.0,
+            struck: Vec2::ZERO,
+            close,
+            own: 0.0,
+            eye: Vec2::ZERO,
+            height: 720,
+            history: 0,
+        };
+        let (clear, stormy) = (sky(0.0, 0.35, 0.0, 0.0), sky(1.0, 1.0, 1.0, 0.35));
+        assert_eq!(
+            clear.under(0.75, 1.0, Vec2::ONE),
+            stormy.under(0.75, 1.0, Vec2::ONE)
+        );
+        assert_eq!(
+            clear.under(0.75, 1.0, Vec2::ONE).closed,
+            1.0,
+            "one sheet with none falling"
+        );
+        assert_eq!(
+            stormy.under(0.0, 0.0, Vec2::ZERO),
+            stormy,
+            "the weather's own outside it"
+        );
+        assert_eq!(
+            clear.under(0.75, 0.5, Vec2::ONE).closed,
+            0.5,
+            "closing as the eye walks in"
+        );
+    }
+
+    #[test]
+    fn one_deck_gives_way_to_another_with_neither_jumping_nor_the_sky_emptying() {
+        assert_eq!(deck_shares(0.0), (1.0, 0.0));
+        assert_eq!(deck_shares(1.0), (0.0, 1.0));
+        let (a, b) = deck_shares(0.5);
+        assert!(a > 0.6 && (a - b).abs() < 1e-5, "{a} and {b} halfway");
+    }
 }

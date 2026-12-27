@@ -43,10 +43,10 @@ fn weather_is_read_from_the_day_groups_name() {
     assert_eq!(Weather::of("Cloudy"), Weather::Cloudy);
     assert_eq!(Weather::of("Clear Day"), Weather::Clear);
     assert_eq!(Weather::of("Default"), Weather::Sunny);
-    assert!(Weather::Rainy.haze().0 > Weather::Clear.haze().0);
+    assert!(Weather::Rainy.air().haze > Weather::Clear.air().haze);
     // The shipped names never hold the fog.
     for name in ["Sunny", "Clear", "Cloudy", "Rainy", "Default"] {
-        assert!(!Weather::of(name).holds_fog(), "{name}");
+        assert!(Weather::of(name).air().held == 0.0, "{name}");
     }
 }
 
@@ -56,9 +56,10 @@ fn weather_is_read_from_the_day_groups_name() {
 fn snowy_days_and_blizzards_are_hazy_and_a_blizzard_holds_its_fog() {
     assert_eq!(Weather::of("Snowy"), Weather::Rainy);
     assert_eq!(Weather::of("Blizzard"), Weather::Blizzard);
-    assert_eq!(Weather::Blizzard.haze(), Weather::Rainy.haze());
-    assert!(Weather::Blizzard.holds_fog());
-    assert!(!Weather::of("Snowy").holds_fog());
+    let (a, b) = (Weather::Blizzard.air(), Weather::Rainy.air());
+    assert_eq!((a.haze, a.overcast), (b.haze, b.overcast));
+    assert!(Weather::Blizzard.air().held == 1.0);
+    assert!(Weather::of("Snowy").air().held == 0.0);
 }
 
 /// A blizzard's fog, 10 to 150 metres, is drawn there whatever the draw distance and Fog

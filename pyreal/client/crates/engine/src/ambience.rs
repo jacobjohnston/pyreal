@@ -14,6 +14,7 @@
 
 use glam::{Vec2, Vec3};
 use pyreal_assets::art_pack::{AmbienceLook, ManifestAmbience, RoomLight, MID_GREY};
+use pyreal_primitives::DataId;
 
 use crate::sky::SkyLight;
 
@@ -32,6 +33,8 @@ pub struct Ambience {
     pub places: Vec<Vec<Vec2>>,
     /// Each zone's outline round its places ([`outline`]); empty for one with none.
     pub outlines: Vec<Vec<Vec2>>,
+    /// What each zone's own sky turns about ([`eye`]), world metres; none where nothing says.
+    pub eyes: Vec<Option<Vec2>>,
     /// The ambience in force this frame, if any.
     pub now: Option<Now>,
 }
@@ -41,6 +44,8 @@ pub struct Ambience {
 pub struct Now {
     pub look: AmbienceLook,
     pub weight: f32,
+    /// What its own sky turns about, world metres east and north ([`Ambience::eyes`]).
+    pub centre: Vec2,
 }
 
 impl Ambience {
@@ -51,14 +56,34 @@ impl Ambience {
             .zones
             .iter()
             .enumerate()
-            .map(|(k, z)| (z, self.zone_weight(k, at)))
-            .filter(|(_, w)| *w > 0.0)
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(z, weight)| Now {
+            .map(|(k, z)| (k, z, self.zone_weight(k, at)))
+            .filter(|(_, _, w)| *w > 0.0)
+            .max_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(k, z, weight)| Now {
                 look: z.look,
                 weight,
+                centre: self.centre(k),
             });
         self.now
+    }
+
+    /// What zone `k`'s own sky turns about, world metres east and north: its eye, else the middle
+    /// of its outline, of its places or of its landblocks.
+    fn centre(&self, k: usize) -> Vec2 {
+        let blocks: Vec<Vec2> = self.zones.get(k).map_or_else(Vec::new, |z| {
+            z.blocks
+                .iter()
+                .map(|b| Vec2::new(f32::from(b >> 8) + 0.5, f32::from(b & 0xFF) + 0.5) * BLOCK)
+                .collect()
+        });
+        self.eyes
+            .get(k)
+            .copied()
+            .flatten()
+            .or_else(|| self.outlines.get(k).and_then(|o| mean(o)))
+            .or_else(|| self.places.get(k).and_then(|p| mean(p)))
+            .or_else(|| mean(&blocks))
+            .unwrap_or_default()
     }
 
     /// How far zone `k` holds at `at`, world metres east and north.
@@ -374,10 +399,35 @@ fn delaunay(points: &[glam::DVec2]) -> Vec<[usize; 3]> {
 /// world's own files have them.
 #[must_use]
 pub fn places(zone: &ManifestAmbience, store: &pyreal_dat::RetailDatStore) -> Vec<Vec2> {
+    placed(zone, store, |id| zone.around.contains(&id))
+}
+
+/// The red glow under the citadel that hangs over the Graveyard, which its sky turns about.
+const EYES: &[u32] = &[0x0200_0C22];
+
+/// Where `zone`'s landblocks place one of [`EYES`], world metres east and north.
+#[must_use]
+pub fn eye(zone: &ManifestAmbience, store: &pyreal_dat::RetailDatStore) -> Option<Vec2> {
+    mean(&placed(zone, store, |id| EYES.contains(&id.0)))
+}
+
+/// The middle of `at`.
+fn mean(at: &[Vec2]) -> Option<Vec2> {
+    #[allow(clippy::cast_precision_loss)]
+    let n = at.len() as f32;
+    (!at.is_empty()).then(|| at.iter().copied().sum::<Vec2>() / n)
+}
+
+/// Where `zone`'s landblocks place the objects `wanted` picks, world metres east and north.
+fn placed(
+    zone: &ManifestAmbience,
+    store: &pyreal_dat::RetailDatStore,
+    wanted: impl Fn(DataId) -> bool,
+) -> Vec<Vec2> {
     use pyreal_assets::world::LandblockInfo;
     let mut out = Vec::new();
     for &b in &zone.blocks {
-        let id = pyreal_primitives::DataId((u32::from(b) << 16) | 0xFFFE);
+        let id = DataId((u32::from(b) << 16) | 0xFFFE);
         let Some(info) = crate::lamps::decode::<LandblockInfo>(store, pyreal_dat::DbType::Lbi, id)
         else {
             continue;
@@ -386,7 +436,7 @@ pub fn places(zone: &ManifestAmbience, store: &pyreal_dat::RetailDatStore) -> Ve
         out.extend(
             info.objects
                 .iter()
-                .filter(|o| zone.around.contains(&o.id))
+                .filter(|o| wanted(o.id))
                 .map(|o| lo + Vec2::new(o.frame.origin.x, o.frame.origin.y)),
         );
     }
@@ -398,7 +448,7 @@ fn against(c: [f32; 3], of: Vec3) -> Vec3 {
     Vec3::from(c) / MID_GREY * luma(of)
 }
 
-fn luma(c: Vec3) -> f32 {
+pub(crate) fn luma(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
@@ -446,6 +496,13 @@ impl Now {
             tint.extend(1.0 + (saturation - 1.0) * w).to_array(),
             clouds.extend(cover * w).to_array(),
         ]
+    }
+
+    /// Its own clouds, which stand in for the weather's: how much of the sky they cover, and how far
+    /// they have taken it over, 0 to 1. None for one with no clouds of its own.
+    #[must_use]
+    pub fn own_clouds(&self) -> Option<(f32, f32)> {
+        self.look.clouds.map(|(cover, _)| (cover, self.weight))
     }
 
     /// Its fog over the haze for `light` (already under the ambience, [`apply`]): its colour in

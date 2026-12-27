@@ -42,6 +42,8 @@ pub struct SkyLight {
     pub time: f32,
     /// The day group's weather, from its name.
     pub weather: Weather,
+    /// The air between two days' weathers while the sky turns; none for the weather's own.
+    pub turning: Option<Air>,
     /// The least ambient light a plugin asked for ([`Self::floored`]), which a room sealed from
     /// the sky takes over its own; zero for none.
     pub floor: Vec3,
@@ -78,23 +80,33 @@ impl Weather {
         }
     }
 
-    /// How much more haze (Mie scattering) than the Earth's clear air, and how grey the sky is.
+    /// Its air.
     #[must_use]
-    pub fn haze(self) -> (f32, f32) {
-        match self {
+    pub fn air(self) -> Air {
+        let (haze, overcast) = match self {
             Self::Clear => (0.6, 0.0),
             Self::Sunny => (1.0, 0.0),
             Self::Cloudy => (5.0, 0.45),
             Self::Rainy | Self::Blizzard => (9.0, 0.7),
+        };
+        Air {
+            haze,
+            overcast,
+            held: f32::from(u8::from(self == Self::Blizzard)),
         }
     }
+}
 
-    /// Whether the world fog is drawn where the day group puts it, not stretched by the draw
-    /// distance or thinned by Fog Density: a blizzard's whiteout.
-    #[must_use]
-    pub fn holds_fog(self) -> bool {
-        self == Self::Blizzard
-    }
+/// The air a day's weather gives.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Air {
+    /// How much more haze (Mie scattering) than the Earth's clear air.
+    pub haze: f32,
+    /// How grey the sky is, 0 to 1.
+    pub overcast: f32,
+    /// How far the world fog is drawn where the day group puts it, not stretched by the draw
+    /// distance or thinned by Fog Density, 0 to 1: a blizzard's whiteout.
+    pub held: f32,
 }
 
 /// Lux per scene unit: an HDR value of 1 is a white surface under 10,000 lux.
@@ -276,7 +288,44 @@ impl SkyLight {
             group,
             time: t,
             weather,
+            turning: None,
             floor: Vec3::ZERO,
+        }
+    }
+
+    /// The air it shines through.
+    #[must_use]
+    pub fn air(&self) -> Air {
+        self.turning.unwrap_or_else(|| self.weather.air())
+    }
+
+    /// This light `t` of the way (0 to 1) to `to`, whose day and time it takes.
+    #[must_use]
+    pub fn toward(&self, to: &Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let (a, b) = (self.air(), to.air());
+        Self {
+            sun_dir: self
+                .sun_dir
+                .lerp(to.sun_dir, t)
+                .try_normalize()
+                .unwrap_or(to.sun_dir),
+            sun: self.sun.lerp(to.sun, t),
+            ambient: self.ambient.lerp(to.ambient, t),
+            sun_strength: mix(self.sun_strength, to.sun_strength),
+            fog: self.fog.lerp(to.fog, t),
+            fog_start: mix(self.fog_start, to.fog_start),
+            fog_end: mix(self.fog_end, to.fog_end),
+            daylight: mix(self.daylight, to.daylight),
+            sun_light: self.sun_light.lerp(to.sun_light, t),
+            sky_light: self.sky_light.lerp(to.sky_light, t),
+            turning: Some(Air {
+                // The haze thickens evenly to the eye by shares, not by steps.
+                haze: expf(mix(logf(a.haze), logf(b.haze))),
+                overcast: mix(a.overcast, b.overcast),
+                held: mix(a.held, b.held),
+            }),
+            ..*to
         }
     }
 
@@ -317,6 +366,7 @@ impl Default for SkyLight {
             group: 0,
             time: 0.5,
             weather: Weather::Sunny,
+            turning: None,
             floor: Vec3::ZERO,
         }
     }
