@@ -147,6 +147,86 @@ fn white(rgba: &[u8], wall: &[bool]) -> usize {
     on_wall().filter(|&g| g > mean).count()
 }
 
+/// The wall drawn with `pixels`, uploaded from the frame's thread or made on another beside it.
+fn pictured(pixels: &TexturePixels, beside: bool) -> Vec<u8> {
+    let mut e = engine();
+    e.renderer.exposure = Exposure::Manual(0.3);
+    e.renderer.bounce = false;
+    e.renderer.ambient_occlusion = false;
+    let slot = e.materials.reserve_texture().expect("a slot");
+    if beside {
+        let device = e.gpu.device.clone();
+        let made = std::thread::scope(|s| {
+            s.spawn(|| pyreal_engine::materials::MadeTexture::new(&device, pixels))
+                .join()
+        });
+        let made = made.expect("the thread").expect("the picture");
+        e.materials.place_textures(&e.gpu, vec![(slot, made)]);
+    } else {
+        e.materials.fill_texture(&e.gpu, slot, pixels);
+    }
+    assert_eq!(e.materials.texture_bytes(), pixels.byte_size() as u64 + 4);
+    let material = e
+        .materials
+        .add_material(MaterialRecord {
+            base_color: [1.0; 4],
+            textures: [
+                slot, NO_TEXTURE, NO_TEXTURE, NO_TEXTURE, NO_TEXTURE, NO_TEXTURE,
+            ],
+            flags: flags::HAS_BASE,
+            roughness: 0.8,
+            alpha_cutoff: 0.5,
+            ..Default::default()
+        })
+        .expect("a record");
+    wall(&mut e, material);
+    // Near at one edge and far at the other, so every level shows.
+    let camera = Camera {
+        position: Vec3::new(-2.6, -0.3, 1.5),
+        yaw: -1.3,
+        far: 50.0,
+        ..Camera::default()
+    };
+    e.render_to_rgba(&camera, &SkyLight::default(), (512, 384))
+        .expect("a frame")
+}
+
+/// A picture made on another thread draws as one uploaded from the frame's: plain texels and
+/// blocks, with rows shorter than a copy's alignment and levels smaller than a block.
+#[test]
+fn a_picture_made_beside_the_frame_draws_as_one_uploaded_from_it() {
+    let noise = |n: u32| (n.wrapping_mul(2_654_435_761) >> 24) as u8;
+    let levels = |layout: PixelLayout, (width, height): (u32, u32)| {
+        let block = if layout.is_block() { 4 } else { 1 };
+        let levels = (0..=width.max(height).ilog2())
+            .map(|k| {
+                let across = (width >> k).max(1).div_ceil(block);
+                let rows = (height >> k).max(1).div_ceil(block);
+                (0..across * rows * layout.block_bytes())
+                    .map(|n| noise(n + k * 7919))
+                    .collect()
+            })
+            .collect();
+        TexturePixels {
+            width,
+            height,
+            layout,
+            levels,
+        }
+    };
+    let blank = pictured(&TexturePixels::solid([255; 4]), false);
+    for pixels in [
+        levels(PixelLayout::Rgba8 { srgb: true }, (40, 24)),
+        levels(PixelLayout::Bgra8, (128, 64)),
+        levels(PixelLayout::Bc1, (32, 64)),
+        levels(PixelLayout::Bc7 { srgb: true }, (64, 64)),
+    ] {
+        let (frame, beside) = (pictured(&pixels, false), pictured(&pixels, true));
+        assert!(frame != blank, "{:?} shows", pixels.layout);
+        assert!(frame == beside, "{:?} differs", pixels.layout);
+    }
+}
+
 /// A surface with no height map draws exactly alike with relief on and off.
 #[test]
 fn a_surface_without_a_height_map_draws_alike_with_relief_on_and_off() {

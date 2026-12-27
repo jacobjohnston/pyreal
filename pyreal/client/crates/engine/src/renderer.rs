@@ -49,6 +49,9 @@ const ADDED_BLEND: wgpu::BlendState = wgpu::BlendState {
     },
 };
 
+/// Where the small cards' corners start in the particles' buffer, bytes in.
+const CARDS_AT: u64 = crate::particles::PARTICLE_SIZE * crate::particles::MAX_PARTICLES as u64;
+
 /// A target drawn into and read, `width` by `height`.
 fn plain_target(
     gpu: &Gpu,
@@ -1967,6 +1970,8 @@ pub struct Renderer {
     pub particles_drawn: usize,
     pub particle_draws: usize,
     particle_buffer: wgpu::Buffer,
+    /// [`crate::particles::CARD_INDICES`].
+    card_indices: wgpu::Buffer,
     /// Sorted particles' pipelines (blended, additive), and the order-independent ones'.
     particle_pipelines: [wgpu::RenderPipeline; 2],
     particle_oit_pipelines: [wgpu::RenderPipeline; 2],
@@ -2369,9 +2374,19 @@ impl Renderer {
                 storage(5, true, S::VERTEX_FRAGMENT),
             ],
         });
+        let card_indices = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("card indices"),
+                contents: &crate::particles::CARD_INDICES
+                    .map(u16::to_le_bytes)
+                    .concat(),
+                usage: wgpu::BufferUsages::INDEX,
+            },
+        );
         let particle_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("particles"),
-            size: crate::particles::PARTICLE_SIZE * crate::particles::MAX_PARTICLES as u64,
+            size: CARDS_AT + crate::particles::CARD_SIZE * crate::particles::MAX_CARDS as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -3177,10 +3192,19 @@ impl Renderer {
                                 operation: wgpu::BlendOperation::Max,
                             },
                         };
+                        // A particle's shader multiplies by its own alpha, whichever way it blends.
+                        let (picture, added) = match (fs, additive) {
+                            ("fs_particle", _) => (
+                                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                            ),
+                            (_, true) => (blend_add, ADDED_BLEND),
+                            (_, false) => (blend_alpha, ADDED_OVER),
+                        };
                         let sorted = [
-                            target(HDR, if additive { blend_add } else { blend_alpha }, true),
+                            target(HDR, picture, true),
                             target(wgpu::TextureFormat::R8Unorm, most, true),
-                            target(ADDED, if additive { ADDED_BLEND } else { ADDED_OVER }, true),
+                            target(ADDED, added, true),
                         ];
                         // Under `oit` additive light goes to a target of its own, laid on top afterwards.
                         let three = [
@@ -3191,6 +3215,9 @@ impl Renderer {
                         ];
                         let targets: &[Option<wgpu::ColorTargetState>] =
                             if oit { &three } else { &sorted };
+                        // A small card's corners stand in the particles' buffer.
+                        let buffers = [Some(vertex_layout.clone())];
+                        let buffers = &buffers[usize::from(vs == "vs_card")..];
                         gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
                             label: Some(label),
                             layout: Some(&forward_layout),
@@ -3198,7 +3225,7 @@ impl Renderer {
                                 module: &forward_module,
                                 entry_point: Some(vs),
                                 compilation_options: Default::default(),
-                                buffers: &[Some(vertex_layout.clone())],
+                                buffers,
                             },
                             primitive: wgpu::PrimitiveState {
                                 front_face: wgpu::FrontFace::Ccw,
@@ -3245,13 +3272,7 @@ impl Renderer {
         ];
         let particle_pipelines = [
             forward("particles", "vs_particle", "fs_particle", false, false),
-            forward(
-                "particles additive",
-                "vs_particle",
-                "fs_particle",
-                true,
-                false,
-            ),
+            forward("particle cards", "vs_card", "fs_particle", false, false),
         ];
         let particle_oit_pipelines = [
             forward(
@@ -3262,10 +3283,10 @@ impl Renderer {
                 true,
             ),
             forward(
-                "particles additive oit",
-                "vs_particle",
+                "particle cards oit",
+                "vs_card",
                 "fs_particle_oit",
-                true,
+                false,
                 true,
             ),
         ];
@@ -4789,6 +4810,7 @@ impl Renderer {
             particles_drawn: 0,
             particle_draws: 0,
             particle_buffer,
+            card_indices,
             particle_pipelines,
             particle_oit_pipelines,
             web_pipelines,
@@ -6628,9 +6650,14 @@ impl Renderer {
             !batches.is_empty() || blobs.1 > 0 || hazes.1 > 0 || puffs.1 > 0 || bolts.1 > 0
         }) {
             let mut bytes = p.bytes();
+            crate::particles::mark_cards(&mut bytes, &p.batches);
             crate::particles::move_joined(&mut bytes, &moved);
             crate::particles::mark_halves(&mut bytes, &half_runs);
             gpu.queue.write_buffer(&self.particle_buffer, 0, &bytes);
+            if !p.card_corners.is_empty() {
+                gpu.queue
+                    .write_buffer(&self.particle_buffer, CARDS_AT, &p.card_corners);
+            }
         }
         let buckets = scene.buckets();
         let mut enc = gpu
@@ -7851,14 +7878,14 @@ impl Renderer {
                     current = None;
                     continue;
                 }
-                let (d, instances) = if object {
+                let (d, instances, card) = if object {
                     let entry = sorted_base + u32::try_from(i).unwrap_or(0);
                     i += 1;
-                    (sorted[i - 1].1, entry..entry + 1)
+                    (sorted[i - 1].1, entry..entry + 1, false)
                 } else {
                     let b = batches[j];
                     j += 1;
-                    (b.draw, b.first..b.first + b.count)
+                    (b.draw, b.first..b.first + b.count, b.card.is_some())
                 };
                 if object
                     && (d.pipeline == PipelineKind::Ice
@@ -7875,14 +7902,16 @@ impl Renderer {
                 } else {
                     d
                 };
+                // A particle's says how its corners are read, as its shader does either blend.
                 let additive = d.pipeline == PipelineKind::Additive;
+                let which = if object { additive } else { card };
                 let web = d.pipeline == PipelineKind::Web;
                 if web && !self.webs.on {
                     continue;
                 }
-                if current != Some((object, additive, web)) {
-                    current = Some((object, additive, web));
-                    let k = usize::from(additive);
+                if current != Some((object, which, web)) {
+                    current = Some((object, which, web));
+                    let k = usize::from(which);
                     let p = match (object, oit) {
                         _ if web => Some(&self.web_pipelines[usize::from(oit)]),
                         (true, false) => self
@@ -7897,6 +7926,17 @@ impl Renderer {
                     if let Some(p) = p {
                         pass.set_pipeline(p);
                     }
+                    if card {
+                        pass.set_index_buffer(
+                            self.card_indices.slice(..),
+                            wgpu::IndexFormat::Uint16,
+                        );
+                    } else {
+                        pass.set_index_buffer(
+                            scene.indices.buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                    }
                 }
                 if labelled {
                     let what = if object { "object" } else { "particles" };
@@ -7906,7 +7946,12 @@ impl Renderer {
                         instances.len()
                     ));
                 }
-                pass.draw_indexed(d.first_index..d.first_index + d.index_count, 0, instances);
+                if card {
+                    #[allow(clippy::cast_possible_truncation)] // 6
+                    pass.draw_indexed(0..crate::particles::CARD_INDICES.len() as u32, 0, instances);
+                } else {
+                    pass.draw_indexed(d.first_index..d.first_index + d.index_count, 0, instances);
+                }
             }
             // The waterfalls' pieces nearer than all of it.
             if fall < falls_drawn {

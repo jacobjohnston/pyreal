@@ -2,8 +2,8 @@
 //! one multi-draw. On Windows each indirect call costs the processor about as much as a draw that
 //! draws nothing, and most buckets draw nothing.
 //!
-//! Direct3D 12 and Vulkan only. It is the plain multi-draw, never the counted one, and a Vulkan
-//! device without multi-draw gets single draws from wgpu. `draws` in `diagnose.txt`
+//! It is the plain multi-draw, never the counted one, and a Vulkan device without multi-draw gets
+//! single draws from wgpu, as Metal does for runs of at most [`MOST`]. `draws` in `diagnose.txt`
 //! ([`crate::diagnose`]) or a device reset this week ([`crate::gpu_reset`]) turns it off, and so
 //! does a card that draws the pattern of [`draws_right`] wrong.
 
@@ -13,8 +13,13 @@ use crate::scene::ARGS_SIZE;
 /// Whether a renderer on `backend` starts with bulk drawing on.
 #[must_use]
 pub fn wanted(backend: wgpu::Backend, turned_off: bool, reset_lately: bool) -> bool {
-    matches!(backend, wgpu::Backend::Dx12 | wgpu::Backend::Vulkan) && !turned_off && !reset_lately
+    use wgpu::Backend::{Dx12, Metal, Vulkan};
+    matches!(backend, Dx12 | Vulkan | Metal) && !turned_off && !reset_lately
 }
+
+/// The most draws one call takes: from 512, wgpu has Metal's card write the draws itself
+/// (`ICB_MIN_DRAW_COUNT`), which not every Mac does right.
+pub const MOST: u32 = 511;
 
 /// The check's shader.
 #[must_use]
@@ -138,6 +143,14 @@ impl Run {
         ended
     }
 
+    /// The calls it goes out in, at most [`MOST`] draws each.
+    pub fn calls(self) -> impl Iterator<Item = Run> {
+        (0..self.count).step_by(MOST as usize).map(move |k| Run {
+            first: self.first + u64::from(k),
+            count: MOST.min(self.count - k),
+        })
+    }
+
     /// Ends the run, returning it unless it is empty.
     pub fn end(&mut self) -> Option<Run> {
         let ended = std::mem::take(self);
@@ -183,13 +196,12 @@ impl<'a> Sender<'a> {
     }
 
     fn send(&mut self, pass: &mut wgpu::RenderPass<'_>, run: Option<Run>) {
-        let Some(Run { first, count }) = run else {
-            return;
-        };
-        self.calls += 1;
-        match count {
-            1 => pass.draw_indexed_indirect(self.args, first * ARGS_SIZE),
-            n => pass.multi_draw_indexed_indirect(self.args, first * ARGS_SIZE, n),
+        for Run { first, count } in run.into_iter().flat_map(Run::calls) {
+            self.calls += 1;
+            match count {
+                1 => pass.draw_indexed_indirect(self.args, first * ARGS_SIZE),
+                n => pass.multi_draw_indexed_indirect(self.args, first * ARGS_SIZE, n),
+            }
         }
     }
 }

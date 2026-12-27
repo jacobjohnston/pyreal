@@ -16,6 +16,8 @@ struct Particle {
     // 1 - translucency; a creature's light's colour word (`glow::Glow::word`); a fire puff's
     // colour (`particles::fire_word`).
     alpha: f32,
+    // Bit 0 (any bit, for what no card draws): in a cell; bit 1: added to what is behind it; bits
+    // 2 up: its card's place past the particles (`particles::mark_cards`).
     cell: u32,
     // 1: one sprite standing for a lamp's light; 2: smoke; 3: fire; bits 2-11 its age (of
     // 1023); 4096: mist; bits 13-29 its seed; bit 30 a creature's light, bit 31 its being a star
@@ -26,6 +28,9 @@ struct Particle {
 }
 
 @group(1) @binding(5) var<storage, read> particles: array<Particle>;
+
+// Where the small cards' corners start: past the most particles (`particles::MAX_PARTICLES`).
+const CARDS_AT: u32 = 32768u;
 
 // How deep, metres a unit of scale, a particle fades out into what stands behind it.
 const SOFT_DEPTH: f32 = 0.2;
@@ -50,6 +55,7 @@ struct PartOut {
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) material: u32,
     @location(3) @interpolate(flat) alpha: f32,
+    // Bit 0: in a cell; bit 1: added.
     @location(4) @interpolate(flat) cell: u32,
     @location(5) @interpolate(flat) size: f32,
     @location(6) @interpolate(flat) flags: u32,
@@ -88,7 +94,7 @@ fn lit_once(p: Particle, at: vec3<f32>, out: ptr<function, PartOut>) {
     let c = frame.view_proj * vec4<f32>(at, 1.0);
     let px = (c.xy / max(c.w, 1e-6) * vec2<f32>(0.5, -0.5) + 0.5) * frame.params.zw;
     let v = normalize(frame.camera.xyz - at);
-    let bits = G_FOLIAGE | select(0u, G_INDOOR, p.cell != 0u);
+    let bits = G_FOLIAGE | select(0u, G_INDOOR, (p.cell & 1u) != 0u);
     if (smoke) {
         (*out).lit = vec4<f32>(2.0, 0.0, 0.0, 0.0);
         (*out).l0 = forward_light(SMOKE_ALBEDO, at, vec3<f32>(1.0, 0.0, 0.0), v, 1.0, 0.0, 0.0, bits, px);
@@ -100,9 +106,11 @@ fn lit_once(p: Particle, at: vec3<f32>, out: ptr<function, PartOut>) {
         return;
     }
     (*out).lit = vec4<f32>(1.0, 0.0, 0.0, 0.0);
-    let none = forward_light(vec3<f32>(0.0), at, v, v, 0.9, 0.0, 0.0, bits, px);
+    // Black and white take the same light: it is looked up once.
+    let r = forward_reaching(vec3<f32>(0.04), at, v, v, 0.9, bits, px);
+    let none = forward_shaded(vec3<f32>(0.0), v, v, 0.9, 0.0, 0.0, bits, r);
     (*out).l0 = none;
-    (*out).l1 = forward_light(vec3<f32>(1.0), at, v, v, 0.9, 0.0, 0.0, bits, px) - none;
+    (*out).l1 = forward_shaded(vec3<f32>(1.0), v, v, 0.9, 0.0, 0.0, bits, r) - none;
 }
 
 // A smoke billow's light at normal `n`, from its six sides' light.
@@ -176,9 +184,30 @@ const MOTE_STRENGTH: f32 = 1.5;
 
 @vertex
 fn vs_particle(v: VsIn, @builtin(instance_index) i: u32) -> PartOut {
+    return particle_corner(v.position, v.uv, i);
+}
+
+// A particle on a small card, whose corners stand in the particles' buffer: particles on any of
+// them are one draw (`particles::Particles::keep_corners`).
+@vertex
+fn vs_card(@builtin(vertex_index) k: u32, @builtin(instance_index) i: u32) -> PartOut {
+    let three = particles[CARDS_AT + (particles[i].cell >> 2u) * 2u + k / 3u];
+    var row = three.m0;
+    var v = bitcast<f32>(three.material);
+    if (k % 3u == 1u) {
+        row = three.m1;
+        v = three.alpha;
+    } else if (k % 3u == 2u) {
+        row = three.m2;
+        v = bitcast<f32>(three.cell);
+    }
+    return particle_corner(row.xyz, vec2<f32>(row.w, v), i);
+}
+
+fn particle_corner(position: vec3<f32>, uv: vec2<f32>, i: u32) -> PartOut {
     let p = particles[i];
     let m = billboard(array<vec4<f32>, 3>(p.m0, p.m1, p.m2), (p.material >> 24u) & 0x7Fu);
-    var world = xform(m[0], m[1], m[2], v.position);
+    var world = xform(m[0], m[1], m[2], position);
     let center = vec3<f32>(p.m0.w, p.m1.w, p.m2.w);
     let beam = is_beam(p.flags);
     let mote = (p.flags & MOTE) == MOTE && !beam;
@@ -194,16 +223,16 @@ fn vs_particle(v: VsIn, @builtin(instance_index) i: u32) -> PartOut {
         let streak = vec3<f32>(p.m1.y, p.m2.z, p.m2.x);
         let long = grown + length(streak) * 0.5;
         thinned = min(MOTE_STRENGTH * r * r / (grown * sqrt(grown * long)), 1.0);
-        world = mote_card(center, grown, streak, v.uv);
+        world = mote_card(center, grown, streak, uv);
     } else if ((p.flags & 4096u) != 0u && !is_shard(p.flags) && !is_sigil(p.flags)) {
-        world = mist_card(center, length(p.m0.xyz), v.uv);
+        world = mist_card(center, length(p.m0.xyz), uv);
     } else if ((p.flags >> 30u) == 2u) {
-        world = beacon_card(p, world, v.uv);
+        world = beacon_card(p, world, uv);
     }
     var out: PartOut;
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.world = world;
-    out.uv = v.uv;
+    out.uv = uv;
     // Its material, and bit 31: its card fades out toward its edge (`particles::Sprite::soft`).
     out.material = p.material & 0x80FFFFFFu;
     out.alpha = p.alpha;
@@ -229,7 +258,7 @@ fn vs_particle(v: VsIn, @builtin(instance_index) i: u32) -> PartOut {
         // Its way out, which it is lit by.
         out.glow = vec4<f32>(normalize(vec3<f32>(p.m0.y, p.m1.y, p.m2.y)), 0.0);
     }
-    out.cell = p.cell;
+    out.cell = p.cell & 3u;
     out.size = length(p.m0.xyz);
     out.flags = p.flags;
     out.center = center;
@@ -261,7 +290,7 @@ fn mote_seen(in: PartOut, soft: f32) -> Seen {
         discard;
     }
     let dir = normalize(in.world - frame.camera.xyz);
-    let indoor = in.cell != 0u;
+    let indoor = (in.cell & 1u) != 0u;
     let bits = G_FOLIAGE | select(0u, G_INDOOR, indoor);
     // Dust scatters the sun ahead of it: it glints as the eye looks toward the light.
     let l = frame.sun_dir.xyz;
@@ -365,7 +394,7 @@ fn smoke_seen(in: PartOut, soft: f32) -> Seen {
     let n = normalize(right * (q.x - g.x * 0.25) + up * (q.y - g.y * 0.25) - dir * bulge);
     let sun = vec2<f32>(dot(frame.sun_dir.xyz, right), dot(frame.sun_dir.xyz, up));
     let shade = smoke_density(q + sun * 0.3, age, seed);
-    let indoor = in.cell != 0u;
+    let indoor = (in.cell & 1u) != 0u;
     let bits = G_FOLIAGE | select(0u, G_INDOOR, indoor);
     var light = smoke_light_at(in, n);
     if (in.lit.x != 2.0) {
@@ -467,7 +496,7 @@ fn mist_seen(in: PartOut) -> Seen {
         tint *= textureSampleLevel(textures[m.tex_base], samp_repeat, vec2<f32>(0.5), 16.0).rgb;
     }
     tint = mix(vec3<f32>(1.0), tint / max(max(tint.r, max(tint.g, tint.b)), 1e-4), 0.4);
-    let indoor = in.cell != 0u;
+    let indoor = (in.cell & 1u) != 0u;
     let bits = G_FOLIAGE | select(0u, G_INDOOR, indoor);
     let lit = forward_light(MIST_ALBEDO * tint, mid, vec3<f32>(0.0, 0.0, 1.0), -dir, 1.0, 0.0, 0.0, bits,
                             in.clip.xy);
@@ -928,7 +957,7 @@ fn particle_seen(in: PartOut, front: bool) -> Seen {
         a *= 1.0 - smoothstep(PICTURE_EDGE, 1.0, max(q.x, q.y));
     }
     let dir = normalize(in.world - frame.camera.xyz);
-    let indoor = in.cell != 0u;
+    let indoor = (in.cell & 1u) != 0u;
     var out: Seen;
     out.additive = (m.flags & M_ADDITIVE) != 0u;
     if (out.additive) {
@@ -985,6 +1014,14 @@ fn fs_particle(in: PartOut, @builtin(front_facing) front: bool) -> SortedOut {
     var out = sorted_seen(s.colour, s.additive, s.fixed);
     if (!is_beam(in.flags) && ((in.flags & 3u) == 2u || (in.flags & 4096u) != 0u)) {
         out.reactive = vec4<f32>(clamp(out.colour.a * SOFT_REACTIVE, 0.0, 1.0));
+    }
+    // One blend for both kinds: each multiplied by its own alpha, an added one covering nothing.
+    let added = (in.cell & 2u) != 0u;
+    out.colour = vec4<f32>(out.colour.rgb * out.colour.a, select(out.colour.a, 0.0, added));
+    if (!added) {
+        out.added = vec4<f32>(out.added.rgb * out.added.a, out.added.a);
+    } else {
+        out.added.a = 0.0;
     }
     return out;
 }

@@ -113,34 +113,33 @@ impl SceneSelectionPhysics {
     /// snapshot is built to answer.
     #[must_use]
     pub fn new(origin: Option<&Position>, stream: &crate::objects::ObjectStream) -> Self {
-        let mut table = BTreeMap::new();
         let Some(at) = origin else {
-            return Self { table };
+            return Self {
+                table: BTreeMap::new(),
+            };
         };
-        for (id, p) in stream.presences() {
+        // In id order, so the table is made whole.
+        let table = stream.presences().filter_map(|(id, p)| {
             // The object's state word, from the one table that holds it. An object the game table does not
             // hold takes `PhysicsPresence::default()`'s zero word, which answers "not cloaked,
             // reports as an object" — the same answer a zero descriptor word gives.
             let state = stream.physics_state(id).unwrap_or(0);
             // An object with no cell — the third of the player-space conversion's three zero returns.
-            let Some(pos) = p.position.as_ref() else {
-                continue;
-            };
+            let pos = p.position.as_ref()?;
             let v = pyreal_physics::math::localtolocal(at, pos, Vec3::ZERO);
-            table.insert(
-                id,
-                SelectionPhysics {
-                    player_space: (v.x, v.y, v.z),
-                    // The filter is `state & 0x100000`: the `CLOAKED_PS` bit in the physics
-                    // state word, confirmed against retail.
-                    cloaked: state & CLOAKED_PS != 0,
-                    // The same shape with `0x200000`, read only by the `CompassItem` arm.
-                    reports_collisions_as_environment: state & REPORT_COLLISIONS_AS_ENVIRONMENT_PS
-                        != 0,
-                },
-            );
+            let facts = SelectionPhysics {
+                player_space: (v.x, v.y, v.z),
+                // The filter is `state & 0x100000`: the `CLOAKED_PS` bit in the physics
+                // state word, confirmed against retail.
+                cloaked: state & CLOAKED_PS != 0,
+                // The same shape with `0x200000`, read only by the `CompassItem` arm.
+                reports_collisions_as_environment: state & REPORT_COLLISIONS_AS_ENVIRONMENT_PS != 0,
+            };
+            Some((id, facts))
+        });
+        Self {
+            table: table.collect(),
         }
-        Self { table }
     }
 
     /// The stored position plus the conversion — the closure the selection walk calls once per

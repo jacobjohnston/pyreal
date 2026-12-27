@@ -667,6 +667,7 @@ fn an_emissary_is_a_figure_of_light_that_lights_nothing() {
             Some(pyreal_engine::particles::Sprite {
                 mesh: pyreal_engine::scene::MeshId(0),
                 draws: Vec::new(),
+                cards: Vec::new(),
                 mode: 0,
                 reach: 100.0,
                 tone: pyreal_engine::lamps::Tone::default(),
@@ -1439,6 +1440,7 @@ fn a_ring_waves_dressing_fades_out_once_it_stops() {
     let sprite = || pyreal_engine::particles::Sprite {
         mesh: pyreal_engine::scene::MeshId(0),
         draws: Vec::new(),
+        cards: Vec::new(),
         mode: 0,
         reach: 100.0,
         tone: pyreal_engine::lamps::Tone::default(),
@@ -1636,6 +1638,7 @@ fn a_ring_casts_waves_draw_one_spinning_ring_in_place_of_their_bands() {
     let sprite = || pyreal_engine::particles::Sprite {
         mesh: pyreal_engine::scene::MeshId(0),
         draws: Vec::new(),
+        cards: Vec::new(),
         mode: 0,
         reach: 100.0,
         tone: pyreal_engine::lamps::Tone::default(),
@@ -1748,6 +1751,7 @@ fn acid_strikes_cast_all_round_draw_as_the_acid_ring() {
     let sprite = || pyreal_engine::particles::Sprite {
         mesh: pyreal_engine::scene::MeshId(0),
         draws: Vec::new(),
+        cards: Vec::new(),
         mode: 0,
         reach: 100.0,
         tone: pyreal_engine::lamps::Tone::default(),
@@ -1941,6 +1945,7 @@ fn a_thing_gathered_unseen_keeps_only_its_lights() {
     let sprite = || pyreal_engine::particles::Sprite {
         mesh: pyreal_engine::scene::MeshId(0),
         draws: Vec::new(),
+        cards: Vec::new(),
         mode: 0,
         reach: 100.0,
         tone: pyreal_engine::lamps::Tone::default(),
@@ -2098,6 +2103,7 @@ fn a_vent_placed_twice_in_one_place_draws_its_gas_once_for_both() {
     let sprite = pyreal_engine::particles::Sprite {
         mesh: pyreal_engine::scene::MeshId(0),
         draws: Vec::new(),
+        cards: Vec::new(),
         mode: 0,
         reach: 100.0,
         tone: pyreal_engine::lamps::tone(&store, picture),
@@ -2578,6 +2584,7 @@ fn snow_worn_over_a_solid_body_is_drawn_as_pictures() {
             snow.0,
             Some(pyreal_engine::particles::Sprite {
                 mesh: pyreal_engine::scene::MeshId(0),
+                cards: Vec::new(),
                 draws: vec![pyreal_engine::scene::Draw {
                     first_index: 0,
                     index_count: 0,
@@ -2681,6 +2688,7 @@ fn a_solid_bodys_sparks_and_flames_light_what_is_round_it() {
                     id.0,
                     Some(pyreal_engine::particles::Sprite {
                         mesh: pyreal_engine::scene::MeshId(0),
+                        cards: Vec::new(),
                         draws: vec![pyreal_engine::scene::Draw {
                             first_index: 0,
                             index_count: 0,
@@ -2759,6 +2767,7 @@ fn a_festival_stones_haze_is_no_fire() {
     let sprite = |id: DataId| pyreal_engine::particles::Sprite {
         mesh: pyreal_engine::scene::MeshId(0),
         draws: Vec::new(),
+        cards: Vec::new(),
         mode: 0,
         reach: 1.0,
         tone: lamps::tone(&store, id),

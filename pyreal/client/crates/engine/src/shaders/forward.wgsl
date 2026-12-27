@@ -18,9 +18,15 @@ const ADDITIVE_MOST: f32 = 2.5;
 // The sun's share `forward_light` last found, below 0 where it did not look.
 var<private> forward_sun: f32 = -1.0;
 
-// The light a translucent point takes, pre-exposed (no fog or air yet).
-fn forward_light(albedo: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32,
-                 metal: f32, emissive: f32, bits: u32, px: vec2<f32>) -> vec3<f32> {
+// What reaches a translucent point: the sun's share, the lamps' light and the probes'.
+struct Reaching {
+    sun: f32,
+    lamp: LampLight,
+    bounce: vec4<f32>,
+}
+
+fn forward_reaching(f0: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32,
+                    bits: u32, px: vec2<f32>) -> Reaching {
     let depth = view_depth_at(world);
     var sun_vis = 1.0;
     if (has(F_SHADOWS) && (bits & G_INDOOR) == 0u && dot(n, frame.sun_dir.xyz) > -0.2) {
@@ -29,8 +35,7 @@ fn forward_light(albedo: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>
     }
     var lamp = LampLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
     if (has(F_LAMPS)) {
-        lamp = lamp_light(world, n, v, rough, mix(vec3<f32>(0.04), albedo, metal), bits, depth, px,
-                          false);
+        lamp = lamp_light(world, n, v, rough, f0, bits, depth, px, false);
     } else if ((bits & G_INDOOR) != 0u && has(F_PHYSICAL)) {
         lamp.diffuse = max(room_floor(vec3<f32>(0.0), vec3<f32>(0.0)), vec3<f32>(0.0));
     }
@@ -38,9 +43,22 @@ fn forward_light(albedo: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>
     if (has(F_GI)) {
         bounce = probe_light(world, n, (bits & G_INDOOR) != 0u);
     }
-    return shade_lit(albedo, n, v, rough, metal, emissive, bits | G_GLOWS, sun_vis, 1.0, lamp.diffuse,
-                     bounce)
-        + lamp.specular + albedo * lamp.glow * (LAMP_GLOW / max(pre_exposure(), 1e-6));
+    return Reaching(sun_vis, lamp, bounce);
+}
+
+// The light of `r` a surface of colour `albedo` turns to the eye.
+fn forward_shaded(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, metal: f32,
+                  emissive: f32, bits: u32, r: Reaching) -> vec3<f32> {
+    return shade_lit(albedo, n, v, rough, metal, emissive, bits | G_GLOWS, r.sun, 1.0,
+                     r.lamp.diffuse, r.bounce)
+        + r.lamp.specular + albedo * r.lamp.glow * (LAMP_GLOW / max(pre_exposure(), 1e-6));
+}
+
+// The light a translucent point takes, pre-exposed (no fog or air yet).
+fn forward_light(albedo: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32,
+                 metal: f32, emissive: f32, bits: u32, px: vec2<f32>) -> vec3<f32> {
+    let r = forward_reaching(mix(vec3<f32>(0.04), albedo, metal), world, n, v, rough, bits, px);
+    return forward_shaded(albedo, n, v, rough, metal, emissive, bits, r);
 }
 
 // An additive picture's light, pre-exposed: as bright as a flame, never dimmer on screen than

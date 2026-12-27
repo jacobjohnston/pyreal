@@ -1,6 +1,7 @@
 //! A burst of dressed people the server sends at once (a dungeon's next rooms coming into the
 //! server's view: its Wardens, shopkeepers and players) is dressed over several frames, nearest
-//! first, so no frame stalls on it, their pictures decoded off the frame while they wait unseen.
+//! first, so no frame stalls on it, their models read and their pictures decoded off the frame
+//! while they wait unseen.
 //! Fixture: the retail dats, a graphics device and the recorded sessions' object creates.
 
 use std::time::{Duration, Instant};
@@ -162,6 +163,15 @@ fn one_a_frame(app: &mut App) {
         .dress_budget = Some(Duration::ZERO);
 }
 
+/// Waits for the models being read off the frame.
+fn parts_read(app: &mut App) {
+    let start = Instant::now();
+    while app.renderer_mut().loader.parts_waiting() > 0 {
+        assert!(start.elapsed() < Duration::from_secs(30), "the models come");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn a_burst_while_playing_is_dressed_over_frames_nearest_first() {
     let _gpu = gpu_lock();
@@ -185,10 +195,13 @@ fn a_burst_while_playing_is_dressed_over_frames_nearest_first() {
             .collect()
     };
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(
+        order.iter().all(|&(_, id)| !showing(&app, id)),
+        "their models are read off the frame first"
+    );
+    parts_read(&mut app);
     for n in 0..order.len() {
-        if n > 0 {
-            assert!(app.frame());
-        }
+        assert!(app.frame());
         let shown: Vec<bool> = order.iter().map(|&(_, id)| showing(&app, id)).collect();
         let want: Vec<bool> = (0..order.len()).map(|k| k <= n).collect();
         assert_eq!(
@@ -219,9 +232,9 @@ fn a_burst_with_the_land_is_dressed_at_once() {
     }
 }
 
-/// New people coming while playing have their pictures decoded off the frame: the frame they come
-/// in makes none of them, they wait unseen until their pictures are uploaded over the frames after,
-/// and then come into view.
+/// New people coming while playing have their models read and their pictures decoded off the frame:
+/// the frame they come in makes none of them, they wait unseen until their pictures are uploaded
+/// over the frames after, and then come into view.
 #[test]
 fn a_burst_while_playing_waits_unseen_for_pictures_made_off_the_frame() {
     let _gpu = gpu_lock();
@@ -236,8 +249,16 @@ fn a_burst_while_playing_waits_unseen_for_pictures_made_off_the_frame() {
     create_all(&mut app, &bodies, 0x7100_0000, 10.0);
     let first = step(&mut app);
     assert_eq!(
-        first.pictures, 0,
-        "no picture is made in the frame they come"
+        (first.pictures, first.meshes),
+        (0, 0),
+        "nothing is made in the frame they come"
+    );
+    parts_read(&mut app);
+    let dressed = step(&mut app);
+    assert!(dressed.meshes > 0, "their models are put in once read");
+    assert_eq!(
+        dressed.pictures, 0,
+        "no picture is made in the frame they are dressed"
     );
     assert!(
         app.renderer().loader.pictures_waiting() > 0,

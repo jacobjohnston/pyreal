@@ -654,6 +654,7 @@ impl Bridge {
         // The pictures decoded off the frame for new objects: those ready uploaded within their
         // time; all of them when what comes is drawn at once.
         loader.pump_pictures(engine, budget.map(|_| PICTURE_UPLOAD));
+        let uploading = now.elapsed();
         let mut order: Vec<ObjectId> = ws
             .objects
             .iter()
@@ -681,7 +682,13 @@ impl Bridge {
         for id in order {
             let o = &ws.objects[&id];
             let first = !self.objects.contains_key(&id);
-            if first && budget.is_some_and(|b| dressing > b) {
+            // One is dressed each frame, whatever the pictures took.
+            let over = |b| dressing > std::time::Duration::ZERO && uploading + dressing > b;
+            if first && budget.is_some_and(over) {
+                // Its parts are read meanwhile.
+                let setup = self.setups.get(&id).copied();
+                let driver = o.sim.driver.borrow();
+                loader.parts_ready(&self.store, setup, parts_of(&driver));
                 continue;
             }
             // What it holds waits for its holder.
@@ -693,6 +700,11 @@ impl Bridge {
                     if waits {
                         continue;
                     }
+                }
+                let setup = self.setups.get(&id).copied();
+                let driver = o.sim.driver.borrow();
+                if !loader.parts_ready(&self.store, setup, parts_of(&driver)) {
+                    continue;
                 }
             }
             let began = first.then(std::time::Instant::now);
@@ -987,6 +999,7 @@ impl Bridge {
             }
             self.objects.insert(id, drawn);
             if let Some(t) = began {
+                loader.parts_drawn(parts_of(&o.sim.driver.borrow()));
                 dressing += t.elapsed();
             }
         }
@@ -1445,7 +1458,7 @@ impl Bridge {
                             loader.later_part(engine, &self.store, setup, *gfx)
                         })
                         .or_else(|| {
-                            let g = pyreal_engine::asset::object::near_mesh(&self.store, *gfx)?;
+                            let g = loader.near_of(&self.store, *gfx)?;
                             let own = parts.setup.as_ref().and_then(|s| s.parts.get(k)).copied();
                             let m = loader.mesh_worn(engine, &self.store, g, own, dress)?;
                             loader.link_degrades_dressed(engine, &self.store, m, g, false, dress);
@@ -1514,6 +1527,11 @@ impl Bridge {
             .particles
             .gather(driver, cell, offset, eye, shadow, held, pools);
     }
+}
+
+/// The graphics objects `driver`'s parts are drawn as.
+fn parts_of(driver: &pyreal_animation::MotionDriver) -> impl Iterator<Item = DataId> + '_ {
+    driver.part_array.parts.iter().map(|p| p.gfxobj_id)
 }
 
 /// Moving instance `i` with cell word `word` seen through the rooms its sphere reaches past its

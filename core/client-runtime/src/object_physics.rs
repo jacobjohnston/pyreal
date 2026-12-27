@@ -213,6 +213,38 @@ pub struct ObjectPhysicsStats {
     pub state_applied: u64,
 }
 
+/// One object's body and what was last handed to it.
+#[derive(Debug)]
+struct Body {
+    /// `PhysHandle` is an arena handle, so a stale one is a bug in this table
+    /// rather than a dangling pointer.
+    handle: PhysHandle,
+    /// The placement id its geometry was built at. A body whose object the
+    /// server has since re-posed is destroyed and re-made rather than left at the old hull, which
+    /// matches a placement-frame change's effect on the live part array.
+    posed: u32,
+    /// What was last handed to `set_position` and the message's `POSITION_TS`, so a frame that
+    /// re-reads the same message costs no `calc_cross_cells`. A newer message naming the same
+    /// position is handled again, as retail handles every one: the body may not be there.
+    placed: Option<(Position, u16)>,
+    /// The position, as [`Self::placed`] keeps it, that an object with no cell was last refused.
+    refused: Option<(Position, u16)>,
+    /// The `PhysicsState` word last written onto it.
+    ///
+    /// The diff is kept here rather than read back off the body because `PhysicsObj::new` sets
+    /// `HAS_PHYSICS_BSP_PS` from the geometry before the descriptor is applied, so "the body's
+    /// word" and "the word the server last sent" are legitimately different objects; comparing the
+    /// body against the presence would re-run `set_state` every frame for any object whose
+    /// geometry scan and wire word disagreed. They agree on all 837 recorded creates, which is
+    /// exactly why that must not be *assumed* here.
+    stated: u32,
+    /// The gameplay object's movement-restriction half as it was last
+    /// pushed onto it, kept for the same reason `stated` is: the diff decides whether to
+    /// write, and a house whose restriction data has not changed must not be re-written every
+    /// frame. `None` is a body that has been told it has no weenie.
+    restricted: Option<Option<pyreal_physics::obj::WeenieRestrictions>>,
+}
+
 /// The physics bodies of the server's objects, keyed by object id.
 ///
 /// One of these lives inside `ObjectStream`, because the two tables have exactly the same life:
@@ -228,35 +260,12 @@ pub struct ObjectPhysics {
     /// of one setup posed differently do not share a collision hull. Colliding at a pose the object
     /// is not drawn at shows up as nothing at all until someone walks into thin air.
     geometry: BTreeMap<(u32, u32), Option<Arc<SetupGeometry>>>,
-    /// The live bodies. `PhysHandle` is an arena handle, so a stale one is a bug in this table
-    /// rather than a dangling pointer.
-    handles: BTreeMap<ObjectId, PhysHandle>,
+    /// The live bodies, and what was last handed to each.
+    bodies: BTreeMap<ObjectId, Body>,
     /// Exact old handles retired at deletion, before a same-id presence can replace them.
     retired: Vec<PhysHandle>,
-    /// The placement id each body's geometry was built at. A body whose object the
-    /// server has since re-posed is destroyed and re-made rather than left at the old hull, which
-    /// matches a placement-frame change's effect on the live part array.
-    posed: BTreeMap<ObjectId, u32>,
-    /// What was last handed to `set_position` and the message's `POSITION_TS`, so a frame that
-    /// re-reads the same message costs no `calc_cross_cells`. A newer message naming the same
-    /// position is handled again, as retail handles every one: the body may not be there.
-    placed: BTreeMap<ObjectId, (Position, u16)>,
-    /// The position, as [`Self::placed`] keeps it, that each object with no cell was last refused.
-    refused: BTreeMap<ObjectId, (Position, u16)>,
-    /// The `PhysicsState` word last written onto each body.
-    ///
-    /// The diff is kept here rather than read back off the body because `PhysicsObj::new` sets
-    /// `HAS_PHYSICS_BSP_PS` from the geometry before the descriptor is applied, so "the body's
-    /// word" and "the word the server last sent" are legitimately different objects; comparing the
-    /// body against the presence would re-run `set_state` every frame for any object whose
-    /// geometry scan and wire word disagreed. They agree on all 837 recorded creates, which is
-    /// exactly why that must not be *assumed* here.
-    stated: BTreeMap<ObjectId, u32>,
-    /// The gameplay object's movement-restriction half as it was last
-    /// pushed onto each body, kept for the same reason `stated` is: the diff decides whether to
-    /// write, and a house whose restriction data has not changed must not be re-written every
-    /// frame. `None` is a body that has been told it has no weenie.
-    restricted: BTreeMap<ObjectId, Option<pyreal_physics::obj::WeenieRestrictions>>,
+    /// [`Body::restricted`] for the player, whose body is [`crate::character::Character`]'s.
+    own_restricted: Option<(ObjectId, Option<pyreal_physics::obj::WeenieRestrictions>)>,
     /// [`Self::report_key`] as it stood when the two log lines were last printed, so the pair goes
     /// out on a change and not once per frame.
     reported: Option<(usize, ObjectPhysicsStats, SetupPartStats)>,
@@ -288,13 +297,9 @@ impl Default for ObjectPhysics {
     fn default() -> Self {
         Self {
             geometry: BTreeMap::new(),
-            handles: BTreeMap::new(),
+            bodies: BTreeMap::new(),
             retired: Vec::new(),
-            posed: BTreeMap::new(),
-            placed: BTreeMap::new(),
-            refused: BTreeMap::new(),
-            stated: BTreeMap::new(),
-            restricted: BTreeMap::new(),
+            own_restricted: None,
             reported: None,
             report_gate: crate::report_gate::ReportGate::default(),
             lost: BTreeSet::new(),
@@ -304,6 +309,24 @@ impl Default for ObjectPhysics {
             mesh_collision: true,
             storage_class: None,
         }
+    }
+}
+
+/// `f` on each of `table`, or on those of `only` it holds.
+fn for_each_of<'a, V>(
+    table: &'a BTreeMap<ObjectId, V>,
+    only: Option<&[ObjectId]>,
+    mut f: impl FnMut(ObjectId, &'a V),
+) {
+    match only {
+        Some(ids) => {
+            for id in ids {
+                if let Some(v) = table.get(id) {
+                    f(*id, v);
+                }
+            }
+        }
+        None => table.iter().for_each(|(id, v)| f(*id, v)),
     }
 }
 
@@ -320,8 +343,7 @@ impl ObjectPhysics {
             }
         }
         // A later loaded cell must re-enter even when the saved wire position is unchanged.
-        self.placed.remove(&id);
-        self.refused.remove(&id);
+        self.forget_place(id);
         // **Latch, do NOT raise an edge.** The caller has already run the model half
         // of visibility departure, whose fourth line
         // queues this object for destruction in object maintenance
@@ -347,22 +369,32 @@ impl ObjectPhysics {
     /// Take out of the world every server object whose body moved into a block held without its
     /// static objects after it was placed, which the check in [`Self::sync`] cannot see. It waits
     /// as one placed there does: no cell, its position kept, retried by the next sync, and its
-    /// destruction scheduled unless it is placed again.
+    /// destruction scheduled unless it is placed again. Of `only`, where given.
     pub(crate) fn hold_out_of_blocks_loaded_ahead(
         &mut self,
         world: &mut PhysicsWorld,
+        only: Option<&[ObjectId]>,
     ) -> Vec<(ObjectId, Position)> {
-        let ahead: Vec<_> = self
-            .handles
-            .iter()
-            .filter(|(_, h)| {
-                world
-                    .get(**h)
-                    .and_then(|body| body.cell)
-                    .is_some_and(|cell| world.land().cells_loaded_ahead(cell.landblock()))
-            })
-            .map(|(id, h)| (*id, *h))
-            .collect();
+        // Most stand in one block: the last asked about answers for the next.
+        let mut last = None;
+        let mut loaded_ahead = |block| match last {
+            Some((b, ahead)) if b == block => ahead,
+            _ => {
+                let ahead = world.land().cells_loaded_ahead(block);
+                last = Some((block, ahead));
+                ahead
+            }
+        };
+        let mut ahead = Vec::new();
+        for_each_of(&self.bodies, only, |id, b| {
+            if world
+                .get(b.handle)
+                .and_then(|body| body.cell)
+                .is_some_and(|cell| loaded_ahead(cell.landblock()))
+            {
+                ahead.push((id, b.handle));
+            }
+        });
         let mut held = Vec::with_capacity(ahead.len());
         for (id, h) in ahead {
             if let Some(body) = world.get(h) {
@@ -373,8 +405,7 @@ impl ObjectPhysics {
             if let Some(body) = world.get_mut(h) {
                 body.transient_state.set_active_bit(false);
             }
-            self.placed.remove(&id);
-            self.refused.remove(&id);
+            self.forget_place(id);
             self.stats.unplaced += 1;
             if self.lost.insert(id) {
                 self.verdicts.push((id, true));
@@ -399,9 +430,16 @@ impl ObjectPhysics {
         };
         body.update_time = now;
         body.set_active(true, now); // Existing method retains the native STATIC_PS guard.
-        self.placed.remove(&id);
-        self.refused.remove(&id);
+        self.forget_place(id);
         true
+    }
+
+    /// The next sync places `id` whether or not the server has named a new position.
+    fn forget_place(&mut self, id: ObjectId) {
+        if let Some(b) = self.bodies.get_mut(&id) {
+            b.placed = None;
+            b.refused = None;
+        }
     }
 
     /// Complete visibility re-entry for a surviving body that the
@@ -449,14 +487,10 @@ impl ObjectPhysics {
 
     /// Capture identity now; an id-only deletion delayed until sync could destroy a replacement.
     pub(crate) fn retire(&mut self, id: ObjectId) {
-        if let Some(handle) = self.handles.remove(&id) {
-            self.retired.push(handle);
+        if let Some(b) = self.bodies.remove(&id) {
+            self.retired.push(b.handle);
         }
-        self.placed.remove(&id);
-        self.refused.remove(&id);
-        self.posed.remove(&id);
-        self.stated.remove(&id);
-        self.restricted.remove(&id);
+        self.own_restricted.take_if(|own| own.0 == id);
         self.lost.remove(&id);
     }
 
@@ -467,13 +501,9 @@ impl ObjectPhysics {
 
     /// The physics world was dropped: every handle into it, retired or live, goes with it.
     pub fn release_world(&mut self) {
-        self.handles.clear();
+        self.bodies.clear();
         self.retired.clear();
-        self.posed.clear();
-        self.placed.clear();
-        self.refused.clear();
-        self.stated.clear();
-        self.restricted.clear();
+        self.own_restricted = None;
         self.lost.clear();
         self.verdicts.clear();
     }
@@ -481,18 +511,18 @@ impl ObjectPhysics {
     /// The physics body of one object, for the tests and for anything that needs to name it.
     #[must_use]
     pub fn handle(&self, id: ObjectId) -> Option<PhysHandle> {
-        self.handles.get(&id).copied()
+        self.bodies.get(&id).map(|b| b.handle)
     }
 
     /// How many objects currently have a body.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.handles.len()
+        self.bodies.len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.handles.is_empty()
+        self.bodies.is_empty()
     }
 
     /// Bring the physics world into line with what the server has said.
@@ -521,12 +551,14 @@ impl ObjectPhysics {
         game: &pyreal_client_model::World,
         exclude: Option<ObjectId>,
     ) {
-        self.sync_retrying(store, world, presences, game, exclude, true);
+        self.sync_retrying(store, world, presences, game, exclude, true, None);
     }
 
     /// [`Self::sync`], trying an object refused where it stands again only with `retry`. A frame
     /// syncs after each message and once more before its physics, and one try a frame is enough: a
-    /// refused placement searches metres round the spot, and a crowd's messages are many.
+    /// refused placement searches metres round the spot, and a crowd's messages are many. With
+    /// `only`, no other object has changed since the last sync.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn sync_retrying(
         &mut self,
         store: &RetailDatStore,
@@ -535,6 +567,7 @@ impl ObjectPhysics {
         game: &pyreal_client_model::World,
         exclude: Option<ObjectId>,
         retry: bool,
+        only: Option<&[ObjectId]>,
     ) {
         for handle in self.retired.drain(..) {
             world.destroy(handle);
@@ -545,43 +578,47 @@ impl ObjectPhysics {
             .get_or_insert_with(|| storage_class(store));
         // 1. Gone: removed by `0xF747`, picked up (its position is now `None`), or the player's own
         //    object, which `Character` owns.
-        let dead: Vec<ObjectId> = self
-            .handles
-            .keys()
-            .copied()
-            .filter(|id| {
-                // The *wire's* word, not the body's. `Presence::position` is
-                // now republished off this very body, so asking it
-                // whether the object still has a position of its own would be asking the body
-                // about itself. The fact wanted here is the received-position handler's and the
-                // pickup event's: the server took the position away.
-                Some(*id) == exclude
-                    || presences.get(id).is_none_or(|p| {
-                        p.server_position.is_none()
-                            || p.parent.is_some()
-                            // The hull was built at one placement and the object is now drawn
-                            // at another, so it is rebuilt. Nothing on screen shows a stale hull,
-                            // which is exactly why it is checked rather than assumed constant.
-                            || self.posed.get(id) != Some(&p.placement)
-                    })
-            })
-            .collect();
+        let mut known = presences.iter().peekable();
+        let mut dead = Vec::new();
+        for_each_of(&self.bodies, only, |id, b| {
+            let presence = if only.is_some() {
+                presences.get(&id)
+            } else {
+                // Both tables are in id order.
+                while known.next_if(|(k, _)| **k < id).is_some() {}
+                known.peek().filter(|(k, _)| **k == id).map(|(_, p)| *p)
+            };
+            // The *wire's* word, not the body's. `Presence::position` is
+            // now republished off this very body, so asking it
+            // whether the object still has a position of its own would be asking the body
+            // about itself. The fact wanted here is the received-position handler's and the
+            // pickup event's: the server took the position away.
+            if Some(id) == exclude
+                || presence.is_none_or(|p| {
+                    p.server_position.is_none()
+                        || p.parent.is_some()
+                        // The hull was built at one placement and the object is now drawn
+                        // at another, so it is rebuilt. Nothing on screen shows a stale hull,
+                        // which is exactly why it is checked rather than assumed constant.
+                        || b.posed != p.placement
+                })
+            {
+                dead.push(id);
+            }
+        });
         for id in dead {
-            if let Some(h) = self.handles.remove(&id) {
+            if let Some(b) = self.bodies.remove(&id) {
                 // `leave_cell` and `remove_shadows_from_cells`.
-                world.destroy(h);
-                self.placed.remove(&id);
-                self.refused.remove(&id);
-                self.posed.remove(&id);
-                self.stated.remove(&id);
-                self.restricted.remove(&id);
+                world.destroy(b.handle);
                 self.lost.remove(&id);
                 self.stats.destroyed += 1;
             }
         }
 
         // 2. Here: created, and moved.
-        for (&id, p) in presences {
+        let mut here: Vec<(ObjectId, &Presence)> = Vec::new();
+        for_each_of(presences, only, |id, p| here.push((id, p)));
+        for (id, p) in here {
             if Some(id) == exclude {
                 continue;
             }
@@ -605,24 +642,30 @@ impl ObjectPhysics {
             // `PhysicsPresence::default()`'s word rather than being skipped, so a body is still
             // created and is still non-static, exactly as a zero descriptor word would make it.
             let state_word = game.physics(id).map_or(0, |q| q.state);
-            let h = match self.handles.get(&id).copied() {
-                Some(h) => h,
-                None => {
-                    if world.by_object_id(id).is_some() {
-                        self.stats.id_collision += 1;
-                        continue;
-                    }
-                    let Some(h) = self.spawn(store, world, id, p, state_word) else {
-                        continue;
-                    };
-                    self.handles.insert(id, h);
-                    self.posed.insert(id, p.placement);
-                    // `spawn` has just run `set_state` with this word; recorded, not counted.
-                    self.stated.insert(id, state_word);
-                    self.stats.created += 1;
-                    h
+            if !self.bodies.contains_key(&id) {
+                if world.by_object_id(id).is_some() {
+                    self.stats.id_collision += 1;
+                    continue;
                 }
+                let Some(handle) = self.spawn(store, world, id, p, state_word) else {
+                    continue;
+                };
+                let body = Body {
+                    handle,
+                    posed: p.placement,
+                    placed: None,
+                    refused: None,
+                    // `spawn` has just run `set_state` with this word; recorded, not counted.
+                    stated: state_word,
+                    restricted: None,
+                };
+                self.bodies.insert(id, body);
+                self.stats.created += 1;
+            }
+            let Some(kept) = self.bodies.get_mut(&id) else {
+                continue;
             };
+            let h = kept.handle;
             // **The second writer of the state word.**
             //
             // Smart-box state application sets the physics object's state on the
@@ -639,7 +682,7 @@ impl ObjectPhysics {
             // would drop all three and re-run `enter_world` for a door that merely became
             // ethereal. The client's own state application reaches straight into the existing object
             // for the same reason.
-            if self.stated.get(&id) != Some(&state_word) {
+            if kept.stated != state_word {
                 if let Some(o) = world.get_mut(h) {
                     let physical =
                         with_hidden_collision_side_effects(o.state(), PhysicsState(state_word));
@@ -652,7 +695,7 @@ impl ObjectPhysics {
                     // Part lights and NODRAW still belong to the renderer's copy. HIDDEN draw,
                     // child and script effects are handled in `world.rs`.
                     let _ = o.set_state(physical);
-                    self.stated.insert(id, state_word);
+                    kept.stated = state_word;
                     self.stats.state_applied += 1;
                 }
             }
@@ -668,13 +711,13 @@ impl ObjectPhysics {
             // this is written before the position below: a hook's very first placement must
             // already know it is a hook.
             let w = game.weenie(id).map(|w| weenie_restrictions(w, storage));
-            if self.restricted.get(&id) != Some(&w) {
+            if kept.restricted.as_ref() != Some(&w) {
                 world.set_weenie_restrictions(h, w.clone());
-                self.restricted.insert(id, w);
+                kept.restricted = Some(w);
                 self.stats.weenies_pushed += 1;
             }
-            if self.placed.get(&id) == Some(&(pos, p.position_ts))
-                || !retry && self.refused.get(&id) == Some(&(pos, p.position_ts))
+            if kept.placed == Some((pos, p.position_ts))
+                || !retry && kept.refused == Some((pos, p.position_ts))
             {
                 continue;
             }
@@ -711,7 +754,7 @@ impl ObjectPhysics {
             // position sent meanwhile would move it in.
             let outcome = if world.land().cells_loaded_ahead(pos.cell.landblock()) {
                 false
-            } else if self.placed.contains_key(&id) && !p.position_from_create {
+            } else if kept.placed.is_some() && !p.position_from_create {
                 let arm = world.move_or_teleport(h, &pos, p.teleported, p.contact);
                 match arm {
                     pyreal_physics::MoveOrTeleport::Teleported { .. } => {
@@ -740,8 +783,8 @@ impl ObjectPhysics {
                 Self::place(world, h, pos)
             };
             if outcome {
-                self.placed.insert(id, (pos, p.position_ts));
-                self.refused.remove(&id);
+                kept.placed = Some((pos, p.position_ts));
+                kept.refused = None;
                 self.stats.moved += 1;
                 // Cancel the scheduled destruction — the object has a cell again, so it
                 // comes back off the queue. Only for an id **this** latch doomed: retail's
@@ -789,8 +832,8 @@ impl ObjectPhysics {
                     body.store_position(&pos);
                     body.transient_state.set_active_bit(false);
                 }
-                self.placed.remove(&id);
-                self.refused.insert(id, (pos, p.position_ts));
+                kept.placed = None;
+                kept.refused = Some((pos, p.position_ts));
                 self.stats.unplaced += 1;
                 // The retry is only half of what retail does here; without the other half an
                 // object the client can never place would stay on the screen for the life of the
@@ -828,9 +871,10 @@ impl ObjectPhysics {
         if let Some(id) = exclude {
             if let Some(h) = world.by_object_id(id) {
                 let w = game.weenie(id).map(|w| weenie_restrictions(w, storage));
-                if self.restricted.get(&id) != Some(&w) {
-                    world.set_weenie_restrictions(h, w.clone());
-                    self.restricted.insert(id, w);
+                let known = (id, w);
+                if self.own_restricted.as_ref() != Some(&known) {
+                    world.set_weenie_restrictions(h, known.1.clone());
+                    self.own_restricted = Some(known);
                     self.stats.weenies_pushed += 1;
                 }
             }
@@ -894,7 +938,7 @@ impl ObjectPhysics {
     ///
     /// # What this key is a superset OF
     ///
-    /// Those lines read `handles.len()`, **ten** of [`ObjectPhysicsStats`]'s eleven counters
+    /// Those lines read `bodies.len()`, **ten** of [`ObjectPhysicsStats`]'s eleven counters
     /// (everything but `setup_undecodable`) and **three** of [`SetupPartStats`]'s eight. This key
     /// is **both whole structs** plus the count, so it is a superset
     /// by construction and stays one when somebody adds a counter to the line — which is the point:
@@ -905,8 +949,8 @@ impl ObjectPhysics {
     /// least reaches the log as the frame it happened on — and it is deliberate rather than a
     /// side effect of the whole-struct compare.
     ///
-    /// `handles.len()` **alone** would be only a *projection* of the line it gates:
-    /// `unplaced` and `id_collision` climb on objects that never entered `handles`, `state_applied`
+    /// `bodies.len()` **alone** would be only a *projection* of the line it gates:
+    /// `unplaced` and `id_collision` climb on objects that never entered `bodies`, `state_applied`
     /// climbs on objects already in it, and `created` + `destroyed` can both move in one sync while
     /// the map size holds still. The counters would advance and the line never print. **A
     /// diagnostic that can go quiet is worse than no diagnostic**, because its silence reads as
@@ -939,7 +983,7 @@ impl ObjectPhysics {
         s.no_contact_arm = magnitude(s.no_contact_arm);
         s.interpolate_arm = magnitude(s.interpolate_arm);
         s.snap_arm = magnitude(s.snap_arm);
-        (self.handles.len(), s, self.part_stats)
+        (self.bodies.len(), s, self.part_stats)
     }
 
     /// Create a body with the setup's collision half and the descriptor's `PhysicsState`.
@@ -1024,7 +1068,7 @@ impl ObjectPhysics {
     /// [`pyreal_world_data::land_source::DatLandSource`] loads a block on demand and caches it for ever, so
     /// `landblock()` alone answers "yes" for every block in Dereth. Without the residency check
     /// that would not merely leak the late arrivals — it would undo a landblock release on the
-    /// next frame. [`Self::leave_visibility`] clears the object's [`Self::placed`] memo on
+    /// next frame. [`Self::leave_visibility`] clears the object's [`Body::placed`] memo on
     /// purpose, so a cell loaded later can re-enter it;
     /// the next `ObjectStream::sync_physics_at` therefore retries `place` from the **unchanged
     /// wire position**, and against a land source that still answers for the released block that
@@ -1115,13 +1159,21 @@ mod tests {
         let geom = Arc::new(SetupGeometry::default());
         let mut physics = ObjectPhysics::new();
         let mut old = PhysicsWorld::new(land());
+        let body = |handle| Body {
+            handle,
+            posed: 0,
+            placed: None,
+            refused: None,
+            stated: 0,
+            restricted: None,
+        };
         let (live, gone) = (ObjectId(0x8000_0001), ObjectId(0x8000_0002));
         physics
-            .handles
-            .insert(live, old.create(live, Arc::clone(&geom), false));
+            .bodies
+            .insert(live, body(old.create(live, Arc::clone(&geom), false)));
         physics
-            .handles
-            .insert(gone, old.create(gone, Arc::clone(&geom), false));
+            .bodies
+            .insert(gone, body(old.create(gone, Arc::clone(&geom), false)));
         physics.retire(gone);
         drop(old);
         physics.release_world();
@@ -1257,9 +1309,21 @@ mod tests {
         ]
     }
 
-    // The defect: the throttle was `handles.len()`, so every one of these could climb with the map
+    /// The player's restrictions are pushed again once its id is retired, its next body being new.
+    #[test]
+    fn retiring_the_player_forgets_what_its_body_was_told() {
+        let mut physics = ObjectPhysics::new();
+        let (player, other) = (ObjectId(0x5000_0001), ObjectId(0x8000_0001));
+        physics.own_restricted = Some((player, None));
+        physics.retire(other);
+        assert!(physics.own_restricted.is_some());
+        physics.retire(player);
+        assert!(physics.own_restricted.is_none());
+    }
+
+    // The defect: the throttle was `bodies.len()`, so every one of these could climb with the map
     // size held still and the line that prints them never went out. `id_collision` is the sharpest
-    // — an object that collides never enters `handles` at all — and `created`/`destroyed` moving
+    // — an object that collides never enters `bodies` at all — and `created`/`destroyed` moving
     // together in one sync is the case the count cannot see even in principle.
     #[test]
     fn no_counter_the_line_prints_can_climb_without_moving_the_throttle() {
@@ -1273,7 +1337,7 @@ mod tests {
                 "{name} climbs and the log line stays silent"
             );
             // And the object count is genuinely unchanged, so the old throttle really could not
-            // have seen it: without this the test would pass against `handles.len()` alone.
+            // have seen it: without this the test would pass against `bodies.len()` alone.
             assert_eq!(
                 before.0,
                 o.report_key().0,

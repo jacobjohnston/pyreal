@@ -32,6 +32,128 @@ pub mod height_in {
     pub const SURFACE: u32 = 2;
 }
 
+/// One mip level of a picture, as a copy takes it.
+struct Level<'a> {
+    mip: u32,
+    bytes: &'a [u8],
+    /// Bytes a row of texels (or blocks), and rows.
+    row: u32,
+    rows: u32,
+    size: wgpu::Extent3d,
+}
+
+impl Level<'_> {
+    fn of<'t>(&self, texture: &'t wgpu::Texture) -> wgpu::TexelCopyTextureInfo<'t> {
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: self.mip,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        }
+    }
+}
+
+fn levels(pixels: &TexturePixels) -> impl Iterator<Item = Level<'_>> {
+    let block = if pixels.layout.is_block() { 4 } else { 1 };
+    pixels.levels.iter().enumerate().map(move |(mip, bytes)| {
+        let mip = u32::try_from(mip).unwrap_or(0);
+        let across = (pixels.width >> mip).max(1).div_ceil(block);
+        let rows = (pixels.height >> mip).max(1).div_ceil(block);
+        Level {
+            mip,
+            bytes,
+            row: across * pixels.layout.block_bytes(),
+            rows,
+            size: wgpu::Extent3d {
+                width: across * block,
+                height: rows * block,
+                depth_or_array_layers: 1,
+            },
+        }
+    })
+}
+
+fn empty_texture(device: &wgpu::Device, pixels: &TexturePixels) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: pixels.width,
+            height: pixels.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: u32::try_from(pixels.levels.len()).unwrap_or(1),
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: pixels.layout.wgpu_format(),
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// A picture's texture made on a worker thread, and the copy that fills it, for the frame's
+/// thread to submit ([`MaterialTable::place_textures`]).
+#[derive(Debug)]
+pub struct MadeTexture {
+    texture: wgpu::Texture,
+    copy: wgpu::CommandBuffer,
+    bytes: u64,
+}
+
+impl MadeTexture {
+    /// `pixels` in a buffer of its own: the queue's own writes hold a lock the frame waits for.
+    /// `None` on a device that is lost.
+    #[must_use]
+    pub fn new(device: &wgpu::Device, pixels: &TexturePixels) -> Option<Self> {
+        let pad = |row: u32| u64::from(row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
+        let texture = empty_texture(device, pixels);
+        let size: u64 = levels(pixels).map(|l| pad(l.row) * u64::from(l.rows)).sum();
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("picture"),
+            size,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        let mut copy = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("picture"),
+        });
+        {
+            let mut to = buffer.slice(..).get_mapped_range_mut().ok()?;
+            let mut at = 0;
+            for l in levels(pixels) {
+                let step = pad(l.row);
+                let mut row_at = at;
+                for row in l.bytes.chunks_exact(l.row as usize) {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let start = row_at as usize;
+                    to.slice(start..start + row.len()).copy_from_slice(row);
+                    row_at += step;
+                }
+                copy.copy_buffer_to_texture(
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buffer,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: at,
+                            #[allow(clippy::cast_possible_truncation)]
+                            bytes_per_row: Some(step as u32),
+                            rows_per_image: Some(l.rows),
+                        },
+                    },
+                    l.of(&texture),
+                    l.size,
+                );
+                at += step * u64::from(l.rows);
+            }
+        }
+        buffer.unmap();
+        Some(Self {
+            texture,
+            copy: copy.finish(),
+            bytes: pixels.byte_size() as u64,
+        })
+    }
+}
+
 /// Every texture the materials sample, and the records that point at them.
 #[derive(Debug)]
 pub struct MaterialTable {
@@ -315,50 +437,36 @@ impl MaterialTable {
 
     /// Uploads `pixels` into `slot`, reserved by [`Self::reserve_texture`].
     pub fn fill_texture(&mut self, gpu: &Gpu, slot: u32, pixels: &TexturePixels) {
-        let format = pixels.layout.wgpu_format();
-        let levels = u32::try_from(pixels.levels.len()).unwrap_or(1);
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: pixels.width,
-                height: pixels.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let block = if pixels.layout.is_block() { 4 } else { 1 };
-        for (level, bytes) in pixels.levels.iter().enumerate() {
-            let shift = u32::try_from(level).unwrap_or(0);
-            let w = (pixels.width >> shift).max(1);
-            let h = (pixels.height >> shift).max(1);
-            let (bw, bh) = (w.div_ceil(block), h.div_ceil(block));
+        let texture = empty_texture(&gpu.device, pixels);
+        for level in levels(pixels) {
             gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: shift,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                bytes,
+                level.of(&texture),
+                level.bytes,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(bw * pixels.layout.block_bytes()),
-                    rows_per_image: Some(bh),
+                    bytes_per_row: Some(level.row),
+                    rows_per_image: Some(level.rows),
                 },
-                wgpu::Extent3d {
-                    width: bw * block,
-                    height: bh * block,
-                    depth_or_array_layers: 1,
-                },
+                level.size,
             );
         }
-        let bytes = pixels.byte_size() as u64;
+        self.place_texture(slot, texture, pixels.byte_size() as u64);
+    }
+
+    /// Puts pictures made off the frame into their reserved slots.
+    pub fn place_textures(&mut self, gpu: &Gpu, made: Vec<(u32, MadeTexture)>) {
+        if made.is_empty() {
+            return;
+        }
+        let mut copies = Vec::with_capacity(made.len());
+        for (slot, m) in made {
+            copies.push(m.copy);
+            self.place_texture(slot, m.texture, m.bytes);
+        }
+        gpu.queue.submit(copies);
+    }
+
+    fn place_texture(&mut self, slot: u32, texture: wgpu::Texture, bytes: u64) {
         self.texture_bytes += bytes;
         crate::frame_work::note(|w| {
             w.textures += 1;

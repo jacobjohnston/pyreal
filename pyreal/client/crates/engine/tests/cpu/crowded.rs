@@ -2,9 +2,11 @@
 //! past a crowd's budget summed in place of marched.
 
 use glam::{Affine3A, Quat, Vec3};
+use pyreal_engine::asset::mesh::Vertex;
 use pyreal_engine::object_shaders::Effects;
 use pyreal_engine::particles::{
-    joined, move_joined, Batch, Drawn, Look, Particles, MAX_PARTICLES, PARTICLE_SIZE,
+    joined, mark_cards, move_joined, Batch, Drawn, Look, Particles, CARD_CORNERS, CARD_INDICES,
+    CARD_PIECES, CARD_SIZE, MAX_CARDS, MAX_PARTICLES, PARTICLE_SIZE,
 };
 use pyreal_engine::puffs::{DUST, STEAM};
 use pyreal_engine::scene::{Draw, PipelineKind};
@@ -18,9 +20,18 @@ fn batch(card: u32, pipeline: PipelineKind, first: u32, count: u32, distance: f3
             pipeline,
             marks: Effects::default(),
         },
+        card: None,
         first,
         count,
         distance,
+    }
+}
+
+/// [`batch`] with its card in the particles' buffer.
+fn carded(card: u32, pipeline: PipelineKind, first: u32, count: u32, distance: f32) -> Batch {
+    Batch {
+        card: Some(card),
+        ..batch(card, pipeline, first, count, distance)
     }
 }
 
@@ -60,6 +71,112 @@ fn light_of_one_card_is_one_draw_and_laid_pictures_keep_their_order() {
 }
 
 #[test]
+fn whatever_is_on_a_kept_card_is_one_draw_in_its_order() {
+    let (glow, laid) = (PipelineKind::Additive, PipelineKind::Translucent);
+    let run = [
+        carded(1, laid, 0, 2, 9.0),
+        carded(2, glow, 2, 1, 8.0),
+        carded(3, laid, 3, 1, 7.0),
+        carded(1, glow, 4, 1, 6.0),
+    ];
+    let (out, from) = joined(&run, &mut []);
+    assert_eq!(cards(&out), [(1, 0, 5)]);
+    assert_eq!(from, [(0, 2), (2, 1), (3, 1), (4, 1)]);
+    // Not past something drawn between, nor with a picture drawn from the pools.
+    assert_eq!(cards(&joined(&run, &mut [7.5]).0), [(1, 0, 3), (3, 3, 2)]);
+    let pooled = [run[0], batch(1, laid, 2, 1, 8.0), run[2]];
+    assert_eq!(joined(&pooled, &mut []).0.len(), 3);
+}
+
+#[test]
+fn an_instance_is_told_its_card_and_its_blend_and_keeps_whether_it_is_in_a_cell() {
+    let size = usize::try_from(PARTICLE_SIZE).expect("small");
+    let mut bytes = vec![0; size * 4];
+    // Its cell is its fifteenth word.
+    let word = |k: usize| k * size + 56..k * size + 60;
+    for k in [1, 3] {
+        bytes[word(k)].copy_from_slice(&0xA9B4_0100u32.to_le_bytes());
+    }
+    let batches = [
+        carded(5, PipelineKind::Additive, 0, 2, 9.0),
+        carded(2, PipelineKind::Translucent, 2, 1, 8.0),
+        batch(7, PipelineKind::Translucent, 3, 1, 7.0),
+    ];
+    mark_cards(&mut bytes, &batches);
+    let words = [0, 1, 2, 3].map(|k| {
+        let w = bytes[word(k)].try_into().expect("a word");
+        u32::from_le_bytes(w)
+    });
+    assert_eq!(words, [5 << 2 | 2, 5 << 2 | 3, 2 << 2, 1]);
+}
+
+/// A corner at `x`, `y`, its texture coordinate the same.
+fn corner((x, y): (f32, f32)) -> Vertex {
+    Vertex {
+        position: [x, y, 0.5],
+        uv: [x, y],
+        ..Vertex::default()
+    }
+}
+
+/// The triangles kept card `k` draws, each corner its place and texture coordinate.
+fn triangles(p: &Particles, k: u32) -> Vec<[f32; 5]> {
+    let words: Vec<f32> = p
+        .card_corners
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| f32::from_le_bytes(*w))
+        .collect();
+    let card = usize::try_from(CARD_SIZE).expect("small") / 4 * k as usize;
+    let corner = |c: usize| {
+        let three = &words[card + c / 3 * 16..][..16];
+        let row = &three[c % 3 * 4..][..4];
+        [row[0], row[1], row[2], row[3], three[12 + c % 3]]
+    };
+    CARD_INDICES.map(|c| corner(c.into())).to_vec()
+}
+
+#[test]
+fn a_kept_card_draws_its_pictures_triangles() {
+    let [a, b, c, d] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(corner);
+    let flat = |v: &[Vertex]| -> Vec<[f32; 5]> {
+        v.iter()
+            .map(|v| {
+                let [x, y, z] = v.position;
+                [x, y, z, v.uv[0], v.uv[1]]
+            })
+            .collect()
+    };
+    let mut p = Particles::default();
+    // A square however its triangles start is one card of its four corners.
+    for (k, square) in [[a, b, c, a, c, d], [b, c, a, d, a, c]].iter().enumerate() {
+        let k = u32::try_from(k).expect("two");
+        assert_eq!(p.keep_corners(square), Some((k, 1)));
+        assert_eq!(triangles(&p, k), flat(&[a, b, c, a, c, d]));
+    }
+    assert_eq!(CARD_CORNERS, 4);
+    // Two that share no edge, or wind apart, are a card each, their second triangle a line.
+    assert_eq!(p.keep_corners(&[a, b, c, a, d, c]), Some((2, 2)));
+    assert_eq!(triangles(&p, 2), flat(&[a, b, c, a, c, c]));
+    assert_eq!(triangles(&p, 3), flat(&[a, d, c, a, c, c]));
+}
+
+#[test]
+fn a_long_picture_or_one_past_the_room_is_drawn_from_the_pools() {
+    let [a, b, c, d] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(corner);
+    let square = [a, b, c, a, c, d];
+    let mut p = Particles::default();
+    assert_eq!(p.keep_corners(&[]), None);
+    assert_eq!(p.keep_corners(&square.repeat(CARD_PIECES + 1)), None);
+    assert!(p.card_corners.is_empty());
+    for _ in 0..MAX_CARDS {
+        assert!(p.keep_corners(&square).is_some());
+    }
+    assert_eq!(p.keep_corners(&square), None);
+}
+
+#[test]
 fn nothing_is_joined_past_what_is_drawn_between() {
     let glow = PipelineKind::Additive;
     let run = [batch(1, glow, 0, 1, 9.0), batch(1, glow, 1, 1, 7.0)];
@@ -95,6 +212,30 @@ fn ball(kind: u8, group: u32, distance: f32) -> Drawn {
         seed: 0,
         group,
     }
+}
+
+#[test]
+fn particles_go_far_to_near_then_by_picture_then_as_they_came() {
+    let one = |sprite, distance, seed| Drawn {
+        sprite,
+        seed,
+        look: Look::Picture,
+        ..ball(STEAM, 1, distance)
+    };
+    let mut p = Particles {
+        external: vec![
+            one(2, 3.0, 0),
+            one(1, 3.0, 1),
+            one(2, 3.0, 2),
+            one(9, 0.0, 3),
+            one(9, 700.5, 4),
+            one(1, 3.000_001, 5),
+        ],
+        ..Particles::default()
+    };
+    p.collect(Vec3::ZERO, &[], |_| true);
+    let order: Vec<u32> = p.drawn.iter().map(|d| d.seed).collect();
+    assert_eq!(order, [4, 5, 1, 0, 2, 3]);
 }
 
 #[test]

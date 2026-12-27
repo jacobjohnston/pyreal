@@ -998,7 +998,7 @@ fn engine_on(
     let mut engine = Box::new(Engine::new(gpu.clone(), sizes, format)?);
     if engine.renderer.bulk_draws {
         tracing::info!("objects are drawn in bulk");
-    } else if !matches!(gpu.adapter.get_info().backend, wgpu::Backend::Metal) {
+    } else {
         tracing::warn!(
             "objects are drawn one at a time: diagnose.txt, a recent reset or a failed check"
         );

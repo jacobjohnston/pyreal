@@ -103,6 +103,7 @@ pub mod materials;
 pub mod memory;
 pub mod metalfx;
 pub mod model_ground;
+mod models_ahead;
 pub mod object_shaders;
 pub mod ooze;
 pub mod overlay;
@@ -430,17 +431,27 @@ impl Engine {
     /// waves' height there), when the water is drawn as water and the land field holds it there.
     #[must_use]
     pub fn water_surface_at(&self, p: glam::Vec2, eye: glam::Vec3) -> Option<f32> {
+        self.water_surface(p, eye, &std::cell::OnceCell::new())
+    }
+
+    /// [`Self::water_surface_at`], the frame's waves worked out into `waves` once for many places.
+    fn water_surface(
+        &self,
+        p: glam::Vec2,
+        eye: glam::Vec3,
+        waves: &std::cell::OnceCell<[[f32; 4]; water::WAVE_COUNT]>,
+    ) -> Option<f32> {
         let r = &self.renderer;
         if r.calibration != renderer::Calibration::Physical || !r.water_on {
             return None;
         }
         let land = self.land.as_ref()?;
-        let waves = water::wave_constants(r.clock, r.world_origin);
+        let waves = waves.get_or_init(|| water::wave_constants(r.clock, r.world_origin));
         let table = water::WaterTable::default();
         #[allow(clippy::cast_precision_loss)]
         let band = water::FINEST * (1u32 << r.water.finest.min(water::LEVELS - 1)) as f32;
         let at = water::HeightInputs {
-            waves: &waves,
+            waves,
             shore: water::shore_phases(r.clock),
             table: &table,
             shore_table: &r.water.shore_table,
@@ -456,6 +467,7 @@ impl Engine {
     /// How far the waves lift the water over its level where each body stands, for an eye at
     /// `eye` (its troughs held there): nought away from the water and past the ripples' reach.
     fn water_lifts(&self, eye: glam::Vec3) -> Vec<f32> {
+        let waves = std::cell::OnceCell::new();
         self.bodies
             .iter()
             .map(|b| {
@@ -464,7 +476,7 @@ impl Engine {
                     return 0.0;
                 }
                 let level = self.land.as_ref().and_then(|l| l.water_at(p)).map(|w| w.0);
-                match (self.water_surface_at(p, eye), level) {
+                match (self.water_surface(p, eye, &waves), level) {
                     (Some(s), Some(l)) => (s - l).max(0.0),
                     _ => 0.0,
                 }

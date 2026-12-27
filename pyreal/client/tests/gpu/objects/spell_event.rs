@@ -8,9 +8,10 @@ use pyreal_client::app::App;
 use pyreal_client_runtime::config::Config;
 use pyreal_client_runtime::perf_capture::STEP_COLUMNS;
 use pyreal_client_runtime::platform::clock::HEADLESS_STEP;
+use pyreal_client_runtime::report::PresentWork;
 use pyreal_client_runtime::scene::SceneConfig;
 use pyreal_primitives::num::math::{cosf, sinf};
-use pyreal_primitives::{CellId, LandblockId, ObjectId, Vec3};
+use pyreal_primitives::{AssetSource, CellId, DataId, LandblockId, ObjectId, Vec3};
 use pyreal_protocol::movement as m;
 use pyreal_protocol::objects::{
     EffectsPlayScriptType, ItemCreateObject, ItemDeleteObject, ItemSetState, LoginCreatePlayer,
@@ -31,6 +32,60 @@ const PLAYER: ObjectId = ObjectId(0x5000_0001);
 const PLAYERS: u32 = 0x5000_0100;
 const MONSTERS: u32 = 0x8000_1000;
 const BOLTS: u32 = 0x8100_0000;
+const WEAPONS: u32 = 0x8200_0000;
+const CORPSES: u32 = 0x8300_0000;
+
+/// A kind of monster as its server describes it.
+struct Kind {
+    name: &'static str,
+    setup: u32,
+    motions: u32,
+    sounds: u32,
+    scripts: u32,
+    scale: f32,
+    /// Its clothing table, palette template, shade and base palette.
+    dress: Option<(u32, u32, f64, u32)>,
+    armed: bool,
+}
+
+const fn kind(
+    name: &'static str,
+    [setup, motions, sounds, scripts]: [u32; 4],
+    scale: f32,
+    dress: Option<(u32, u32, f64, u32)>,
+    armed: bool,
+) -> Kind {
+    Kind {
+        name,
+        setup,
+        motions,
+        sounds,
+        scripts,
+        scale,
+        dress,
+        armed,
+    }
+}
+
+/// The waves' monsters, two kinds a wave.
+#[rustfmt::skip]
+const KINDS: [Kind; 10] = [
+    kind("Fire Elemental", [0x0200_06A3, 0x0900_008F, 0x2000_0056, 0x3400_0075], 1.7, None, false),
+    kind("Hea Kanokeh", [0x0200_1410, 0x0900_000A, 0x2000_0013, 0x3400_0026], 1.3, Some((0x1000_061E, 28, 0.571, 0x0400_1E51)), true),
+    kind("Drudge Ravener", [0x0200_07DD, 0x0900_0008, 0x2000_0007, 0x3400_001A], 1.3, Some((0x1000_0209, 39, 0.5, 0x0400_0F6C)), true),
+    kind("Banderling Bandit", [0x0200_0E08, 0x0900_0007, 0x2000_0005, 0x3400_0017], 1.3, Some((0x1000_0410, 46, 0.5, 0x0400_1425)), true),
+    kind("Olthoi Warrior", [0x0200_0AAA, 0x0900_0002, 0x2000_000D, 0x3400_0021], 1.3, None, false),
+    kind("Gotrok Juggernaut", [0x0200_0A0B, 0x0900_0006, 0x2000_000A, 0x3400_001E], 1.0, Some((0x1000_048A, 14, 0.5, 0x0400_10C6)), true),
+    kind("Umbris Shadow", [0x0200_071B, 0x0900_0093, 0x2000_0002, 0x3400_0063], 0.8, Some((0x1000_019F, 39, 0.5, 0x0400_007E)), true),
+    kind("Skeleton Wraith", [0x0200_0059, 0x0900_0025, 0x2000_001E, 0x3400_0025], 1.0, None, true),
+    kind("Frost Golem", [0x0200_07D7, 0x0900_0081, 0x2000_009B, 0x3400_005A], 1.1, None, false),
+    kind("Virindi Paradox", [0x0200_0F47, 0x0900_0028, 0x2000_0012, 0x3400_0029], 1.0, Some((0x1000_0481, 39, 0.1, 0x0400_150A)), false),
+];
+/// The weapon the armed ones hold, and the right hand.
+const WEAPON: u32 = 0x0200_012B;
+const RIGHT_HAND: u32 = 1;
+/// How long a monster lies before its corpse takes its place, seconds.
+const FALL: f64 = 2.0;
 
 /// A war spell's setup, script table and scale, one of each element.
 const SPELLS: [(u32, u32, f32); 7] = [
@@ -53,6 +108,7 @@ const KEPT: f64 = 5.0;
 
 /// Motion commands, as the wire's 16-bit indices.
 const READY: u16 = 0x0003;
+const DEAD: u16 = 0x0011;
 const RUN: u16 = 0x0007;
 const CASTS: [u16; 4] = [0x002B, 0x0032, 0x0034, 0x0030];
 const ATTACKS: [u16; 3] = [0x0062, 0x0063, 0x0064];
@@ -96,6 +152,14 @@ struct Bolt {
     hits: f64,
 }
 
+/// A wave's monster: how it looks, where it stands, and when it dies or, dead, becomes a corpse.
+struct Doomed {
+    id: ObjectId,
+    look: ObjectCreatePayload,
+    at: f64,
+    fallen: bool,
+}
+
 struct Event {
     app: App,
     peer: Peer,
@@ -107,6 +171,81 @@ struct Event {
     in_flight: usize,
     made: u32,
     next_chat: f64,
+    doomed: Vec<Doomed>,
+    spawned: u32,
+}
+
+/// `k` as the server describes one, dressed.
+fn monster(k: &Kind) -> ObjectCreatePayload {
+    let mut p = ObjectCreatePayload::default();
+    let d = &mut p.physicsdesc;
+    d.bitfield = flags::SETUP | flags::MTABLE | flags::STABLE | flags::PETABLE | flags::OBJSCALE;
+    d.state = 0x408;
+    d.setup_id = Some(k.setup);
+    d.mtable_id = Some(k.motions);
+    d.stable_id = Some(k.sounds);
+    d.phstable_id = Some(k.scripts);
+    d.object_scale = Some(k.scale);
+    p.wdesc.name = k.name.into();
+    p.wdesc.obj_type = 0x10;
+    p.wdesc.bitfield = 0x14;
+    if let Some(dress) = k.dress {
+        p.objdesc = dressed(DataId(k.setup), dress);
+    }
+    p
+}
+
+/// `setup` in a clothing table's palette template, as the server dresses a creature.
+fn dressed(
+    setup: DataId,
+    (clothing, template, shade, palette): (u32, u32, f64, u32),
+) -> pyreal_protocol::types::ObjDesc {
+    use pyreal_assets::{material::PaletteSet, ClothingTable, Decode};
+    use pyreal_protocol::types::objdesc as wire;
+    let store = super::common::retail_store();
+    let read = |id: DataId| store.read(id).expect("in the dats");
+    let id = DataId(clothing);
+    let mut table = ClothingTable::decode_payload_in(store.era_of(id), id, &read(id))
+        .expect("a clothing table");
+    table.clothing_bases.entry(setup).or_default();
+    let mut palettes = |id: DataId| {
+        PaletteSet::decode_payload_in(store.era_of(id), id, &read(id))
+            .expect("a palette set")
+            .palette_ids
+    };
+    let mut od = pyreal_animation::parts::ObjDesc::default();
+    pyreal_chargen::dress::build_obj_desc(&table, setup, template, shade, &mut palettes, &mut od);
+    // A whole palette's 256 is the wire's 0.
+    let byte = |v: u32| u8::try_from(v % 256).expect("a byte");
+    pyreal_protocol::types::ObjDesc {
+        palette_id: palette,
+        subpalettes: od
+            .subpalettes
+            .iter()
+            .map(|r| wire::Subpalette {
+                sub_id: r.palette_set.0,
+                offset: byte(r.offset),
+                num_colors: byte(r.length),
+            })
+            .collect(),
+        texture_changes: od
+            .texture_changes
+            .iter()
+            .map(|c| wire::TextureMapChange {
+                part_index: byte(c.part_index),
+                old_tex_id: c.old_texture.0,
+                new_tex_id: c.new_texture.0,
+            })
+            .collect(),
+        anim_part_changes: od
+            .part_changes
+            .iter()
+            .map(|c| wire::AnimPartChange {
+                part_index: byte(c.part_index),
+                part_id: c.part_id.0,
+            })
+            .collect(),
+    }
 }
 
 fn facing(heading: f32) -> Quat {
@@ -207,6 +346,8 @@ impl Event {
             in_flight: 0,
             made: 0,
             next_chat: 0.0,
+            doomed: Vec::new(),
+            spawned: 0,
         };
         event.player();
         event
@@ -516,25 +657,7 @@ impl Event {
                 } else {
                     state.forward_command = Some(CASTS[act]);
                 }
-                let movement = m::MovementSetObjectMovement::encode_movement(&m::MovementBuffer {
-                    movement_timestamp: stamp,
-                    server_control_timestamp: 1,
-                    autonomous: false,
-                    body: m::MovementBody {
-                        current_style: style,
-                        interpreted: Some(state),
-                        ..Default::default()
-                    },
-                })
-                .expect("a motion");
-                self.send(
-                    10,
-                    &m::MovementSetObjectMovement {
-                        id,
-                        instance_sequence: 1,
-                        movement,
-                    },
-                );
+                self.motion(id, stamp, style, state);
                 if !monster && !running {
                     let sender_name = format!("Defender {}", id.0 & 0xFF);
                     self.send(
@@ -548,6 +671,122 @@ impl Event {
                     );
                 }
             }
+        }
+    }
+
+    fn motion(&mut self, id: ObjectId, stamp: u16, style: u16, state: m::InterpretedMotionState) {
+        let movement = m::MovementSetObjectMovement::encode_movement(&m::MovementBuffer {
+            movement_timestamp: stamp,
+            server_control_timestamp: 1,
+            autonomous: false,
+            body: m::MovementBody {
+                current_style: style,
+                interpreted: Some(state),
+                ..Default::default()
+            },
+        })
+        .expect("a motion");
+        self.send(
+            10,
+            &m::MovementSetObjectMovement {
+                id,
+                instance_sequence: 1,
+                movement,
+            },
+        );
+    }
+
+    /// `n` monsters of wave `wave`'s two kinds at once, each to die within `last` seconds.
+    fn wave(&mut self, wave: usize, n: u32, last: f64) {
+        for k in 0..n {
+            let kind = &KINDS[(wave * 2 + usize::try_from(k % 2).expect("0 or 1")) % KINDS.len()];
+            let turn = self.rolls.between(0.0, std::f32::consts::TAU);
+            let d = 11.0 * self.rolls.unit().sqrt();
+            let home = (MIDDLE.0 + d * cosf(turn), MIDDLE.1 + d * sinf(turn));
+            self.spawned += 1;
+            let id = ObjectId(MONSTERS + 0x1000 + self.spawned);
+            let mut look = monster(kind);
+            look.physicsdesc.position = Some(place(&self.app, home.0, home.1, 0.0, turn));
+            self.create(id, look.clone());
+            if kind.armed {
+                let mut p = ObjectCreatePayload {
+                    id: ObjectId(WEAPONS + self.spawned),
+                    ..Default::default()
+                };
+                let d = &mut p.physicsdesc;
+                d.bitfield = flags::SETUP | flags::PARENT | flags::ANIMFRAME | flags::TIMESTAMPS;
+                d.timestamps.instance = 1;
+                d.setup_id = Some(WEAPON);
+                d.parent = Some((id, RIGHT_HAND));
+                d.animframe_id = Some(1);
+                p.wdesc.name = "Kotiae".into();
+                self.send(10, &ItemCreateObject(p));
+            }
+            self.bodies.push(Body {
+                id,
+                monster: true,
+                home,
+                turn,
+                stamp: 1,
+                next_place: self.now + f64::from(self.rolls.unit()),
+                next_motion: self.now + f64::from(self.rolls.unit()),
+                running: false,
+            });
+            let at = self.now + last * f64::from(self.rolls.between(0.3, 1.0));
+            self.doomed.push(Doomed {
+                id,
+                look,
+                at,
+                fallen: false,
+            });
+        }
+    }
+
+    /// The waves' monsters whose time has come fall, and the fallen leave a corpse.
+    fn deaths(&mut self) {
+        let now = self.now;
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.doomed)
+            .into_iter()
+            .partition(|d| d.at <= now);
+        self.doomed = rest;
+        let dead = || m::InterpretedMotionState {
+            current_style: Some(HAND_COMBAT),
+            forward_command: Some(DEAD),
+            ..Default::default()
+        };
+        for mut d in due {
+            if !d.fallen {
+                let k = self.bodies.iter().position(|b| b.id == d.id).expect("it");
+                let b = self.bodies.swap_remove(k);
+                self.motion(d.id, b.stamp + 1, HAND_COMBAT, dead());
+                let place = self.app.world_state().and_then(|w| w.objects.get(&d.id));
+                if let Some(o) = place.and_then(|o| o.sim.position.as_ref()) {
+                    let at = o.frame.origin;
+                    let to = d.look.physicsdesc.position.as_mut().expect("a place");
+                    to.objcell_id = cell(at.x, at.y);
+                    to.frame.origin = at.into();
+                }
+                d.at = now + FALL;
+                d.fallen = true;
+                self.doomed.push(d);
+                continue;
+            }
+            let k = d.id.0 - MONSTERS - 0x1000;
+            for id in [d.id, ObjectId(WEAPONS + k)] {
+                self.send(
+                    10,
+                    &ItemDeleteObject {
+                        id,
+                        instance_sequence: 1,
+                    },
+                );
+            }
+            let id = ObjectId(CORPSES + k);
+            d.look.wdesc.name = format!("Corpse of {}", d.look.wdesc.name);
+            d.look.wdesc.obj_type = 0x200;
+            d.look.physicsdesc.state = 0x414;
+            self.create(id, d.look);
+            self.motion(id, 1, HAND_COMBAT, dead());
         }
     }
 
@@ -595,6 +834,7 @@ impl Event {
             self.moves();
             self.chat();
         }
+        self.deaths();
         self.spells();
         let began = std::time::Instant::now();
         assert!(self.app.frame());
@@ -606,7 +846,13 @@ impl Event {
             .present_costs()
             .and_then(|c| c.work)
             .unwrap_or_default();
+        let r = std::ops::DerefMut::deref_mut(self.app.renderer_mut());
+        let passes = r.engine.renderer.collect_timings(&r.gpu, false);
+        #[allow(clippy::cast_possible_truncation)]
+        let passes = passes.iter().map(|p| (p.name, p.ms as f32)).collect();
         Row {
+            passes,
+            work,
             cpu: whole - work.gpu_wait_ms,
             steps: self.app.step_seconds().map(|s| s * 1000.0),
             wait: work.gpu_wait_ms,
@@ -623,6 +869,9 @@ impl Event {
 
 /// A frame's times, ms: the processor's whole, each step's, and the drawing's parts.
 struct Row {
+    /// Each pass on the graphics device.
+    passes: Vec<(&'static str, f32)>,
+    work: PresentWork,
     cpu: f32,
     steps: [f32; STEP_COLUMNS.len()],
     wait: f32,
@@ -659,6 +908,11 @@ fn report(name: &str, event: &Event, rows: &[Row]) {
             .filter(|b| event.app.objects().physics.is_lost(b.id))
             .count()
     );
+    let r = &event.app.renderer().engine.renderer;
+    println!(
+        "{name}: draws: {} particles in {}, {} translucent, objects {:?}",
+        r.particles_drawn, r.particle_draws, r.sorted_draws, r.object_draws
+    );
     println!("scene,what,median_ms,p95_ms,worst_ms");
     line("processor", &|r| r.cpu);
     for (k, step) in STEP_COLUMNS.iter().enumerate() {
@@ -668,6 +922,46 @@ fn report(name: &str, event: &Event, rows: &[Row]) {
     line("draw: render call", &|r| r.render);
     line("draw: uploads", &|r| r.upload);
     line("graphics wait", &|r| r.wait);
+    let names: Vec<&str> = rows[0].passes.iter().map(|p| p.0).collect();
+    for name in names {
+        let of = |r: &Row| r.passes.iter().find(|p| p.0 == name).map_or(0.0, |p| p.1);
+        line(&format!("pass {name}"), &of);
+    }
+}
+
+/// The slowest frames of `rows` on the processor, with what each did.
+fn worst(name: &str, rows: &[Row]) {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|a, b| rows[*b].cpu.total_cmp(&rows[*a].cpu));
+    for k in order.into_iter().take(3) {
+        let r = &rows[k];
+        let mut steps: Vec<(&str, f32)> = STEP_COLUMNS.iter().copied().zip(r.steps).collect();
+        steps.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let steps: Vec<String> = steps
+            .iter()
+            .take(4)
+            .map(|(n, ms)| format!("{n} {ms:.1}"))
+            .collect();
+        let w = &r.work;
+        println!(
+            "{name}: frame {k} {:.1} ms ({}); sync {:.1} render {:.1} uploads {:.1} rays {:.1} \
+             pipelines {:.1}; made {} pictures of {} KB, {} meshes, {} pipelines, {} ray meshes, \
+             {} groups",
+            r.cpu,
+            steps.join(", "),
+            w.sync_ms,
+            w.render_ms,
+            w.upload_ms,
+            w.rays_ms,
+            w.pipeline_ms,
+            w.textures,
+            w.texture_kb,
+            w.meshes,
+            w.pipelines,
+            w.blas,
+            w.bind_groups,
+        );
+    }
 }
 
 /// The messages reach the world: the crowd stands where the server says, a spell flies, hits and
@@ -742,6 +1036,81 @@ fn a_crowds_messages_do_not_try_a_refused_object_again() {
     assert!(!event.app.objects().physics.is_lost(refused), "it stands");
 }
 
+/// The event's land, all of it come in.
+fn arrived() -> Event {
+    let mut event = Event::new();
+    let start = std::time::Instant::now();
+    while event
+        .app
+        .renderer()
+        .bridge
+        .as_ref()
+        .is_some_and(|b| b.arriving())
+        || event.app.renderer().loader.pictures_waiting() > 0
+    {
+        assert!(start.elapsed().as_secs() < 60, "the land comes in");
+        event.step();
+    }
+    event
+}
+
+/// A wave's monsters come armed, fall and leave corpses.
+#[test]
+fn a_wave_comes_fights_and_leaves_corpses() {
+    let _gpu = gpu_lock();
+    let mut event = Event::new();
+    event.wave(0, 4, 1.0);
+    event.frames(5);
+    let world = event.app.world_state().expect("a world");
+    let has = |w: &pyreal_client_runtime::world_state::WorldState, base: u32| {
+        (1..=4)
+            .filter(|k| w.objects.contains_key(&ObjectId(base + k)))
+            .count()
+    };
+    assert_eq!(has(world, MONSTERS + 0x1000), 4);
+    assert_eq!(has(world, WEAPONS), 2, "the Tumeroks' weapons");
+    event.frames(120);
+    let world = event.app.world_state().expect("a world");
+    assert_eq!(has(world, MONSTERS + 0x1000), 0);
+    assert_eq!(has(world, WEAPONS), 0);
+    assert_eq!(has(world, CORPSES), 4);
+}
+
+/// Waves of monsters coming at a defended place under fire, each of kinds not seen before: the
+/// frames as a wave comes, the slowest of them, and the fight.
+/// `PYREAL_WAVES` is "spells monsters players waves"; the rest as for the bench below.
+#[test]
+#[ignore = "a timing bench: run under the quiet machine lock"]
+fn bench_waves_of_monsters_under_fire() {
+    let _gpu = gpu_lock();
+    let counts: Vec<u32> = std::env::var("PYREAL_WAVES")
+        .unwrap_or_else(|_| "100 20 21 5".into())
+        .split_whitespace()
+        .map(|v| v.parse().expect("a count"))
+        .collect();
+    let out = std::env::var_os("PYREAL_EVENT_OUT").map(std::path::PathBuf::from);
+    let mut event = arrived();
+    event.crowd(0, counts[2]);
+    event.in_flight = usize::try_from(counts[0]).expect("a count");
+    event.frames(200);
+    let (mut coming, mut fight) = (Vec::new(), Vec::new());
+    for k in 0..usize::try_from(counts[3]).expect("a count") {
+        event.wave(k, counts[1], 5.0);
+        let rows = event.frames(45);
+        worst(&format!("wave {k}"), &rows);
+        coming.extend(rows);
+        if let Some(dir) = &out {
+            let path = dir.join(format!("wave{k}.png"));
+            let r = event.app.renderer_mut();
+            r.capture_png(&path).expect("a picture");
+        }
+        fight.extend(event.frames(105));
+    }
+    report("coming", &event, &coming);
+    report("fight", &event, &fight);
+    worst("fight", &fight);
+}
+
 /// The event's frames step by step: its empty land, its crowd, then the crowd under fire.
 /// `PYREAL_EVENT` is "spells monsters players", `PYREAL_EVENT_PREFS` a preferences file,
 /// `PYREAL_EVENT_SIZE` the window, `PYREAL_BASE_PACK` the pack and `PYREAL_EVENT_OUT` a folder for
@@ -766,19 +1135,7 @@ fn bench_a_hundred_spells_over_a_crowd() {
                 .expect("a picture");
         }
     };
-    let mut event = Event::new();
-    let start = std::time::Instant::now();
-    while event
-        .app
-        .renderer()
-        .bridge
-        .as_ref()
-        .is_some_and(|b| b.arriving())
-        || event.app.renderer().loader.pictures_waiting() > 0
-    {
-        assert!(start.elapsed().as_secs() < 60, "the land comes in");
-        event.step();
-    }
+    let mut event = arrived();
     event.frames(60);
     let rows = event.frames(90);
     report("land", &event, &rows);

@@ -2,7 +2,7 @@
 
 use glam::{Affine3A, Vec3};
 use pyreal_engine::world::AssetLoader;
-use pyreal_engine::{Camera, SkyLight};
+use pyreal_engine::{Camera, Engine, SkyLight};
 use pyreal_primitives::DataId;
 
 use super::engine;
@@ -456,4 +456,109 @@ fn a_shape_for_the_shadows_alone_casts_only_far_off() {
         darker > 40 && lighter * 10 < darker,
         "far off, the wide shape casts: {darker} pixels darker, {lighter} lighter"
     );
+}
+
+/// Particles on the cards kept in their buffer look as those on their pictures' own meshes: light
+/// and smoke of many pictures over one another.
+#[test]
+fn particles_on_kept_cards_look_as_on_their_meshes() {
+    use pyreal_engine::particles::{prepare_sprite, Drawn, Look};
+    let store = std::sync::Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let mut engine = engine();
+    engine.renderer.anti_aliasing = false;
+    engine.renderer.exposure = pyreal_engine::renderer::Exposure::Manual(0.2);
+    engine.renderer.frame_seconds = Some(0.0);
+    engine.particles.assets = Some(std::sync::Arc::new(
+        pyreal_world_data::anim_assets::DatAnimAssets::new(std::sync::Arc::clone(&store)),
+    ));
+    let mut loader = AssetLoader::default();
+    // Every picture the particles of the first bodies use.
+    let mut pictures: Vec<DataId> = (0x0200_0001..0x0200_1A00)
+        .flat_map(|s| engine.particles.setup_sprites(DataId(s)))
+        .collect();
+    pictures.sort_unstable_by_key(|g| g.0);
+    pictures.dedup();
+    for &g in &pictures {
+        prepare_sprite(&mut engine, &mut loader, &store, g);
+    }
+    let sprites = &engine.particles.sprites;
+    let made: Vec<_> = pictures
+        .iter()
+        .filter(|g| sprites[&g.0].is_some())
+        .collect();
+    let pieces: Vec<u32> = made
+        .iter()
+        .flat_map(|g| sprites[&g.0].iter().flat_map(|s| s.cards.iter().flatten()))
+        .map(|c| c.1)
+        .collect();
+    assert!(pieces.contains(&1) && pieces.iter().any(|n| *n > 1));
+    let looks = [Look::Picture, Look::Smoke, Look::Glow(1), Look::Fire];
+    let list: Vec<Drawn> = (0u8..)
+        .zip(made.iter().cycle().take(looks.len() * made.len().min(60)))
+        .map(|(k, g)| {
+            let at = Vec3::new(
+                f32::from(k % 16) - 7.5,
+                12.0 + f32::from(k) * 0.02,
+                f32::from(k / 16) - 7.5,
+            );
+            Drawn {
+                sprite: g.0,
+                transform: Affine3A::from_scale_rotation_translation(
+                    Vec3::splat(1.5),
+                    glam::Quat::IDENTITY,
+                    at,
+                ),
+                alpha: 0.6,
+                cell: u32::from(k % 5 == 0),
+                distance: at.length(),
+                light: false,
+                look: looks[usize::from(k) % looks.len()],
+                age: 0.4,
+                seed: u32::from(k),
+                group: 1,
+            }
+        })
+        .collect();
+    let frame = |engine: &mut Engine| {
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            engine.particles.external.clone_from(&list);
+            seen = engine
+                .render_to_rgba(&Camera::default(), &SkyLight::default(), (320, 240))
+                .expect("a frame");
+        }
+        (seen, engine.renderer.particle_draws)
+    };
+    for oit in [false, true] {
+        engine.renderer.oit = oit;
+        let (kept, few) = frame(&mut engine);
+        let cards = engine.particles.sprites.clone();
+        for s in engine.particles.sprites.values_mut().flatten() {
+            s.cards.fill(None);
+        }
+        let (meshes, many) = frame(&mut engine);
+        engine.particles.sprites.clear();
+        let (none, _) = frame(&mut engine);
+        engine.particles.sprites = cards;
+        let most = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max();
+        let seen = none
+            .iter()
+            .zip(&kept)
+            .filter(|(a, b)| a.abs_diff(**b) > 16)
+            .count();
+        println!(
+            "oit {oit}: {few} draws for {many}, {seen} of {} channels lit",
+            kept.len()
+        );
+        assert!(
+            few * 2 < many,
+            "{few} draws on the cards, {many} on the meshes"
+        );
+        assert!(seen * 20 > kept.len(), "only {seen} channels show them");
+        assert!(
+            most(&kept, &meshes) <= Some(2),
+            "{:?}",
+            most(&kept, &meshes)
+        );
+    }
 }

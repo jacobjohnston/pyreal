@@ -476,7 +476,16 @@ pub fn sync_objects<H: ObjectAppearance>(
     prepare_object_dispatch(ws, store, cfg, stream, counters, hooks)?;
     let local_body = ws.character.is_some();
     // Positions and movement buffers apply to objects that already exist, so after the creates.
-    let ids: Vec<ObjectId> = ws.objects.keys().copied().collect();
+    let ids: Vec<ObjectId> = match stream.touched_lately() {
+        Some(mut ids) => {
+            ids.extend(&ws.entering_world);
+            ids.sort_unstable();
+            ids.dedup();
+            ids.retain(|id| ws.objects.contains_key(id));
+            ids
+        }
+        None => ws.objects.keys().copied().collect(),
+    };
     // With a local body the player's position belongs to the body; his movement buffer is not
     // thrown away, because a use on something out of reach is answered with a move-to addressed to
     // him, and executing it is the whole approach walk.

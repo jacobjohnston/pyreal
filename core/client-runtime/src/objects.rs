@@ -687,6 +687,46 @@ fn worn_after(
     out
 }
 
+/// The objects changed since the last sync, for a sync after a message to look at alone. After the
+/// frame's own sync, which looks at every object, anything may have: bodies step, cells load.
+#[derive(Debug, Default)]
+pub(crate) struct Touched {
+    /// Since when only `ids` have changed; none where any may have.
+    known: bool,
+    ids: Vec<ObjectId>,
+    /// Those of the sync before, whose bodies it made or moved; none where it may have any.
+    before: Option<Vec<ObjectId>>,
+}
+
+impl Touched {
+    fn note(&mut self, id: ObjectId) {
+        if let Err(at) = self.ids.binary_search(&id) {
+            self.ids.insert(at, id);
+        }
+    }
+
+    fn all(&mut self) {
+        self.known = false;
+    }
+
+    /// A sync after a message has been.
+    fn synced(&mut self) {
+        let ids = std::mem::take(&mut self.ids);
+        self.before = self.known.then_some(ids);
+        self.known = true;
+    }
+
+    /// The objects changed since the last sync, where no other can have.
+    pub(crate) fn only(&self) -> Option<&[ObjectId]> {
+        self.known.then_some(&self.ids)
+    }
+
+    /// [`Self::only`] and those the sync before changed, where both are known.
+    fn lately(&self) -> Option<impl Iterator<Item = ObjectId> + '_> {
+        Some(self.only()?.iter().chain(self.before.as_ref()?).copied())
+    }
+}
+
 /// [`pyreal_client_model::World`] plus the render facts, driven by the session's event stream.
 #[derive(Debug)]
 pub struct ObjectStream {
@@ -695,6 +735,8 @@ pub struct ObjectStream {
     pub world: World,
     store: Option<Arc<RetailDatStore>>,
     presences: BTreeMap<ObjectId, Presence>,
+    /// Which objects the sync after a message has to look at.
+    pub(crate) touched: Touched,
     /// Objects created since the renderer last synchronised, in arrival order.
     created: Vec<ObjectId>,
     /// Objects given a new appearance (a `0xF625`, or a create of one held) since then, in arrival order.
@@ -822,6 +864,7 @@ impl ObjectStream {
             world: new_world(),
             store: None,
             presences: BTreeMap::new(),
+            touched: Touched::default(),
             created: Vec::new(),
             appearance_changed: Vec::new(),
             removed: Vec::new(),
@@ -917,10 +960,12 @@ impl ObjectStream {
         now: LocalTime,
     ) {
         self.sync_physics_retrying(store, world, now, true);
+        self.touched = Touched::default();
     }
 
     /// [`Self::sync_physics_at`] after one message of a frame's: an object the client could not
-    /// place is tried again by the frame's own sync, not by this one.
+    /// place is tried again by the frame's own sync, not by this one. Only what the messages since
+    /// the last sync touched is looked at ([`Touched`]).
     pub fn sync_physics_after_message(
         &mut self,
         store: &RetailDatStore,
@@ -928,6 +973,7 @@ impl ObjectStream {
         now: LocalTime,
     ) {
         self.sync_physics_retrying(store, world, now, false);
+        self.touched.synced();
     }
 
     fn sync_physics_retrying(
@@ -1027,9 +1073,12 @@ impl ObjectStream {
             physics,
             presences,
             world: game,
+            touched,
             ..
         } = self;
-        physics.sync_retrying(store, world, presences, game, game.player, retry);
+        let only = touched.only().filter(|_| !retry && reentering.is_empty());
+        physics.sync_retrying(store, world, presences, game, game.player, retry, only);
+        let only = only.map(<[ObjectId]>::to_vec);
         // The tail of smart-box create-object handling.
         // An object whose `position.objcell_id` is non-zero and whose
         // `cell` is null after the placement goes on the object manager's destruction queue
@@ -1089,7 +1138,10 @@ impl ObjectStream {
                 }
             }
         }
-        self.publish_physics_cells(world);
+        match only {
+            Some(ids) => self.publish_cells_of(world, &ids),
+            None => self.publish_physics_cells(world),
+        }
         self.watch_server_view(now.0, world);
     }
 
@@ -1130,7 +1182,7 @@ impl ObjectStream {
         // A server object that walked into a block whose static objects are not in yet waits out
         // of the world for it, and enters again where it walked to, not back at the last position
         // the server sent.
-        for (id, position) in self.physics.hold_out_of_blocks_loaded_ahead(world) {
+        for (id, position) in self.physics.hold_out_of_blocks_loaded_ahead(world, None) {
             if let Some(p) = self.presences.get_mut(&id) {
                 p.position = Some(position);
                 p.server_position = Some(position);
@@ -1157,10 +1209,45 @@ impl ObjectStream {
         #[cfg(debug_assertions)]
         self.assert_none_stands_where_statics_are_missing(world, &cells);
         for (id, cell, position) in cells {
-            self.world.publish_physics_cell(id, cell);
+            self.publish_cell(id, cell, position);
+        }
+    }
+
+    /// [`Self::publish_physics_cells`] for `ids` and the player alone.
+    fn publish_cells_of(&mut self, world: &mut pyreal_physics::PhysicsWorld, ids: &[ObjectId]) {
+        for (id, position) in self
+            .physics
+            .hold_out_of_blocks_loaded_ahead(world, Some(ids))
+        {
             if let Some(p) = self.presences.get_mut(&id) {
                 p.position = Some(position);
+                p.server_position = Some(position);
             }
+        }
+        for id in ids.iter().copied().chain(self.world.player) {
+            if self.world.physics(id).is_none_or(|p| p.parent.is_some()) {
+                continue;
+            }
+            let handle = self.physics.handle(id).or_else(|| {
+                (self.world.player == Some(id))
+                    .then(|| world.by_object_id(id))
+                    .flatten()
+            });
+            if let Some(body) = handle.and_then(|h| world.get(h)) {
+                self.publish_cell(id, body.cell, body.position);
+            }
+        }
+    }
+
+    fn publish_cell(
+        &mut self,
+        id: ObjectId,
+        cell: Option<pyreal_primitives::CellId>,
+        position: Position,
+    ) {
+        self.world.publish_physics_cell(id, cell);
+        if let Some(p) = self.presences.get_mut(&id) {
+            p.position = Some(position);
         }
     }
 
@@ -1261,6 +1348,11 @@ impl ObjectStream {
         self.world.physics(id).map(|p| p.state)
     }
 
+    /// The objects whose bodies the last two syncs may have made or changed, where that is known.
+    pub(crate) fn touched_lately(&self) -> Option<Vec<ObjectId>> {
+        Some(self.touched.lately()?.collect())
+    }
+
     /// One landblock's interior cells have unloaded: release every object standing in them.
     ///
     /// This is the client end of cell release: it handles every cell a departing block
@@ -1280,6 +1372,7 @@ impl ObjectStream {
     }
 
     fn flush_block_obj_cells(&mut self, block: LandblockId, now: LocalTime) -> Vec<ObjectId> {
+        self.touched.all();
         // In the client's own order:
         // release every land cell first, then
         // the enclosed-cell half. Cell object release is reached from three
@@ -1388,6 +1481,7 @@ impl ObjectStream {
         for notice in notices.0 {
             if let pyreal_client_model::Notice::ObjectDeleted(id) = &notice {
                 let id = *id;
+                self.touched.all();
                 // Object removal unsets the parent and unparents children before deleting the old body.
                 let children: Vec<_> = self
                     .presences
@@ -1885,6 +1979,10 @@ impl ObjectStream {
             &mut dyn FnMut(&mut pyreal_client_model::World, pyreal_client_model::Notice),
         >,
     ) {
+        match self.touches(e) {
+            Some(id) => self.touched.note(id),
+            None => self.touched.all(),
+        }
         match e {
             // The player identifier arrives before the object.
             SessionEvent::PlayerCreated(id) => {
@@ -1921,6 +2019,36 @@ impl ObjectStream {
                 self.reset();
             }
             _ => {}
+        }
+    }
+
+    /// The one object `e` can change, where it is known to be about no other: a message that moves,
+    /// marks or plays something on an object other than the player's, or the first word of an
+    /// object nothing here refers to yet. `None` where more may change.
+    fn touches(&self, e: &SessionEvent) -> Option<ObjectId> {
+        let SessionEvent::WorldObject { opcode, body } = e else {
+            return None;
+        };
+        let id = ObjectId(u32::from_le_bytes(*body.first_chunk::<4>()?));
+        if self.world.player == Some(id) {
+            return None;
+        }
+        match *opcode {
+            Opcode::MOVEMENT_POSITION_EVENT
+            | Opcode::MOVEMENT_SET_OBJECT_MOVEMENT
+            | Opcode::MOVEMENT_VECTOR_UPDATE
+            | Opcode::ITEM_SET_STATE
+            | Opcode::EFFECTS_SOUND_EVENT
+            | Opcode::EFFECTS_PLAY_SCRIPT_TYPE
+            | Opcode::EFFECTS_PLAY_SCRIPT_ID => Some(id),
+            // Its children, were any here first, change with it.
+            Opcode::ITEM_CREATE_OBJECT => (!self.presences.contains_key(&id)
+                && self.world.physics(id).is_none()
+                && self.world.physics_children(id).is_empty()
+                && read_body_padded::<ItemCreateObject>(body)
+                    .is_ok_and(|m| m.0.physicsdesc.children.is_none_or(|c| c.is_empty())))
+            .then_some(id),
+            _ => None,
         }
     }
 
@@ -1983,6 +2111,7 @@ impl ObjectStream {
                     .is_none_or(|p| p.instance == m.instance_sequence)
                 {
                     self.world.server_feed.debuffs.forget(m.id);
+                    self.world.server_feed.healths.forget(m.id);
                     self.world.server_feed.quest_givers.forget(m.id);
                 }
                 if self.world.player != Some(m.id)
@@ -3352,6 +3481,10 @@ const SOUND_OPEN_FAIL_DUE_TO_LOCK: i32 = 0x94;
 const SOUND_LOCK_SUCCESS: i32 = 0x93;
 
 #[cfg(test)]
+#[path = "after_message_tests.rs"]
+mod after_message_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3740,7 +3873,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deleted_creature_s_debuffs_are_forgotten_known_here_or_not() {
+    fn a_deleted_creature_s_debuffs_and_health_are_forgotten_known_here_or_not() {
         let id = ObjectId(0x38);
         let mut s = ObjectStream::new();
         // A snapshot: spell 2 on it with no end.
@@ -3750,6 +3883,9 @@ mod tests {
         body.extend((-1.0f32).to_le_bytes());
         assert!(s.world.server_feed.debuffs.receive(&body, 1.0));
         assert_eq!(s.world.server_feed.debuffs.on(id, 1.0).count(), 1);
+        // A snapshot: it is at 30 percent.
+        let hurt = [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0x38, 0, 0, 0, 30];
+        assert!(s.world.server_feed.healths.receive_dreamweave(&hurt));
         let delete = ItemDeleteObject {
             id,
             instance_sequence: 0,
@@ -3759,6 +3895,7 @@ mod tests {
             LocalTime(2.0),
         );
         assert_eq!(s.world.server_feed.debuffs.on(id, 2.0).count(), 0);
+        assert_eq!(s.world.server_feed.healths.named(id), None);
     }
 
     #[test]

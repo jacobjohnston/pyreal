@@ -32,6 +32,15 @@ pub const MAX_PARTICLES: usize = 32 << 10;
 /// the top byte), its alpha (a glow's colour word), its cell and its flags (1: a lamp's light sprite,
 /// its seed 1 when warm).
 pub const PARTICLE_SIZE: u64 = 64;
+/// The most cards drawn by their place in the particles' buffer (`particles.wgsl` `vs_card`), past
+/// the particles; the corners each has there, and their bytes.
+pub const MAX_CARDS: usize = 1 << 10;
+pub const CARD_CORNERS: usize = 4;
+/// A card's two triangles by its corners.
+pub const CARD_INDICES: [u16; 6] = [0, 1, 2, 0, 2, 3];
+/// The most cards one picture's draw is laid on: a longer mesh is drawn from the pools.
+pub const CARD_PIECES: usize = 4;
+pub const CARD_SIZE: u64 = 2 * PARTICLE_SIZE;
 /// How far from the eye a host is stepped with its particles drawn, metres (the client's
 /// particle degrade distance when its picture names none).
 pub const DRAW_DISTANCE: f32 = 100.0;
@@ -42,6 +51,8 @@ pub const DRAW_DISTANCE: f32 = 100.0;
 pub struct Sprite {
     pub mesh: MeshId,
     pub draws: Vec<Draw>,
+    /// Each draw's cards in the particles' buffer ([`Particles::card_places`]), if any.
+    pub cards: Vec<Option<(u32, u32)>>,
     pub mode: u32,
     /// Its near level's end over the particle's scale, metres; past it nothing is drawn.
     pub reach: f32,
@@ -423,26 +434,36 @@ pub struct Drawn {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Batch {
     pub draw: Draw,
+    /// Its card's place in the particles' buffer ([`Particles::card_corners`]), if it has one.
+    pub card: Option<u32>,
     pub first: u32,
     pub count: u32,
     pub distance: f32,
 }
 
-/// `batches` with those of one card and one blend that nothing is drawn between joined, and where
-/// each one's instances were. The laid ones keep their order; light added to light comes out the
-/// same in any. `between` is how far all else that is drawn among them is, which goes before a
-/// batch no farther than itself.
+/// `batches` with those that nothing is drawn between joined, and where each one's instances were:
+/// all whose cards are in the particles' buffer, and those of one mesh and one blend. The laid ones
+/// keep their order; light added to light comes out the same in any. `between` is how far all else
+/// that is drawn among them is, which goes before a batch no farther than itself.
 #[must_use]
 pub fn joined(batches: &[Batch], between: &mut [f32]) -> (Vec<Batch>, Vec<(u32, u32)>) {
     between.sort_unstable_by(|a, b| b.total_cmp(a));
     let mut out: Vec<Batch> = Vec::with_capacity(batches.len());
     let mut from = Vec::with_capacity(batches.len());
-    let card = |b: &Batch| (b.draw.first_index, b.draw.index_count);
+    // Those in the buffer first, then by mesh.
+    let card = |b: &Batch| match b.card {
+        Some(_) => (0, 0),
+        None => (b.draw.first_index, b.draw.index_count),
+    };
+    let one = |a: &Batch, b: &Batch| match (a.card, b.card) {
+        (Some(_), Some(_)) => true,
+        (None, None) => card(a) == card(b) && additive(&a.draw) == additive(&b.draw),
+        _ => false,
+    };
     let (mut k, mut passed, mut first) = (0, 0, 0);
     let mut stretch: Vec<&Batch> = Vec::new();
     while k < batches.len() {
-        // Whatever is not added is laid over, by one pipeline.
-        let (far, added) = (batches[k].distance, additive(&batches[k].draw));
+        let far = batches[k].distance;
         while between.get(passed).is_some_and(|d| *d >= far) {
             passed += 1;
         }
@@ -450,19 +471,18 @@ pub fn joined(batches: &[Batch], between: &mut [f32]) -> (Vec<Batch>, Vec<(u32, 
         stretch.clear();
         stretch.push(&batches[k]);
         k += 1;
-        while let Some(b) = batches
-            .get(k)
-            .filter(|b| additive(&b.draw) == added && next < b.distance)
-        {
+        while let Some(b) = batches.get(k).filter(|b| next < b.distance) {
             stretch.push(b);
             k += 1;
         }
-        if added {
-            stretch.sort_by_key(|b| card(b));
+        for light in stretch.chunk_by_mut(|a, b| additive(&a.draw) == additive(&b.draw)) {
+            if additive(&light[0].draw) {
+                light.sort_by_key(|b| (b.card.is_none(), card(b)));
+            }
         }
         for (n, b) in stretch.iter().enumerate() {
             match out.last_mut().filter(|_| n > 0) {
-                Some(last) if card(last) == card(b) => last.count += b.count,
+                Some(last) if one(last, b) => last.count += b.count,
                 _ => out.push(Batch {
                     first,
                     distance: far,
@@ -474,6 +494,23 @@ pub fn joined(batches: &[Batch], between: &mut [f32]) -> (Vec<Batch>, Vec<(u32, 
         }
     }
     (out, from)
+}
+
+/// Writes each batch's instances in `bytes` ([`Particles::bytes`]) their card's place and their
+/// blend over their cell, of which the shader asks only whether there is one.
+pub fn mark_cards(bytes: &mut [u8], batches: &[Batch]) {
+    #[allow(clippy::cast_possible_truncation)] // 64
+    let size = PARTICLE_SIZE as usize;
+    for b in batches {
+        let word = u32::from(additive(&b.draw)) << 1 | b.card.unwrap_or(0) << 2;
+        for i in b.first as usize..(b.first + b.count) as usize {
+            let at = i * size + CELL_AT;
+            if let Some(w) = bytes.get_mut(at..at + 4) {
+                let indoor = u32::from(*w != [0; 4]);
+                w.copy_from_slice(&(word | indoor).to_le_bytes());
+            }
+        }
+    }
 }
 
 /// Puts the batches' instances, first in `bytes`, in the order [`joined`] draws them.
@@ -502,6 +539,11 @@ pub struct Particles {
     /// are one draw ([`joined`]).
     // ORDER-OK: looked up, never iterated.
     pub cards: HashMap<Vec<u32>, u32>,
+    /// The small cards' corners as the particles' buffer holds them, [`CARD_SIZE`] bytes each, and
+    /// by a picture's first index the first of its cards there and how many it has.
+    pub card_corners: Vec<u8>,
+    // ORDER-OK: looked up, never iterated.
+    pub card_places: HashMap<u32, (u32, u32)>,
     /// Whether particles are stepped and drawn.
     pub on: bool,
     /// Leave out the sprites that only stand for a lamp's light (the lamps light per pixel).
@@ -714,6 +756,8 @@ impl Default for Particles {
             replaced: Vec::new(),
             sprites: HashMap::new(),
             cards: HashMap::new(),
+            card_corners: Vec::new(),
+            card_places: HashMap::new(),
             on: true,
             skip_light_sprites: false,
             flamed: std::collections::HashSet::new(),
@@ -2506,43 +2550,34 @@ impl Particles {
             }
             self.drawn.push(d);
         }
-        // Sorted by their places in the list: a particle is ten times the size of its key.
-        let mut order: Vec<(f32, u32, bool, usize)> = self
-            .drawn
-            .iter()
-            .enumerate()
-            .map(|(i, d)| (d.distance, d.sprite, laid(d.look), i))
+        // Sorted by keys holding their places in the list: a particle is ten times the size of one.
+        let mut order: Vec<u128> = (0u32..)
+            .zip(&self.drawn)
+            .map(|(i, d)| far_key(d, i))
             .collect();
-        order.sort_unstable_by(|a, b| {
-            b.0.total_cmp(&a.0)
-                .then(a.1.cmp(&b.1))
-                .then(a.2.cmp(&b.2))
-                .then(a.3.cmp(&b.3))
-        });
+        order.sort_unstable();
         // More than there is room for: the farthest go.
         let from = order.len().saturating_sub(MAX_PARTICLES);
-        self.drawn = order[from..].iter().map(|o| self.drawn[o.3]).collect();
         self.gathered = 0;
         self.coloured_drawn = std::mem::take(&mut self.coloured);
         // The vapour kinds `diagnose.txt` leaves out.
         let diagnose = crate::diagnose::get();
-        if diagnose.kinds != 0 {
-            self.drawn
-                .retain(|d| !matches!(d.look, Look::Puff(k) if diagnose.left_out(k)));
-        }
         // Liquid and vapour are drawn as balls with the ice, each body's run together: last in the
         // list, the vapour's bodies far to near.
-        let (balls, rest): (Vec<Drawn>, Vec<Drawn>) = self
-            .drawn
-            .drain(..)
-            .partition(|d| matches!(d.look, Look::Blob(_) | Look::Puff(_)));
-        let (hazes, rest): (Vec<Drawn>, Vec<Drawn>) = rest
-            .into_iter()
-            .partition(|d| matches!(d.look, Look::Haze { .. }));
-        self.drawn = rest;
-        let (mut puffs, mut blobs): (Vec<Drawn>, Vec<Drawn>) = balls
-            .into_iter()
-            .partition(|d| matches!(d.look, Look::Puff(_)));
+        let gathered = std::mem::take(&mut self.drawn);
+        self.drawn.reserve(order.len() - from);
+        let (mut puffs, mut blobs, mut hazes) = (Vec::new(), Vec::new(), Vec::new());
+        for key in &order[from..] {
+            #[allow(clippy::cast_possible_truncation)] // its low bits
+            let d = gathered[(*key as u32 & FAR_PLACE) as usize];
+            match d.look {
+                Look::Puff(k) if diagnose.kinds != 0 && diagnose.left_out(k) => {}
+                Look::Puff(_) => puffs.push(d),
+                Look::Blob(_) => blobs.push(d),
+                Look::Haze { .. } => hazes.push(d),
+                _ => self.drawn.push(d),
+            }
+        }
         self.snow = (0, crate::rime::shed(self.snow.0, self.snow.1));
         self.ease(&mut puffs, eye);
         // The nearest body first, whose balls hide the rest's.
@@ -2644,10 +2679,8 @@ impl Particles {
                 end += 1;
             }
             if let Some(Some(s)) = self.sprites.get(&id) {
-                for d in s.draws.iter().take(if dust { 1 } else { usize::MAX }) {
-                    if self.instances.len() + (end - k) > MAX_PARTICLES {
-                        break;
-                    }
+                let draws = s.draws.iter().take(if dust { 1 } else { usize::MAX });
+                for (n, d) in draws.enumerate() {
                     // Bit 31: its card fades out toward its edge ([`Sprite::soft`]).
                     let mode = if shard { 0 } else { s.mode };
                     let word = (d.material & 0xFF_FFFF)
@@ -2665,13 +2698,30 @@ impl Particles {
                     if shard || sigil {
                         draw.pipeline = PipelineKind::Translucent;
                     }
-                    self.batches.push(Batch {
-                        draw,
-                        first: u32::try_from(self.instances.len()).unwrap_or(0),
-                        count: u32::try_from(end - k).unwrap_or(0),
-                        distance: self.drawn[k].distance,
-                    });
-                    self.instances.extend((k..end).map(|i| (i, word)));
+                    // Light may be added a card at a time, where that leaves the nearer their
+                    // room; what is laid over keeps its order.
+                    let spare =
+                        MAX_PARTICLES.saturating_sub(self.instances.len() + self.drawn.len() - k);
+                    let fits = |many: u32| (many as usize - 1) * (end - k) <= spare;
+                    let (card, pieces) = match s.cards.get(n).copied().flatten() {
+                        Some((first, many)) if many == 1 || additive(&draw) && fits(many) => {
+                            (Some(first), many)
+                        }
+                        _ => (None, 1),
+                    };
+                    for piece in 0..pieces {
+                        if self.instances.len() + (end - k) > MAX_PARTICLES {
+                            break;
+                        }
+                        self.batches.push(Batch {
+                            draw,
+                            card: card.map(|c| c + piece),
+                            first: u32::try_from(self.instances.len()).unwrap_or(0),
+                            count: u32::try_from(end - k).unwrap_or(0),
+                            distance: self.drawn[k].distance,
+                        });
+                        self.instances.extend((k..end).map(|i| (i, word)));
+                    }
                 }
             }
             k = end;
@@ -4922,6 +4972,8 @@ impl Particles {
 
 /// Where a particle's record ([`Particles::bytes`]) holds its word, bytes in.
 const WORD_AT: usize = 48;
+/// And its cell.
+const CELL_AT: usize = 56;
 
 /// Marks each of `runs` in `bytes` ([`Particles::bytes`]) as marched at half size into its
 /// quarter: each of its records' words takes the quarter, one more, at
@@ -5035,11 +5087,11 @@ pub fn prepare_sprite(
         prepare_sprite(engine, loader, store, DataId(band));
         let own = engine.particles.sprites.get(&band).cloned().flatten();
         let sprite = own.and_then(|own| {
-            let mesh = loader.mesh(engine, store, gfx, false)?;
-            let draws = engine.scene.mesh(mesh)?.draws.clone();
+            let (mesh, draws, cards) = carded(engine, loader, store, gfx)?;
             Some(Sprite {
                 mesh,
                 draws,
+                cards,
                 reach: DRAW_DISTANCE,
                 bound: crate::spell_ring::hoop_radius(step) + own.bound,
                 ..own
@@ -5048,24 +5100,16 @@ pub fn prepare_sprite(
         engine.particles.sprites.insert(gfx.0, sprite);
         return;
     }
-    engine.scene.noted_cards = Some(Vec::new());
-    let mesh = loader.mesh(engine, store, gfx, false);
-    let cards = engine.scene.noted_cards.take().unwrap_or_default();
-    let sprite = mesh.and_then(|mesh| {
-        let mut draws = engine.scene.mesh(mesh)?.draws.clone();
-        for d in &mut draws {
-            if let Some((_, corners)) = cards.iter().find(|c| c.0 == d.first_index) {
-                d.first_index = shared_card(engine, corners).unwrap_or(d.first_index);
-            }
-        }
+    let sprite = carded(engine, loader, store, gfx).map(|(mesh, draws, cards)| {
         let reach = crate::asset::object::degrade_chain(store, gfx)
             .iter()
             .find(|l| l.mesh.is_none())
             .map_or(DRAW_DISTANCE, |l| l.switch);
         let (size, colour, slender) = crate::puffs::picture(store, gfx);
-        Some(Sprite {
+        Sprite {
             mesh,
             draws,
+            cards,
             mode: crate::asset::object::near_mode(store, gfx),
             reach,
             tone: crate::lamps::tone(store, gfx),
@@ -5079,9 +5123,38 @@ pub fn prepare_sprite(
             soft: soft_edge(store, gfx),
             beam: crate::beams::beam_of(store, gfx),
             spark: crate::bolts::lightning_picture(store, gfx),
-        })
+        }
     });
     engine.particles.sprites.insert(gfx.0, sprite);
+}
+
+/// Picture `gfx`'s mesh, its draws on the cards pictures share, and each one's place among them in
+/// the particles' buffer.
+#[allow(clippy::type_complexity)] // [`Sprite`]'s three
+fn carded(
+    engine: &mut crate::Engine,
+    loader: &mut crate::world::AssetLoader,
+    store: &RetailDatStore,
+    gfx: DataId,
+) -> Option<(MeshId, Vec<Draw>, Vec<Option<(u32, u32)>>)> {
+    engine.scene.noted_cards = Some(Vec::new());
+    let mut mesh = loader.mesh(engine, store, gfx, false);
+    // One that something else placed first is made again for its corners.
+    if mesh.is_some() && engine.scene.noted_cards.as_ref().is_some_and(Vec::is_empty) {
+        mesh = loader.mesh_again(engine, store, gfx);
+    }
+    let noted = engine.scene.noted_cards.take().unwrap_or_default();
+    let mesh = mesh?;
+    let mut draws = engine.scene.mesh(mesh)?.draws.clone();
+    for d in &mut draws {
+        if let Some((_, corners)) = noted.iter().find(|c| c.0 == d.first_index) {
+            d.first_index = shared_card(engine, corners).unwrap_or(d.first_index);
+        }
+    }
+    let places = &engine.particles.card_places;
+    let cards = draws.iter().map(|d| places.get(&d.first_index).copied());
+    let cards = cards.collect();
+    Some((mesh, draws, cards))
 }
 
 /// Where the one copy of the card with these corners (three to a triangle) starts in the pool of
@@ -5114,8 +5187,82 @@ fn shared_card(engine: &mut crate::Engine, corners: &[crate::asset::mesh::Vertex
     // The pictures draw it, never an instance: kept from eviction, as `cards` is.
     engine.scene.pin(id);
     let first = u32::try_from(engine.scene.mesh(id)?.first_index).ok()?;
-    engine.particles.cards.insert(key, first);
+    let p = &mut engine.particles;
+    if let Some(place) = p.keep_corners(corners) {
+        p.card_places.insert(first, place);
+    }
+    p.cards.insert(key, first);
     Some(first)
+}
+
+impl Particles {
+    /// Puts a small picture's corners (three to a triangle) with the others'
+    /// ([`Self::card_corners`]): the first of its cards there and how many. Three corners to a
+    /// record: a place and `u` to a row, then their `v`s.
+    pub fn keep_corners(&mut self, corners: &[crate::asset::mesh::Vertex]) -> Option<(u32, u32)> {
+        #[allow(clippy::cast_possible_truncation)] // 128
+        let place = self.card_corners.len() / CARD_SIZE as usize;
+        let mut cards = Vec::new();
+        let mut triangles = corners.as_chunks::<3>().0.iter().peekable();
+        while let Some(&[a, b, c]) = triangles.next() {
+            // Two that share an edge are one card; a lone one's fourth corner is its third again.
+            let fourth = triangles.peek().and_then(|next| card_of(&[a, b, c], next));
+            cards.push(fourth.unwrap_or([a, b, c, c]));
+            if fourth.is_some() {
+                triangles.next();
+            }
+        }
+        if !(1..=CARD_PIECES).contains(&cards.len()) || place + cards.len() > MAX_CARDS {
+            return None;
+        }
+        for [a, b, c, d] in &cards {
+            for three in [[a, b, c], [d, d, d]] {
+                let rows = three
+                    .iter()
+                    .flat_map(|v| v.position.into_iter().chain([v.uv[0]]));
+                let vs = three.iter().map(|v| v.uv[1]).chain([0.0]);
+                for w in rows.chain(vs) {
+                    self.card_corners.extend_from_slice(&w.to_le_bytes());
+                }
+            }
+        }
+        u32::try_from(place)
+            .ok()
+            .zip(u32::try_from(cards.len()).ok())
+    }
+}
+
+/// The corners, as [`CARD_INDICES`] draws them, of the card two triangles make: they share an edge
+/// and wind alike.
+fn card_of(
+    one: &[crate::asset::mesh::Vertex; 3],
+    two: &[crate::asset::mesh::Vertex; 3],
+) -> Option<[crate::asset::mesh::Vertex; CARD_CORNERS]> {
+    type Corner = crate::asset::mesh::Vertex;
+    let same = |a: &Corner, b: &Corner| a.position == b.position && a.uv == b.uv;
+    (0..9).find_map(|k| {
+        let [a, b, c] = std::array::from_fn(|i| one[(k / 3 + i) % 3]);
+        let [d, e, f] = std::array::from_fn(|i| two[(k % 3 + i) % 3]);
+        (same(&a, &d) && same(&c, &e)).then_some([a, b, c, f])
+    })
+}
+
+/// The bits of [`far_key`] that hold a particle's place.
+const FAR_PLACE: u32 = (1 << 31) - 1;
+
+/// A particle's key, farthest first: its distance's, then its picture, whether it is laid over and
+/// its place in the list, `i`.
+fn far_key(d: &Drawn, i: u32) -> u128 {
+    // As `f32::total_cmp` orders them, turned round.
+    let bits = d.distance.to_bits();
+    let near = if bits >> 31 == 0 {
+        !bits & !(1 << 31)
+    } else {
+        bits
+    };
+    u128::from(near) << 64
+        | u128::from(d.sprite) << 32
+        | u128::from(u32::from(laid(d.look)) << 31 | i & FAR_PLACE)
 }
 
 /// Whether a particle at `at` drawn at `scale` may show inside `planes`: its picture's reach

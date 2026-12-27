@@ -1096,7 +1096,29 @@ pub struct LampCache {
     glows: HashMap<u32, Vec<LampSource>>,
 }
 
+/// An object's lamps and glow, examined off the frame.
+#[derive(Debug)]
+pub(crate) struct Examined {
+    sources: Vec<LampSource>,
+    glows: Vec<LampSource>,
+}
+
+impl Examined {
+    pub fn new(store: &RetailDatStore, id: DataId) -> Self {
+        Self {
+            sources: examine(store, id),
+            glows: glows(store, id),
+        }
+    }
+}
+
 impl LampCache {
+    /// Keeps what was examined of object `id`.
+    pub(crate) fn keep(&mut self, id: u32, examined: Examined) {
+        self.sources.entry(id).or_insert(examined.sources);
+        self.glows.entry(id).or_insert(examined.glows);
+    }
+
     /// The lamps of object `id`, examined the first time.
     pub fn sources(&mut self, store: &RetailDatStore, id: DataId) -> &[LampSource] {
         self.sources

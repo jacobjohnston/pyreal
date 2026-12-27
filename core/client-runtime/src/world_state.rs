@@ -378,14 +378,29 @@ impl WorldState {
     /// Cache actual body dimensions before target lookup. App also calls this after preparing
     /// new bodies for ordered player dispatch, not one frame after an F74C used zero bounds.
     pub fn refresh_object_geometry(&mut self, stream: &ObjectStream) {
-        for (id, object) in &mut self.objects {
+        let character = self.character.as_ref();
+        let measure = |id: ObjectId, object: &mut WorldObject| {
             let (radius, height) = stream
                 .physics
-                .handle(*id)
-                .and_then(|h| self.character.as_ref().and_then(|c| c.world.get(h)))
+                .handle(id)
+                .and_then(|h| character.and_then(|c| c.world.get(h)))
                 .map_or((0.0, 0.0), |body| (body.radius(), body.height()));
             object.sim.radius = radius;
             object.sim.height = height;
+        };
+        match stream.touched_lately() {
+            Some(ids) => {
+                for id in ids {
+                    if let Some(object) = self.objects.get_mut(&id) {
+                        measure(id, object);
+                    }
+                }
+            }
+            None => {
+                for (id, object) in &mut self.objects {
+                    measure(*id, object);
+                }
+            }
         }
     }
 

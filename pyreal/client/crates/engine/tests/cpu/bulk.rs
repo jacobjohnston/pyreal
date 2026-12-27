@@ -1,6 +1,6 @@
 //! Bulk drawing's runs: every draw goes out once and in order, and where it is on.
 
-use pyreal_engine::bulk::{wanted, Run};
+use pyreal_engine::bulk::{wanted, Run, MOST};
 
 /// The runs `draws` go out in, a change of pipeline before each of `breaks`.
 fn runs(draws: &[u64], breaks: &[u64]) -> Vec<Run> {
@@ -32,11 +32,25 @@ fn draws_side_by_side_go_out_as_one_and_each_once() {
 }
 
 #[test]
-fn only_direct3d_and_vulkan_draw_in_bulk_until_turned_off_or_reset() {
-    use wgpu::Backend::{Dx12, Metal, Vulkan};
-    assert!(wanted(Dx12, false, false) && wanted(Vulkan, false, false));
-    assert!(!wanted(Metal, false, false));
-    for b in [Dx12, Vulkan] {
+fn a_long_run_goes_out_in_calls_metal_draws_plainly() {
+    // From 512 wgpu-hal draws from a buffer Metal's card writes.
+    const { assert!(MOST < 512) };
+    let run = |first, count| Run { first, count };
+    let calls = |count| -> Vec<Run> { run(3, count).calls().collect() };
+    assert_eq!(calls(1), [run(3, 1)]);
+    assert_eq!(calls(MOST), [run(3, MOST)]);
+    assert_eq!(
+        calls(2 * MOST + 4),
+        [run(3, MOST), run(3 + 511, MOST), run(3 + 1022, 4)]
+    );
+}
+
+#[test]
+fn every_native_backend_draws_in_bulk_until_turned_off_or_reset() {
+    use wgpu::Backend::{BrowserWebGpu, Dx12, Gl, Metal, Vulkan};
+    assert!(!wanted(Gl, false, false) && !wanted(BrowserWebGpu, false, false));
+    for b in [Dx12, Vulkan, Metal] {
+        assert!(wanted(b, false, false));
         assert!(!wanted(b, true, false) && !wanted(b, false, true));
     }
 }

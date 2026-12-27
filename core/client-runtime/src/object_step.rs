@@ -480,14 +480,11 @@ pub fn resolve_object_targets<S: AsObjectSim>(
             }),
         }
     };
-    let ids: Vec<ObjectId> = objects.keys().copied().collect();
-    for id in ids {
-        let Some(t) = objects
-            .get(&id)
-            .and_then(|o| o.sim().driver.borrow().target)
-        else {
-            continue;
-        };
+    let targets: Vec<_> = objects
+        .iter()
+        .filter_map(|(id, o)| Some((*id, o.sim().driver.borrow().target?)))
+        .collect();
+    for (id, t) in targets {
         let facts = target_facts(objects, character, player_object, t.id, player);
         // The first update runs `MoveToObject_Internal` right now, and it
         // measures the bearing from `MotionEnv::position`: refresh it, as the ladder does

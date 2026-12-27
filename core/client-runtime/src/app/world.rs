@@ -250,6 +250,10 @@ impl<S: Shell> App<S> {
                     .sync_physics_after_message(&store, &mut c.world, now);
             }
         }
+        // The frame's own sync reports: counting the scene after each message is dear.
+        if !retry {
+            return;
+        }
         // The gate is everything the line prints, with the two message-rate
         // counters entering by magnitude so the census cannot go quiet *or* flood; the raw values
         // are what is printed. See [`ObjectReport`].

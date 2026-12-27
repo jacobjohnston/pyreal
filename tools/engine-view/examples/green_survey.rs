@@ -45,6 +45,7 @@ fn sprite(store: &RetailDatStore, gid: DataId) -> pyreal_engine::particles::Spri
             pipeline,
             marks: pyreal_engine::object_shaders::Effects::NONE,
         }],
+        cards: Vec::new(),
         mode: pyreal_engine::asset::object::near_mode(store, gid),
         reach: pyreal_engine::particles::DRAW_DISTANCE,
         tone: pyreal_engine::lamps::tone(store, gid),

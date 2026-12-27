@@ -31,6 +31,8 @@ use crate::asset::object::{
 use crate::asset::texture::{PaletteSwap, TexturePixels, TextureSource};
 use crate::cells::{Cell, Portal, Volume, OUTSIDE};
 use crate::eye_glow::EyeLight;
+use crate::materials::MadeTexture;
+use crate::models_ahead::ModelsAhead;
 use crate::pack::{EnginePack, PackOverrides};
 use crate::scene::{Instance, MeshId, PipelineKind};
 use crate::terrain::{build_ring_block, GroundTextures};
@@ -302,6 +304,14 @@ pub struct AssetLoader {
     /// The fingerprint of each world picture and object the pack was asked about, by id, and of
     /// each end-of-retail ground picture an older world lays ([`LaterGround`]) apart from those.
     prints: Mutex<HashMap<(u32, bool), Option<Fingerprint>>>,
+    /// Each surface's ground in the pack ([`Self::ground_of`]).
+    // ORDER-OK: looked up by surface.
+    grounds: Mutex<HashMap<u32, Option<u8>>>,
+    /// Each part's near mesh ([`crate::asset::object::near_mesh`]).
+    // ORDER-OK: looked up by part.
+    nears: HashMap<u32, Option<DataId>>,
+    /// Parts read and shaped on worker threads ([`Self::parts_ready`]).
+    ahead: ModelsAhead,
     /// End of retail's ground beside an older world, read once.
     later_ground: Option<Option<Arc<LaterGround>>>,
     /// End of Retail's rooms beside an older world, opened the first time a room is placed.
@@ -562,6 +572,9 @@ impl AssetLoader {
             pack_cards: HashMap::new(),
             pack_wakings: HashMap::new(),
             prints: Mutex::new(HashMap::new()),
+            grounds: Mutex::new(HashMap::new()),
+            nears: HashMap::new(),
+            ahead: ModelsAhead::default(),
             later_ground: None,
             later_rooms: None,
             later_materials: HashMap::new(),
@@ -649,6 +662,14 @@ impl AssetLoader {
         textures: &std::collections::HashSet<u32>,
     ) {
         let mesh_gone = |m: &Option<MeshId>| m.is_some_and(|m| meshes.contains(&m.0));
+        // A freed part is made ahead again if it comes back.
+        let loaded = &self.meshes;
+        self.ahead.parts.retain(|_, made| {
+            !made
+                .iter()
+                .flatten()
+                .any(|g| loaded.get(g).is_some_and(mesh_gone))
+        });
         self.meshes.retain(|_, m| !mesh_gone(m));
         self.worn_meshes.retain(|_, m| !mesh_gone(m));
         self.dressed.retain(|_, m| !mesh_gone(m));
@@ -898,12 +919,13 @@ impl AssetLoader {
         }
         let began = std::time::Instant::now();
         let mut kept = std::collections::VecDeque::new();
+        let mut made = Vec::new();
         while let Some(w) = self.pictures.waiting.pop_front() {
             if budget.is_some_and(|b| began.elapsed() >= b) {
                 kept.push_back(w);
                 continue;
             }
-            let pixels = if budget.is_some() {
+            let picture = if budget.is_some() {
                 match w.job.try_take() {
                     Ok(p) => p,
                     Err(job) => {
@@ -914,9 +936,10 @@ impl AssetLoader {
             } else {
                 w.job.wait()
             };
-            self.fill_picture(engine, w.slot, w.pack.as_deref(), pixels.as_deref());
+            made.extend(self.made_picture(w.slot, w.pack.as_deref(), picture));
         }
         self.pictures.waiting = kept;
+        engine.materials.place_textures(&engine.gpu, made);
     }
 
     /// Waits for and uploads each of `slots` still being made off the frame.
@@ -925,35 +948,33 @@ impl AssetLoader {
             return;
         }
         let mut kept = std::collections::VecDeque::new();
+        let mut made = Vec::new();
         while let Some(w) = self.pictures.waiting.pop_front() {
             if slots.contains(&w.slot) {
-                let pixels = w.job.wait();
-                self.fill_picture(engine, w.slot, w.pack.as_deref(), pixels.as_deref());
+                let picture = w.job.wait();
+                made.extend(self.made_picture(w.slot, w.pack.as_deref(), picture));
             } else {
                 kept.push_back(w);
             }
         }
         self.pictures.waiting = kept;
+        engine.materials.place_textures(&engine.gpu, made);
     }
 
-    /// A picture made off the frame into its slot; one that could not be made stays white.
-    fn fill_picture(
+    /// A picture made off the frame, for its slot; one that could not be made stays white.
+    fn made_picture(
         &mut self,
-        engine: &mut Engine,
         slot: u32,
         pack: Option<&str>,
-        pixels: Option<&TexturePixels>,
-    ) {
+        picture: Option<MadeTexture>,
+    ) -> Option<(u32, MadeTexture)> {
         self.pictures.slots.remove(&slot);
-        match pixels {
-            Some(px) => {
-                engine.materials.fill_texture(&engine.gpu, slot, px);
-                if let Some(name) = pack {
-                    self.prefetch.note_pack(name, true);
-                }
-            }
-            None => self.stats.texture_failures += 1,
+        match (&picture, pack) {
+            (Some(_), Some(name)) => self.prefetch.note_pack(name, true),
+            (Some(_), None) => {}
+            (None, _) => self.stats.texture_failures += 1,
         }
+        Some((slot, picture?))
     }
 
     /// A slot found made: while dressing off the frame, one still being made is waited for by
@@ -974,13 +995,13 @@ impl AssetLoader {
     fn defer_texture(&mut self, engine: &mut Engine, key: &TextureKey) -> Option<Option<u32>> {
         let store = self.pictures.store.clone()?;
         let prefetch = Arc::clone(&self.prefetch);
-        let (job, pack): (PictureJob, Option<String>) = match key {
+        let (pixels, pack): (PixelsJob, Option<String>) = match key {
             TextureKey::Dat { id, clip_map, swap } => {
                 let (id, clip_map, swap) = (*id, *clip_map, swap.clone());
                 if swap.is_none() {
                     self.prefetch.note(id, clip_map);
                 }
-                let job: PictureJob = Box::new(move || {
+                let job: PixelsJob = Box::new(move || {
                     swap.is_none()
                         .then(|| prefetch.take(id, clip_map))
                         .flatten()
@@ -997,7 +1018,7 @@ impl AssetLoader {
             TextureKey::Pack(name) => {
                 let pack = self.pack.clone();
                 let n = name.clone();
-                let job: PictureJob = Box::new(move || {
+                let job: PixelsJob = Box::new(move || {
                     prefetch
                         .take_pack(&n)
                         .or_else(|| pack.as_ref()?.pixels(&n).map(Arc::new))
@@ -1011,11 +1032,11 @@ impl AssetLoader {
             return Some(None);
         };
         self.stats.textures += 1;
+        let device = engine.gpu.device.clone();
         let job = self
             .pictures
-            .jobs
-            .get_or_insert_with(|| crate::jobs::Jobs::named(PICTURE_THREADS, "pictures"))
-            .run(job);
+            .jobs()
+            .run(move || MadeTexture::new(&device, &*pixels()?));
         self.pictures
             .waiting
             .push_back(WaitingPicture { slot, job, pack });
@@ -1662,6 +1683,16 @@ impl AssetLoader {
         made
     }
 
+    /// Graphics object `id`'s mesh made anew, beside the one [`Self::mesh`] keeps.
+    pub(crate) fn mesh_again(
+        &mut self,
+        engine: &mut Engine,
+        store: &RetailDatStore,
+        id: DataId,
+    ) -> Option<MeshId> {
+        self.load_mesh(engine, store, id, false, 0, &[])
+    }
+
     fn load_mesh(
         &mut self,
         engine: &mut Engine,
@@ -1678,8 +1709,10 @@ impl AssetLoader {
                 crate::spell_ring::hoop(&gfxobj_mesh(&obj), crate::spell_ring::hoop_radius(step))?;
             return self.upload_mesh(engine, store, DataId(band), mesh, false, 0);
         }
-        let obj = decode::<GfxObj>(store, DbType::GfxObj, id)?;
-        let mut mesh = gfxobj_mesh(&obj);
+        let mut mesh = match self.ahead.meshes.remove(&id.0) {
+            Some(made) => made,
+            None => gfxobj_mesh(&decode::<GfxObj>(store, DbType::GfxObj, id)?),
+        };
         if mesh.indices.is_empty() {
             return None;
         }
@@ -2747,12 +2780,128 @@ impl AssetLoader {
 
     /// The ground (terrain type) the pack names retail surface `surface`'s picture as, if any.
     fn ground_of(&self, store: &RetailDatStore, surface: DataId) -> Option<u8> {
-        let t = self.surface_texture(store, surface)?;
         let pack = self.pack.as_ref()?;
-        pack.pack
-            .material_for(t, &[], false, || self.print_of(Some(store), t))
-            .and_then(|i| pack.pack.materials.get(i))
-            .and_then(|m| m.matter.ground)
+        let known = |g: &Mutex<HashMap<u32, Option<u8>>>| {
+            let g = g.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            g.get(&surface.0).copied()
+        };
+        if let Some(g) = known(&self.grounds) {
+            return g;
+        }
+        let made = crate::models_ahead::ground_of(&pack.pack, store, surface, |t| {
+            self.print_of(Some(store), t)
+        });
+        self.grounds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(surface.0, made);
+        made
+    }
+
+    /// Part `gfxobj`'s near mesh ([`crate::asset::object::near_mesh`]), read once.
+    pub fn near_of(&mut self, store: &RetailDatStore, gfxobj: DataId) -> Option<DataId> {
+        *self
+            .nears
+            .entry(gfxobj.0)
+            .or_insert_with(|| crate::asset::object::near_mesh(store, gfxobj))
+    }
+
+    /// How many reads of parts are still being made.
+    pub fn parts_waiting(&mut self) -> usize {
+        self.take_parts();
+        self.ahead.waiting.len()
+    }
+
+    /// Whether `setup`'s lamps are known and `parts` (graphics objects) are read and shaped, for
+    /// [`Self::mesh`] to put into the pools at once; those not are asked of the worker threads,
+    /// and ready a frame or so later.
+    pub fn parts_ready(
+        &mut self,
+        store: &Arc<RetailDatStore>,
+        setup: Option<DataId>,
+        parts: impl IntoIterator<Item = DataId>,
+    ) -> bool {
+        self.take_parts();
+        let mut ready = true;
+        let mut ask = Vec::new();
+        let mut ask_lamps = None;
+        for DataId(part) in setup.into_iter().chain(parts) {
+            match self.ahead.parts.entry(part) {
+                std::collections::hash_map::Entry::Occupied(e) => ready &= e.get().is_some(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(None);
+                    match setup {
+                        Some(s) if s.0 == part => ask_lamps = setup,
+                        _ => ask.push(part),
+                    }
+                }
+            }
+        }
+        if ask.is_empty() && ask_lamps.is_none() {
+            return ready;
+        }
+        let (store, pack) = (Arc::clone(store), self.pack.clone());
+        let job = self.ahead.jobs().run(move || {
+            crate::models_ahead::make(&store, pack.as_deref().map(|p| &*p.pack), ask_lamps, &ask)
+        });
+        self.ahead.waiting.push(job);
+        false
+    }
+
+    /// Lets go of what was made of `parts` and not drawn (the pack has models of its own).
+    pub fn parts_drawn(&mut self, parts: impl IntoIterator<Item = DataId>) {
+        if self.ahead.meshes.is_empty() {
+            return;
+        }
+        for part in parts {
+            for m in self
+                .ahead
+                .parts
+                .get(&part.0)
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                self.ahead.meshes.remove(m);
+            }
+        }
+    }
+
+    /// Takes in what the workers have made of parts.
+    fn take_parts(&mut self) {
+        let mut waiting = Vec::new();
+        for job in std::mem::take(&mut self.ahead.waiting) {
+            let made = match job.try_take() {
+                Ok(m) => m,
+                Err(job) => {
+                    waiting.push(job);
+                    continue;
+                }
+            };
+            self.grounds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(made.grounds);
+            let prints = made.prints.into_iter().map(|(t, p)| ((t, false), p));
+            self.prints
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(prints);
+            if let Some((setup, lamps)) = made.lamps {
+                self.lamps.keep(setup, lamps);
+                self.ahead.parts.insert(setup, Some(Vec::new()));
+            }
+            for (part, near, draws) in made.parts {
+                self.nears.insert(part, near);
+                self.ahead.parts.insert(part, Some(draws));
+            }
+            for (id, mesh) in made.meshes {
+                if !self.meshes.contains_key(&id) {
+                    self.ahead.meshes.insert(id, mesh);
+                }
+            }
+        }
+        self.ahead.waiting = waiting;
     }
 
     /// Object `id`'s level faces whose pictures the pack names as water ground, in its own space,
@@ -4420,13 +4569,13 @@ pub(crate) fn translate_cuts(engine: &mut Engine, delta: Vec3) {
 const PICTURE_THREADS: usize = 4;
 
 /// Decodes one picture off the frame.
-type PictureJob = Box<dyn FnOnce() -> Option<Arc<TexturePixels>> + Send + 'static>;
+type PixelsJob = Box<dyn FnOnce() -> Option<Arc<TexturePixels>> + Send + 'static>;
 
 /// A picture being decoded off the frame, its slot given out already.
 #[derive(Debug)]
 struct WaitingPicture {
     slot: u32,
-    job: crate::jobs::Pending<Option<Arc<TexturePixels>>>,
+    job: crate::jobs::Pending<Option<MadeTexture>>,
     /// The pack picture's name, noted as loaded once it is.
     pack: Option<String>,
 }
@@ -4441,6 +4590,13 @@ struct Pictures {
     // ORDER-OK: looked up by slot.
     slots: std::collections::HashSet<u32>,
     ticket: Vec<u32>,
+}
+
+impl Pictures {
+    fn jobs(&mut self) -> &crate::jobs::Jobs {
+        self.jobs
+            .get_or_insert_with(|| crate::jobs::Jobs::named(PICTURE_THREADS, "pictures"))
+    }
 }
 
 /// Dat pictures decoded ahead of need by the land's planner threads (decoding is most of what

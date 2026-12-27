@@ -179,6 +179,7 @@ mod tests {
         crate::particles::Sprite {
             mesh: crate::scene::MeshId(0),
             draws: Vec::new(),
+            cards: Vec::new(),
             mode: 0,
             reach: 1.0,
             tone: crate::lamps::Tone::default(),
