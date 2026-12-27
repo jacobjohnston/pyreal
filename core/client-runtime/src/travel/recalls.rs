@@ -73,14 +73,15 @@ const TOOK_LIFESTONE_LINE: &str = "You have successfully linked with the life st
 /// A chat line of the magic kind, which a lifestone's word to the character who used it is.
 const MAGIC_LINE: u8 = pyreal_client_contract::chat::failure::MAGIC_CHAT_TYPE;
 
-/// The recall request `r` sets off, if any: the lifestone or marketplace command, a spell cast on
-/// oneself that `recall_spell` says is a recall, or an item used whose spell (`item_spell`, for
-/// an item used from the pack) is one.
+/// The recall request `r` sets off, if any: the lifestone or marketplace command, a hub's command
+/// typed, a spell cast on oneself that `recall_spell` says is a recall, or an item used whose
+/// spell (`item_spell`, for an item used from the pack) is one, or that is a `gem` to a hub.
 #[must_use]
 pub fn recall_set_off(
     r: &pyreal_client_model::Request,
     recall_spell: &dyn Fn(u32) -> bool,
     item_spell: &dyn Fn(ObjectId) -> Option<u32>,
+    gem: &dyn Fn(ObjectId) -> Option<Recall>,
 ) -> Option<Recall> {
     use pyreal_client_model::Request as R;
     match r {
@@ -89,7 +90,9 @@ pub fn recall_set_off(
         R::CastUntargetedSpell(m) if recall_spell(m.spell_id) => Some(Recall::Spell(m.spell_id)),
         R::UseEvent(u) => item_spell(u.object)
             .filter(|s| recall_spell(*s))
-            .map(Recall::Spell),
+            .map(Recall::Spell)
+            .or_else(|| gem(u.object)),
+        R::Talk(t) => Recall::of_command(&t.message).filter(|r| matches!(r, Recall::Hub(_))),
         _ => None,
     }
 }
@@ -331,6 +334,9 @@ impl Travel {
     ) {
         for (ty, text) in lines {
             let text = &text.trim();
+            if self.told_copy(text, now) {
+                continue;
+            }
             if *ty == MAGIC_LINE && [TOOK_PORTAL_LINE, TOOK_LIFESTONE_LINE].contains(text) {
                 self.tie_took(*text == TOOK_LIFESTONE_LINE, now, character);
                 continue;
@@ -439,6 +445,7 @@ impl Travel {
         if known.is_some_and(|(_, to)| global_distance(&to, at) <= RecallWatch::SAME_LANDING) {
             tracing::info!(target: "travel", "walked into portal {:?}; learned", portal.name);
             self.portals.learn_use(portal, at, unix_now());
+            self.landed_by(super::copies::By::Portal(portal.clone()));
             self.learn_last_portal(character, portal, seen.no_recall, at);
             self.save_store();
         } else if known.is_none_or(|(source, _)| source == EdgeSource::Hint)

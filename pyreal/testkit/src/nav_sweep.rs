@@ -17,8 +17,8 @@ use pyreal_client_runtime::planning::{Answer, Goal, Job, NoWay, Planning};
 use pyreal_client_runtime::travel::{LIFESTONE_RECALL, PORTAL_RECALL};
 use pyreal_dat::RetailDatStore;
 use pyreal_navigation::{
-    global_distance, portal_list, CharacterState, EdgeSource, Journey, LandAreas, Leg, MarkKind,
-    PkStatus, PlaceMark, PlaceStore, PortalEdge, PortalStore, PortalWorld, Realm, Recall,
+    global_distance, portal_list, sender_list, CharacterState, EdgeSource, Journey, LandAreas, Leg,
+    MarkKind, PkStatus, PlaceMark, PlaceStore, PortalEdge, PortalStore, PortalWorld, Realm, Recall,
 };
 use pyreal_physics::land::WaterType;
 use pyreal_primitives::{CellId, Frame, LandblockId, Position, Quat, Vec3};
@@ -453,6 +453,7 @@ impl World {
             },
             ..e.clone()
         }));
+        s.merge(sender_list(self.list).iter().cloned());
         s.fill_known(list);
         s
     }
@@ -521,6 +522,7 @@ impl World {
             highest_drop: c.highest_drop(0.0),
             falls: c.fall_cost(0.0),
             pk: c.pk,
+            copy: 0,
             route: (!flat).then(|| left_out.clone()),
         };
         let began = Instant::now();
@@ -594,7 +596,7 @@ impl World {
         realms: &[Option<Realm>; 2],
         used: &[PortalEdge],
     ) -> Result<String, String> {
-        let every: Vec<PortalEdge> = portal_list(self.list).to_vec();
+        let every = [portal_list(self.list), sender_list(self.list)].concat();
         if let Answer::Journey {
             journey: Some((j, _)),
             ..

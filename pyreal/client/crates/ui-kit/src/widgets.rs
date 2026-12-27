@@ -1355,6 +1355,28 @@ pub fn tabs_filling_on(
     tabs_sized(p, ctx, r, labels, selected, Row::Filling, Some(page))
 }
 
+/// [`tabs_filling_on`] with each tab's mark drawn before its name by `mark`.
+pub fn tabs_filling_on_marked(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    page: Rect,
+    labels: &[&str],
+    selected: &mut usize,
+    mark: TabMark<'_>,
+) -> bool {
+    tabs_sized_marked(
+        p,
+        ctx,
+        r,
+        labels,
+        selected,
+        Row::Filling,
+        Some(page),
+        Some(mark),
+    )
+}
+
 /// A row of tabs sharing `r` inside a page that has tabs of its own: the shoulder buttons leave
 /// it to the outer row.
 pub fn inner_tabs(
@@ -2037,10 +2059,32 @@ pub fn tooltip_coloured(
     lines: &[String],
     colours: &[Argb],
 ) {
+    tooltip_with_icons(p, ctx, title, lines, colours, &[]);
+}
+
+/// A picture before a tooltip's line, `dim`: faint and grey.
+#[derive(Debug, Clone, Copy)]
+pub struct TipIcon {
+    pub sprite: Sprite,
+    pub dim: bool,
+}
+
+/// The side of a [`TipIcon`] and the room it takes before its line, in layout units.
+const TIP_ICON: (f32, f32) = (22.0, 28.0);
+
+/// As [`tooltip_coloured`], line `i` after the picture `icons[i]` where it has one.
+pub fn tooltip_with_icons(
+    p: &mut Painter<'_>,
+    ctx: &Ctx<'_>,
+    title: &str,
+    lines: &[String],
+    colours: &[Argb],
+    icons: &[Option<TipIcon>],
+) {
     let k = p.scale;
     let pal = *p.art.palette();
     let (head, body, measure) = tooltip_styles(p);
-    let lines: Vec<(String, f32, Argb)> = lines
+    let lines: Vec<(String, f32, Argb, Option<TipIcon>)> = lines
         .iter()
         .enumerate()
         .flat_map(|(i, l)| {
@@ -2049,9 +2093,14 @@ pub fn tooltip_coloured(
                 .copied()
                 .filter(|&c| c != 0)
                 .unwrap_or(pal.tooltip_text);
-            tooltip_rows(p, &body, std::slice::from_ref(l), measure)
+            let icon = icons.get(i).copied().flatten();
+            let room = if icon.is_some() { TIP_ICON.1 * k } else { 0.0 };
+            tooltip_rows(p, &body, std::slice::from_ref(l), measure - room)
                 .into_iter()
-                .map(move |(row, indent)| (row, indent, colour))
+                .enumerate()
+                .map(move |(n, (row, indent))| {
+                    (row, room + indent, colour, icon.filter(|_| n == 0))
+                })
         })
         .collect();
     // A title wider than the measure, such as a cut name shown whole, runs on to more lines.
@@ -2060,7 +2109,7 @@ pub fn tooltip_coloured(
     for l in &heads {
         w = w.max(p.measure(&head, l));
     }
-    for (l, indent, _) in &lines {
+    for (l, indent, _, _) in &lines {
         if l != TOOLTIP_GAP {
             w = w.max(indent + p.measure(&body, l));
         }
@@ -2069,10 +2118,15 @@ pub fn tooltip_coloured(
     let hh = p.line_height(&head);
     // The space between two paragraphs.
     let gap = (lh * 0.5).round();
-    let row_h = |l: &str| if l == TOOLTIP_GAP { gap } else { lh };
+    let row_h = |l: &str, icon: Option<TipIcon>| match icon {
+        _ if l == TOOLTIP_GAP => gap,
+        Some(_) => lh.max((TIP_ICON.0 + 2.0) * k),
+        None => lh,
+    };
     #[allow(clippy::cast_precision_loss)]
-    let h =
-        hh * heads.len() as f32 + lines.iter().map(|(l, _, _)| row_h(l)).sum::<f32>() + 22.0 * k;
+    let h = hh * heads.len() as f32
+        + lines.iter().map(|(l, _, _, i)| row_h(l, *i)).sum::<f32>()
+        + 22.0 * k;
     let w = w + 28.0 * k;
     // Beside the pointer, on the other side where that runs off the screen, and held on it.
     let (sw, sh) = p.screen;
@@ -2092,15 +2146,25 @@ pub fn tooltip_coloured(
         p.text(&head, x + 14.0 * k, ly, l);
         ly += hh;
     }
-    for (l, indent, colour) in &lines {
+    for (l, indent, colour, icon) in &lines {
+        let rh = row_h(l, *icon);
+        if let Some(icon) = icon {
+            let side = (TIP_ICON.0 * k).round();
+            let at = ((x + 14.0 * k).round(), (ly + (rh - side) / 2.0).round());
+            let from = p.list.mark();
+            p.sprite(&icon.sprite, Rect::new(at.0, at.1, side, side), WHITE);
+            if icon.dim {
+                p.list.recede(from..p.list.mark(), 0.6, 1.0);
+            }
+        }
         if l != TOOLTIP_GAP {
             let body = TextStyle {
                 colour: *colour,
                 ..body
             };
-            p.text(&body, x + 14.0 * k + indent, ly, l);
+            p.text(&body, x + 14.0 * k + indent, ly + (rh - lh) / 2.0, l);
         }
-        ly += row_h(l);
+        ly += rh;
     }
 }
 
@@ -2753,6 +2817,13 @@ pub fn step_slider(
 pub fn step_box_rects(r: Rect) -> (Rect, Rect) {
     let (left, _, right, _) = step_rects(r);
     (left, right)
+}
+
+/// Where a [`number_field`]'s number stands over `r`, between its boxes: what the pad's focus
+/// rests on.
+#[must_use]
+pub fn number_box_rect(r: Rect) -> Rect {
+    step_rects(r).1
 }
 
 /// The square boxes at either end of `r`, and the field between them.

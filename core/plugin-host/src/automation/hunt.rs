@@ -578,6 +578,10 @@ pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
                     what: "recall".into(),
                 },
             },
+            ("use_item", _) => Waypoint::UseItem {
+                name: p.get("name").as_str().unwrap_or_default().to_owned(),
+                at,
+            },
             ("chat", _) => Waypoint::Chat(p.get("text").as_str().unwrap_or_default().to_owned()),
             #[allow(clippy::cast_possible_truncation)]
             ("jump", at) => Waypoint::Jump {
@@ -611,7 +615,7 @@ pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
     // One with nothing to walk to is a route: metas hold ones that only talk to someone, use a
     // portal or cast a recall.
     if points.is_empty() {
-        return Err(format!("{name} has no points."));
+        return Err(format!("{name} contains no points."));
     }
     Ok(Route {
         name: name.to_owned(),
@@ -684,15 +688,14 @@ pub const OPTIONS: [&str; 7] = [
 
 /// What is said when the Hunt key starts the Dungeon Patrol in a dungeon, where RynthAi's hunt
 /// names the patrol (`StartBlock.InDungeon`).
-pub const HUNT_KEY_PATROLS: &str =
-    "In a dungeon the Dungeon Patrol hunts. The Hunt key started the patrol.";
+pub const HUNT_KEY_PATROLS: &str = "Hunt started Dungeon Patrol because you are in a dungeon.";
 /// What is said when Hunt On Login starts it there.
 pub const HUNT_ON_LOGIN_PATROLS: &str =
-    "In a dungeon the Dungeon Patrol hunts. Hunt On Login started the patrol.";
+    "Hunt On Login started Dungeon Patrol because you logged in inside a dungeon.";
 /// What is said when a hunt started outdoors ends in a dungeon (`StopHunt("went into a
 /// dungeon")`).
 pub const HUNT_WENT_INTO_DUNGEON: &str =
-    "The hunt stopped because you went into a dungeon. Press Hunt or Patrol to patrol here.";
+    "Outdoor Hunt stopped when you entered a dungeon. Select Hunt or Patrol to start Dungeon Patrol.";
 
 /// What starts at login (RynthAi's `LoginAutoStart`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1143,6 +1146,7 @@ post_portal = 99
                 Waypoint::Pause(d) => format!("pause {}", d.as_millis()),
                 Waypoint::Portal { name, .. } => format!("portal {name}"),
                 Waypoint::Recall { spell, .. } => format!("recall {spell}"),
+                Waypoint::UseItem { name, .. } => format!("item {name}"),
                 Waypoint::Chat(line) => format!("chat {line}"),
                 Waypoint::Jump {
                     heading,
@@ -1211,7 +1215,10 @@ Leader
         let talk = route_of(&crate::navfile::parse(talk).expect("reads"), "Talk").expect("a route");
         assert!(matches!(talk.points[0], Waypoint::Npc { .. }), "{talk:?}");
         let none = crate::navfile::parse("uTank2 NAV 1.2\n1\n0\n").expect("reads");
-        assert_eq!(route_of(&none, "None"), Err("None has no points.".into()));
+        assert_eq!(
+            route_of(&none, "None"),
+            Err("None contains no points.".into())
+        );
     }
 
     /// A portal step keeps where its portal stands, the file's object place, to tell same-named

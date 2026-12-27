@@ -242,13 +242,25 @@ impl Navigating {
                             .map(|(step, at, cell)| {
                                 let step = match step {
                                     NavPlanned::Point => PlannedStep::Point,
-                                    NavPlanned::Portal { name, exit } => PlannedStep::Portal {
-                                        name,
-                                        exit: spot(exit),
-                                    },
+                                    NavPlanned::Portal { name, exit, sender } => {
+                                        PlannedStep::Portal {
+                                            name,
+                                            exit: spot(exit),
+                                            sender,
+                                        }
+                                    }
                                     NavPlanned::Recall { spell, lands } => PlannedStep::Recall {
                                         spell,
                                         lands: Some(spot(lands)),
+                                    },
+                                    NavPlanned::Item {
+                                        name,
+                                        recall,
+                                        lands,
+                                    } => PlannedStep::Item {
+                                        name,
+                                        recall,
+                                        lands: spot(lands),
                                     },
                                     NavPlanned::Chat(t) => PlannedStep::Chat(t),
                                     NavPlanned::Pause(ms) => PlannedStep::Pause(ms),

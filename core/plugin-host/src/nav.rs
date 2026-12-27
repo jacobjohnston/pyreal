@@ -425,6 +425,14 @@ struct Journey {
     shut_out: Option<(f64, Position)>,
 }
 
+/// Where the engine's own walk goes ([`Nav::own_walk`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OwnWalk {
+    Straight(Position),
+    /// The travel's id for its journey.
+    Journey(u64),
+}
+
 /// Whether a shut door stands on the straight way from `here` to `to`.
 fn shut_door_between(frame: &HookFrame<'_>, here: &Position, to: &Position) -> bool {
     let (ax, ay, az) = places::global(here);
@@ -926,6 +934,12 @@ impl Nav {
             .push(TravelRequest::LeavePortalOut { at, secs });
     }
 
+    /// Leave `recall`, by an item (`item`) or otherwise, out of every plan for `secs` seconds.
+    pub fn leave_recall_out(&mut self, recall: pyreal_navigation::Recall, item: bool, secs: f64) {
+        self.travel_out
+            .push(TravelRequest::LeaveRecallOut { recall, item, secs });
+    }
+
     /// The floor at `at` hurt the character: the travel keeps walks out of floors like it.
     pub fn tell_hazard(&mut self, at: Position) {
         self.travel_out.push(TravelRequest::Hazard { at });
@@ -1102,6 +1116,23 @@ impl Nav {
         Result<std::sync::Arc<pyreal_navigation::RoomGraph>, String>,
     )> {
         std::mem::take(&mut self.rooms_news)
+    }
+
+    /// Where the engine's own walk goes, for the way it takes to be drawn: straight to a place, or
+    /// by a journey of the travel's; none while it stands or follows someone.
+    #[must_use]
+    pub fn own_walk(&self) -> Option<OwnWalk> {
+        let native = crate::automation::NATIVE;
+        if let Some(j) = self.journey.as_ref().filter(|j| j.plugin == native) {
+            return Some(OwnWalk::Journey(j.travel));
+        }
+        match self.running.as_ref().filter(|r| r.plugin == native)?.goal {
+            Goal::MoveTo {
+                target: Anchor::Place(to),
+                ..
+            } => Some(OwnWalk::Straight(to)),
+            _ => None,
+        }
     }
 
     /// Whether `plugin`'s journey is drawn, and its travel id.
@@ -2946,6 +2977,7 @@ pub fn leg_value(leg: &TravelLeg) -> Value {
             to,
             source,
             stand: _,
+            sender: _,
         } => {
             let mut v = v
                 .with("name", name.as_str())

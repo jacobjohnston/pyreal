@@ -167,6 +167,9 @@ pub enum Command {
         within: f32,
         spot: Option<Place>,
     },
+    /// Use the carried item of this name; answered [`Command::NOT_CARRIED`] with none, and
+    /// [`Command::COOLING_DOWN`] while its cooldown runs.
+    UseCarried(String),
     /// Split `count` off a carried stack, into the main pack.
     Split { item: u32, count: u32 },
     /// Open a trade with a player.
@@ -182,6 +185,11 @@ pub enum Command {
 }
 
 impl Command {
+    /// In the answer to [`Command::UseCarried`] of an item the character has none of.
+    pub const NOT_CARRIED: &'static str = "is not in your pack";
+    /// In the answer to [`Command::UseCarried`] of an item whose cooldown still runs.
+    pub const COOLING_DOWN: &'static str = "is still on cooldown";
+
     /// A jump in place: it breaks a cast the server is stuck on.
     pub const JUMP_IN_PLACE: Self = Self::Jump {
         heading: None,

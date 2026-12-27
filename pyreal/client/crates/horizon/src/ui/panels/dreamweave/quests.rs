@@ -10,6 +10,7 @@
 //! a `u16` byte length and UTF-8 with no padding. A broken message is dropped and the state it
 //! would have replaced is kept.
 
+use pyreal_client_model::server_feed::quest_givers::QuestMark;
 use std::collections::{BTreeMap, VecDeque};
 
 use sha2::{Digest, Sha256};
@@ -58,13 +59,13 @@ pub enum Error {
 
 /// A reader over a message or one of its blocks.
 #[derive(Debug, Clone)]
-struct Reader<'a> {
+pub(super) struct Reader<'a> {
     b: &'a [u8],
     at: usize,
 }
 
 impl<'a> Reader<'a> {
-    const fn new(b: &'a [u8]) -> Self {
+    pub(super) const fn new(b: &'a [u8]) -> Self {
         Self { b, at: 0 }
     }
 
@@ -78,21 +79,21 @@ impl<'a> Reader<'a> {
         Ok(s)
     }
 
-    fn u8(&mut self) -> Result<u8, Error> {
+    pub(super) fn u8(&mut self) -> Result<u8, Error> {
         Ok(self.bytes(1)?[0])
     }
 
-    fn u16(&mut self) -> Result<u16, Error> {
+    pub(super) fn u16(&mut self) -> Result<u16, Error> {
         let b = self.bytes(2)?;
         Ok(u16::from_le_bytes([b[0], b[1]]))
     }
 
-    fn u32(&mut self) -> Result<u32, Error> {
+    pub(super) fn u32(&mut self) -> Result<u32, Error> {
         let b = self.bytes(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn f32(&mut self) -> Result<f32, Error> {
+    pub(super) fn f32(&mut self) -> Result<f32, Error> {
         Ok(f32::from_bits(self.u32()?))
     }
 
@@ -102,7 +103,7 @@ impl<'a> Reader<'a> {
         Ok(h)
     }
 
-    fn str(&mut self) -> Result<String, Error> {
+    pub(super) fn str(&mut self) -> Result<String, Error> {
         let n = usize::from(self.u16()?);
         let b = self.bytes(n)?;
         std::str::from_utf8(b)
@@ -111,7 +112,7 @@ impl<'a> Reader<'a> {
     }
 
     /// A block: its `u16` length, at least `min`, and a reader over it; this reader moves past it.
-    fn block(&mut self, min: usize) -> Result<Reader<'a>, Error> {
+    pub(super) fn block(&mut self, min: usize) -> Result<Reader<'a>, Error> {
         let n = usize::from(self.u16()?);
         let b = self.bytes(n)?;
         if n < min {
@@ -716,6 +717,8 @@ pub struct CatalogEntry {
     pub id: String,
     pub title: String,
     pub giver: String,
+    /// The weenie class of who gives it; 0 for none.
+    pub giver_wcid: u32,
     pub rewards: Vec<String>,
     pub requires: Vec<String>,
     /// Seasonal, with its window when it has one.
@@ -730,7 +733,7 @@ fn catalog_entry(e: &mut Reader<'_>, version: u32) -> Result<CatalogEntry, Error
         levels: (e.u16()?, e.u16()?, e.u16()?),
         ..CatalogEntry::default()
     };
-    let _giver_wcid = e.u32()?;
+    c.giver_wcid = e.u32()?;
     c.id = e.str()?;
     c.title = e.str()?;
     c.giver = e.str()?;
@@ -967,6 +970,23 @@ pub struct Status {
     pub available_at: u32,
 }
 
+impl Status {
+    /// The medallion that stands for it over a quest giver, and whether it is dim: there is
+    /// nothing to do in it now.
+    #[must_use]
+    pub const fn medallion(&self) -> (QuestMark, bool) {
+        let done = self.complete || self.group == 3;
+        if self.tracked || (self.started && !done) {
+            (QuestMark::InProgress, false)
+        } else if done {
+            (QuestMark::TurnIn, true)
+        } else {
+            let shut = self.out_of_season || self.locked || !self.eligible || self.cooldown;
+            (QuestMark::Available, shut)
+        }
+    }
+}
+
 /// One message of the tracker's feed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
@@ -1168,9 +1188,10 @@ pub enum Route {
     Pending,
 }
 
-/// A `0x44570015` body for the tracked quest (indicator 0); `None` for another or a broken one.
+/// A `0x44570015` body: whether it is for the tracked quest (0) or a pin (its slot), and the
+/// route; `None` for a broken one.
 #[must_use]
-pub fn decode_route(body: &[u8]) -> Option<Route> {
+pub fn decode_route(body: &[u8]) -> Option<(u8, Route)> {
     let mut r = Reader::new(body);
     if r.u32().ok()? != 1 || body.len() < 16 {
         return None;
@@ -1182,10 +1203,7 @@ pub fn decode_route(body: &[u8]) -> Option<Route> {
     let current = r.u8().ok()?;
     let reason = r.u8().ok()?;
     let _ = r.u16().ok()?;
-    if indicator != 0 && kind != 2 {
-        return None;
-    }
-    Some(match kind {
+    let route = match kind {
         0 => {
             if count > 16 {
                 return None;
@@ -1211,11 +1229,12 @@ pub fn decode_route(body: &[u8]) -> Option<Route> {
         2 => Route::Disabled,
         3 => Route::Pending,
         _ => return None,
-    })
+    };
+    Some((indicator, route))
 }
 
 /// A message: its opcode, then its body.
-fn message(opcode: u32, body: &[u8]) -> Vec<u8> {
+pub(super) fn message(opcode: u32, body: &[u8]) -> Vec<u8> {
     let mut m = opcode.to_le_bytes().to_vec();
     m.extend_from_slice(body);
     m
@@ -1229,12 +1248,133 @@ pub fn subscribe() -> Vec<u8> {
     message(SUBSCRIBE, &b)
 }
 
-/// The route feed's subscription, and its start and stop for the tracked quest.
+/// The route feed's subscription (`op` 0), and its start (1) and stop (2) for the tracked quest
+/// (`to` 0) or the pin `to`.
 #[must_use]
-pub fn nav(op: u8) -> Vec<u8> {
+pub fn nav(op: u8, to: u8) -> Vec<u8> {
+    nav_numbered(op, to, 0)
+}
+
+/// [`nav`] with the ask's number, which the server's answer carries back.
+#[must_use]
+pub fn nav_numbered(op: u8, to: u8, number: u16) -> Vec<u8> {
     let mut b = 1u32.to_le_bytes().to_vec();
-    b.extend([op, 0, 0, 0]);
+    b.extend([op, to]);
+    b.extend(number.to_le_bytes());
     message(NAV_REQUEST, &b)
+}
+
+/// The number of the ask a `0x44570015` body answers, 0 when it carries none.
+#[must_use]
+pub fn route_number(body: &[u8]) -> u16 {
+    body.get(14..16)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u16::from_le_bytes)
+}
+
+/// Why the server sent no way, in words; empty for a way the player stopped.
+#[must_use]
+pub const fn reason_words(why: u8) -> &'static str {
+    match why {
+        2 => "You have arrived.",
+        3 => "The place it led to is gone.",
+        4 => "DreamWeave found no way there.",
+        5 => "It is in another realm.",
+        6 => "It cannot be reached from here.",
+        7 => "DreamWeave could not work out the way.",
+        8 => "Directions are turned off on DreamWeave.",
+        9 | 10 => "DreamWeave was not ready to give directions. Try again in a moment.",
+        _ => "",
+    }
+}
+
+/// Whether a reason means the same ask will be answered a moment later.
+#[must_use]
+pub const fn asks_again(why: u8) -> bool {
+    matches!(why, 9 | 10)
+}
+
+/// How long after the server put an ask off it is sent again, and how often in a row.
+pub const PUT_OFF_SECONDS: f64 = 2.0;
+pub const PUT_OFF_TRIES: u8 = 10;
+/// How long after a landing the way is asked for from the new place.
+pub const LANDED_SECONDS: f64 = 1.0;
+
+/// The asks behind the ways shown, the quest's (0) and each pin's (1 to 5). The server answers
+/// an ask with one route and keeps nothing, so a way is asked for again when the character
+/// lands somewhere new, when the quest's step changes, and when the server was not ready.
+#[derive(Debug, Clone, Default)]
+pub struct Watch {
+    /// The number of the last ask.
+    last: u16,
+    /// The number of the newest ask for each way, 0 for none.
+    newest: [u16; 6],
+    /// When each way is to be asked for again.
+    again: [Option<f64>; 6],
+    /// How often in a row the server put each off.
+    put_off: [u8; 6],
+}
+
+impl Watch {
+    /// The message that asks for the way `to`, numbered anew.
+    pub fn ask(&mut self, to: u8) -> Vec<u8> {
+        self.last = if self.last == u16::MAX {
+            1
+        } else {
+            self.last + 1
+        };
+        let i = usize::from(to).min(5);
+        self.newest[i] = self.last;
+        self.again[i] = None;
+        nav_numbered(1, to, self.last)
+    }
+
+    /// Whether an answer numbered `number` for `to` is to its newest ask. One with no number
+    /// (a server that sends none) always is.
+    #[must_use]
+    pub fn newest(&self, to: u8, number: u16) -> bool {
+        number == 0 || self.newest[usize::from(to).min(5)] == number
+    }
+
+    /// Ask for `to` again at `at`, or sooner if that was already set.
+    pub fn later(&mut self, to: u8, at: f64) {
+        let slot = &mut self.again[usize::from(to).min(5)];
+        *slot = Some(slot.map_or(at, |was| was.min(at)));
+    }
+
+    /// The server put `to` off at `now`: whether it is asked again, which it is a few times.
+    pub fn put_off(&mut self, to: u8, now: f64) -> bool {
+        let i = usize::from(to).min(5);
+        self.put_off[i] = self.put_off[i].saturating_add(1);
+        let again = self.put_off[i] <= PUT_OFF_TRIES;
+        if again {
+            self.later(to, now + PUT_OFF_SECONDS);
+        }
+        again
+    }
+
+    /// A route or a final answer came for `to`.
+    pub fn answered(&mut self, to: u8) {
+        self.put_off[usize::from(to).min(5)] = 0;
+    }
+
+    /// The way `to` is no longer shown.
+    pub fn stop(&mut self, to: u8) {
+        let i = usize::from(to).min(5);
+        (self.newest[i], self.again[i], self.put_off[i]) = (0, None, 0);
+    }
+
+    /// The ways to ask for again at `now`, each taken off the list.
+    pub fn due(&mut self, now: f64) -> Vec<u8> {
+        let mut due = Vec::new();
+        for (to, at) in (0u8..).zip(self.again.iter_mut()) {
+            if at.is_some_and(|t| now >= t) {
+                *at = None;
+                due.push(to);
+            }
+        }
+        due
+    }
 }
 
 /// A request: `op`, its `page`, a quest id cut to [`ID_BYTES`], and for the catalog and the
@@ -1336,6 +1476,30 @@ impl Catalog {
         true
     }
 
+    /// The quests the person of weenie class `wcid` called `name` gives, with the standing in each.
+    /// One found by no class is found by name, where all of that name in the catalog are one.
+    #[must_use]
+    pub fn given_by(&self, wcid: u32, name: &str) -> Vec<(&CatalogEntry, Option<Status>)> {
+        let of = |wcid: u32| -> Vec<_> {
+            let standing = |i: usize| self.status.get(i).copied().flatten();
+            self.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| wcid != 0 && e.giver_wcid == wcid)
+                .map(|(i, e)| (e, standing(i)))
+                .collect()
+        };
+        let found = of(wcid);
+        if !found.is_empty() {
+            return found;
+        }
+        let mut named = self.entries.iter().filter(|e| e.giver == name);
+        match named.next().map(|e| e.giver_wcid) {
+            Some(one) if named.all(|e| e.giver_wcid == one) => of(one),
+            _ => Vec::new(),
+        }
+    }
+
     fn status(&mut self, hash: [u8; 8], first: u16, total: u16, records: &[Status]) -> bool {
         if self.held != Some(hash) || usize::from(total) != self.entries.len() {
             return false;
@@ -1367,6 +1531,8 @@ pub struct Quests {
     /// The route to the tracked quest's next step, while Show the Way is on.
     pub route: Option<Route>,
     pub showing_way: bool,
+    /// The quest or its step changed while the way was shown: the way is asked for again.
+    pub ask_way_again: bool,
     /// When each recent request went, for the server's limit.
     sent: VecDeque<f64>,
 }
@@ -1378,9 +1544,14 @@ impl Quests {
             return false;
         }
         if opcode == NAV_ROUTE {
-            let Some(route) = decode_route(body) else {
+            let Some((0, route) | (_, route @ Route::Disabled)) = decode_route(body) else {
                 return false;
             };
+            // Put off, the way is asked for again and stays shown.
+            if matches!(route, Route::Cleared(why) if asks_again(why)) {
+                self.route = Some(Route::Pending);
+                return true;
+            }
             if matches!(route, Route::Cleared(_) | Route::Disabled) {
                 self.showing_way = false;
             }
@@ -1404,7 +1575,9 @@ impl Quests {
                     .as_ref()
                     .is_some_and(|o| o.id != t.id || o.current() != t.current())
                 {
-                    self.route = None;
+                    // Shown, the way to the new step is asked for.
+                    self.ask_way_again = self.showing_way;
+                    self.route = self.showing_way.then_some(Route::Pending);
                 }
                 self.tracked = Some(*t);
             }
@@ -1844,6 +2017,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_person_s_quests_are_found_by_class_and_by_a_name_only_one_class_has() {
+        let e = |title: &str, giver: &str, giver_wcid| CatalogEntry {
+            title: title.into(),
+            giver: giver.into(),
+            giver_wcid,
+            ..CatalogEntry::default()
+        };
+        let c = Catalog {
+            entries: vec![
+                e("Fire", "Agent", 5),
+                e("Ice", "Agent", 5),
+                e("Gate", "Warden", 6),
+                e("Wall", "Warden", 7),
+                e("Loose", "", 0),
+            ],
+            ..Catalog::default()
+        };
+        let titles = |wcid, name: &str| -> Vec<String> {
+            let given = c.given_by(wcid, name);
+            given.iter().map(|(e, _)| e.title.clone()).collect()
+        };
+        assert_eq!(titles(5, "Agent"), ["Fire", "Ice"]);
+        assert_eq!(titles(7, "Warden"), ["Wall"]);
+        // An Agent of another town's class.
+        assert_eq!(titles(9, "Agent"), ["Fire", "Ice"]);
+        // Which Warden is not known.
+        assert!(titles(9, "Warden").is_empty());
+        assert!(titles(0, "").is_empty());
+    }
+
+    #[test]
     fn a_quest_s_experience_reads_from_its_reward_lines() {
         let e = |lines: &[&str]| CatalogEntry {
             rewards: lines.iter().map(|l| (*l).to_owned()).collect(),
@@ -1998,7 +2202,8 @@ pub(crate) mod tests {
             "cut on a character"
         );
         assert_eq!(request(op::CATALOG, 0, "", Some([7; 8])).len(), 4 + 18);
-        assert_eq!(nav(1), [0x14, 0, 0x57, 0x44, 1, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(nav(1, 0), [0x14, 0, 0x57, 0x44, 1, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(nav(2, 5), [0x14, 0, 0x57, 0x44, 1, 0, 0, 0, 2, 5, 0, 0]);
         let mut q = Quests::default();
         assert!((0..8).all(|_| q.may_send(10.0)));
         assert!(!q.may_send(11.0), "eight in two seconds");
@@ -2032,7 +2237,7 @@ pub(crate) mod tests {
             .u16(0)
             .block(leg)
             .0;
-        let Some(Route::Legs { current, legs }) = decode_route(&body) else {
+        let Some((0, Route::Legs { current, legs })) = decode_route(&body) else {
             panic!("a route")
         };
         assert_eq!(
@@ -2049,7 +2254,8 @@ pub(crate) mod tests {
             .u8(0)
             .u16(0)
             .0;
-        assert_eq!(decode_route(&pin2), None, "a player pin's route");
+        let to = decode_route(&pin2).map(|(to, _)| to);
+        assert_eq!(to, Some(2), "a player pin's route");
         let arrived = W::default()
             .u32(1)
             .u8(1)
@@ -2060,7 +2266,59 @@ pub(crate) mod tests {
             .u8(2)
             .u16(0)
             .0;
-        assert_eq!(decode_route(&arrived), Some(Route::Cleared(2)));
+        assert_eq!(decode_route(&arrived), Some((0, Route::Cleared(2))));
+    }
+
+    #[test]
+    fn asks_for_a_way_are_numbered_and_only_the_newest_answer_counts() {
+        let mut w = Watch::default();
+        let first = w.ask(0);
+        assert_eq!(first, [0x14, 0, 0x57, 0x44, 1, 0, 0, 0, 1, 0, 1, 0]);
+        let second = w.ask(0);
+        assert_eq!(&second[8..], &[1, 0, 2, 0]);
+        assert!(
+            w.newest(0, 2) && !w.newest(0, 1),
+            "the older answer is left out"
+        );
+        assert!(w.newest(0, 0), "an answer with no number counts");
+        assert_eq!(&w.ask(3)[8..], &[1, 3, 3, 0]);
+        assert!(w.newest(3, 3) && w.newest(0, 2));
+        // The number an answer carries back is at its 14th byte.
+        let answer = W::default()
+            .u32(1)
+            .u8(1)
+            .u8(0)
+            .u16(0)
+            .u32(0)
+            .u8(0)
+            .u8(9)
+            .u16(0x0102)
+            .0;
+        assert_eq!(route_number(&answer), 0x0102);
+        assert_eq!(route_number(&answer[..10]), 0);
+        // Put off, a way is asked again after a moment, and only so many times.
+        assert!(w.put_off(0, 10.0));
+        assert!(w.due(11.0).is_empty());
+        assert_eq!(w.due(10.0 + PUT_OFF_SECONDS), [0]);
+        assert!(w.due(99.0).is_empty(), "taken once");
+        for _ in 1..PUT_OFF_TRIES {
+            assert!(w.put_off(0, 20.0));
+        }
+        assert!(!w.put_off(0, 20.0), "given up");
+        w.answered(0);
+        assert!(w.put_off(0, 30.0), "an answer starts the count again");
+        // The sooner of two times is kept, and a stopped way is forgotten.
+        w.later(2, 50.0);
+        w.later(2, 40.0);
+        w.later(2, 60.0);
+        assert_eq!(w.due(41.0), [0, 2]);
+        w.later(4, 1.0);
+        w.stop(4);
+        assert!(w.due(100.0).is_empty());
+        for why in 2..=10 {
+            assert!(!reason_words(why).is_empty(), "{why}");
+        }
+        assert!(reason_words(1).is_empty() && asks_again(9) && asks_again(10) && !asks_again(4));
     }
 
     fn breathing_door() -> Catalog {

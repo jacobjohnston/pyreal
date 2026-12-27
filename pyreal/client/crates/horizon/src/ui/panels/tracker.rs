@@ -452,7 +452,8 @@ impl Tracker {
         &self.parts
     }
 
-    fn notice(&mut self, text: String, now: f64) {
+    /// Queue a notice for the top of the screen, unless the same words show already.
+    pub(crate) fn notice(&mut self, text: String, now: f64) {
         if !self.notices.iter().any(|(t, _)| *t == text) {
             self.notices.push((text, now));
         }

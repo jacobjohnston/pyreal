@@ -41,6 +41,8 @@ const STEP_BACK_MOST: f32 = 20.0;
 const STEP_BACK_NEAR: f32 = 1.5;
 const STEP_BACK_FOR: Duration = Duration::from_secs(4);
 const STEP_BACKS: u8 = 2;
+/// How many times an item is used that takes the character nowhere, before its point is given up.
+const ITEM_TRIES: u8 = 3;
 /// How long after an arrival, or after a refusal as too soon, a route uses the next portal, where
 /// RynthAi uses it as soon as it stands there: the server counts 3.5 seconds from its own word of the arrival, and says so at
 /// most once in as long.
@@ -259,7 +261,10 @@ pub(super) struct Teleport {
     still: Option<(Place, Duration)>,
     step_backs: u8,
     stepped_back: bool,
-    /// The last cast, when the server answered it and whether it refused it.
+    /// The times the point's item was used.
+    tries: u8,
+    /// The last cast, or use of the point's item, when the server answered it and whether it
+    /// refused it.
     cast_at: Option<Duration>,
     answered_at: Option<Duration>,
     refused: bool,
@@ -353,6 +358,13 @@ impl Points {
     /// route-wide teleport watch leaves it to that point.
     pub(super) fn owns_teleport(&self) -> bool {
         self.teleport.is_some() || self.through.is_some()
+    }
+
+    /// Whether a portal's use went out and no teleport came of it yet.
+    pub(super) fn waits_for_portal(&self) -> bool {
+        self.teleport
+            .as_ref()
+            .is_some_and(|t| t.phase == Phase::Firing && t.used && !t.portal_space)
     }
 
     /// Point `idx` of `route` took the character through without being used: the next time it
@@ -620,8 +632,10 @@ impl State {
             Waypoint::Recall { spell, .. } => Some(*spell),
             _ => None,
         };
+        let item = matches!(point, Waypoint::UseItem { .. });
         let (name, spot) = match point {
             Waypoint::Portal { name, spot, .. } => (name.clone(), *spot),
+            Waypoint::UseItem { name, .. } => (name.clone(), None),
             _ => (String::new(), None),
         };
         let here = w.position;
@@ -647,6 +661,7 @@ impl State {
                 still: None,
                 step_backs: 0,
                 stepped_back: false,
+                tries: 0,
                 cast_at: None,
                 answered_at: None,
                 refused: false,
@@ -688,12 +703,14 @@ impl State {
             }
             Phase::Firing => {
                 if now.saturating_sub(t.since) > ACTION_TIMEOUT + post {
-                    return self.teleport_timed_out(route, i, recall.is_some(), &name, here);
+                    let name = recall.is_none().then_some(name.as_str());
+                    return self.teleport_timed_out(route, i, name, ACTION_TIMEOUT, here);
                 }
                 self.after_step_back(w, now);
                 if self.went_through(w) {
                     let line = match recall {
                         Some(_) => format!("Recalled at point {}.", i + 1),
+                        None if item => format!("Used {name}."),
                         None => format!("Went through {name}."),
                     };
                     self.note(line);
@@ -707,6 +724,7 @@ impl State {
                 }
                 match recall {
                     Some(spell) => self.cast_recall(i, spell, w, now),
+                    None if item => self.use_item(route, i, &name, w, now),
                     None => match self.step_back(route, i, &name, w, now) {
                         Some(step) => step,
                         None => self.use_portal(i, &name, spot.as_ref(), w, now),
@@ -811,11 +829,14 @@ impl State {
         t.step_backs += 1;
         t.still = None;
         self.details.push(format!(
-            "{name} at point {} took you nowhere, so it is used again from a few steps back.",
+            "Travel through {name} at point {} failed. Moving back a few steps before retrying.",
             i + 1
         ));
         self.sent = Some(Sent::StepBack);
-        self.say(format!("Stepping back from {name} to use it again."), false);
+        self.say(
+            format!("Moving away from {name} before trying again."),
+            false,
+        );
         Some(Step::Act(
             Action::command(
                 ActionKind::Move,
@@ -849,23 +870,19 @@ impl State {
         }
     }
 
-    /// No teleport within the time: the next point is far, so the route stops, or near, so it
-    /// goes on.
+    /// No teleport within the time, `took`, by the portal or item `name` or a recall: the next
+    /// point is far, so the route stops, or near, so it goes on.
     fn teleport_timed_out<C: From<Command>>(
         &mut self,
         route: &Arc<Route>,
         i: usize,
-        recall: bool,
-        name: &str,
+        name: Option<&str>,
+        took: Duration,
         here: Option<Place>,
     ) -> Step<C> {
         self.pts.teleport = None;
-        let what = if recall {
-            format!("The recall at point {}", i + 1)
-        } else {
-            format!("{name} at point {}", i + 1)
-        };
-        let secs = ACTION_TIMEOUT.as_secs();
+        let what = format!("{} at point {}", name.unwrap_or("The recall"), i + 1);
+        let secs = took.as_secs();
         if let Some((far, metres)) = self.next_walk_beyond(route, i, here, Self::off_track()) {
             self.stop_route(format!(
                 "{what} did not take you anywhere in {secs} seconds, and the next point, {}, is {metres:.0} meters away, so the route stopped.",
@@ -896,7 +913,7 @@ impl State {
         };
         if !recall_retry::due(now, t.cast_at, true, t.answered_at, t.refused) {
             self.say(
-                format!("Waiting to land from point {}'s recall.", i + 1),
+                format!("Waiting for the recall at point {} to complete.", i + 1),
                 false,
             );
             return Step::Working;
@@ -937,6 +954,63 @@ impl State {
         )
     }
 
+    /// An item's use from peace, again when the last was refused or answered with no teleport
+    /// ([`recall_retry::due`]); after [`ITEM_TRIES`] of them the point is given up.
+    fn use_item<C: From<Command>>(
+        &mut self,
+        route: &Arc<Route>,
+        i: usize,
+        name: &str,
+        w: &Observation,
+        now: Duration,
+    ) -> Step<C> {
+        let (Some(c), Some(t)) = (w.character.as_ref(), self.pts.teleport.as_mut()) else {
+            return Step::Working;
+        };
+        if w.portal_space
+            || t.portal_space
+            || !recall_retry::due(now, t.cast_at, true, t.answered_at, t.refused)
+        {
+            self.say(
+                format!("Waiting for travel with {name} to complete."),
+                false,
+            );
+            return Step::Working;
+        }
+        if t.tries >= ITEM_TRIES {
+            let took = now.saturating_sub(t.since);
+            return self.teleport_timed_out(route, i, Some(name), took, w.position);
+        }
+        if c.stance != crate::character::Stance::Peace {
+            self.sent = Some(Sent::Ready);
+            return Step::Act(Action::command(
+                ActionKind::Mode,
+                Some(AutoDomain::Nav),
+                C::from(Command::Fight(false)),
+                format!("switching to peace mode to use {name}"),
+            ));
+        }
+        if c.busy {
+            self.say(format!("Waiting to use {name}."), false);
+            return Step::Working;
+        }
+        t.cast_at = Some(now);
+        t.answered_at = None;
+        t.refused = false;
+        t.tries += 1;
+        self.sent = Some(Sent::Item);
+        self.say(format!("Using {name}."), false);
+        Step::Act(
+            Action::command(
+                ActionKind::Use,
+                Some(AutoDomain::Nav),
+                C::from(Command::UseCarried(name.to_owned())),
+                format!("using {name}"),
+            )
+            .with_timeout(recall_retry::UNANSWERED_MOST),
+        )
+    }
+
     /// Why no recall can be cast yet, said once while the route waits.
     pub(super) fn cannot_cast_yet(&mut self, i: usize, why: &str) {
         let first = self
@@ -971,7 +1045,7 @@ impl State {
             t.used = false;
             t.tried_at = None;
             self.details.push(format!(
-                "{name} was used too soon after the last portal, so it is used again."
+                "The server rejected {name} because the previous portal was used too recently. Retrying."
             ));
         }
         if t.used
@@ -983,7 +1057,9 @@ impl State {
         }
         if w.arriving || now < self.pts.portal_from {
             self.say(
-                format!("Waiting a moment before {name}. The server allows the next portal a few seconds after the last."),
+                format!(
+                    "Waiting to use {name}. The server requires a short delay between portals."
+                ),
                 false,
             );
             return Step::Working;
@@ -1055,11 +1131,17 @@ impl State {
                 t.still = None;
             }
             Sent::StepBack => t.stepped_back = true,
-            Sent::Recall => match answer {
+            Sent::Recall | Sent::Item => match answer {
                 Answer::Done => t.answered_at = Some(now),
-                Answer::Failed(_) | Answer::Refused(_) => {
+                Answer::Failed(why) | Answer::Refused(why) => {
                     t.answered_at = Some(now);
                     t.refused = true;
+                    if why.contains(Command::COOLING_DOWN) {
+                        // Waited out: no try of the item's.
+                        t.tries = t.tries.saturating_sub(1);
+                    } else if why.contains(Command::NOT_CARRIED) {
+                        t.tries = ITEM_TRIES;
+                    }
                 }
                 Answer::TimedOut => {}
             },

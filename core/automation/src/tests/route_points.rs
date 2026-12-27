@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use pyreal_plugin_api::BotFeature;
 
+use crate::character::Stance;
 use crate::hunt::{Landblock, Route, RouteKind, Waypoint};
 use crate::sample_hunt::{Beat, Portal};
 use crate::{Command, Place};
@@ -593,6 +594,45 @@ fn a_routes_portal_refused_as_too_soon_is_used_again() {
     assert_eq!(b.commands().iter().filter(used).count(), 2);
 }
 
+/// A person a portal point names is talked to once, and the point says it waits for them until its
+/// time is up.
+#[test]
+fn a_person_at_a_portal_point_is_talked_to_once_and_waited_for() {
+    const KEEPER: u32 = 0x7100_0031;
+    let mut b = Beat::new(vec![]);
+    // Out of sight of the fixtures, as a person always is.
+    b.portals.push(Portal {
+        id: KEEPER,
+        name: "The Gate Keeper".into(),
+        at: Beat::off(60.0, 0.0),
+        to: FAR,
+    });
+    b.dead_portals.push(KEEPER);
+    route_on(
+        &mut b,
+        once(vec![
+            Waypoint::Walk(Beat::off(5.0, 0.0)),
+            Waypoint::Portal {
+                at: Beat::off(6.0, 0.0),
+                name: "The Gate Keeper".into(),
+                spot: None,
+            },
+            Waypoint::Walk(FAR.offset(10.0, 0.0)),
+        ]),
+    );
+    assert!(!b.hunt.waits_for_portal());
+    assert!(b.run_until(30.0, |b| used_named(b) == 1), "{:?}", b.log());
+    b.run(5);
+    assert!(b.hunt.waits_for_portal());
+    assert!(
+        b.run_until(90.0, |b| b.hunt.route_finished()),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(used_named(&b), 1, "once");
+    assert!(!b.hunt.waits_for_portal());
+}
+
 /// `PortalUnansweredRetried`: a portal used with no teleport is used again after a step back up
 /// the route, twice at most.
 #[test]
@@ -647,4 +687,64 @@ fn a_portal_that_takes_the_character_nowhere_is_used_again_from_a_step_back_twic
     );
     assert_eq!(uses(&b), 2);
     assert_eq!(said(&b, "Went through the Hills."), 1, "{:?}", b.log());
+}
+
+const GEM: &str = "Stamped Town Network Gem";
+
+/// A beat in a fighting stance on a route that uses [`GEM`], which refuses with `refusals` first.
+fn with_gem(refusals: &[&str]) -> Beat {
+    let mut b = Beat::new(vec![]);
+    b.gems.push((
+        GEM.into(),
+        FAR,
+        refusals.iter().map(|r| (*r).to_owned()).collect(),
+    ));
+    b.fight.character.stance = Stance::Melee;
+    let route = once(vec![
+        Waypoint::UseItem {
+            name: GEM.into(),
+            at: None,
+        },
+        Waypoint::Walk(FAR.offset(10.0, 0.0)),
+    ]);
+    route_on(&mut b, route);
+    b
+}
+
+/// An item is used from peace, once, and the route goes on from where it lands.
+#[test]
+fn an_item_point_goes_to_peace_uses_the_item_once_and_walks_on_from_its_landing() {
+    let mut b = with_gem(&[]);
+    let after = FAR.offset(10.0, 0.0);
+    assert!(
+        b.run_until(60.0, |b| b.here().across(&after) <= 3.0),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(b.used_items, [(GEM.to_owned(), Stance::Peace)]);
+}
+
+/// A refusal is tried again, a cooldown waited out without counting, and an item that keeps
+/// refusing or is not carried stops the route, for Navigate to plan another way.
+#[test]
+fn an_item_that_is_refused_is_used_again_and_given_up_after_three_tries() {
+    let busy = "failed (0x001D)";
+    let cooling = "Stamped Town Network Gem is still on cooldown";
+    let mut b = with_gem(&[busy, cooling, cooling, cooling, cooling, busy]);
+    let after = FAR.offset(10.0, 0.0);
+    assert!(
+        b.run_until(90.0, |b| b.here().across(&after) <= 3.0),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(b.used_items.len(), 7);
+
+    let mut b = with_gem(&[busy; 9]);
+    assert!(b.run_until(30.0, |b| said(b, "did not take you anywhere") > 0));
+    assert_eq!(b.used_items.len(), 3, "{:?}", b.log());
+
+    let mut b = with_gem(&[]);
+    b.gems.clear();
+    assert!(b.run_until(30.0, |b| said(b, "did not take you anywhere") > 0));
+    assert_eq!(b.used_items.len(), 1, "{:?}", b.log());
 }

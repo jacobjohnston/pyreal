@@ -92,6 +92,11 @@ pub struct Beat {
     /// The doors whose lock a key or lockpick opened: shut still, until used.
     pub unlocked: Vec<u32>,
     pub portals: Vec<Portal>,
+    /// The carried items that send the character somewhere: name, where, and what refuses each
+    /// use first.
+    pub gems: Vec<(String, Place, std::collections::VecDeque<String>)>,
+    /// The carried items used, in turn, and the stance each was used in.
+    pub used_items: Vec<(String, crate::character::Stance)>,
     /// Objects a Use When Passing list may name (a Crystal, a switch): id, name, place.
     pub listed: Vec<(u32, String, Place)>,
     /// The listed objects used, in turn.
@@ -236,6 +241,8 @@ impl Beat {
             doors: Vec::new(),
             unlocked: Vec::new(),
             portals: Vec::new(),
+            gems: Vec::new(),
+            used_items: Vec::new(),
             listed: Vec::new(),
             used: Vec::new(),
             stuck: Vec::new(),
@@ -1063,6 +1070,27 @@ impl Beat {
                         self.said.push(line);
                     }
                     self.fight.world.answer(id, Ok(()));
+                }
+                Command::UseCarried(name) => {
+                    self.fight.world.hold(id);
+                    self.used_items
+                        .push((name.clone(), self.fight.character.stance));
+                    let gem = self.gems.iter_mut().find(|(n, ..)| *n == name);
+                    let answer = match gem {
+                        None => Err(format!("{name} {}", Command::NOT_CARRIED)),
+                        Some((_, to, refusals)) => match refusals.pop_front() {
+                            Some(why) => Err(why),
+                            None => {
+                                self.later.push((
+                                    ActionId(0),
+                                    now + Duration::from_secs(1),
+                                    Later::Teleport(*to),
+                                ));
+                                Ok(())
+                            }
+                        },
+                    };
+                    self.fight.world.answer(id, answer);
                 }
                 // The portal, person or vendor with the name in theirs, at any distance, picked
                 // as the client picks (`target_pick`).

@@ -113,7 +113,7 @@ pub const ROUTE_REFUSED: &str = "This server blocks RynthSuite routes.";
 pub const DROP_THEM: &str = "Drop Them";
 pub const CANCEL: &str = "Cancel";
 /// A map item's tooltip line that names its menu.
-const MENU_TIP: &str = "Right-click for more choices.";
+pub(super) const MENU_TIP: &str = "Right-click for more choices.";
 
 /// The zoom the map opens at to show a journal page's place.
 const JOURNAL_ZOOM: f32 = 2.5;
@@ -743,9 +743,12 @@ pub enum MapItem {
     /// A place, or a link's arrow.
     Place,
     Waypoint,
-    Corpse,
+    /// One of the player's corpses, by its marker's number.
+    Corpse(u64),
     /// A journal page.
     Page,
+    /// One of DreamWeave's pins, by its slot.
+    Pin(u8),
 }
 
 /// The right-click menu: where it opened, the place it acts on and its name, and the item there;
@@ -761,7 +764,7 @@ pub struct MapMenu {
 
 impl MapMenu {
     /// The place it acts on.
-    fn waypoint(&self) -> crate::ui::waypoint::Waypoint {
+    pub(super) fn waypoint(&self) -> crate::ui::waypoint::Waypoint {
         crate::ui::waypoint::Waypoint {
             ns: self.place.0,
             ew: self.place.1,
@@ -798,10 +801,12 @@ pub struct MapView {
     pub(super) waypoint_tip: Option<(String, Vec<String>)>,
     /// Where the waypoint's marker was drawn this frame.
     pub waypoint_mark: Option<Rect>,
+    /// Where DreamWeave's pins were drawn this frame, each by its slot.
+    pub pin_marks: Vec<(u8, Rect)>,
     /// Where the player's arrow was drawn this frame.
     pub you_mark: Option<Rect>,
-    /// Where the corpse's marker was drawn this frame.
-    pub corpse_mark: Option<Rect>,
+    /// Where the corpses' markers were drawn this frame, each by its number, the oldest first.
+    pub corpse_marks: Vec<(u64, Rect)>,
     /// The arrow a coordinate link stood on the map: its place, and the name a waypoint there takes.
     pub pin: Option<((f64, f64), Option<String>)>,
     /// Where the link's arrow was drawn this frame.
@@ -844,8 +849,9 @@ impl Default for MapView {
             pointed_name: None,
             waypoint_tip: None,
             waypoint_mark: None,
+            pin_marks: Vec::new(),
             you_mark: None,
-            corpse_mark: None,
+            corpse_marks: Vec::new(),
             pin: None,
             pin_mark: None,
             offer: None,
@@ -1784,6 +1790,7 @@ impl Windows {
         self.map_places(p, ctx, state, area);
         self.map_journal(p, ctx, state, area, out);
         self.map_corpse(p, ctx, state, area);
+        self.map_pins(p, ctx, state, area);
         self.map_waypoint(p, ctx, state, area);
         if let Some(held) = held {
             let input = &mut *ctx.input;
@@ -2023,7 +2030,7 @@ impl Windows {
             if item != MapItem::Page {
                 rows.push((ADD_TO_JOURNAL, None));
             }
-            if item == MapItem::Corpse {
+            if matches!(item, MapItem::Corpse(_)) {
                 rows.push((FORGET_CORPSE, None));
             }
         }
@@ -2038,6 +2045,11 @@ impl Windows {
             None
         };
         rows.push((CREATE_ROUTE, why));
+        let pin = match menu.item {
+            Some(MapItem::Pin(slot)) => Some(slot),
+            _ => None,
+        };
+        rows.extend(self.map_pin_rows(state, pin));
         if let Some(line) = menu.teleport.as_ref().filter(|_| state.is_admin) {
             rows.push((TELEPORT_HERE, line.as_ref().err().copied()));
         }
@@ -2097,7 +2109,7 @@ impl Windows {
     }
 
     /// What a right click at `mouse` on the picture is on: the link's arrow, the corpse, the
-    /// waypoint, a journal page, a place, or the ground.
+    /// waypoint, a pin, a journal page, a place, or the ground.
     fn map_item_at(&self, state: &GameState, area: Rect, mouse: (f32, f32)) -> Option<MapMenu> {
         let view = &self.map_view;
         let on = |r: Option<Rect>| r.is_some_and(|r| r.contains(mouse.0, mouse.1));
@@ -2105,12 +2117,19 @@ impl Windows {
         let (place, name, item) = if on(view.pin_mark) {
             let (at, name) = view.pin.clone()?;
             (at, name, Some(MapItem::Place))
-        } else if on(view.corpse_mark) {
-            let w = self.waypoints.corpse.waypoint(&state.name)?;
-            ((w.ns, w.ew), w.name, Some(MapItem::Corpse))
+        } else if let Some((id, _)) = view.corpse_marks.iter().rev().find(|(_, r)| on(Some(*r))) {
+            let w = self
+                .waypoints
+                .corpse
+                .get(*id)?
+                .corpse
+                .waypoint(&state.name)?;
+            ((w.ns, w.ew), w.name, Some(MapItem::Corpse(*id)))
         } else if on(view.waypoint_mark) {
             let w = self.waypoints.active.clone()?;
             ((w.ns, w.ew), w.name, Some(MapItem::Waypoint))
+        } else if let Some((slot, w)) = self.map_pin_at(mouse) {
+            ((w.ns, w.ew), w.name, Some(MapItem::Pin(slot)))
         } else if let Some((at, name)) = view.page_pointed.clone() {
             (at, Some(name), Some(MapItem::Page))
         } else if let Some(at) = view.pointed {
@@ -2238,8 +2257,10 @@ impl Windows {
                 self.show_journal_tab(super::JournalTab::Notebook);
             }
             FORGET_CORPSE => {
-                self.waypoints.corpse.forget();
-                self.map_view.corpse_mark = None;
+                if let Some(MapItem::Corpse(id)) = menu.item {
+                    self.waypoints.corpse.forget(id);
+                    self.map_view.corpse_marks.retain(|(other, _)| *other != id);
+                }
             }
             SET_WAYPOINT => {
                 self.waypoints.set(here);
@@ -2259,7 +2280,13 @@ impl Windows {
                     self.admin.send(std::slice::from_ref(line), None, now, out);
                 }
             }
-            _ => {}
+            _ => {
+                let pin = match menu.item {
+                    Some(MapItem::Pin(slot)) => Some(slot),
+                    _ => None,
+                };
+                self.map_pin_choose(choice, menu, pin, now, out);
+            }
         }
     }
 
@@ -2358,7 +2385,7 @@ impl Windows {
         }
         self.dungeon.controls.clear();
         self.dungeon.steps.clear();
-        self.dungeon.corpse_stone = None;
+        self.dungeon.corpse_stones.clear();
         let side = (body.w - 24.0 * k).min(body.h - 78.0 * k);
         let area = Rect::new(body.x + (body.w - side) / 2.0, body.y + 8.0 * k, side, side);
         kit::well(p, area.inset(-4.0 * k));
@@ -2432,16 +2459,13 @@ impl Windows {
         dv::picture(p, &mut self.dungeon, &scene, &mut turned);
         self.dungeon.turned = turned;
         let stair = dv::stairs(p, &scene, self.options_page.awareness);
-        let corpse = self.waypoints.corpse.active;
-        let lies = corpse
-            .and_then(|c| dv::corpse_spot(&floors, &c))
-            .map(|l| l.0);
-        let named = dv::marks(p, &scene, state, self.options_page.awareness, lies);
-        let stone = dv::corpse(
+        let lie = dv::corpse_spots(&floors, &self.waypoints.corpse);
+        let named = dv::marks(p, &scene, state, self.options_page.awareness, &lie);
+        let (stones, stone_tip) = dv::corpses(
             p,
             &scene,
             state,
-            corpse.as_ref(),
+            &self.waypoints.corpse,
             self.options_page.awareness,
         );
         let nav = &self.navigation.view;
@@ -2465,9 +2489,8 @@ impl Windows {
         );
         dv::you(p, &scene, state);
         p.list.pop_clip();
-        let (stone, stone_tip) = stone.unzip();
-        self.dungeon.corpse_stone = stone;
-        let on_stone = hovered.is_none() && stone_tip.as_ref().is_some_and(Option::is_some);
+        self.dungeon.corpse_stones = stones;
+        let on_stone = hovered.is_none() && stone_tip.is_some();
         // An administrator's right click anywhere else offers Teleport Here.
         if state.is_admin && free && !on_stone && ctx.input.right_clicked(&area) {
             let spot = scene.view.under(mouse);
@@ -2476,11 +2499,11 @@ impl Windows {
         }
         if let Some(s) = hovered {
             self.tip = Some(dv::step_tip(nav, &floors, &s));
-        } else if let Some(tip) = stone_tip.flatten() {
+        } else if let Some((id, tip)) = stone_tip {
             self.tip = Some(tip);
             // A right click on the stone forgets the corpse, as on the radar.
             if ctx.input.right_clicked(&area) {
-                self.waypoints.corpse.forget();
+                self.waypoints.corpse.forget(id);
             }
         } else if let Some(tip) = named {
             self.tip = Some(tip);
@@ -2959,7 +2982,7 @@ impl Windows {
         }
     }
 
-    /// The corpse on the map, its stone's foot on the place the player died: a click on it sets
+    /// The corpses on the map, each stone's foot on the place the player died: a click on one sets
     /// the waypoint there, and its menu forgets it.
     fn map_corpse(
         &mut self,
@@ -2970,51 +2993,47 @@ impl Windows {
     ) {
         use crate::ui::corpse as cp;
         let k = p.scale;
-        self.map_view.corpse_mark = None;
-        let Some(c) = self
-            .waypoints
-            .corpse
-            .active
-            .filter(|c| !c.in_dungeon && self.options_page.awareness.shows_your_corpse())
-        else {
-            return;
-        };
-        let (px, py) = self.map_view.on_screen(area, map_pixel(c.ns, c.ew));
-        if !area.contains(px, py) {
+        self.map_view.corpse_marks.clear();
+        if !self.options_page.awareness.shows_your_corpse() {
             return;
         }
         let Some(mark) = p.art.cached(cp::MARK_KEY, || Some(cp::mark_image())) else {
             return;
         };
         let side = CORPSE_UNITS * k;
-        let dst = Rect::new(px - side / 2.0, py - side * cp::MARK_FOOT, side, side);
+        // The newest last, so it is drawn over the others and pointed at first.
+        let mut pointed = None;
         p.list.push_clip(area);
-        p.sprite(&mark, dst, WHITE);
-        p.list.pop_clip();
-        self.map_view.corpse_mark = Some(dst);
-        if !ctx.over(&dst) {
-            return;
-        }
-        let mut lines = vec![coords_text_f64((c.ns, c.ew))];
-        if let Some(here) = state.here.filter(|_| !state.in_dungeon) {
-            if let Some((_, metres)) = self.waypoints.corpse.way(here, false, None) {
-                lines.push(format!(
-                    "{} away.",
-                    crate::ui::waypoint::distance_text(metres)
-                ));
+        for m in self.waypoints.corpse.shown() {
+            let c = m.corpse;
+            let (px, py) = self.map_view.on_screen(area, map_pixel(c.ns, c.ew));
+            if c.in_dungeon || !area.contains(px, py) {
+                continue;
+            }
+            let dst = Rect::new(px - side / 2.0, py - side * cp::MARK_FOOT, side, side);
+            p.sprite(&mark, dst, WHITE);
+            self.map_view.corpse_marks.push((m.id, dst));
+            if ctx.over(&dst) {
+                pointed = Some((dst, c));
             }
         }
-        let followed = self
-            .waypoints
-            .corpse
-            .is_followed(self.waypoints.active.as_ref());
+        p.list.pop_clip();
+        let Some((dst, c)) = pointed else {
+            return;
+        };
+        let mut lines = vec![coords_text_f64((c.ns, c.ew))];
+        if let Some(here) = state.here.filter(|_| !state.in_dungeon) {
+            let away = crate::ui::waypoint::distance_text(c.metres_from(here));
+            lines.push(format!("{away} away."));
+        }
+        let followed = c.is_followed(self.waypoints.active.as_ref());
         if !followed {
             lines.push("Click to set a waypoint to it.".to_owned());
         }
         lines.push(MENU_TIP.to_owned());
         self.map_view.waypoint_tip = Some(("Your corpse".to_owned(), lines));
         if !followed && ctx.input.clicked(&dst) {
-            if let Some(w) = self.waypoints.corpse.waypoint(&state.name) {
+            if let Some(w) = c.waypoint(&state.name) {
                 self.waypoints.set(w);
             }
             self.map_view.press = None;

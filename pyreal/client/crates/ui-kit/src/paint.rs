@@ -106,6 +106,13 @@ impl Painter<'_> {
         self.list.image(s.tex, s.src, dst, c);
     }
 
+    /// As [`Self::sprite`], stretched on the device rather than made at its drawn size: for one
+    /// whose size changes from frame to frame.
+    pub fn sprite_stretched(&mut self, s: &Sprite, dst: Rect, colour: Argb) {
+        let c = self.a(colour);
+        self.list.image_stretched(s.tex, s.src, dst, c);
+    }
+
     /// A sprite stretched over `dst`, turned `turn` radians clockwise about its centre.
     pub fn sprite_turned(&mut self, s: &Sprite, dst: Rect, colour: Argb, turn: f32) {
         let c = self.a(colour);

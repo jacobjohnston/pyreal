@@ -727,6 +727,9 @@ impl ScriptedTravel {
                 item: None,
                 to: r.to,
                 mana: 0,
+                seconds: pyreal_navigation::COMMAND_SECONDS,
+                copy: 0,
+                refused_in: None,
             })
             .collect()
     }
@@ -764,6 +767,7 @@ impl ScriptedTravel {
                         to: edge.to,
                         source: edge.source,
                         stand: None,
+                        sender: edge.is_sender(),
                     },
                     Leg::Teleport { teleport } => TravelLeg::Recall {
                         name: teleport.name.clone(),
@@ -1043,6 +1047,7 @@ impl ScriptedTravel {
                 // The scripted walks plan on no dungeon's floor map.
                 TravelRequest::FloorHazards { .. }
                 | TravelRequest::LeavePortalOut { .. }
+                | TravelRequest::LeaveRecallOut { .. }
                 | TravelRequest::Unlocks { .. }
                 | TravelRequest::DoorShut { .. } => {}
                 TravelRequest::LearnRecalls { id } => events.push(TravelEvent::Failed {

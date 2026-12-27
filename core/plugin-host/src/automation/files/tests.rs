@@ -309,7 +309,10 @@ fn a_file_from_a_newer_pyreal_is_refused_with_a_line_and_never_written_over() {
     assert_eq!(doc.refused.len(), 1);
     let lines = doc.refusals();
     assert!(lines[0].contains("Mira.toml was not read"), "{lines:?}");
-    assert!(lines[0].contains("newer Pyreal (format 2)"), "{lines:?}");
+    assert!(
+        lines[0].contains("newer version of Pyreal (format 2)"),
+        "{lines:?}"
+    );
     // Read as nothing: the defaults.
     assert_eq!(doc.feature_text("auto-combat.toml"), "");
     doc.set_feature_text("auto-combat.toml", "range = 3.0")
@@ -673,7 +676,7 @@ fn settings_go_to_options_by_vtank_name_and_every_option_left_out_is_named() {
     ] {
         assert_eq!(
             left.get(name),
-            Some(&"Pyreal has no setting for this Virindi Tank option"),
+            Some(&"Pyreal does not support this Virindi Tank option"),
             "{name}"
         );
     }
@@ -1680,7 +1683,7 @@ fn rynthai_settings_bring_rules_lists_and_options_and_name_what_is_left_out() {
 }
 
 /// How a file's own window settings are named among what is left out.
-const RYNTH_WINDOWS: &str = "RynthAi's own windows, map, radar and chat";
+const RYNTH_WINDOWS: &str = "RynthAi window, map, radar and chat settings";
 
 #[test]
 fn a_whole_rynthai_profile_comes_in_and_no_setting_is_dropped_without_a_word() {
@@ -1825,15 +1828,15 @@ fn a_whole_rynthai_profile_comes_in_and_no_setting_is_dropped_without_a_word() {
 }
 
 /// What the whole profile names as left out.
-const NOT_HERE: [&str; 37] = [
+const NOT_HERE: [&str; 36] = [
     "AllowMetaKeystrokes",
     "BuffShield",
     "DayNightBox",
-    "Elixir of Testing of CustomBuffItems",
+    "Elixir of Testing in CustomBuffItems",
     "EnableFPSLimit",
     "EnableMeta",
     "EnableVaultedDungeons",
-    "Family 161 of BlacklistedBuffFamilies",
+    "Family 161 in BlacklistedBuffFamilies",
     "FastBuffChain",
     "ItemInfoSettings",
     "MetaDebug",
@@ -1857,8 +1860,7 @@ const NOT_HERE: [&str; 37] = [
     "SalvageSalvageDelayMs",
     "ShowNoComponentsWarning",
     "ShowTargetStaminaMana",
-    "Spell 999999 of ExtraBuffSpellIds",
-    "StuckCastBreakMs",
+    "Spell 999999 in ExtraBuffSpellIds",
     "TargetFPSBackground",
     "TargetFPSFocused",
     "TrackMobLocations",
@@ -2396,7 +2398,7 @@ fn rynthai_settings_with_a_row_here_come_in() {
     assert_eq!(b.switches, [(BotFeature::CombatUnattended, true)]);
     assert_eq!(b.left_out.len(), 1);
     assert_eq!(b.left_out[0].name, "UseNativeAttack");
-    assert!(b.left_out[0].why.contains("no setting"));
+    assert!(b.left_out[0].why.contains("does not support"));
 }
 
 #[test]
@@ -3808,7 +3810,7 @@ fn rynthai_casting_fellowship_and_pickup_options_come_in() {
     let b = read(
         r#"{"PeaceModeWhenIdle": false, "AttackSpellIntervalMs": 9000,
             "RecastDispelledInFight": false, "SkipUnusableBuffs": false,
-            "SpellCastIntervalMs": 600, "UseFellowshipBuffs": true,
+            "SpellCastIntervalMs": 600, "StuckCastBreakMs": 6500, "UseFellowshipBuffs": true,
             "AutoFellowMgmt": true, "OpenFellowOnCreate": false,
             "UseBuffItems": true, "LootChestsMacroOff": true,
             "LootChestsMacroOffLeaveOpen": true}"#,
@@ -3819,6 +3821,10 @@ fn rynthai_casting_fellowship_and_pickup_options_come_in() {
     assert!(!buff.recast_dispelled && !buff.skip_unusable && buff.fellowship);
     assert!(buff.use_items);
     assert_eq!(buff.cast_interval, std::time::Duration::from_millis(600));
+    assert_eq!(
+        buff.stuck_cast_break,
+        std::time::Duration::from_millis(6500)
+    );
     let combat = &b.sections["auto_combat"];
     assert_eq!(combat["peace_when_idle"].as_bool(), Some(false));
     assert_eq!(combat["spell_delay_ms"].as_integer(), Some(5000));
@@ -3984,4 +3990,22 @@ fn a_list_file_removed_while_in_use_is_written_back_whole() {
     let back = f.load().feature_text("auto-buff.toml");
     assert!(back.contains("Heal Self"), "{back}");
     assert!(back.contains("Armor Self"), "{back}");
+}
+
+/// The format has no kind for an item's use: it is saved as the chat line that uses it.
+#[test]
+fn a_step_that_uses_an_item_is_saved_as_the_line_that_uses_it() {
+    use crate::automation::route_edit::{step_value, Step};
+    let here = crate::places::from_coords(42.0, 33.0, 0.0).expect("on the map");
+    let step = step_value(&Step::Item("Stamped Town Network Gem".into()), &here);
+    let route = Value::map()
+        .with("kind", "once")
+        .with("points", Value::from(vec![step]));
+    let back = crate::navfile::parse(&nav::write(&route).expect("writes")).expect("reads");
+    let p = &back.get("points").as_list().expect("points")[0];
+    assert_eq!(p.get("kind").as_str(), Some("chat"));
+    assert_eq!(
+        p.get("text").as_str(),
+        Some("/mt usei Stamped Town Network Gem")
+    );
 }

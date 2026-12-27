@@ -44,6 +44,7 @@ fn point_view(id: u64, p: &pyreal_plugin_api::Value) -> NavPointView {
         Kind::Checkpoint => NavKind::Checkpoint,
         Kind::Portal => NavKind::Portal,
         Kind::Recall => NavKind::Recall,
+        Kind::Item => NavKind::Item,
         Kind::Pause => NavKind::Pause,
         Kind::Chat => NavKind::Chat,
         Kind::Vendor => NavKind::Vendor,
@@ -282,13 +283,23 @@ pub(crate) fn ask_of(r: NavRequest) -> NavAsk {
                 .map(|(step, at, cell)| {
                     let step = match step {
                         NavPlanned::Point => PlannedStep::Point,
-                        NavPlanned::Portal { name, exit } => PlannedStep::Portal {
+                        NavPlanned::Portal { name, exit, sender } => PlannedStep::Portal {
                             name,
                             exit: spot(exit),
+                            sender,
                         },
                         NavPlanned::Recall { spell, lands } => PlannedStep::Recall {
                             spell,
                             lands: Some(spot(lands)),
+                        },
+                        NavPlanned::Item {
+                            name,
+                            recall,
+                            lands,
+                        } => PlannedStep::Item {
+                            name,
+                            recall,
+                            lands: spot(lands),
                         },
                         NavPlanned::Chat(t) => PlannedStep::Chat(t),
                         NavPlanned::Pause(ms) => PlannedStep::Pause(ms),

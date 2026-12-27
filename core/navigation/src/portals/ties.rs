@@ -162,6 +162,9 @@ impl PortalStore {
             .iter_mut()
             .find(|r| r.character == character && r.recall == recall)
         {
+            if global_distance(&r.to, to) > SAME_LANDING {
+                r.copy = 0;
+            }
             r.to = *to;
             r.verified = verified;
             r.uses += 1;
@@ -171,6 +174,7 @@ impl PortalStore {
             character: character.to_owned(),
             recall,
             to: *to,
+            copy: 0,
             verified,
             uses: 1,
         });

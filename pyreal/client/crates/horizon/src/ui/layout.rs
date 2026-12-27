@@ -311,6 +311,13 @@ impl HudLayout {
         self.placements.get(name).copied().unwrap_or_default()
     }
 
+    /// Whether element `name` stands somewhere other than its own place: the player or a plugin
+    /// moved it.
+    #[must_use]
+    pub fn moved(&self, name: &str) -> bool {
+        self.placements.get(name).is_some_and(|p| !p.is_default()) || self.pinned.contains_key(name)
+    }
+
     /// Where element `name`, drawn over `drawn`, goes at `k` screen pixels a layout unit: where a
     /// plugin put it, else the player's placement.
     fn placement_at(&self, name: &str, drawn: Rect, k: f32) -> Placement {
@@ -570,6 +577,7 @@ pub fn element_title(name: &str) -> String {
         "xp-tracker" => crate::ui::panels::xp_tracker::TITLE,
         "counts" => crate::ui::panels::item_counts::TITLE,
         "waypoint" => crate::ui::hud::waypoint_card::TITLE,
+        "activity" => crate::ui::activity::TITLE,
         "split" => "Split Stack",
         "jump" => "Jump Bar",
         "popouts" => "Popped-Out Windows",

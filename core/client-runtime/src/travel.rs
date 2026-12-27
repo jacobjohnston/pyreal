@@ -46,6 +46,7 @@ use pyreal_world_data::land_source::DatLandSource;
 
 use crate::planning::{Answer, Goal, Job, NoWay, Planning};
 
+mod copies;
 mod recalls;
 pub use recalls::{
     recall_set_off, SpellPlace, SpellPlaces, TieTarget, LIFESTONE_RECALL, NO_RECALL, TIES,
@@ -173,6 +174,13 @@ pub enum TravelRequest {
     Unlocks { id: u64 },
     /// The portal standing at `at` is left out of every plan for `secs` wall seconds.
     LeavePortalOut { at: Position, secs: f64 },
+    /// `recall`, by an item (`item`) or by its command or spell, is left out of every plan for
+    /// `secs` wall seconds.
+    LeaveRecallOut {
+        recall: Recall,
+        item: bool,
+        secs: f64,
+    },
     /// `door`, stood at by journey `id`, would not unlock: it is planned round.
     DoorShut { id: u64, door: ObjectId },
     /// The floor where the character stands hurt it (lava, acid): walks keep out of the cells
@@ -206,6 +214,8 @@ pub enum TravelLeg {
         /// Where to stand to use it, out of its touch with a clear walk on to it: found for the
         /// interface's plans only, where there is such a spot.
         stand: Option<Position>,
+        /// It is a person, or a thing used like one, that sends the character on when talked to.
+        sender: bool,
     },
     /// Recall.
     Recall {
@@ -270,6 +280,7 @@ impl TravelLeg {
                 to: edge.to,
                 source: edge.source,
                 stand: None,
+                sender: edge.is_sender(),
             },
             Leg::Teleport { teleport } => Self::Recall {
                 name: teleport.name.clone(),
@@ -543,6 +554,9 @@ pub struct PortalSeen {
     pub sighting: PortalSighting,
     /// Its appraisal, where the client has one, says Portal Recall does not return to it.
     pub no_recall: bool,
+    /// It is a person, or a thing used like one, that sends the character on when talked to: the
+    /// sighting is the listed one's class and place.
+    pub sender: bool,
 }
 
 /// A person in sight who sends the character on when it hands back the token they give it (the
@@ -564,6 +578,8 @@ pub struct HandBackSeen {
 pub struct Stance {
     /// In the magic stance now.
     pub magic: bool,
+    /// In a combat stance now, the magic one included.
+    pub combat: bool,
     /// A caster is wielded.
     pub caster_wielded: bool,
     /// A caster carried in the pack, to take up.
@@ -748,9 +764,11 @@ enum Step {
     Walk { target: Position, last: bool },
     /// Walking to the portal of the current leg.
     Approach { portal: Position },
-    /// Getting ready to cast `spell`: taking up a caster, going into the magic stance.
+    /// Getting ready to recall: taking up a caster and going into the magic stance to cast it, or
+    /// going to peace to use `item`.
     Ready {
         recall: Recall,
+        item: Option<ObjectId>,
         since: f64,
         wielded: bool,
         toggled: bool,
@@ -844,7 +862,7 @@ impl HandBackTries {
 #[derive(Debug, Clone)]
 enum Awaited {
     Portal(PortalSighting),
-    Recall(Recall),
+    Recall(Recall, Way),
     /// A known portal the character walked into on the way, before reaching the leg that uses
     /// it.
     WalkedInto(PortalSighting),
@@ -853,6 +871,17 @@ enum Awaited {
     Elsewhere,
     /// The person a token was handed back to, sending the character on.
     HandBack(String),
+}
+
+/// A recall, and whether by a gem that sends at once: a hub's gem and its command fail apart.
+type Way = (Recall, bool);
+
+/// The way `recall` goes, by `item` when that is given.
+const fn way(recall: Recall, item: Option<ObjectId>) -> Way {
+    (
+        recall,
+        item.is_some() && !matches!(recall, Recall::Spell(_)),
+    )
 }
 
 /// What a trip is for.
@@ -905,7 +934,7 @@ struct Trip {
     /// How the trip stands with the server's delay between two portals.
     cooldown: Cooldown,
     /// Recalls that did not land on this trip: not offered again.
-    disabled: BTreeSet<Recall>,
+    disabled: BTreeSet<Way>,
     /// Where portals stand that no walk reaches from the land the trip walked on (a portal on a
     /// plateau only other portals lead to, say): planned round on this trip.
     unwalkable: Vec<Position>,
@@ -976,6 +1005,15 @@ const CREATURE_SLOW: f32 = 1.5;
 const IN_THE_WAY: f32 = 1.0;
 /// Wall seconds a portal has to land before it counts as refused.
 pub const PORTAL_WAIT: f64 = 15.0;
+/// Wall seconds a person has to send the character on once talked to: the longest speech before
+/// it is 25.5.
+pub const SENDER_WAIT: f64 = 30.0;
+/// How far from its listed place a person who sends the character on may stand, metres.
+pub const SENDER_STANDS: f32 = 8.0;
+/// How far from where a person is known to send a landing may be and still be theirs, metres.
+const SENDER_LANDING: f32 = 50.0;
+/// How near a person's known exit is a landing there, metres: some send only a few steps away.
+const SENDER_EXIT: f32 = 2.0;
 /// Wall seconds a recall has to land: its animation plays out before the trip, a lifestone
 /// recall's for longer than a portal's whole trip takes.
 pub const RECALL_WAIT: f64 = 40.0;
@@ -1324,6 +1362,11 @@ pub struct Travel {
     /// Portals left out of every plan ([`TravelRequest::LeavePortalOut`]), each until when (wall
     /// seconds).
     left_out: Vec<(Position, f64)>,
+    /// Recalls left out of every plan ([`TravelRequest::LeaveRecallOut`]), each with whether by an
+    /// item and until when.
+    recalls_out: Vec<(Way, f64)>,
+    /// Which copy of the world the character is in.
+    copies: copies::CopyWatch,
     /// The doors the server answered as locked, and when (wall seconds): another journey does not
     /// use them again to hear it, until they are seen open or unlocked, or for [`DOOR_REMEMBERED`].
     locked_doors: BTreeMap<u32, f64>,
@@ -1416,6 +1459,8 @@ impl Travel {
             outside_use: None,
             portal_from: 0.0,
             left_out: Vec::new(),
+            recalls_out: Vec::new(),
+            copies: copies::CopyWatch::default(),
             locked_doors: BTreeMap::new(),
             door_openers: BTreeMap::new(),
             events: Vec::new(),
@@ -1449,6 +1494,8 @@ impl Travel {
         self.trip = None;
         self.outside_use = None;
         self.recall_watch = recalls::RecallWatch::default();
+        self.recalls_out.clear();
+        self.copies = copies::CopyWatch::default();
         self.told_places = recalls::ToldPlaces::default();
         self.portal_from = 0.0;
         self.locked_doors.clear();
@@ -1590,10 +1637,15 @@ impl Travel {
             return;
         }
         if !u.in_space {
-            if wall - u.since > OUTSIDE_USE_WAIT {
+            let wait = if u.seen.sender {
+                SENDER_WAIT
+            } else {
+                OUTSIDE_USE_WAIT
+            };
+            if wall - u.since > wait {
                 tracing::info!(
                     target: "travel",
-                    "portal {:?} sent the character nowhere in {OUTSIDE_USE_WAIT:.0} s; nothing learned",
+                    "portal {:?} sent the character nowhere in {wait:.0} s; nothing learned",
                     u.seen.sighting.name
                 );
                 self.outside_use = None;
@@ -1610,6 +1662,10 @@ impl Travel {
         if global_distance(&p, &u.seen.sighting.position) <= TeleportWatch::MOVED {
             return;
         }
+        // Someone who only talked, and a portal or a recall used since: not their doing.
+        if u.seen.sender && !self.sends_near(&u.seen.sighting, &p) {
+            return;
+        }
         tracing::info!(
             target: "travel",
             "portal {:?} sent the character to {:08X} {:?}; learned",
@@ -1619,9 +1675,33 @@ impl Travel {
         );
         let t = unix_now();
         self.portals.learn_use(&u.seen.sighting, &p, t);
+        self.landed_by(copies::By::Portal(u.seen.sighting.clone()));
         // Portal Recall sends a character to where the last portal it used sent it.
         self.learn_last_portal(&u.character, &u.seen.sighting, u.seen.no_recall, &p);
         self.save_store();
+    }
+
+    /// Whether the person `s` is known to send a character near `at`.
+    fn sends_near(&self, s: &PortalSighting, at: &Position) -> bool {
+        self.portals
+            .portals()
+            .iter()
+            .filter(|e| e.same_portal(s.wcid, &s.position))
+            .filter_map(|e| e.to)
+            .any(|to| global_distance(&to, at) < SENDER_LANDING)
+    }
+
+    /// Whether the person `s`, talked to from `before`, has set the character down at `at`, their
+    /// known exit.
+    fn at_exit_of(&self, s: &PortalSighting, before: &Position, at: &Position) -> bool {
+        self.portals
+            .portals()
+            .iter()
+            .filter(|e| e.is_sender() && e.same_portal(s.wcid, &s.position))
+            .filter_map(|e| e.to)
+            .any(|to| {
+                global_distance(&to, at) < SENDER_EXIT && global_distance(&to, before) > SENDER_EXIT
+            })
     }
 
     /// The events since the last take.
@@ -1911,8 +1991,9 @@ impl Travel {
         }
     }
 
-    /// The store's hints made the hints file's, and the server's portal list while it publishes
-    /// none; then what each edge does not say filled in from that list.
+    /// The store's hints made the hints file's, the server's portal list while it publishes none,
+    /// and the people who send a character on; then what each edge does not say filled in from
+    /// that list.
     fn reseat_hints(&mut self) {
         let list = self.server.map_or(&[][..], pyreal_navigation::portal_list);
         self.portals = self.portals.without(EdgeSource::Hint);
@@ -1920,7 +2001,23 @@ impl Travel {
         if self.published.is_empty() {
             self.portals.merge(list.iter().cloned());
         }
+        // No server's table tells of all of them.
+        self.portals.merge(self.senders().iter().cloned());
         self.portals.fill_known(list);
+    }
+
+    /// The people of this kind of world who send a character on when talked to.
+    fn senders(&self) -> &'static [pyreal_navigation::PortalEdge] {
+        self.server.map_or(&[][..], pyreal_navigation::sender_list)
+    }
+
+    /// Those of [`Self::senders`] in the landblock `at` is in or one beside it.
+    #[must_use]
+    pub fn senders_near(&self, at: &Position) -> Vec<&'static pyreal_navigation::PortalEdge> {
+        self.senders()
+            .iter()
+            .filter(|e| global_distance(&e.from, at) < 2.0 * 192.0)
+            .collect()
     }
 
     /// Take in the places the server publishes (a place store's text): the spells they say send
@@ -2350,20 +2447,29 @@ impl Travel {
     }
 
     /// The teleports the character can use now under `allow`, less those that failed on `trip`.
-    fn teleports(&self, allow: TravelAllow, disabled: &BTreeSet<Recall>) -> Vec<Teleport> {
+    fn teleports(&self, allow: TravelAllow, disabled: &BTreeSet<Way>) -> Vec<Teleport> {
         let mut c = self.character.clone();
         if !allow.spells {
             c.recall_spells.clear();
         }
         if !allow.items {
             c.recall_items.clear();
+            c.recall_gems.clear();
         }
         if !allow.commands {
             c.recall_commands.clear();
         }
+        if self.copies.in_thread() {
+            c.recall_gems.clear();
+            c.recall_commands
+                .retain(|(r, _)| !matches!(r, Recall::Hub(_)));
+        }
         c.teleports(&self.portals, &self.published_sendings)
             .into_iter()
-            .filter(|t| !disabled.contains(&t.recall))
+            .filter(|t| {
+                !disabled.contains(&way(t.recall, t.item))
+                    && !self.recall_left_out((t.recall, t.item.is_some()))
+            })
             .collect()
     }
 
@@ -2375,7 +2481,7 @@ impl Travel {
         from: &Position,
         to: Goal,
         allow: TravelAllow,
-        disabled: &BTreeSet<Recall>,
+        disabled: &BTreeSet<Way>,
         reach: Option<f32>,
         route: bool,
     ) -> Option<u64> {
@@ -2422,6 +2528,7 @@ impl Travel {
             // Every drop together within that share.
             falls: self.character.fall_cost(allow.fall_share),
             pk: self.character.pk,
+            copy: self.copies.copy(),
             route,
         });
         Some(id)
@@ -2430,6 +2537,17 @@ impl Travel {
     fn leave_portal_out(&mut self, at: Position, secs: f64) {
         self.left_out.retain(|(_, until)| *until > self.wall);
         self.left_out.push((at, self.wall + secs));
+    }
+
+    fn leave_recall_out(&mut self, way: Way, secs: f64) {
+        self.recalls_out.retain(|(_, until)| *until > self.wall);
+        self.recalls_out.push((way, self.wall + secs));
+    }
+
+    fn recall_left_out(&self, way: Way) -> bool {
+        self.recalls_out
+            .iter()
+            .any(|(w, until)| *w == way && *until > self.wall)
     }
 
     /// Where the portals stand that no plan goes through now: those this trip could not walk to,
@@ -2479,6 +2597,7 @@ impl Travel {
             },
             _ if e.requires.contains(&Requirement::Closed) => "closed".into(),
             _ if e.shut() => "temporary".into(),
+            _ if e.is_sender() => "not sent on".into(),
             _ => "turned away".into(),
         };
         format!("no_path:refused:{asks}:{}", e.name)
@@ -2559,7 +2678,7 @@ impl Travel {
         from: &Position,
         goal: Goal,
         allow: TravelAllow,
-        disabled: &BTreeSet<Recall>,
+        disabled: &BTreeSet<Way>,
         reach: Option<f32>,
         reason: Option<String>,
         out: &mut Vec<TravelCommand>,
@@ -2985,8 +3104,8 @@ impl Travel {
         }
     }
 
-    /// Recall by `recall`: an item is used, a command typed, a spell cast once the character is in
-    /// the magic stance.
+    /// Recall by `recall`: an item is used once the character is at peace, a command typed, a
+    /// spell cast once the character is in the magic stance.
     fn start_recall(
         &mut self,
         here: &Position,
@@ -2995,31 +3114,62 @@ impl Travel {
         out: &mut Vec<TravelCommand>,
     ) {
         tracing::info!(target: "travel", "recalling by {}", recall.word());
-        match (recall, item) {
-            (_, Some(item)) => out.push(TravelCommand::Use(item)),
-            (Recall::Spell(_), None) => {
-                self.set_step(Step::Ready {
-                    recall,
-                    since: self.wall,
-                    wielded: false,
-                    toggled: false,
-                });
-                self.ready(here, out);
-                return;
-            }
-            (Recall::Lifestone, None) => out.push(TravelCommand::Chat(String::from("/lifestone"))),
-            (Recall::Marketplace, None) => {
-                out.push(TravelCommand::Chat(String::from("/marketplace")));
-            }
+        if let (None, Some(line)) = (item, recall.command()) {
+            out.push(TravelCommand::Chat(line.to_owned()));
+            let wait = self.wait(Awaited::Recall(recall, way(recall, None)), here);
+            self.set_step(wait);
+            return;
         }
-        let wait = self.wait(Awaited::Recall(recall), here);
-        self.set_step(wait);
+        self.set_step(Step::Ready {
+            recall,
+            item,
+            since: self.wall,
+            wielded: false,
+            toggled: false,
+        });
+        self.ready(here, out);
+    }
+
+    /// Go to peace for a recall item, wait out its cooldown, then use it.
+    fn ready_item(
+        &mut self,
+        here: &Position,
+        (recall, item): (Recall, ObjectId),
+        (since, toggled): (f64, bool),
+        out: &mut Vec<TravelCommand>,
+    ) {
+        let gem = self.character.recall_gems.iter().find(|g| g.item == item);
+        let wait = gem.map_or(0.0, |g| f64::from(g.wait));
+        if !self.stance.combat && !self.stance.busy && wait <= 0.0 {
+            out.push(TravelCommand::Use(item));
+            let wait = self.wait(Awaited::Recall(recall, way(recall, Some(item))), here);
+            self.set_step(wait);
+            return;
+        }
+        if self.wall - since > READY_WAIT + f64::from(pyreal_navigation::GEM_WAIT_MOST) {
+            let way = way(recall, Some(item));
+            self.recall_failed(here, way, "could not be used", out);
+            return;
+        }
+        let toggle = self.stance.combat && !toggled;
+        if toggle {
+            tracing::info!(target: "travel", "going to peace");
+            out.push(TravelCommand::ToggleCombat);
+        }
+        self.set_step(Step::Ready {
+            recall,
+            item: Some(item),
+            since,
+            wielded: false,
+            toggled: toggled || toggle,
+        });
     }
 
     /// Get ready to cast: take up a caster, go into the magic stance, then cast.
     fn ready(&mut self, here: &Position, out: &mut Vec<TravelCommand>) {
         let Some(Step::Ready {
             recall,
+            item,
             since,
             wielded,
             toggled,
@@ -3027,7 +3177,14 @@ impl Travel {
         else {
             return;
         };
-        let Recall::Spell(spell) = recall else { return };
+        if let Some(item) = item {
+            self.ready_item(here, (recall, item), (since, toggled), out);
+            return;
+        }
+        let Recall::Spell(spell) = recall else {
+            self.recall_failed(here, way(recall, None), "has no command", out);
+            return;
+        };
         // In the stance, settled into it, and not busy: as a player waits for the stance to come
         // up before casting.
         let settled = match (self.stance.magic, self.magic_since) {
@@ -3048,12 +3205,12 @@ impl Travel {
                 t.leave_stance |= toggled;
                 t.casts += 1;
             }
-            let wait = self.wait(Awaited::Recall(recall), here);
+            let wait = self.wait(Awaited::Recall(recall, way(recall, None)), here);
             self.set_step(wait);
             return;
         }
         if self.wall - since > READY_WAIT {
-            self.recall_failed(here, recall, "could not go into magic mode", out);
+            self.recall_failed(here, way(recall, None), "could not go into magic mode", out);
             return;
         }
         let (mut wielded, mut toggled) = (wielded, toggled);
@@ -3070,6 +3227,7 @@ impl Travel {
         }
         self.set_step(Step::Ready {
             recall,
+            item: None,
             since,
             wielded,
             toggled,
@@ -3276,10 +3434,12 @@ impl Travel {
         t.follower = Some(Follower::new(path, FollowConfig::default()));
     }
 
-    /// The portal in sight nearest `at`, within `reach`.
-    fn portal_near(&self, at: &Position, reach: f32) -> Option<&PortalSeen> {
+    /// The portal in sight nearest `at`, within `reach`; the person there who sends the character
+    /// on, when `sender`.
+    fn portal_near(&self, at: &Position, reach: f32, sender: bool) -> Option<&PortalSeen> {
         self.sighted
             .iter()
+            .filter(|s| s.sender == sender)
             .map(|s| (global_distance(&s.sighting.position, at), s))
             .filter(|(d, _)| *d < reach)
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -3287,15 +3447,17 @@ impl Travel {
     }
 
     /// The first recall the character has not learned the destination of.
-    fn untried_recall(&self, disabled: &BTreeSet<Recall>) -> Option<(Recall, Option<ObjectId>)> {
+    fn untried_recall(&self, disabled: &BTreeSet<Way>) -> Option<(Recall, Option<ObjectId>)> {
         let c = &self.character;
-        let untried = |r: Recall| {
-            self.portals.recall_destination(&c.name, r).is_none() && !disabled.contains(&r)
+        let untried = |r: Recall, item: Option<ObjectId>| {
+            self.portals.recall_destination(&c.name, r).is_none()
+                && !disabled.contains(&way(r, item))
         };
         let items = c
             .recall_items
             .iter()
             .map(|(item, s, _)| (Recall::Spell(*s), Some(*item)));
+        let gems = c.recall_gems.iter().map(|g| (g.recall, Some(g.item)));
         let spells = c
             .recall_spells
             .iter()
@@ -3303,16 +3465,18 @@ impl Travel {
             .map(|(s, _, _)| (Recall::Spell(*s), None));
         let commands = c.recall_commands.iter().map(|(r, _)| (*r, None));
         items
+            .chain(gems)
             .chain(spells)
             .chain(commands)
-            .find(|(r, _)| untried(*r))
+            .find(|(r, item)| untried(*r, *item))
     }
 
     /// The step that waits for what `what` started to land, from `before`.
     fn wait(&self, what: Awaited, before: &Position) -> Step {
-        let wait = match what {
+        let wait = match &what {
+            Awaited::Portal(s) if self.is_sender(s) => SENDER_WAIT,
             Awaited::Portal(_) | Awaited::WalkedInto(_) | Awaited::Elsewhere => PORTAL_WAIT,
-            Awaited::Recall(_) | Awaited::HandBack(_) => RECALL_WAIT,
+            Awaited::Recall(..) | Awaited::HandBack(_) => RECALL_WAIT,
         };
         Step::Wait {
             what,
@@ -3322,6 +3486,14 @@ impl Travel {
                 wait,
             },
         }
+    }
+
+    /// Whether `s` is a person who sends the character on.
+    fn is_sender(&self, s: &PortalSighting) -> bool {
+        self.portals
+            .portals()
+            .iter()
+            .any(|e| e.is_sender() && e.same_portal(s.wcid, &s.position))
     }
 
     /// Learning recalls: use the next one not yet learned, or end.
@@ -3352,17 +3524,18 @@ impl Travel {
     fn recall_failed(
         &mut self,
         p: &Position,
-        recall: Recall,
+        way: Way,
         reason: &str,
         out: &mut Vec<TravelCommand>,
     ) {
+        let recall = way.0;
         tracing::warn!(
             target: "travel",
             "recall {} did not land ({reason}); not offered again",
             recall.word()
         );
         let Some(t) = self.trip.as_mut() else { return };
-        t.disabled.insert(recall);
+        t.disabled.insert(way);
         t.stats.refusals += 1;
         t.stats.replans += 1;
         t.step = None;
@@ -3568,6 +3741,9 @@ impl Travel {
                     }
                 }
                 TravelRequest::LeavePortalOut { at, secs } => self.leave_portal_out(at, secs),
+                TravelRequest::LeaveRecallOut { recall, item, secs } => {
+                    self.leave_recall_out((recall, item), secs);
+                }
                 TravelRequest::Hazard { at } => {
                     if at.cell.0 & 0xFFFF >= 0x0100 {
                         self.hazards.push(at);
@@ -3771,6 +3947,7 @@ impl Travel {
         }
         self.character = input.character.clone();
         self.stance = input.stance;
+        self.copies.frame(input.idle);
         self.sighted.clone_from(&input.portals);
         self.hand_backs.clone_from(&input.hand_backs);
         self.answer = input.answer;
@@ -4063,6 +4240,12 @@ impl Travel {
         let outcome = match watch.update(p, idle, self.wall) {
             // Refused for the delay alone, however late the server said so.
             TeleportOutcome::Refused if retry => TeleportOutcome::Waiting,
+            TeleportOutcome::Landed(at) => TeleportOutcome::Landed(at),
+            _ if idle
+                && matches!(what, Awaited::Portal(s) if self.at_exit_of(s, &watch.before, p)) =>
+            {
+                TeleportOutcome::Landed(*p)
+            }
             o => o,
         };
         // Every ten seconds of waiting, say what the wait sees.
@@ -4108,6 +4291,7 @@ impl Travel {
                             p.frame.origin
                         );
                         self.portals.learn_use(s, &p, t);
+                        self.landed_by(copies::By::Portal(s.clone()));
                         // Portal Recall sends a character to where the last portal it used sent it.
                         self.learn_last_portal(&name, s, false, &p);
                         self.events.push(TravelEvent::Learned {
@@ -4121,7 +4305,7 @@ impl Travel {
                             trip.stats.portal_uses += 1;
                         }
                     }
-                    Awaited::Recall(recall) => {
+                    Awaited::Recall(recall, _) => {
                         tracing::info!(
                             target: "travel",
                             "recall {} sent the character to {:08X} {:?}; learned",
@@ -4130,6 +4314,7 @@ impl Travel {
                             p.frame.origin
                         );
                         self.portals.learn_recall(&name, *recall, &p, t);
+                        self.landed_by(copies::By::Recall(name.clone(), *recall));
                         self.events.push(TravelEvent::Learned {
                             id,
                             what: Learned::Recall {
@@ -4154,6 +4339,7 @@ impl Travel {
                             p.frame.origin
                         );
                         self.portals.learn_use(s, &p, t);
+                        self.landed_by(copies::By::Portal(s.clone()));
                         self.learn_last_portal(&name, s, false, &p);
                         self.save_store();
                         self.events.push(TravelEvent::Learned {
@@ -4241,7 +4427,7 @@ impl Travel {
                         }
                         self.carry_on(p, out, Some(format!("portal {} refused", s.name)));
                     }
-                    Awaited::Recall(recall) => self.recall_failed(p, *recall, &reason, out),
+                    Awaited::Recall(_, way) => self.recall_failed(p, *way, &reason, out),
                     Awaited::HandBack(name) => {
                         tracing::warn!(target: "travel", "{name} sent the character nowhere ({reason})");
                         self.end(out, Some(p), Some("not_sent_on"));
@@ -4262,19 +4448,20 @@ impl Travel {
     fn fizzled(&mut self, p: &Position, out: &mut Vec<TravelCommand>) {
         let Some(t) = self.trip.as_ref() else { return };
         let Some(Step::Wait {
-            what: Awaited::Recall(recall @ Recall::Spell(_)),
+            what: Awaited::Recall(recall @ Recall::Spell(_), _),
             ..
         }) = t.step.clone()
         else {
             return;
         };
         if t.casts >= MAX_CASTS {
-            self.recall_failed(p, recall, "fizzled", out);
+            self.recall_failed(p, way(recall, None), "fizzled", out);
             return;
         }
         tracing::info!(target: "travel", "the cast fizzled; casting again");
         self.set_step(Step::Ready {
             recall,
+            item: None,
             since: self.wall,
             wielded: true,
             toggled: false,
@@ -4319,7 +4506,10 @@ impl Travel {
         if let Some(t) = self.trip.as_mut() {
             t.cooldown.retry = false;
         }
-        let Some(seen) = self.portal_near(&s.position, 2.0).cloned() else {
+        let Some(seen) = self
+            .portal_near(&s.position, 2.0, self.is_sender(s))
+            .cloned()
+        else {
             if let Some(t) = self.trip.as_mut() {
                 t.step = None;
             }
@@ -4334,11 +4524,21 @@ impl Travel {
 
     /// The class of the portal the journey's current leg goes through: an object of that class
     /// is the portal whatever its kind, as one that sends by a spell when used is a creature.
+    /// `None` for a listed person ([`Self::senders_near`]).
     #[must_use]
     pub fn portal_class_on_the_way(&self) -> Option<u32> {
         let t = self.trip.as_ref()?;
         match t.journey.as_ref()?.legs.get(t.leg)? {
-            Leg::Portal { edge } => edge.wcid,
+            Leg::Portal { edge } if !edge.is_sender() => edge.wcid,
+            _ => None,
+        }
+    }
+
+    /// The person the journey's current leg talks to, to be sent on.
+    fn sender_on_the_way(&self) -> Option<&pyreal_navigation::PortalEdge> {
+        let t = self.trip.as_ref()?;
+        match t.journey.as_ref()?.legs.get(t.leg)? {
+            Leg::Portal { edge } if edge.is_sender() => Some(edge),
             _ => None,
         }
     }
@@ -4362,26 +4562,44 @@ impl Travel {
             }
             t.cooldown.held = false;
         }
-        let seen = self.portal_near(portal, 8.0).cloned();
+        let sender = self.sender_on_the_way().cloned();
+        let seen = self
+            .portal_near(portal, SENDER_STANDS, sender.is_some())
+            .cloned();
         let Some(seen) = seen else {
-            let sighting = PortalSighting {
-                wcid: None,
-                name: String::from("Portal"),
-                position: *portal,
+            let (sighting, why) = match sender {
+                Some(e) => {
+                    let why = format!("{} is not there", e.name);
+                    (
+                        PortalSighting {
+                            wcid: e.wcid,
+                            name: e.name,
+                            position: e.from,
+                        },
+                        why,
+                    )
+                }
+                None => (
+                    PortalSighting {
+                        wcid: None,
+                        name: String::from("Portal"),
+                        position: *portal,
+                    },
+                    String::from("no portal stands there"),
+                ),
             };
             tracing::warn!(
                 target: "travel",
-                "no portal stands at {:?}; retired",
+                "{why}, at {:?}; retired",
                 portal.frame.origin
             );
-            self.portals
-                .learn_refusal(&sighting, "no portal stands there", unix_now());
+            self.portals.learn_refusal(&sighting, &why, unix_now());
             self.save_store();
             if let Some(t) = self.trip.as_mut() {
                 t.stats.refusals += 1;
                 t.step = None;
             }
-            self.plan_trip(p, out, Some(String::from("no portal stands there")));
+            self.plan_trip(p, out, Some(why));
             return;
         };
         tracing::info!(
@@ -4983,6 +5201,26 @@ fn along(p: &Position, d: Vec3) -> Position {
     q
 }
 
+/// The one of `senders` called `name` listed nearest `at`, within [`SENDER_STANDS`].
+#[must_use]
+pub fn sender_at<'a>(
+    senders: &[&'a pyreal_navigation::PortalEdge],
+    name: &str,
+    at: &Position,
+) -> Option<&'a pyreal_navigation::PortalEdge> {
+    senders
+        .iter()
+        .filter(|e| e.name.eq_ignore_ascii_case(name))
+        .map(|e| (global_distance(&e.from, at), *e))
+        .filter(|(d, _)| *d < SENDER_STANDS)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, e)| e)
+}
+
+#[cfg(test)]
+#[path = "travel/senders_tests.rs"]
+mod senders_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5195,6 +5433,12 @@ mod tests {
                 .iter()
                 .cloned(),
         );
+        let list = once.portals().len();
+        once.merge(
+            pyreal_navigation::sender_list(PortalWorld::Eor)
+                .iter()
+                .cloned(),
+        );
         let era = once.portals().len();
         assert_eq!(hints(&t), era);
         assert!(t
@@ -5205,14 +5449,18 @@ mod tests {
         let table = "dereth-navigation-store\t1\nworld\tW\n\
             portal\tpublished\t2068\tDrudge Hideout\t0xA9B30002 5.4 29.5 94.0\t0x019E0114 10.0 -40.0 0.0\t0\t0\t0\t-\t-\t-\n";
         assert_eq!(t.set_published(table), Ok(1));
-        assert_eq!(hints(&t), 0, "the server's table alone");
+        let senders = pyreal_navigation::sender_list(PortalWorld::Eor).len();
+        assert_eq!(hints(&t), senders, "the server's table and the people");
+        let table = t.store().portals().iter();
+        let mut table = table.filter(|e| e.source == EdgeSource::Published);
         assert_eq!(
-            t.store().portals()[0].traits,
+            table.next().expect("the Drudge Hideout").traits,
             [Trait::LeadsAmongMonsters { low: 8, high: 15 }],
             "the Drudge Hideout leads among monsters, as the list says"
         );
         t.forget_published();
         assert_eq!(hints(&t), era);
+        assert!(era > list, "the people the portal list leaves out");
         t.note_server(None);
         assert_eq!(hints(&t), 0);
     }
@@ -5281,6 +5529,7 @@ mod tests {
         let seen = |n: u32| PortalSeen {
             id: ObjectId(0x7000_0000 + n),
             no_recall: false,
+            sender: false,
             sighting: PortalSighting {
                 wcid: Some(1000 + n),
                 name: format!("Portal {n}"),
@@ -5526,6 +5775,7 @@ mod tests {
             travel.sighted.push(PortalSeen {
                 id: PORTAL,
                 no_recall: false,
+                sender: false,
                 sighting: sighting(),
             });
             let allow = TravelAllow::default();
@@ -7060,6 +7310,89 @@ mod tests {
                     }
                 );
             }
+        }
+    }
+
+    /// What planning the way of each leg of a route costs: a first plan in a new part of the land
+    /// builds the ground round it, the next ones in it only search.
+    #[test]
+    #[ignore = "instrument: prints what planning a route's legs costs, over the retail dats"]
+    fn planning_a_routes_legs_costs() {
+        use pyreal_navigation::{Done, Task};
+        use pyreal_primitives::num::math;
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        let ground = |x: f32, y: f32| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let (bx, by) = ((x / 192.0) as u16, (y / 192.0) as u16);
+            let block = LandblockId(bx << 8 | by);
+            let (lx, ly) = (x - f32::from(bx) * 192.0, y - f32::from(by) * 192.0);
+            let z = land.ground_height(block, lx, ly).unwrap_or(0.0);
+            let mut cell = CellId(u32::from(block.0) << 16 | 1);
+            let mut o = Vec3::new(lx, ly, z);
+            pyreal_physics::landdefs::adjust_to_outside(&mut cell, &mut o);
+            Position::new(cell, Frame::new(o, Quat::IDENTITY))
+        };
+        // Rings of points round Holtburg and round the hills north-east of it, and one far leg.
+        let ring = |cx: f32, cy: f32, r: f32, n: u16| -> Vec<Position> {
+            (0..=n)
+                .map(|i| {
+                    let a = f32::from(i) / f32::from(n) * std::f32::consts::TAU;
+                    ground(cx + math::sinf(a) * r, cy + math::cosf(a) * r)
+                })
+                .collect()
+        };
+        let (hx, hy) = (0xA9 as f32 * 192.0 + 96.0, 0xB4 as f32 * 192.0 + 96.0);
+        let (kx, ky) = (0xB5 as f32 * 192.0 + 96.0, 0xBF as f32 * 192.0 + 96.0);
+        let line = |x: f32, y: f32, d: f32| vec![ground(x, y), ground(x + d, y)];
+        let routes = [
+            ("Holtburg, 40 points 24 m apart", ring(hx, hy, 150.0, 40)),
+            ("Holtburg, 40 points 60 m apart", ring(hx, hy, 380.0, 40)),
+            ("hills, 40 points 60 m apart", ring(kx, ky, 380.0, 40)),
+            ("hills, 100 points 60 m apart", ring(kx, ky, 950.0, 100)),
+            ("one leg of 1.1 km", line(hx, hy, 1100.0)),
+            ("one leg of 3 km", line(hx, hy, 3000.0)),
+            ("one leg of 8 km", line(kx, ky, 8000.0)),
+        ];
+        println!("| route | legs | found | first ms | median ms | worst ms | all ms | corners median/most | longer than straight |");
+        println!("|---|---|---|---|---|---|---|---|---|");
+        for (name, points) in routes {
+            let mut nav = planner(&land, &store).expect("a planner");
+            let (mut ms, mut corners, mut found) = (Vec::new(), Vec::new(), 0);
+            let (mut walked, mut straight) = (0.0, 0.0);
+            let began = std::time::Instant::now();
+            for w in points.windows(2) {
+                // Each route is given a few seconds: the whole takes about a minute.
+                if began.elapsed().as_secs() >= 8 {
+                    break;
+                }
+                let t = std::time::Instant::now();
+                preload(&land, w[0].cell, w[1].cell);
+                let done = nav.run(Task::route(w[0], w[1], Some(6.0)));
+                ms.push(t.elapsed().as_secs_f64() * 1000.0);
+                if let Done::Route(Ok((path, whole))) = done {
+                    found += 1;
+                    corners.push(path.waypoints.len());
+                    if whole {
+                        walked += path.length();
+                        straight += global_distance(&w[0], &w[1]);
+                    }
+                }
+            }
+            let (first, all) = (ms[0], ms.iter().sum::<f64>());
+            ms.sort_by(f64::total_cmp);
+            corners.sort_unstable();
+            println!(
+                "| {name} | {} of {} | {found} | {first:.0} | {:.1} | {:.0} | {all:.0} | {}/{} | {:.2} |",
+                ms.len(),
+                points.len() - 1,
+                ms[ms.len() / 2],
+                ms[ms.len() - 1],
+                corners.get(corners.len() / 2).copied().unwrap_or(0),
+                corners.last().copied().unwrap_or(0),
+                walked / straight.max(1.0),
+            );
         }
     }
 

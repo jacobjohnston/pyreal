@@ -838,7 +838,7 @@ impl Art {
 /// as they are drawn.
 #[must_use]
 pub fn takes_scheme(name: &str) -> bool {
-    const KEPT: [&str; 13] = [
+    const KEPT: [&str; 14] = [
         "ring.",
         "gauge.fill",
         "cross.glow",
@@ -852,6 +852,7 @@ pub fn takes_scheme(name: &str) -> bool {
         "brand.",
         "notice.",
         "crest.",
+        "quest.",
     ];
     !KEPT.iter().any(|k| name.starts_with(k))
 }

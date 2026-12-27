@@ -19,9 +19,9 @@ pub const NAVIGATE: &str = "Navigate";
 pub const NAVIGATION: &str = "Navigation";
 /// The tooltips of the two.
 pub const NAVIGATE_SAYS: &str =
-    "Plan a route to this place and show it in the Navigation window. Start walks it.";
+    "Plan a route to this location in Navigation. Select Start to begin travel.";
 pub const NAVIGATION_SAYS: &str =
-    "You are on the way to this place. Show the route and your progress in the Navigation window.";
+    "Travel to this location is in progress. Open Navigation to view the route and your progress.";
 /// The most places the search lists.
 pub const MOST_FOUND: usize = 6;
 /// The tooltip of a Navigate a world turns off.
@@ -205,26 +205,29 @@ fn no_way(reason: &str) -> String {
     let words: Vec<&str> = reason.splitn(4, ':').collect();
     match words[0] {
         "no_path" if words.get(1) == Some(&"out") => {
-            "No known portal or path leads out of the area you are in.".to_owned()
+            "No known route leads out of your current area.".to_owned()
         }
         "no_path" if words.get(1) == Some(&"in") => {
-            "No known portal or path leads into that area.".to_owned()
+            "No known route leads into that area.".to_owned()
         }
         "no_path" if words.len() == 4 => {
             let asks = match words[2].split_once(' ') {
-                Some(("min", level)) => format!("which admits levels {level} and up"),
-                Some(("max", level)) => format!("which admits levels up to {level}"),
-                Some(("status", "pk")) => "which turns away player killers".to_owned(),
-                Some(("status", "pklite")) => "which turns away lite player killers".to_owned(),
-                Some(("status", _)) => "which admits only player killers".to_owned(),
-                Some(("turned", _)) => "which turned your character away before".to_owned(),
+                Some(("not", _)) => "who previously did not send your character on".to_owned(),
+                Some(("min", level)) => format!("which requires level {level} or higher"),
+                Some(("max", level)) => format!("which accepts characters up to level {level}"),
+                Some(("status", "pk")) => "which excludes Player Killers".to_owned(),
+                Some(("status", "pklite")) => {
+                    "which excludes Player Killer Lite characters".to_owned()
+                }
+                Some(("status", _)) => "which only Player Killers can use".to_owned(),
+                Some(("turned", _)) => "which previously denied your character entry".to_owned(),
                 _ => match words[2] {
-                    "temporary" => "which only opens at times",
+                    "temporary" => "which opens only at certain times",
                     _ => "which is closed",
                 }
                 .to_owned(),
             };
-            format!("The way there goes through {}, {asks}.", words[3])
+            format!("The route goes through {}, {asks}.", words[3])
         }
         "no_path" => "No known route to this destination.".to_owned(),
         "no_route" => "No walking route to this destination.".to_owned(),
@@ -336,8 +339,9 @@ pub struct PlannedRoute {
 }
 
 /// The plan's `legs` to `to` as a route's steps, from `here` where the character stands: each walk
-/// a waypoint where it ends, each portal used where it stands, each recall cast where the
-/// character is then, and the place itself last. A door is left to the walk, which opens doors on
+/// a waypoint where it ends, each portal used where it stands and each person who sends the
+/// character on talked to there, each recall cast, or its
+/// item used, where the character is then, and the place itself last. A door is left to the walk, which opens doors on
 /// its way; the Academy's token is handed back by the player.
 #[must_use]
 pub fn route_of(
@@ -366,6 +370,7 @@ pub fn route_of(
                 from,
                 to,
                 stand,
+                sender,
                 ..
             } => {
                 (at, cell) = (spot(from), dungeon_cell(from));
@@ -376,6 +381,7 @@ pub fn route_of(
                     NavPlanned::Portal {
                         name: name.clone(),
                         exit,
+                        sender: *sender,
                     },
                     at,
                     cell,
@@ -391,33 +397,31 @@ pub fn route_of(
                 item,
                 to,
             } => {
-                use pyreal_navigation::Recall as R;
-                match recall {
-                    R::Spell(spell) => {
-                        let lands = spot(to);
+                let lands = spot(to);
+                match (recall, item, recall.command()) {
+                    (_, Some(_), _) => {
+                        let step = NavPlanned::Item {
+                            name: name.clone(),
+                            recall: *recall,
+                            lands,
+                        };
+                        out.steps.push((step, at, cell));
+                    }
+                    (pyreal_navigation::Recall::Spell(spell), None, _) => {
                         let step = NavPlanned::Recall {
                             spell: *spell,
                             lands,
                         };
                         out.steps.push((step, at, cell));
-                        if item.is_some() {
-                            out.notes.push(format!(
-                                "Step {} uses {name} where the plan used an item. Your character must know the spell.",
-                                out.steps.len()
-                            ));
-                        }
                     }
-                    R::Lifestone | R::Marketplace => {
-                        let line = if *recall == R::Lifestone {
-                            "/lifestone"
-                        } else {
-                            "/marketplace"
-                        };
+                    (_, None, Some(line)) => {
                         out.steps
                             .push((NavPlanned::Chat(line.to_owned()), at, cell));
                         out.steps
-                            .push((NavPlanned::Pause(COMMAND_RECALL_MS), spot(to), cell));
+                            .push((NavPlanned::Pause(COMMAND_RECALL_MS), lands, cell));
                     }
+                    // A hub with no command is only ever offered by its gem.
+                    (_, None, None) => {}
                 }
                 (at, cell) = (spot(to), dungeon_cell(to));
             }
@@ -523,27 +527,28 @@ mod tests {
         for (why, says) in [
             (
                 "no_path:out",
-                "No known portal or path leads out of the area you are in.",
+                "No known route leads out of your current area.",
             ),
-            (
-                "no_path:in",
-                "No known portal or path leads into that area.",
-            ),
+            ("no_path:in", "No known route leads into that area."),
             (
                 "no_path:refused:min 130:Vissidal: North",
-                "The way there goes through Vissidal: North, which admits levels 130 and up.",
+                "The route goes through Vissidal: North, which requires level 130 or higher.",
             ),
             (
                 "no_path:refused:max 40:Training Hall",
-                "The way there goes through Training Hall, which admits levels up to 40.",
+                "The route goes through Training Hall, which accepts characters up to level 40.",
             ),
             (
                 "no_path:refused:status npk:Arena",
-                "The way there goes through Arena, which admits only player killers.",
+                "The route goes through Arena, which only Player Killers can use.",
             ),
             (
                 "no_path:refused:closed:Old Gate",
-                "The way there goes through Old Gate, which is closed.",
+                "The route goes through Old Gate, which is closed.",
+            ),
+            (
+                "no_path:refused:not sent on:Aun Firanauri the Gate Keeper",
+                "The route goes through Aun Firanauri the Gate Keeper, who previously did not send your character on.",
             ),
             ("no_path", "No known route to this destination."),
         ] {
@@ -570,6 +575,7 @@ mod tests {
                 to: Some(at(10.0, 10.0)),
                 source: EdgeSource::Published,
                 stand: Some(stand),
+                sender: false,
             },
         ];
         let r = route_of(&legs, Some(here), target, &flat);
@@ -582,6 +588,39 @@ mod tests {
             spot_of(&portal, &flat),
             "used where it stands"
         );
+    }
+
+    #[test]
+    fn a_person_who_sends_the_character_on_is_a_step_talked_to_where_they_stand() {
+        let (from, top, target) = (at(29.94, 26.36), at(29.8, 26.5), at(29.7, 26.8));
+        let legs = vec![
+            TravelLeg::Walk {
+                to: from,
+                path: Vec::new(),
+            },
+            TravelLeg::Portal {
+                name: "Aun Firanauri the Gate Keeper".into(),
+                wcid: Some(11_406),
+                from,
+                to: Some(top),
+                source: EdgeSource::Hint,
+                stand: None,
+                sender: true,
+            },
+            TravelLeg::Walk {
+                to: target,
+                path: Vec::new(),
+            },
+        ];
+        let to = spot_of(&target, &flat);
+        let r = route_of(&legs, Some(spot_of(&at(29.0, 26.0), &flat)), to, &flat);
+        let talk = NavPlanned::Portal {
+            name: "Aun Firanauri the Gate Keeper".into(),
+            exit: spot_of(&top, &flat),
+            sender: true,
+        };
+        assert_eq!(r.steps[1], (talk, spot_of(&from, &flat), None));
+        assert_eq!(r.steps[2], (NavPlanned::Point, to, None));
     }
 
     #[test]
@@ -610,6 +649,7 @@ mod tests {
                 to: Some(at(-21.5, 1.8)),
                 source: EdgeSource::Learned,
                 stand: None,
+                sender: false,
             },
             TravelLeg::Recall {
                 name: "Lifestone".into(),
@@ -635,6 +675,7 @@ mod tests {
                 &NavPlanned::Portal {
                     name: "Portal to Yaraq".into(),
                     exit: spot_of(&at(-21.5, 1.8), &flat),
+                    sender: false,
                 },
                 &NavPlanned::Chat("/lifestone".into()),
                 &NavPlanned::Pause(COMMAND_RECALL_MS),
@@ -670,6 +711,7 @@ mod tests {
             to: Some(to),
             source: EdgeSource::Hint,
             stand: None,
+            sender: false,
         };
         let walk = |to: Position| TravelLeg::Walk {
             to,
@@ -707,6 +749,7 @@ mod tests {
             to: Some(to),
             source: EdgeSource::Learned,
             stand: None,
+            sender: false,
         };
         let walk = |to: Position| TravelLeg::Walk {
             to,
@@ -746,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn the_place_is_added_when_the_plan_stops_short_and_an_item_recall_is_noted() {
+    fn the_place_is_added_when_the_plan_stops_short_and_an_item_recall_uses_the_item() {
         let target = spot_of(&at(10.0, 10.0), &flat);
         let legs = vec![TravelLeg::Recall {
             name: "Lifestone Recall".into(),
@@ -758,9 +801,14 @@ mod tests {
         assert_eq!(r.steps.len(), 2);
         assert_eq!(r.steps[1], (NavPlanned::Point, target, None));
         assert_eq!(
-            r.notes,
-            ["Step 1 uses Lifestone Recall where the plan used an item. Your character must know the spell."]
+            r.steps[0].0,
+            NavPlanned::Item {
+                name: "Lifestone Recall".into(),
+                recall: pyreal_navigation::Recall::Spell(1635),
+                lands: spot_of(&at(12.0, 12.0), &flat),
+            }
         );
+        assert!(r.notes.is_empty());
         // The Academy's token ends the route at the person to hand it to.
         let legs = vec![
             TravelLeg::HandBack {
@@ -780,6 +828,40 @@ mod tests {
             [(NavPlanned::Point, spot_of(&at(1.0, 1.0), &flat), None)]
         );
         assert!(r.notes[0].starts_with("The route ends at Academy Guide."));
+    }
+
+    #[test]
+    fn a_hub_is_gone_to_by_its_gem_or_its_command() {
+        use pyreal_navigation::{hubs::Hub, Recall};
+        let target = spot_of(&at(10.0, 10.0), &flat);
+        let town = Recall::Hub(Hub::TownNetwork);
+        let leg = |item| TravelLeg::Recall {
+            name: "Stamped Town Network Gem".into(),
+            recall: town,
+            item,
+            to: at(12.0, 12.0),
+        };
+        let lands = spot_of(&at(12.0, 12.0), &flat);
+        let gem = route_of(
+            &[leg(Some(pyreal_primitives::ObjectId(9)))],
+            None,
+            target,
+            &flat,
+        );
+        assert_eq!(
+            gem.steps[0].0,
+            NavPlanned::Item {
+                name: "Stamped Town Network Gem".into(),
+                recall: town,
+                lands,
+            }
+        );
+        let typed = route_of(&[leg(None)], None, target, &flat);
+        assert_eq!(typed.steps[0].0, NavPlanned::Chat("/tn".into()));
+        assert_eq!(
+            (&typed.steps[1].0, typed.steps[1].1),
+            (&NavPlanned::Pause(COMMAND_RECALL_MS), lands)
+        );
     }
 
     #[test]

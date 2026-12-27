@@ -23,6 +23,7 @@ use std::fmt::Write as _;
 
 use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
 
+use crate::hubs::Hub;
 use crate::path::global_distance;
 use crate::requirement::{self, PkStatus, Requirement};
 use crate::traits::{self, Trait};
@@ -174,8 +175,35 @@ impl PortalEdge {
                 Trait::Hidden | Trait::Spawned => true,
                 Trait::StandsAmongMonsters { .. } => elsewhere(&self.from),
                 Trait::LeadsAmongMonsters { .. } => self.to.as_ref().is_some_and(elsewhere),
-                Trait::NoRecall | Trait::Other(_) => false,
+                Trait::NoRecall
+                | Trait::Sender
+                | Trait::StandsInCopy(_)
+                | Trait::LeadsToCopy(_)
+                | Trait::Other(_) => false,
             })
+    }
+
+    /// Whether it is a person, or a thing used like one, that sends the character on when talked
+    /// to ([`Trait::Sender`]).
+    #[must_use]
+    pub fn is_sender(&self) -> bool {
+        self.traits.contains(&Trait::Sender)
+    }
+
+    /// The copies of the world it stands in and leads to; `0` for the ordinary one.
+    #[must_use]
+    pub fn copies(&self) -> (u32, u32) {
+        let of = |f: fn(&Trait) -> Option<u32>| self.traits.iter().find_map(f).unwrap_or(0);
+        (
+            of(|t| match t {
+                Trait::StandsInCopy(c) => Some(*c),
+                _ => None,
+            }),
+            of(|t| match t {
+                Trait::LeadsToCopy(c) => Some(*c),
+                _ => None,
+            }),
+        )
     }
 }
 
@@ -188,17 +216,50 @@ pub enum Recall {
     Lifestone,
     /// The command that sends a character to the marketplace.
     Marketplace,
+    /// `DreamWeave`'s way to one of its hubs, by gem or command.
+    Hub(Hub),
 }
 
 impl Recall {
-    /// The recall as one store field: `spell <id>`, `lifestone` or `marketplace`.
+    /// The recall as one store field: `spell <id>`, `lifestone`, `marketplace` or `hub <name>`.
     #[must_use]
     pub fn word(self) -> String {
         match self {
             Self::Spell(s) => format!("spell {s}"),
             Self::Lifestone => String::from("lifestone"),
             Self::Marketplace => String::from("marketplace"),
+            Self::Hub(h) => format!("hub {}", h.word()),
         }
+    }
+
+    /// The line that recalls so, for one with a command.
+    #[must_use]
+    pub const fn command(self) -> Option<&'static str> {
+        match self {
+            Self::Lifestone => Some("/lifestone"),
+            Self::Marketplace => Some("/marketplace"),
+            Self::Hub(Hub::TownNetwork) => Some("/tn"),
+            Self::Hub(Hub::DriftNetwork) => Some("/dn"),
+            Self::Spell(_) | Self::Hub(Hub::AbandonedMines | Hub::Plateau) => None,
+        }
+    }
+
+    /// The recall the typed `line` is the command of.
+    #[must_use]
+    pub fn of_command(line: &str) -> Option<Self> {
+        let line = line.trim();
+        let word = line.strip_prefix(['/', '@'])?;
+        [
+            Self::Lifestone,
+            Self::Marketplace,
+            Self::Hub(Hub::TownNetwork),
+            Self::Hub(Hub::DriftNetwork),
+        ]
+        .into_iter()
+        .find(|r| {
+            r.command()
+                .is_some_and(|c| c[1..].eq_ignore_ascii_case(word))
+        })
     }
 
     /// Read [`Self::word`].
@@ -207,7 +268,10 @@ impl Recall {
         match s {
             "lifestone" => Some(Self::Lifestone),
             "marketplace" => Some(Self::Marketplace),
-            _ => s.strip_prefix("spell ")?.parse().ok().map(Self::Spell),
+            _ => match s.strip_prefix("hub ") {
+                Some(h) => Hub::parse(h).map(Self::Hub),
+                None => s.strip_prefix("spell ")?.parse().ok().map(Self::Spell),
+            },
         }
     }
 }
@@ -221,6 +285,8 @@ pub struct RecallEdge {
     pub recall: Recall,
     /// Where it sent the character, the last time.
     pub to: Position,
+    /// Which copy of the world that is in; `0` for the ordinary one ([`Trait::StandsInCopy`]).
+    pub copy: u32,
     /// When, in seconds since 1970.
     pub verified: u64,
     /// Times it was used.
@@ -441,6 +507,36 @@ impl PortalStore {
         self.fill_known(&[]);
     }
 
+    /// The learned edge of `portal` stands in and leads to these copies of the world.
+    pub fn set_copies(&mut self, portal: &PortalSighting, stands: u32, leads: u32) {
+        let Some(e) = self.find_mut(EdgeSource::Learned, portal.wcid, &portal.position) else {
+            return;
+        };
+        if e.copies() == (stands, leads) {
+            return;
+        }
+        e.traits
+            .retain(|t| !matches!(t, Trait::StandsInCopy(_) | Trait::LeadsToCopy(_)));
+        if stands != 0 {
+            e.traits.push(Trait::StandsInCopy(stands));
+        }
+        if leads != 0 {
+            e.traits.push(Trait::LeadsToCopy(leads));
+        }
+        self.revision.0 += 1;
+    }
+
+    /// `character`'s `recall` lands in this copy of the world.
+    pub fn set_recall_copy(&mut self, character: &str, recall: Recall, copy: u32) {
+        let known = |r: &&mut RecallEdge| r.character == character && r.recall == recall;
+        if let Some(r) = self.recalls.iter_mut().find(known) {
+            if r.copy != copy {
+                r.copy = copy;
+                self.revision.0 += 1;
+            }
+        }
+    }
+
     /// The character used `portal` at `now` and it refused (`reason`): every edge for that
     /// portal is retired until a use succeeds, so routes stop counting on it.
     pub fn learn_refusal(&mut self, portal: &PortalSighting, reason: &str, now: u64) {
@@ -477,8 +573,8 @@ impl PortalStore {
 
     /// Fill in what each edge does not say, from `reference` (the world's portal list) and the
     /// store's own edges: a learned edge's levels and requirements from another edge of the same
-    /// portal; whether it is hidden, spawned or not recalled to likewise; and whether it stands in
-    /// or leads into a dungeon with monsters, from the dungeons any edge says have them.
+    /// portal; whether it is hidden, spawned, a sender or not recalled to likewise; and whether it
+    /// stands in or leads into a dungeon with monsters, from the dungeons any edge says have them.
     pub fn fill_known(&mut self, reference: &[PortalEdge]) {
         self.revision.0 += 1;
         let others: Vec<PortalEdge> = reference.iter().chain(&self.portals).cloned().collect();
@@ -523,7 +619,12 @@ impl PortalStore {
                     e.requires.clone_from(&o.requires);
                     e.levels = o.levels;
                 }
-                for t in [Trait::Hidden, Trait::Spawned, Trait::NoRecall] {
+                for t in [
+                    Trait::Hidden,
+                    Trait::Spawned,
+                    Trait::NoRecall,
+                    Trait::Sender,
+                ] {
                     if o.traits.contains(&t) && !e.traits.contains(&t) {
                         e.traits.push(t);
                     }
@@ -628,10 +729,16 @@ impl PortalStore {
     /// Where `character`'s `recall` sent it last.
     #[must_use]
     pub fn recall_destination(&self, character: &str, recall: Recall) -> Option<Position> {
+        self.recall_landing(character, recall).map(|(to, _)| to)
+    }
+
+    /// Where `character`'s `recall` sent it last, and in which copy of the world.
+    #[must_use]
+    pub fn recall_landing(&self, character: &str, recall: Recall) -> Option<(Position, u32)> {
         self.recalls
             .iter()
             .find(|r| r.character == character && r.recall == recall)
-            .map(|r| r.to)
+            .map(|r| (r.to, r.copy))
     }
 
     /// The store as text:
@@ -641,10 +748,12 @@ impl PortalStore {
     /// world<TAB><identity>
     /// portal<TAB>source<TAB>wcid<TAB>name<TAB>from<TAB>to<TAB>verified<TAB>uses<TAB>failures<TAB>min<TAB>max<TAB>retired<TAB>requires<TAB>traits
     /// recall<TAB>character<TAB>recall<TAB>to<TAB>verified<TAB>uses
+    /// #recall<TAB>character<TAB>recall<TAB>to<TAB>verified<TAB>uses<TAB>copy
     /// #tie<TAB>character<TAB>recall<TAB>portal<TAB>since
     /// ```
     ///
-    /// A `#` line is a comment to a client from before ties, which reads the rest.
+    /// A `#` line is a comment to a client from before ties, which reads the rest. A `#recall` is
+    /// to a hub, or lands in another copy of the world.
     ///
     /// A position is `0xCELLID x y z`; an absent value is `-`; names and reasons have their tabs,
     /// line breaks and backslashes escaped.
@@ -677,6 +786,19 @@ impl PortalStore {
             );
         }
         for r in &self.recalls {
+            if r.copy != 0 || matches!(r.recall, Recall::Hub(_)) {
+                let _ = writeln!(
+                    out,
+                    "#recall\t{}\t{}\t{}\t{}\t{}\t{}",
+                    escape(&r.character),
+                    r.recall.word(),
+                    write_position(&r.to),
+                    r.verified,
+                    r.uses,
+                    r.copy
+                );
+                continue;
+            }
             let _ = writeln!(
                 out,
                 "recall\t{}\t{}\t{}\t{}\t{}",
@@ -724,6 +846,10 @@ impl PortalStore {
         for (n, line) in lines {
             if let Some(tie) = line.strip_prefix("#tie\t").and_then(read_tie) {
                 store.ties.push(tie);
+                continue;
+            }
+            if let Some(recall) = line.strip_prefix("#recall\t").and_then(read_recall) {
+                store.recalls.push(recall);
                 continue;
             }
             if line.is_empty() || line.starts_with('#') {
@@ -778,6 +904,7 @@ impl PortalStore {
                         to: read_position(f[3]).ok_or_else(|| bad("to"))?,
                         verified: f[4].parse().map_err(|_| bad("verified"))?,
                         uses: f[5].parse().map_err(|_| bad("uses"))?,
+                        copy: 0,
                     });
                 }
                 _ => return Err(bad("unknown record")),
@@ -800,6 +927,22 @@ fn read_tie(line: &str) -> Option<RecallTie> {
         recall: Recall::parse(recall)?,
         portal: (portal != "-").then(|| unescape(portal)),
         since: since.parse().ok()?,
+    })
+}
+
+/// A `#recall` line's fields after the first; `None` for one that does not read.
+fn read_recall(line: &str) -> Option<RecallEdge> {
+    let f: Vec<&str> = line.split('\t').collect();
+    let [character, recall, to, verified, uses, copy] = f[..] else {
+        return None;
+    };
+    Some(RecallEdge {
+        character: unescape(character),
+        recall: Recall::parse(recall)?,
+        to: read_position(to)?,
+        copy: copy.parse().ok()?,
+        verified: verified.parse().ok()?,
+        uses: uses.parse().ok()?,
     })
 }
 
@@ -1225,5 +1368,32 @@ mod tests {
             PortalStore::from_text(&text).expect("reads").portals(),
             s.portals()
         );
+    }
+
+    #[test]
+    fn a_hub_s_landing_and_the_copies_of_the_world_read_back() {
+        let drift = Recall::Hub(Hub::DriftNetwork);
+        let mut s = PortalStore::new("w");
+        s.learn_recall("me", drift, &at(0x0007_0145, 70.0, -85.0), 5);
+        s.set_recall_copy("me", drift, 1);
+        s.learn_recall("me", Recall::Lifestone, &at(0xA9B4_0021, 1.0, 1.0), 5);
+        s.learn_use(&sighting(10.0), &at(0x0007_0145, 70.0, -85.0), 5);
+        s.set_copies(&sighting(10.0), 0, 1);
+        let text = s.to_text();
+        // A client from before hubs passes the line over.
+        assert!(text.lines().any(|l| l.starts_with("#recall\tme\thub")));
+        let back = PortalStore::from_text(&text).expect("reads");
+        assert_eq!(back.recall_landing("me", drift).map(|(_, c)| c), Some(1));
+        assert_eq!(
+            back.recall_landing("me", Recall::Lifestone).map(|(_, c)| c),
+            Some(0)
+        );
+        assert_eq!(back.portals()[0].copies(), (0, 1));
+        // The same landing keeps its copy; another place is in the ordinary world until told.
+        let mut s = back;
+        s.learn_recall("me", drift, &at(0x0007_0145, 71.0, -85.0), 6);
+        assert_eq!(s.recall_landing("me", drift).map(|(_, c)| c), Some(1));
+        s.learn_recall("me", drift, &at(0xA9B4_0021, 1.0, 1.0), 7);
+        assert_eq!(s.recall_landing("me", drift).map(|(_, c)| c), Some(0));
     }
 }

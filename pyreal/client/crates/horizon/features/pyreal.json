@@ -8,7 +8,7 @@
    "id": "nav.go",
    "name": "Navigate",
    "plugin": "Pyreal",
-   "summary": "Plan travel to a location or waypoint using walking, portals and recalls. Review the To Waypoint route in Navigation and select Start to begin. On the way there, the button reads Navigation and shows the route and your progress.",
+   "summary": "Plan a route to a location or waypoint using walking, portals and recalls. Review it in Navigation and select Start. During travel, select Navigation to view the route and your progress.",
    "where": [
     "Menu bar Travel > Map > right-click a place > Navigate",
     "Navigation card > Navigate",
@@ -716,7 +716,14 @@
   },
   {
    "id": "defective.slot-count",
-   "hide": "Pyreal's shortcut bar has a set number of slots."
+   "name": "Action Bar Rows",
+   "plugin": "Pyreal",
+   "summary": "Show one, two or three rows on the shortcut bar. Each row holds 12 shortcuts. Set Action Bar Rows in HUD Layout.",
+   "where": [
+    "Menu bar System > HUD Layout > Action Bar Rows"
+   ],
+   "command": "",
+   "open": "window:layout"
   },
   {
    "id": "defective.bar-size",
@@ -754,7 +761,7 @@
   },
   {
    "id": "defective.more-bars",
-   "hide": "Pyreal has one shortcut bar. The spell bar's numbered tabs hold more spells."
+   "hide": "Pyreal has one shortcut bar of up to three rows. The spell bar's numbered tabs hold more spells."
   },
   {
    "id": "defective.add-bar",
@@ -877,7 +884,7 @@
    "id": "defective.corpses",
    "name": "Corpse marker",
    "plugin": "Pyreal",
-   "summary": "Locate your corpse on the map and radar or on the corresponding Dungeon Map level. Set Waypoint to Corpse is available for outdoor deaths.",
+   "summary": "Locate each of your corpses on the map and radar or on the corresponding Dungeon Map level. Set Waypoint to Corpse is available for outdoor deaths.",
    "where": [
     "Map > your corpse",
     "Journal > Deaths > Set Waypoint to Corpse"
@@ -887,13 +894,13 @@
   },
   {
    "id": "defective.corpse-select",
-   "hide": "Pyreal marks your last corpse on the map and radar and keeps no list to select from."
+   "hide": "Pyreal marks each of your corpses on the map and radar, so there is no list to select from."
   },
   {
    "id": "defective.corpse-forget",
    "name": "Forget Corpse",
    "plugin": "Pyreal",
-   "summary": "Right-click your corpse on the map to remove its marker. The marker also clears when the corpse is empty or decays.",
+   "summary": "Right-click your corpse on the map to remove its marker. The marker also clears when you open the corpse.",
    "where": [
     "Map > right-click your corpse > Forget Corpse"
    ],
@@ -914,8 +921,9 @@
   },
   {
    "id": "inv.global-inventory",
+   "summary": "Search recorded inventories across characters to find who holds an item. Each character's inventory updates during play.",
    "where": [
-    "RynthAi panel > Char (right-click) > Global Inventory",
+    "RynthSuite dashboard > Char (right-click) > Global Inventory",
     "Chat > /ra ginv"
    ],
    "command": "/ra ginv [item] | /ra ginv status",
@@ -931,14 +939,18 @@
   },
   {
    "id": "inv.equipped",
+   "summary": "Include worn and wielded items in search results.",
    "open": "window:global-inventory"
   },
   {
    "id": "inv.storage",
+   "summary": "Search items recorded in house chests and other storage containers. Open a container to update its contents.",
    "open": "window:global-inventory"
   },
   {
    "id": "inv.keep-storage",
+   "name": "Track a Container as Storage",
+   "summary": "Open an unrecognized container and enter /ra ginv keep. Global Inventory records its contents each time you open it.",
    "where": [
     "Chat > /ra ginv keep"
    ],
@@ -947,14 +959,22 @@
   },
   {
    "id": "inv.item-details",
+   "name": "Item Details",
+   "summary": "Select a result to view item details and see which characters hold it. For the active character, this also selects the item in game.",
+   "where": [
+    "Global Inventory > Search > Select a result"
+   ],
    "open": "window:global-inventory"
   },
   {
    "id": "inv.characters",
+   "summary": "Review recorded characters by server and check when each inventory was last saved. Use Forget to remove a character's inventory record from the list.",
    "open": "window:global-inventory"
   },
   {
    "id": "inv.rescan",
+   "name": "Record Now",
+   "summary": "Record this character's inventory and save it within a few seconds. Reload Files refreshes all characters' inventories from disk.",
    "where": [
     "Global Inventory > Characters > Record Now",
     "Global Inventory > Characters > Reload Files"
@@ -968,6 +988,8 @@
   },
   {
    "id": "inv.help",
+   "name": "Global Inventory Commands",
+   "summary": "List Global Inventory commands in chat. Use /ra ginv status to check the item and storage container counts recorded for this character.",
    "where": [
     "Chat > /ra ginv help"
    ],
@@ -1256,7 +1278,7 @@
    "id": "oracle.window",
    "name": "Journal",
    "plugin": "Pyreal",
-   "summary": "Open Journal tabs for contracts, notes, quest timers, deaths, monster spawns, Sense and Exploration Markers.",
+   "summary": "Open the Journal to view contracts, notes, quest timers, deaths, monster spawns, Sense and Exploration Markers.",
    "where": [
     "Menu bar Journal > Journal"
    ],
@@ -1360,7 +1382,7 @@
   {
    "id": "oracle.markers",
    "name": "Exploration Markers",
-   "summary": "The Exploration Markers of Dereth: which this character has found, how far the next reward is, and each marker's place and level, with Show on Map and Navigate.",
+   "summary": "Track Exploration Markers discovered by this character and progress toward the next reward. Check each marker's location and level, then select Show on Map or Navigate.",
    "where": [
     "Journal > Exploration"
    ],
@@ -1405,7 +1427,38 @@
   },
   {
    "id": "oracle.augs",
-   "hide": "Pyreal shows only how many augmentations you have, on the Character window's Profile tab."
+   "name": "Augmentations and Luminance Auras",
+   "plugin": "Pyreal",
+   "summary": "See your rank in each luminance aura, your Seer's auras and the augmentations you have, with what each one does.",
+   "where": [
+    "Menu bar Character > Character > Profile > Augmentations > View"
+   ],
+   "command": "",
+   "open": "window:augmentations",
+   "keywords_add": [
+    "aug",
+    "auras",
+    "lum",
+    "lum aug",
+    "lum aura",
+    "lum auras",
+    "luminance",
+    "luminance aura",
+    "luminance auras",
+    "nalicana",
+    "aetheric vision",
+    "craftsman",
+    "destruction",
+    "glory",
+    "hardening",
+    "invulnerability",
+    "mana flow",
+    "mana infusion",
+    "purity",
+    "retribution",
+    "temperance",
+    "valor"
+   ]
   },
   {
    "id": "oracle.society",
@@ -2066,7 +2119,7 @@
   },
   {
    "id": "ai.settings-profiles",
-   "summary": "Character settings save automatically. Save a named profile, load or rename a profile, or move it to Deleted. Import makes a new profile from a RynthAi (.json) or Virindi Tank (.usd) profile.",
+   "summary": "Character settings save automatically. Save, load or rename a profile, or move it to Deleted. Import creates a new profile from a RynthAi (.json) or Virindi Tank (.usd) file.",
    "where": [
     "RynthSuite dashboard > LOADED FILES drawer > PROFILE",
     "RynthSuite dashboard > LOADED FILES drawer > PROFILE file menu > Import"
@@ -2235,7 +2288,7 @@
    "name": "Swap to a Casting Weapon for Debuffs",
    "summary": "Enable Swap to a Casting Weapon for Debuffs to switch from a melee or missile weapon, apply assigned debuffs, then re-equip the original weapon.",
    "where": [
-    "Settings > Combat > Debuff While Armed > Swap to a Casting Weapon for Debuffs"
+    "RynthSuite Settings > Combat > Debuff While Armed > Swap to a Casting Weapon for Debuffs"
    ],
    "command": "",
    "open": "rsettings:combat/debuffs-with-a-weapon/swap-to-a-wand-for-debuffs"
@@ -2632,7 +2685,7 @@
   },
   {
    "id": "ai.start-macro-on-login",
-   "summary": "Start the macro when the character logs in. While this is off, the features stay as you left them and the macro waits for Start.",
+   "summary": "Start the macro at login. When disabled, your feature settings are preserved and the macro remains paused until you select Start.",
    "where": [
     "RynthSuite Settings > General > Start Macro On Login"
    ],
@@ -2672,7 +2725,7 @@
   },
   {
    "id": "ai.outdoor-hunt",
-   "summary": "Hunt from your current outdoor location. Navigate around obstacles between monsters and roam within Hunt Radius when no target is in range. In a dungeon the Hunt key starts Dungeon Patrol.",
+   "summary": "Start Outdoor Hunt at your current location. Your character moves around obstacles between monsters and roams within Hunt Radius when no target is in range. In a dungeon, Hunt starts Dungeon Patrol.",
    "where": [
     "RynthSuite dashboard > Hunt",
     "RynthSuite dashboard > Hunt (right-click) > Start hunting here",
@@ -2715,7 +2768,7 @@
   },
   {
    "id": "ai.hunt-on-login",
-   "summary": "Start Outdoor Hunt at login when outdoors, and Dungeon Patrol when in a dungeon. Enabling this clears Patrol On Login.",
+   "summary": "At login, start Outdoor Hunt outdoors or Dungeon Patrol in a dungeon. Enabling this option clears Patrol On Login.",
    "where": [
     "RynthSuite dashboard > Hunt (right-click) > Hunt On Login",
     "RynthSuite Settings > General > Hunt On Login"
@@ -2978,11 +3031,11 @@
   },
   {
    "id": "ai.follow",
-   "summary": "Follow the fellowship's leader or a player you name instead of a route, through portals too. Fights and looting go on along the way.",
+   "summary": "Follow the fellowship leader or a named player instead of a route. Combat and looting continue as configured. Enable Follow Through Portals to follow the leader through portals.",
    "where": [
-    "Navigation window > Start's menu > Follow the fellowship's leader",
-    "Navigation window > Start's menu > Follow the selected player",
-    "Chat: /ra follow [on|off|status|<name>]"
+    "Navigation window > Start menu > Follow the fellowship leader",
+    "Navigation window > Start menu > Follow the selected player",
+    "Chat > /ra follow [on|off|status|<name>]"
    ],
    "open": "window:navigation",
    "keywords_add": [
@@ -2996,7 +3049,8 @@
   },
   {
    "id": "ai.dungeon-goto",
-   "summary": "Walk to map coordinates in the dungeon you are in, on the floor you stand on, fighting and looting as configured. South and west are written with a minus.",
+   "name": "Navigate to Dungeon Coordinates",
+   "summary": "Walk to coordinates on the current dungeon floor. Use negative values for south and west. Combat and looting follow your settings.",
    "command": "/ra dunnav <north> <east>"
   },
   {
@@ -3216,8 +3270,10 @@
   },
   {
    "id": "ai.buff-bot",
+   "name": "Buff Bot",
+   "summary": "Enable Buff Bot to queue players who send the keyword by tell. The default keyword is \"buffs\". Buff Bot casts versions of your buffs that target other players, pauses during combat, skips players who leave range and replies by tell.",
    "where": [
-    "Settings > Buffing > Buff Bot"
+    "RynthSuite Settings > Buffing > Buff Bot"
    ],
    "open": "rsettings:buffing/buff-bot/buff-players-who-ask-by-tell"
   },
@@ -3225,7 +3281,7 @@
    "id": "ai.trade-shop",
    "name": "Player Shop",
    "where": [
-    "Chat: /shop <player name>"
+    "Chat > /shop <player name>"
    ],
    "command": "",
    "open": "window:player-shop",
@@ -3332,6 +3388,7 @@
   },
   {
    "id": "ai.tinkering",
+   "summary": "Plan and apply multiple tinks using retail options, custom entries and salvage supported by the server. Set a minimum success chance for each attempt.",
    "name": "Tinkering Benches",
    "where": [
     "Crafting window > Tinkering"
@@ -3505,6 +3562,7 @@
   },
   {
    "id": "ai.chat-translate",
+   "summary": "Choose which channels to translate. Incoming and outgoing messages use the receive and send languages you select.",
    "where": [
     "Chat > /ra translate window"
    ],
@@ -3564,8 +3622,9 @@
   },
   {
    "id": "ai.use-when-passing",
+   "summary": "Pause a route to use a listed object within reach, then resume travel.",
    "where": [
-    "Settings > Navigation > Use When Passing > Objects"
+    "RynthSuite Settings > Navigation > Use When Passing > Objects"
    ],
    "open": "rsettings:navigation/use-when-passing/objects"
   },
@@ -3817,7 +3876,7 @@
   {
    "id": "core.video-patch",
    "name": "Low-Power Background Mode",
-   "summary": "In the background, replace the world view with a character card to reduce power and memory use. Limit Background FPS limits rendering to about 2 FPS.",
+   "summary": "In the background, replace the world view with a character card to reduce power and memory use. Limit Background FPS keeps the world view at 15 or 2 FPS.",
    "where": [
     "RynthSuite Settings > Game Client > Low-Power Background Mode",
     "Menu bar System > Settings > Graphics > Quality > Limit Background FPS"
@@ -3848,13 +3907,17 @@
   {
    "id": "core.server-picker",
    "plugin": "Pyreal",
-   "name": "Server-Specific Interfaces",
-   "summary": "Display windows specific to the detected server, such as DreamWeave's server panel. Disable this setting to close them.",
+   "name": "Show DreamWeave Interface",
+   "summary": "Show the DreamWeave window, your DreamWeave map pins, quest markers and other players' debuffs. Turn this off to close the window and hide the rest.",
    "where": [
-    "Menu bar System > Settings > Interface > Server-Specific Interfaces"
+    "Menu bar System > Settings > Interface > Server Specific Interfaces > Show DreamWeave Interface"
    ],
    "command": "",
-   "open": "settings:Interface"
+   "open": "settings:Interface",
+   "server": "dreamweave",
+   "keywords_add": [
+    "dreamweave"
+   ]
   },
   {
    "id": "core.hotkeys",
@@ -4277,10 +4340,11 @@
    "id": "core.shortcut-slots",
    "plugin": "Pyreal",
    "name": "Shortcut bar",
-   "summary": "Drag an item or spell onto the shortcut bar or select Set to Hotbar from the item menu. Use the slot's assigned key to activate it.",
+   "summary": "Drag an item or spell onto the shortcut bar or select Set to Hotbar from the item menu. Use the slot's assigned key to activate it. Adjust Action Bar Rows in HUD Layout.",
    "where": [
     "Inventory > right-click an item > Set to Hotbar",
-    "HUD > shortcut bar"
+    "HUD > shortcut bar",
+    "Menu bar System > HUD Layout > Action Bar Rows"
    ],
    "command": "",
    "open": "",
@@ -4436,7 +4500,7 @@
   },
   {
    "id": "core.launcher-server-plugins",
-   "hide": "Pyreal has no RynthCore server plugins. Server-Specific Interfaces covers its own windows for one server."
+   "hide": "Pyreal has no RynthCore server plugins. Show DreamWeave Interface covers its own windows for one server."
   },
   {
    "id": "core.launcher-map-packs",
@@ -4563,6 +4627,157 @@
   }
  ],
  "extras": [
+  {
+   "id": "py.dreamweave-quest-markers",
+   "name": "Show Quest Markers on NPCs",
+   "plugin": "Pyreal",
+   "group": "Quests",
+   "summary": "Mark the quest givers near you. A gold ! has a quest for you, a silver ? has one you are doing and a check has one to turn in.",
+   "where": [
+    "Menu bar System > Settings > Interface > Server Specific Interfaces > Show Quest Markers on NPCs"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "server": "dreamweave",
+   "under_server": true,
+   "keywords": [
+    "quest givers",
+    "quest medallions",
+    "exclamation mark",
+    "question mark",
+    "turn in"
+   ]
+  },
+  {
+   "id": "py.dreamweave-all-debuffs",
+   "name": "Show Debuffs on All Monsters",
+   "plugin": "Pyreal",
+   "group": "Combat",
+   "summary": "Show the debuffs other players put on the monsters near you as well as your own.",
+   "where": [
+    "Menu bar System > Settings > Interface > Server Specific Interfaces > Show Debuffs on All Monsters"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "server": "dreamweave",
+   "under_server": true,
+   "keywords": [
+    "debuff icons",
+    "other players' debuffs",
+    "creatures",
+    "imperil",
+    "vulnerability",
+    "vulns"
+   ]
+  },
+  {
+   "id": "py.dreamweave-dailies",
+   "name": "Dailies",
+   "plugin": "Pyreal",
+   "group": "Quests",
+   "summary": "See DreamWeave's repeatable activities by system, with each one's level, progress, the time until it is ready again and a way to its place. Clocks count down to the daily reset, Double Marks and the World Event.",
+   "where": [
+    "DreamWeave > Quests > Dailies"
+   ],
+   "command": "",
+   "open": "window:dreamweave",
+   "server": "dreamweave",
+   "under_server": true,
+   "keywords": [
+    "daily quests",
+    "repeatable",
+    "cooldown",
+    "unbidden doors",
+    "drift network",
+    "drift tiers",
+    "iron sill",
+    "hunter camps",
+    "the ladder",
+    "thread surveys",
+    "pvp dailies",
+    "double marks",
+    "world event",
+    "daily reset"
+   ]
+  },
+  {
+   "id": "py.dreamweave-mods",
+   "name": "Mods",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "See the mods on what you wear added up, with the ones that do nothing yet first. Each weapon's mods are listed with what their rolls add up to and its aura. Point at a mod to see which items carry it.",
+   "where": [
+    "Menu bar Character > DreamWeave > Mods"
+   ],
+   "command": "",
+   "open": "window:dreamweave",
+   "server": "dreamweave",
+   "under_server": true,
+   "keywords": [
+    "equipment mods",
+    "weapon mods",
+    "gear mods",
+    "worn items",
+    "rolls",
+    "aura",
+    "traits",
+    "class ability"
+   ]
+  },
+  {
+   "id": "py.dreamweave-activity-card",
+   "name": "Show Activity Card",
+   "plugin": "Pyreal",
+   "group": "HUD",
+   "summary": "A card under the radar with where your Thread or a World Event stands: monsters killed, the boss, entries left on your gem, the time left and the reward to claim.",
+   "where": [
+    "Menu bar System > Settings > Interface > Server Specific Interfaces > Show Activity Card"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "server": "dreamweave",
+   "under_server": true,
+   "keywords": [
+    "thread",
+    "thread gem",
+    "monsters killed",
+    "boss",
+    "entries",
+    "surveys",
+    "thread cache",
+    "gambler's cache",
+    "world event",
+    "wave",
+    "weave cache",
+    "claim"
+   ]
+  },
+  {
+   "id": "py.dreamweave-event-notices",
+   "name": "Show World Event Notices",
+   "plugin": "Pyreal",
+   "group": "HUD",
+   "summary": "A notice when a World Event is announced, with its town as a link that sets your waypoint, a countdown to the daily World Event, and a chime if you turn on Play a Sound for World Events.",
+   "where": [
+    "Menu bar System > Settings > Interface > Server Specific Interfaces > Show World Event Notices"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "server": "dreamweave",
+   "under_server": true,
+   "keywords": [
+    "world event",
+    "allegiance event",
+    "daily event",
+    "countdown",
+    "town",
+    "waypoint",
+    "navigate",
+    "sound",
+    "chime",
+    "alert"
+   ]
+  },
   {
    "id": "py.chat-input-style",
    "name": "Chat Input",
@@ -4760,6 +4975,25 @@
    ]
   },
   {
+   "id": "py.learned-spell-opens",
+   "name": "Open Spellbook for New Spells",
+   "plugin": "Pyreal",
+   "group": "Settings",
+   "summary": "Choose whether the Spellbook opens to a spell when you learn it.",
+   "where": [
+    "Menu bar System > Settings > Interface > Open Spellbook for New Spells"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "learn spell",
+    "spellbook",
+    "scroll",
+    "pop-up",
+    "popup"
+   ]
+  },
+  {
    "id": "py.spell-bar",
    "name": "Spell bar",
    "plugin": "Pyreal",
@@ -4829,7 +5063,7 @@
    "name": "Deaths",
    "plugin": "Pyreal",
    "group": "Death",
-   "summary": "Review your last 10 deaths on the Journal's Deaths tab, including the cause, recent health, incoming hits and losses.",
+   "summary": "Review your deaths on the Journal's Deaths tab, including the cause, recent health, incoming hits and losses.",
    "where": [
     "Journal > Deaths",
     "Menu bar System > Settings > Interface > Open Journal on Death"
@@ -4949,6 +5183,26 @@
    ]
   },
   {
+   "id": "py.reconnect",
+   "name": "Reconnect After a Lost Connection",
+   "plugin": "Pyreal",
+   "group": "Settings",
+   "summary": "Sign in again and return to your character when the connection is lost, the server restarts or the computer wakes from sleep.",
+   "where": [
+    "Menu bar System > Settings > Interface > Reconnect After a Lost Connection"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "reconnect",
+    "disconnect",
+    "connection lost",
+    "log back in",
+    "relog",
+    "server restart"
+   ]
+  },
+  {
    "id": "py.low-health-warning",
    "name": "Low Health Warning",
    "plugin": "Pyreal",
@@ -4984,6 +5238,32 @@
     "better gear",
     "tooltip compare",
     "upgrade"
+   ]
+  },
+  {
+   "id": "py.void-debuffs",
+   "name": "Void Magic Debuffs",
+   "plugin": "Pyreal",
+   "group": "Combat",
+   "summary": "Choose which Void Magic debuffs RynthSuite casts before attacking: Corrosion, Corruption, Destructive Curse, Weakening Curse and Festering Curse.",
+   "where": [
+    "RynthSuite Settings > Spell Combat > Void Magic Debuffs (Default monster)",
+    "Monsters window > Debuffs"
+   ],
+   "command": "",
+   "open": "rsettings:spell-combat/void-magic-debuffs-default-monster/corrosion",
+   "keywords": [
+    "dot",
+    "dots",
+    "void dots",
+    "damage over time",
+    "void magic",
+    "corrosion",
+    "corruption",
+    "destructive curse",
+    "weakening curse",
+    "festering curse",
+    "nether"
    ]
   }
  ]

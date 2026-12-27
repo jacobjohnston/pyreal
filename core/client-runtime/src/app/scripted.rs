@@ -145,6 +145,12 @@ impl<S: Shell> App<S> {
                 .and_then(|w| w.pwd.spell_id.map(u32::from))
                 .filter(|_| place(id).is_none())
         };
+        let gem = |id: pyreal_primitives::ObjectId| {
+            world
+                .weenie(id)
+                .filter(|_| world.server_feed.dreamweave && place(id).is_none())
+                .and_then(|w| pyreal_navigation::hubs::gem(&w.pwd.name))
+        };
         let lifestone = |id: pyreal_primitives::ObjectId| {
             world
                 .weenie(id)
@@ -155,7 +161,10 @@ impl<S: Shell> App<S> {
             // The next teleport is to where the dead wake.
             self.travel.sent_elsewhere(wall);
         }
-        let portal = |id| character.and_then(|c| super::nav_portal(world, c, id, None));
+        let portal = |id| character.and_then(|c| super::nav_portal(world, c, id, None, &[]));
+        // A person the player talks to who sends them on, too.
+        let senders = character.map_or_else(Vec::new, |c| self.travel.senders_near(&c.position()));
+        let used = |id| character.and_then(|c| super::nav_portal(world, c, id, None, &senders));
         for r in &sent {
             if let R::CastTargetedSpell(m) = r {
                 let target = if lifestone(m.target) {
@@ -168,7 +177,8 @@ impl<S: Shell> App<S> {
                 }
                 continue;
             }
-            if let Some(recall) = crate::travel::recall_set_off(r, &recall_spell, &item_spell) {
+            if let Some(recall) = crate::travel::recall_set_off(r, &recall_spell, &item_spell, &gem)
+            {
                 self.travel.recall_used(recall, wall);
                 continue;
             }
@@ -188,7 +198,7 @@ impl<S: Shell> App<S> {
                 if let Some(stone) = place(u.object) {
                     self.travel.lifestone_used(stone, wall);
                 }
-            } else if let Some(seen) = portal(u.object) {
+            } else if let Some(seen) = used(u.object) {
                 // A portal the player uses: Portal Recall goes where it sends.
                 self.travel.portal_used(seen, &name, wall);
             }
@@ -210,7 +220,7 @@ impl<S: Shell> App<S> {
                 let away = |p: &crate::travel::PortalSeen| {
                     pyreal_navigation::global_distance(&p.sighting.position, &stood)
                 };
-                let nearest = super::nav_portals(world, character, None)
+                let nearest = super::nav_portals(world, character, None, &[])
                     .into_iter()
                     .filter(|p| away(p) <= crate::travel::WALKED_INTO)
                     .min_by(|a, b| away(a).total_cmp(&away(b)));
@@ -355,10 +365,14 @@ impl<S: Shell> App<S> {
             .into_iter()
             .collect::<Vec<u32>>()
         });
+        let senders = at
+            .as_ref()
+            .map_or_else(Vec::new, |p| self.travel.senders_near(p));
         let portals = nav_portals(
             &self.objects.world,
             character,
             self.travel.portal_class_on_the_way(),
+            &senders,
         );
         let idle = self.teleport.anim.state == crate::teleport::TeleportAnimState::Off;
         let world = self.travel_world();
@@ -467,6 +481,7 @@ impl<S: Shell> App<S> {
                     &self.objects.world,
                     self.nav_spells.as_deref(),
                     self.hud.era.features(),
+                    self.timer.cur_time,
                 )
             },
             stance: nav_stance(&self.objects.world),

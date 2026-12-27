@@ -114,6 +114,8 @@ pub enum Step {
         exit: Position,
     },
     Recall(u32),
+    /// Use this carried item, at peace.
+    Item(String),
     /// Wait this many milliseconds.
     Pause(u32),
     Chat(String),
@@ -144,6 +146,7 @@ pub enum Kind {
     Checkpoint,
     Portal,
     Recall,
+    Item,
     Pause,
     Chat,
     Vendor,
@@ -161,6 +164,7 @@ impl Kind {
             "checkpoint" => Self::Checkpoint,
             "portal" => Self::Portal,
             "recall" => Self::Recall,
+            "use_item" => Self::Item,
             "pause" => Self::Pause,
             "chat" => Self::Chat,
             "vendor" => Self::Vendor,
@@ -217,6 +221,7 @@ pub fn step_value(step: &Step, here: &Position) -> Value {
             .with("class", i64::from(*class))
             .with("exit", place_value(exit)),
         Step::Recall(spell) => p.with("kind", "recall").with("spell", i64::from(*spell)),
+        Step::Item(name) => p.with("kind", "use_item").with("name", name.as_str()),
         Step::Pause(ms) => p
             .with("kind", "pause")
             .with("ms", i64::from((*ms).min(PAUSE_MOST))),
@@ -1642,15 +1647,23 @@ pub enum NavAsk {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlannedStep {
     Point,
-    /// Use the portal of this name; it lets out at `exit`.
+    /// Use the portal of this name, or talk to the person of it who sends the character on
+    /// (`sender`); it lets out at `exit`.
     Portal {
         name: String,
         exit: Spot,
+        sender: bool,
     },
     /// Cast this recall spell; it lands at `lands`, when the plan knows.
     Recall {
         spell: u32,
         lands: Option<Spot>,
+    },
+    /// Use this carried item, which sends the character by `recall`; it lands at `lands`.
+    Item {
+        name: String,
+        recall: pyreal_navigation::Recall,
+        lands: Spot,
     },
     Chat(String),
     /// A wait of this many milliseconds for a command recall, at the spot it lands on.
@@ -2141,12 +2154,13 @@ impl super::Native {
                     .map(|(step, at)| {
                         let step = match step {
                             PlannedStep::Point => Step::Point,
-                            PlannedStep::Portal { name, exit } => Step::Portal {
+                            PlannedStep::Portal { name, exit, sender } => Step::Portal {
                                 name,
-                                class: PORTAL_CLASS,
+                                class: if sender { NPC_CLASS } else { PORTAL_CLASS },
                                 exit: exit.place()?,
                             },
                             PlannedStep::Recall { spell, .. } => Step::Recall(spell),
+                            PlannedStep::Item { name, .. } => Step::Item(name),
                             PlannedStep::Chat(text) => Step::Chat(text),
                             PlannedStep::Pause(ms) => Step::Pause(ms),
                         };
@@ -2480,7 +2494,16 @@ pub fn step_words(p: &Value) -> (String, String) {
             "Wait".into(),
             seconds_words(u32::try_from(p.get("ms").as_i64().unwrap_or(0).max(0)).unwrap_or(0)),
         ),
-        Kind::Chat => ("Chat".into(), name("text", "")),
+        Kind::Item => (format!("Use {}", name("name", "an item")), String::new()),
+        Kind::Chat => {
+            let line = name("text", "");
+            let hub = pyreal_navigation::Recall::of_command(&line).and_then(|r| {
+                let mut hubs = pyreal_navigation::hubs::COMMANDS.iter();
+                hubs.find(|(h, _)| *h == r).map(|(_, name)| *name)
+            });
+            let label = hub.map_or_else(|| "Chat".into(), |h| format!("Recall to the {h}"));
+            (label, line)
+        }
         Kind::Vendor => (format!("Vendor: {}", name("name", "a vendor")), at),
         Kind::Npc => (format!("NPC: {}", name("name", "someone")), at),
         Kind::Jump => {
