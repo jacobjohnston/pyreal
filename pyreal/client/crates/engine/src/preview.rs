@@ -106,7 +106,17 @@ pub fn particles(
     eye: Vec3,
 ) -> PreviewParticles {
     use crate::roles::Role;
-    let roles: Vec<Option<Role>> = driver.particles.iter().map(|e| particles.role(e)).collect();
+    let roles: Vec<Option<Role>> = driver
+        .particles
+        .iter()
+        .map(|e| {
+            if crate::eye_glow::stands_for(driver, e) {
+                None
+            } else {
+                particles.role(e)
+            }
+        })
+        .collect();
     let mut made = PreviewParticles::default();
     // A molten body's fire is its glowing cracks: its flames are left out.
     let fire_bodies = particles.fire_bodies && !crate::roles::wrapped(driver, &roles);

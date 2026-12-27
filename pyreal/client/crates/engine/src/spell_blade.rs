@@ -73,6 +73,7 @@ mod tests {
             clear: [0.0; 2],
             brighten: 1.0,
             face: None,
+            eyes: None,
             projected: None,
             water: None,
             scroll: None,

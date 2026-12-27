@@ -9,12 +9,29 @@ struct Face {
     region: f32,
     skin: f32,
     t: vec3<f32>,
+    // How much of its eyes' own light it gives off (crate::eye_glow).
+    glow: f32,
+    // How white that light is (`eye_colour`): not at all in the middle of the eye, white from the
+    // lids out.
+    white: f32,
 }
 
-// Roughness of skin (a soft sheen), hair and the eyes (wet).
+// How much of its colour a glowing eye throws back; how much of its light the face round it takes,
+// and how far off that has gone, metres; where a head's eyes lie on it (one side) and how wide.
+const EYE_ALBEDO: f32 = 0.12;
+const EYE_HALO: f32 = 0.28;
+const EYE_REACH: f32 = 0.012;
+const EYE_AT: vec3<f32> = vec3<f32>(0.033, -0.084, 0.111);
+const EYE_WIDE: f32 = 0.006;
+// An ember's light on the face and its reach.
+const EMBER_HALO: f32 = 0.5;
+const EMBER_REACH: f32 = 0.014;
+
+// Roughness of skin (a soft sheen), hair, the eyes (wet) and an ember's.
 const FACE_SKIN_ROUGH: f32 = 0.52;
 const FACE_HAIR_ROUGH: f32 = 0.62;
 const FACE_EYE_ROUGH: f32 = 0.04;
+const FACE_EMBER_ROUGH: f32 = 0.8;
 // The largest a picture texel may be on the head, metres, for the detail worked in texels.
 const FACE_TEXEL_FINE: f32 = 0.0025;
 // The skin's noise sizes, metres: pores, grain and mottle.
@@ -100,6 +117,27 @@ fn face_detail(m: Material, c: vec4<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2
     out.region = clamp(skin + hair + eye, 0.0, 1.0);
     out.rough = (skin * FACE_SKIN_ROUGH + hair * FACE_HAIR_ROUGH + eye * FACE_EYE_ROUGH) / max(skin + hair + eye, 1e-3);
     out.t = vec3<f32>(0.0, 0.0, 1.0);
+    out.glow = 0.0;
+    out.white = 0.0;
+    if ((m.flags & M_LUMINOUS) == 0u && m.emissive.x > 0.0) {
+        let off = vec3<f32>(abs(local.x), local.yz) - EYE_AT;
+        let d = vec3<f32>(max(abs(off.x) - EYE_WIDE, 0.0), 0.5 * off.y, off.z)
+            / select(EYE_REACH, EMBER_REACH, eye_ember(m));
+        let halo = max(exp(-dot(d, d)) - 0.01, 0.0);
+        out.glow = select(EYE_HALO, EMBER_HALO, eye_ember(m)) * halo;
+        out.white = min(8.0 * halo, 1.0);
+        // An eye strip, with its glow map.
+        if (m.tex_occlusion != NO_TEXTURE && (m.flags & M_HAS_OCCLUSION) == 0u) {
+            let g = pic_grad(m.tex_occlusion, uv, dx, dy, 3u);
+            out.glow = mix(out.glow, g.r, eye);
+            out.white = mix(out.white, min(g.g / max(g.r, 1e-3), 1.0), eye);
+            out.c = vec4<f32>(mix(c.rgb, m.emissive.yzw * EYE_ALBEDO, eye), c.a);
+            // An ember is dry: a sky mirrored in it would show as a pupil.
+            if (eye_ember(m)) {
+                out.rough = mix(out.rough, FACE_EMBER_ROUGH, eye);
+            }
+        }
+    }
     // Retail texels a screen pixel spans: what works texel by texel (the edges, stray hairs) fades
     // out as the picture shrinks below its size; the relief and the strands hold at every distance.
     let foot = max(length(dx * size), length(dy * size));
@@ -122,7 +160,7 @@ fn face_detail(m: Material, c: vec4<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2
     let oy = vec2<f32>(0.0, texel.y * wide);
     let hx = (pic_grad(edges, uv + ox, dx, dy, 3u).a - pic_grad(edges, uv - ox, dx, dy, 3u).a) / wide;
     let hy = (pic_grad(edges, uv + oy, dx, dy, 3u).a - pic_grad(edges, uv - oy, dx, dy, 3u).a) / wide;
-    var col = c.rgb;
+    var col = out.c.rgb;
     // Along the edge: five taps two texels each way; across it: the mean of either side, pushed
     // away from, so the edge is as crisp as the texels were.
     let e = ex.rg * 2.0 - 1.0;
@@ -131,7 +169,7 @@ fn face_detail(m: Material, c: vec4<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2
         let phi = 0.5 * atan2(e.y, e.x);
         let t = vec2<f32>(cos(phi), sin(phi)) * texel;
         let n = vec2<f32>(-t.y, t.x);
-        var along = col * 3.0;
+        var along = c.rgb * 3.0;
         along += 2.0 * (pic_grad(m.tex_base, uv + t, dx, dy, hold).rgb + pic_grad(m.tex_base, uv - t, dx, dy, hold).rgb);
         along += pic_grad(m.tex_base, uv + 2.0 * t, dx, dy, hold).rgb + pic_grad(m.tex_base, uv - 2.0 * t, dx, dy, hold).rgb;
         along = along * m.base_color.rgb / 9.0;
@@ -139,7 +177,7 @@ fn face_detail(m: Material, c: vec4<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2
         let soft = (along + across) / 3.0;
         let sharp = max(along + 0.6 * (along - soft), vec3<f32>(0.0));
         // On hair the strands carry the detail; sharpened, its streaks step.
-        col = mix(col, sharp, clear * lin * mix(1.0, 0.2, hair));
+        col = mix(col, sharp, clear * lin * mix(1.0, 0.2, hair) * select(1.0, 1.0 - eye, m.emissive.x > 0.0 && (m.flags & M_LUMINOUS) == 0u));
     }
     // The shared tile repeats every 64 retail texels, four of its texels to one, and twice that,
     // and twice again, as the picture shrinks, so a strand is never finer than about a pixel.

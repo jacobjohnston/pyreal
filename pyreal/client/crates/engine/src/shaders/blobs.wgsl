@@ -1,4 +1,4 @@
-// Liquid: a water golem's (or a blood golem's, or an acid spell's) particles drawn as balls of liquid in place of
+// Liquid: a water golem's (or a blood golem's, an acid spell's or a syrup elemental's) particles drawn as balls of liquid in place of
 // sprites, each merged smoothly with the balls of its own body near it, drawn with the ice over a
 // copy of the frame behind them. A ball's card covers it; the merged surface is marched along the
 // view inside the ball's reach and drawn by the ball nearest it, which writes its depth. The
@@ -23,6 +23,9 @@ fn blob_merge(kind: u32) -> f32 {
 // The most neighbours a ball's surface is merged from, and the march's steps.
 const BLOB_NEAR: u32 = 24u;
 const BLOB_STEPS: i32 = 32;
+// A syrup elemental's balls lie closer together, so it takes more of both.
+const BLOB_SYRUP_NEAR: u32 = 48u;
+const BLOB_SYRUP_STEPS: i32 = 48;
 // Water's reflectance head on, and how rough its face is.
 const BLOB_F0: f32 = 0.02;
 const BLOB_ROUGH: f32 = 0.05;
@@ -36,6 +39,8 @@ const BLOB_ACID_LUMINOSITY: f32 = 0.16;
 const BLOB_RIPPLE_SCALE: f32 = 7.0;
 const BLOB_RIPPLE_SPEED: f32 = 1.6;
 const BLOB_RIPPLE: f32 = 1.2;
+// Syrup is thick: its ripples run slower and lower, as shares of water's.
+const BLOB_SYRUP_RIPPLE: vec2<f32> = vec2<f32>(0.35, 0.6);
 
 struct BlobOut {
     @builtin(position) clip: vec4<f32>,
@@ -65,6 +70,9 @@ fn blob_extinction(kind: u32) -> vec3<f32> {
     if (kind == 2u) {
         return vec3<f32>(9.0, 1.2, 12.0);
     }
+    if (kind == 3u) {
+        return vec3<f32>(3.8, 8.2, 24.0);
+    }
     return vec3<f32>(10.0, 3.4, 0.5);
 }
 
@@ -74,6 +82,9 @@ fn blob_scatter(kind: u32) -> vec3<f32> {
     }
     if (kind == 2u) {
         return vec3<f32>(0.02, 0.22, 0.006);
+    }
+    if (kind == 3u) {
+        return vec3<f32>(0.062, 0.024, 0.003);
     }
     return vec3<f32>(0.008, 0.06, 0.26);
 }
@@ -110,6 +121,19 @@ fn vs_blob(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> B
     return out;
 }
 
+// Where the view from `eye` along `dir` enters and leaves the ball `b` grown to `reach`; the second
+// below 0 where it misses or the ball is behind.
+fn blob_crossing(b: vec4<f32>, reach: f32, eye: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
+    let to = b.xyz - eye;
+    let mid = dot(to, dir);
+    let disc = mid * mid - dot(to, to) + reach * reach;
+    if (disc <= 0.0) {
+        return vec2<f32>(0.0, -1.0);
+    }
+    let half = sqrt(disc);
+    return vec2<f32>(max(mid - half, 0.0), mid + half);
+}
+
 @fragment
 fn fs_blob(in: BlobOut) -> BlobLit {
     let p = particles[in.index];
@@ -119,8 +143,15 @@ fn fs_blob(in: BlobOut) -> BlobLit {
     let own = blob_ball(in.index);
     let merge = blob_merge(kind);
     let reach = own.w + merge;
+    let syrup = kind == 3u;
     let eye = frame.camera.xyz;
-    let dir = normalize(in.world - eye);
+    var dir = normalize(in.world - eye);
+    if (syrup) {
+        // From the pixel, the same for each ball's card, so they agree on which of them draws it.
+        let at = in.clip.xy / frame.params.zw;
+        let far = frame.inv_view_proj * vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.5, 1.0);
+        dir = normalize(far.xyz / far.w - eye);
+    }
     // Where the view crosses the ball's reach.
     let oc = eye - own.xyz;
     let bq = dot(oc, dir);
@@ -130,13 +161,13 @@ fn fs_blob(in: BlobOut) -> BlobLit {
         discard;
     }
     let sq = sqrt(disc);
-    let t_in = max(-bq - sq, 0.0);
-    let t_out = -bq + sq;
+    var t_in = max(-bq - sq, 0.0);
+    var t_out = -bq + sq;
     // The balls of its body whose reach the view crosses inside this ball's.
-    var near: array<vec4<f32>, BLOB_NEAR>;
-    var ids: array<u32, BLOB_NEAR>;
+    var near: array<vec4<f32>, BLOB_SYRUP_NEAR>;
+    var ids: array<u32, BLOB_SYRUP_NEAR>;
     var n_near = 0u;
-    for (var k = 0u; k < count && n_near < BLOB_NEAR; k++) {
+    for (var k = 0u; !syrup && k < count && n_near < BLOB_NEAR; k++) {
         let j = first + k;
         let b = blob_ball(j);
         let rj = b.w + merge;
@@ -147,11 +178,45 @@ fn fs_blob(in: BlobOut) -> BlobLit {
             n_near++;
         }
     }
+    // Syrup's many balls would each march the same surface, so the one the view enters first
+    // draws it all, found by the same sums whichever ball asks.
+    if (syrup) {
+        let own_in = blob_crossing(own, reach, eye, dir).x;
+        var enters = in.index;
+        t_in = 1e6;
+        for (var k = 0u; k < count; k++) {
+            let b = blob_ball(first + k);
+            let rj = b.w + merge;
+            let c = blob_crossing(b, rj, eye, dir);
+            if (b.w <= 0.0 || c.y < 0.0) {
+                continue;
+            }
+            // A ball about the eye has no card to draw on.
+            if (c.x < t_in && distance(b.xyz, eye) > rj) {
+                // Clearly not this one, by more than two sums of one ball differ.
+                if (c.x < own_in - 0.002) {
+                    discard;
+                }
+                t_in = c.x;
+                enters = first + k;
+            }
+            if (n_near < BLOB_SYRUP_NEAR) {
+                near[n_near] = b;
+                ids[n_near] = first + k;
+                n_near++;
+                t_out = max(t_out, c.y);
+            }
+        }
+        if (enters != in.index) {
+            discard;
+        }
+    }
     // March the merged surface.
     var t = t_in;
     var hit = false;
     var x = eye + dir * t;
-    for (var s = 0; s < BLOB_STEPS; s++) {
+    let steps = select(BLOB_STEPS, BLOB_SYRUP_STEPS, syrup);
+    for (var s = 0; s < steps; s++) {
         x = eye + dir * t;
         var f = 1e6;
         for (var k = 0u; k < n_near; k++) {
@@ -169,17 +234,19 @@ fn fs_blob(in: BlobOut) -> BlobLit {
     if (!hit) {
         discard;
     }
-    // Drawn once, by the ball nearest the surface.
+    // Drawn once, by the ball nearest the surface (syrup by the one found above).
     var best = 1e6;
+    var radius = own.w;
     var owner = in.index;
     for (var k = 0u; k < n_near; k++) {
         let f = distance(x, near[k].xyz) - near[k].w;
         if (f < best) {
             best = f;
             owner = ids[k];
+            radius = near[k].w;
         }
     }
-    if (owner != in.index) {
+    if (!syrup && owner != in.index) {
         discard;
     }
     // Its normal, the merged field's slope.
@@ -196,12 +263,13 @@ fn fs_blob(in: BlobOut) -> BlobLit {
         g += taps[a] * f;
     }
     // Ripples running over it.
-    let w = x * BLOB_RIPPLE_SCALE + vec3<f32>(0.0, 0.0, frame.wind.w * BLOB_RIPPLE_SPEED);
+    let thickness = select(vec2<f32>(1.0), BLOB_SYRUP_RIPPLE, syrup);
+    let w = x * BLOB_RIPPLE_SCALE + vec3<f32>(0.0, 0.0, frame.wind.w * BLOB_RIPPLE_SPEED * thickness.x);
     let h0 = smoke_value(w);
     let ripple = vec3<f32>(smoke_value(w + vec3<f32>(0.3, 0.0, 0.0)) - h0,
                            smoke_value(w + vec3<f32>(0.0, 0.3, 0.0)) - h0,
                            smoke_value(w + vec3<f32>(0.0, 0.0, 0.3)) - h0);
-    let n = normalize(normalize(g) - ripple * BLOB_RIPPLE);
+    let n = normalize(normalize(g) - ripple * BLOB_RIPPLE * thickness.y);
     let v = -dir;
     let cos_v = saturate(dot(n, v));
     let dist = t;
@@ -210,7 +278,7 @@ fn fs_blob(in: BlobOut) -> BlobLit {
     let pre = pre_exposure();
 
     // Through it: as deep as the ball, bent by its face.
-    let thick = clamp(min(ice_room(px, dist), own.w * mix(0.6, 2.0, cos_v) + 0.08), 0.02, 2.0);
+    let thick = clamp(min(ice_room(px, dist), radius * mix(0.6, 2.0, cos_v) + 0.08), 0.02, 2.0);
     let bent = refract(dir, n, 1.0 / 1.33);
     let out_at = frame.view_proj * vec4<f32>(x + bent * max(thick, 0.3), 1.0);
     var uv = px / frame.params.zw;

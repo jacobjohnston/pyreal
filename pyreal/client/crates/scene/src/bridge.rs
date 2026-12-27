@@ -27,10 +27,12 @@ use pyreal_engine::body::part_affine;
 use pyreal_engine::cells::OUTSIDE;
 use pyreal_engine::scene::Instance;
 use pyreal_engine::stream::Stream;
+use pyreal_engine::waking::Woken;
 use pyreal_engine::world::{AssetLoader, Dress, HeadLevel};
 use pyreal_engine::{Camera, Engine, SkyLight};
 use pyreal_primitives::{CellId, DataId, Frame, ObjectId};
 
+use pyreal_client_contract::overlay::AwakePlace;
 use pyreal_client_runtime::world_state::WorldState;
 
 /// Object numbers from here on are server objects' (and the player's); below are the dats'
@@ -68,6 +70,10 @@ impl Default for Reach {
     }
 }
 
+/// How far, in metres, what this character has woken may stand from its [`AwakePlace`]: a marker the
+/// interface doesn't list is kept by where the character stood on using it.
+const AWAKE_REACH: f32 = 20.0;
+
 /// One drawn object: its number and, per part, what it was dressed as and its instance; or the
 /// art pack's model drawn in place of all its parts, and that model's instance.
 #[derive(Debug)]
@@ -77,10 +83,12 @@ struct Drawn {
     parts: Vec<Option<(DataId, Dress, Option<HeadLevel>)>>,
     instances: Vec<Option<u32>>,
     whole: Option<(DataId, u32)>,
+    /// How far that model has woken, where it is one that wakes, and its pieces.
+    woken: Option<Woken>,
     /// The art pack's body drawn in place of its parts, if any.
     skinned: Option<pyreal_engine::skin::SkinnedBody>,
     /// Its setup, where an older world draws its parts from End of Retail's files
-    /// ([`AssetLoader::later_part`]).
+    /// ([`AssetLoader::later_part`]); none for a creature, a corpse or a dressed thing.
     later: Option<DataId>,
     /// The pack matter its parts are made of and its own translucency, which the matter stands for.
     matter: Option<(usize, f32)>,
@@ -119,6 +127,7 @@ impl Drawn {
             parts: Vec::new(),
             instances: Vec::new(),
             whole: None,
+            woken: None,
             skinned: None,
             later: None,
             matter: None,
@@ -140,10 +149,11 @@ impl Drawn {
     /// Writes how much of it is left out into its instances' sway words.
     fn show_in(&self, engine: &mut Engine) {
         let left = self.show.left_out();
-        for i in self.all_instances() {
+        let glow = self.woken.as_ref().map_or(1.0, Woken::glow);
+        for i in self.own_instances() {
             engine
                 .scene
-                .set_sway(i, pyreal_engine::appear::sway_word(0, left));
+                .set_sway(i, pyreal_engine::appear::show_word(left, glow));
         }
         if let Some(i) = self.skinned.as_ref().and_then(|b| b.instance) {
             let sway = pyreal_engine::appear::sway_word(pyreal_engine::scene::SKINNED, left);
@@ -153,6 +163,12 @@ impl Drawn {
 
     /// Every instance it has in the scene but its body's.
     fn all_instances(&self) -> impl Iterator<Item = u32> + '_ {
+        self.own_instances()
+            .chain(self.woken.iter().flat_map(Woken::instances))
+    }
+
+    /// Those of its parts and its whole model, less the pieces that model wakes by.
+    fn own_instances(&self) -> impl Iterator<Item = u32> + '_ {
         self.instances
             .iter()
             .flatten()
@@ -241,6 +257,9 @@ pub struct Bridge {
     /// When the land last loaded at once, for what comes with it.
     arrivals: pyreal_engine::appear::Arrivals,
     ghosts: Vec<Ghost>,
+    /// The places where what this character has woken stands: an object there whose pack model
+    /// wakes glows, and one anywhere else is dull.
+    pub awake: Vec<AwakePlace>,
 }
 
 impl std::fmt::Debug for Bridge {
@@ -297,6 +316,7 @@ impl Bridge {
             last_sync: None,
             arrivals: pyreal_engine::appear::Arrivals::default(),
             ghosts: Vec::new(),
+            awake: Vec::new(),
         }
     }
 
@@ -310,6 +330,7 @@ impl Bridge {
             staged: self.staged,
             dress_budget: self.dress_budget,
             smoothing: self.smoothing,
+            awake: self.awake.clone(),
             ..Self::new_with(
                 Arc::clone(&self.store),
                 Arc::clone(&self.region),
@@ -363,6 +384,20 @@ impl Bridge {
         ) + self.offset()
     }
 
+    /// The ground past the exact cells `ask` shows ([`Stream::land_above`]); whether it is there.
+    pub fn land_above(
+        &mut self,
+        engine: &mut Engine,
+        loader: &mut AssetLoader,
+        ask: &pyreal_client_contract::overlay::AboveAsk,
+    ) -> bool {
+        let block = ask.at.cell.landblock();
+        let at = (i32::from(block.x()), i32::from(block.y()));
+        self.stream
+            .as_mut()
+            .is_some_and(|s| s.land_above(engine, loader, at, ask.across / 2.0))
+    }
+
     /// The server object (or the player) drawn with object number `n`.
     #[must_use]
     pub fn object_of(&self, n: u32) -> Option<ObjectId> {
@@ -379,6 +414,19 @@ impl Bridge {
             .as_ref()
             .filter(|p| self.numbers.get(&p.number) == Some(&id))
             .map(|p| p.number)
+    }
+
+    /// How far object `id` was last drawn above where the world has it; nought when it is not drawn.
+    #[must_use]
+    pub fn lift_of(&self, id: ObjectId) -> Vec3 {
+        let player = || {
+            let p = self.player.as_ref()?;
+            (self.numbers.get(&p.number) == Some(&id)).then_some(p)
+        };
+        self.objects
+            .get(&id)
+            .or_else(player)
+            .map_or(Vec3::ZERO, |d| Vec3::Z * d.last.1.z)
     }
 
     /// Every drawn object's parts taken out, to be placed again at the next sync with the meshes
@@ -529,6 +577,24 @@ impl Bridge {
         self.arrivals.quiet()
     }
 
+    /// How far server object `id`'s pack model has woken, where it is one that wakes.
+    #[must_use]
+    pub fn woken(&self, id: ObjectId) -> Option<pyreal_art_pack::waking::State> {
+        Some(self.objects.get(&id)?.woken.as_ref()?.state)
+    }
+
+    /// Whether what stands at `at` has been woken by this character, and if so whether just now.
+    fn awake_at(&self, at: &pyreal_primitives::Position) -> Option<bool> {
+        let o = at.frame.origin;
+        let here = world_metres(at.cell.0, (o.x, o.y, o.z));
+        self.awake
+            .iter()
+            .map(|p| (p.fresh, world_metres(p.cell, p.at).distance(here)))
+            .filter(|(_, d)| *d <= AWAKE_REACH)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(fresh, _)| fresh)
+    }
+
     /// How many deleted missiles are drawn on as ghosts.
     #[must_use]
     pub fn ghosts(&self) -> usize {
@@ -634,7 +700,7 @@ impl Bridge {
             let cell = ws
                 .object_draw_cell(o)
                 .map_or(OUTSIDE, |c| self.cell_slot(engine, c));
-            let lift = lift(engine, cell, frame_point(&o.frame) + offset);
+            let lift = lift(engine, cell, stance(ws, o) + offset);
             let at = frame_point(&o.frame) + offset + lift;
             let offset = offset + lift;
             // The particle half of the object's tick (a portal's swirl), which the runtime's step
@@ -671,6 +737,7 @@ impl Bridge {
                     drawn.number = self.new_number(id);
                     shell.instances = std::mem::take(&mut drawn.instances);
                     shell.whole = drawn.whole.take();
+                    shell.woken = drawn.woken.take();
                     shell.parts = std::mem::take(&mut drawn.parts);
                     shell.last = drawn.last;
                     shell.show = Show::Going { age: 0.0 };
@@ -723,6 +790,26 @@ impl Bridge {
                     )?;
                     Some((s, mesh))
                 });
+            // A model that wakes is drawn as what of it stands still, and the pieces that move (the
+            // Exploration Markers' item type is a creature's).
+            let wakes =
+                whole.and_then(|(s, _)| loader.pack_waking(engine, &self.store, s, id.0, block));
+            let whole = whole.map(|(s, m)| (s, wakes.as_ref().map_or(m, |w| w.still)));
+            match &wakes {
+                Some(w) => {
+                    let awake = o.sim.position.as_ref().and_then(|p| self.awake_at(p));
+                    drawn
+                        .woken
+                        .get_or_insert_with(|| Woken::new(awake.is_some()))
+                        .follow(&w.model, awake.is_some(), awake == Some(true), dt);
+                }
+                None => {
+                    if let Some(mut w) = drawn.woken.take() {
+                        w.remove(engine);
+                    }
+                }
+            }
+            let glow = drawn.woken.as_ref().map(Woken::glow);
             // A pack model may be drawn larger than the server's scale for the object.
             let scale = whole.map_or(driver.scale, |(s, _)| {
                 driver
@@ -748,7 +835,14 @@ impl Bridge {
             let colour = whole
                 .and_then(|(s, _)| loader.pack()?.rainbow(s))
                 .map(|p| pyreal_engine::pack::brew_colour(engine.renderer.clock, p));
-            drawn.later = setup.filter(|&s| pyreal_engine::later_models::listed(s) == Some(false));
+            let later = setup
+                .filter(|&s| pyreal_engine::later_models::listed(s) == Some(false))
+                .filter(|_| !o.is_creature && !o.is_corpse && !dressed(&driver.part_array));
+            if drawn.later != later {
+                // Every part is made again from the other files.
+                drawn.later = later;
+                drawn.parts.clear();
+            }
             drawn.matter = setup
                 .filter(|_| !kept)
                 .and_then(|s| loader.matter_for(s, o.wcid))
@@ -781,10 +875,22 @@ impl Bridge {
                 drawn.show = Show::Whole;
             }
             drawn.show_in(engine);
+            if let (Some(woken), Some(w)) = (drawn.woken.as_mut(), &wakes) {
+                woken.draw(
+                    engine,
+                    w,
+                    frame,
+                    (drawn.number, word, drawn.show.left_out()),
+                );
+                for i in woken.instances() {
+                    seen_where_it_reaches(engine, i, word);
+                }
+            }
             drawn.missile = (in_flight(ws, o) || drawn.quiet).then(|| Rc::clone(&o.sim.driver));
             let s = o.sim.state;
             drawn.flying = s.is_missile() && !s.is_nodraw() && !s.is_hidden();
-            drawn.lit = s.is_lighting_on();
+            // A model that wakes has its lights on by its glow, whatever the state word says.
+            drawn.lit = glow.map_or(s.is_lighting_on(), |g| g > 0.0);
             drawn.last = (o.frame, offset, cell);
             let held = o.sim.parent.is_some();
             engine.particles.show = drawn.show;
@@ -796,17 +902,21 @@ impl Bridge {
             // What the player holds shows no effects of its own from their eyes; its light stays.
             engine.particles.unseen = drawn.fade >= 0.5;
             engine.particles.object = drawn.number;
-            self.gather(
-                engine,
-                loader,
-                &driver,
-                setup,
-                cell,
-                offset,
-                eye,
-                smoke.is_some(),
-                held,
-            );
+            engine.particles.glow = glow.unwrap_or(1.0);
+            if glow != Some(0.0) {
+                self.gather(
+                    engine,
+                    loader,
+                    &driver,
+                    setup,
+                    cell,
+                    offset,
+                    eye,
+                    smoke.is_some(),
+                    held,
+                );
+            }
+            engine.particles.glow = 1.0;
             engine.particles.show = Show::Whole;
             engine.particles.colour = None;
             engine.particles.own_lights = false;
@@ -859,7 +969,7 @@ impl Bridge {
                         l.colour = c;
                     }
                 }
-                let shown = drawn.show.light();
+                let shown = drawn.show.light() * glow.unwrap_or(1.0);
                 // The pack's own lights stand for its emitters' fire and glow.
                 let lamps = if own_lights {
                     lamps
@@ -963,6 +1073,7 @@ impl Bridge {
                     engine, loader, &driver, own, cell, offset, eye, false, false,
                 );
                 drop(driver);
+                drawn.last = (frame, offset, cell);
                 self.player = Some(drawn);
                 engine.bodies.push(frame_point(&c.render_frame()) + offset);
             }
@@ -1164,8 +1275,10 @@ impl Bridge {
             .and_then(|b| loader.pack()?.pack.skins.get(b.skin))
             .map(|k| k.model.rig.parts())
             .unwrap_or_default();
+        // A Syrup Elemental's boulders give way to its liquid ([`pyreal_engine::syrup`]).
+        let syrup = engine.particles.smoke && pyreal_engine::syrup::is_syrup(driver);
         (0..driver.part_array.parts.len())
-            .map(|k| u16::try_from(k).is_ok_and(|k| named.contains(&k)))
+            .map(|k| syrup || u16::try_from(k).is_ok_and(|k| named.contains(&k)))
             .collect()
     }
 
@@ -1281,6 +1394,11 @@ impl Bridge {
                 let mut dress = Dress::of(p.surface_overrides.as_ref());
                 dress.smoke = smoke.and_then(|s| s.get(k)).copied().unwrap_or(false);
                 dress.matter = drawn.matter.map(|m| m.0);
+                dress.eyes = pyreal_engine::eye_glow::lights(
+                    &self.store,
+                    parts.setup.as_deref(),
+                    p.gfxobj_id,
+                );
                 if let (Some(d), true) = (
                     face_at,
                     pyreal_engine::face_detail::is_bare_head(&self.store, p.gfxobj_id),
@@ -1412,6 +1530,23 @@ fn seen_where_it_reaches(engine: &mut Engine, i: u32, word: u32) {
         .set_cell(i, (word & !pyreal_engine::scene::CELL_BITS) | slot);
 }
 
+/// Metres `at` into the landblock of `cell`, over the whole world's grid of landblocks.
+fn world_metres(cell: u32, at: (f32, f32, f32)) -> Vec3 {
+    #[allow(clippy::cast_precision_loss)] // 0 to 255
+    let block = |n: u32| (n & 0xFF) as f32 * 192.0;
+    Vec3::new(block(cell >> 24) + at.0, block(cell >> 16) + at.1, at.2)
+}
+
+/// Whether the server dressed any part of `parts`: another model, picture or palette than its setup's.
+fn dressed(parts: &pyreal_animation::parts::PartArray) -> bool {
+    let own = parts.setup.as_ref().map(|s| &s.parts);
+    parts.parts.iter().enumerate().any(|(k, p)| {
+        own.and_then(|o| o.get(k))
+            .is_some_and(|&g| g != p.gfxobj_id)
+            || !Dress::of(p.surface_overrides.as_ref()).is_plain()
+    })
+}
+
 /// Whether server object `o` is a missile still in flight, which goes as a ghost if the server
 /// deletes it: its state word says missile and has not hidden it (a spell's impact sets no-draw
 /// with its Explode script, and the delete comes five seconds later), and the client's own body
@@ -1427,6 +1562,28 @@ fn in_flight(ws: &WorldState, o: &pyreal_client_runtime::world_state::WorldObjec
         .zip(o.sim.physics_handle)
         .and_then(|(c, h)| c.world.get(h))
         .is_none_or(|b| b.state.is_missile())
+}
+
+/// Where object `o` takes its [`lift`] (client render space): its own place, or that of the body
+/// holding it, through holders held in turn, so what is held stays in the hand.
+fn stance(ws: &WorldState, o: &pyreal_client_runtime::world_state::WorldObject) -> Vec3 {
+    let mut top = o;
+    // No chain is longer than the objects there are, so a cycle ends.
+    for _ in 0..=ws.objects.len() {
+        let Some((holder, _)) = top.sim.parent else {
+            return frame_point(&top.frame);
+        };
+        if ws.player_object_id() == Some(holder) {
+            if let Some(c) = ws.character.as_ref() {
+                return frame_point(&c.render_frame());
+            }
+        }
+        match ws.objects.get(&holder) {
+            Some(h) => top = h,
+            None => break,
+        }
+    }
+    frame_point(&o.frame)
 }
 
 /// How far a body at engine-space `at`, seen through cell slot `cell`, is drawn above where

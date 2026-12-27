@@ -51,6 +51,8 @@ pub struct WorldObject {
     pub is_player: bool,
     /// Whether the object is a creature (its item type's `Creature` bit when it was made).
     pub is_creature: bool,
+    /// Whether the object is a corpse (its weenie's corpse bit when it was made).
+    pub is_corpse: bool,
     /// Whether the object is a door (its weenie's door bit when it was made).
     pub is_door: bool,
     /// Whether the object-found handler takes it (`World::found_object_accepted`), kept each

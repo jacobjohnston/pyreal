@@ -481,6 +481,22 @@ fn a_local_material_is_drawn_only_by_its_index() {
     assert_eq!(maps_of(&pack, 3), PackMaps::default(), "no such material");
 }
 
+/// A material that names palettes and holds a picture is painted in their tint, so a dyed surface
+/// keeps it; one for any palette, or with no picture of its own, is not.
+#[test]
+fn a_picture_that_names_palettes_is_painted_for_them() {
+    use pyreal_engine::pack::maps_of;
+    let mut pack = (*pack()).clone();
+    assert!(!maps_of(&pack, 1).painted_for_palettes, "any palette");
+    pack.materials[1].palettes = vec![DataId(0x0400_0001)];
+    assert!(maps_of(&pack, 1).painted_for_palettes);
+    pack.materials[1].palettes.clear();
+    pack.materials[1].laid_palettes = vec![DataId(0x0400_0001)];
+    assert!(maps_of(&pack, 1).painted_for_palettes);
+    pack.materials[1].albedo = None;
+    assert!(!maps_of(&pack, 1).painted_for_palettes, "relief alone");
+}
+
 /// A pack material's kind comes from its grit (its metal, which its surface map does not hold) or
 /// its sheen; a material with neither keeps the table's kind.
 #[test]
@@ -590,6 +606,7 @@ fn a_metal_map_makes_a_metal_only_where_it_says() {
         | TextureKey::FaceMap { .. }
         | TextureKey::FaceEdges { .. }
         | TextureKey::FaceTile
+        | TextureKey::EyeGlow { .. }
         | TextureKey::LaterModel { .. } => None,
     });
     assert_eq!((r.textures[5], r.emissive[3]), (9, 2.0));

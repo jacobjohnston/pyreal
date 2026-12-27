@@ -30,14 +30,16 @@ use crate::asset::object::{
 };
 use crate::asset::texture::{PaletteSwap, TexturePixels, TextureSource};
 use crate::cells::{Cell, Portal, Volume, OUTSIDE};
+use crate::eye_glow::EyeLight;
 use crate::pack::{EnginePack, PackOverrides};
 use crate::scene::{Instance, MeshId, PipelineKind};
-use crate::terrain::{build_block, GroundTextures};
+use crate::terrain::{build_ring_block, GroundTextures};
 use crate::Engine;
 use pyreal_assets::fingerprint::Fingerprint;
 
 /// A material by surface, sidedness, palette variant, the picture put in place of its own,
-/// whether it is a shadow's smoke and whether it is polished metal ([`crate::spell_blade`]).
+/// whether it is a shadow's smoke, whether it is polished metal ([`crate::spell_blade`]) and
+/// how its eyes glow ([`crate::eye_glow`]).
 type MaterialKey = (
     u32,
     bool,
@@ -46,6 +48,7 @@ type MaterialKey = (
     bool,
     bool,
     Option<[u32; 2]>,
+    Option<EyeLight>,
 );
 /// A surface made of a pack matter: the surface, its palette swap and picture, and the matter.
 type MadeOfKey = (u32, Option<PaletteSwap>, Option<u32>, usize);
@@ -62,6 +65,8 @@ pub struct Dress {
     pub matter: Option<usize>,
     /// The bits of its pictures' repeats a second across and down.
     pub scroll: Option<[u32; 2]>,
+    /// How its eyes glow, if they do ([`crate::eye_glow::lights`]).
+    pub eyes: Option<EyeLight>,
 }
 
 impl Dress {
@@ -87,6 +92,7 @@ impl Dress {
             smoke: false,
             matter: None,
             scroll: None,
+            eyes: None,
         }
     }
 
@@ -107,6 +113,7 @@ impl Dress {
             && !self.smoke
             && self.matter.is_none()
             && self.scroll.is_none()
+            && self.eyes.is_none()
     }
 }
 
@@ -255,6 +262,28 @@ fn face_desc(desc: &MaterialDesc, t: DataId) -> MaterialDesc {
     full
 }
 
+/// Face picture `t`'s description `full` lit by its eyes glowing in `colour`; an eye strip's
+/// (`strip`) with their glow, and its plain one, `plain`, with it for a face drawn without its
+/// detail (far off).
+fn light_eyes(
+    plain: &mut MaterialDesc,
+    mut full: MaterialDesc,
+    t: DataId,
+    strip: bool,
+    (light, colour): (EyeLight, [f32; 3]),
+) -> MaterialDesc {
+    full.eyes = Some((light, colour));
+    if strip {
+        let map = Some(TextureKey::EyeGlow { id: t, light });
+        full.flags &= !flags::HAS_OCCLUSION;
+        (full.glow_map, full.occlusion) = (None, map.clone());
+        if plain.metal_map.is_none() && plain.clear_map.is_none() {
+            (plain.glow_map, plain.emissive) = (map, light.far());
+        }
+    }
+    full
+}
+
 pub struct AssetLoader {
     pub kinds: KindTable,
     overrides: Box<dyn MaterialOverrides>,
@@ -297,6 +326,8 @@ pub struct AssetLoader {
     pub cards_from: f32,
     /// Each pack model's level of pictures, by retail id, for the far trees.
     pack_cards: HashMap<(u32, usize), Option<MeshId>>,
+    /// Each pack model that wakes in its pieces, by the same key ([`AssetLoader::pack_waking`]).
+    pack_wakings: HashMap<(u32, usize), Option<crate::waking::WakingMeshes>>,
     /// Each terrain type's pack ground (picture slot, metres a repeat), when the pack has one.
     pack_grounds: HashMap<u32, Option<(u32, f32)>>,
     /// Each placed or server object's setup's basin water faces ([`crate::fountains::pool_faces`])
@@ -359,6 +390,10 @@ pub struct AssetLoader {
     pub round_rings: bool,
     /// The fireplaces retail leaves cold lit ([`crate::flames::LIT_HEARTHS`]).
     pub lit_hearths: bool,
+    /// The world as far as retail drew it: objects on the blocks within [`RETAIL_OBJECT_BLOCKS`]
+    /// alone, the rest bare ground on its coarser detail rings ([`load_area_smoothed`]), and each
+    /// model's levels to their farthest switch, gone where they end in nothing.
+    pub retail_reach: bool,
     /// A part's near mesh dressed: its pictures' mean linear luminance and their weight.
     lumas: HashMap<(u32, Dress), Option<(f32, f32)>>,
     /// Each loaded mesh's sub-meshes, which a variant draws with other materials.
@@ -525,6 +560,7 @@ impl AssetLoader {
             skin_draws: HashMap::new(),
             cards_from: CARDS_FROM,
             pack_cards: HashMap::new(),
+            pack_wakings: HashMap::new(),
             prints: Mutex::new(HashMap::new()),
             later_ground: None,
             later_rooms: None,
@@ -559,6 +595,7 @@ impl AssetLoader {
             polish: true,
             round_rings: true,
             lit_hearths: true,
+            retail_reach: false,
             shaded: HashMap::new(),
             lumas: HashMap::new(),
             submeshes: HashMap::new(),
@@ -633,6 +670,10 @@ impl AssetLoader {
             .retain(|(g, _), _| meshes_kept.contains_key(g) || worn_kept.contains_key(g));
         self.cell_meshes.retain(|_, m| !mesh_gone(m));
         self.pack_cards.retain(|_, m| !mesh_gone(m));
+        self.pack_wakings.retain(|_, w| {
+            !w.as_ref()
+                .is_some_and(|w| mesh_gone(&Some(w.still)) || w.pieces.iter().any(&mesh_gone))
+        });
         self.web_variants.retain(|_, m| !mesh_gone(m));
         self.pack_meshes
             .retain(|_, m| !m.is_some_and(|(m, _)| meshes.contains(&m.0)));
@@ -780,6 +821,7 @@ impl AssetLoader {
                         vertices: Vec::new().into(),
                         indices: p.indices.to_vec().into(),
                         material: *m,
+                        piece: None,
                     })
                     .collect(),
                 views: None,
@@ -1011,6 +1053,7 @@ impl AssetLoader {
             | TextureKey::FaceMap { .. }
             | TextureKey::FaceEdges { .. }
             | TextureKey::FaceTile
+            | TextureKey::EyeGlow { .. }
             | TextureKey::LaterModel { .. } => None,
         };
         if slot.is_some() {
@@ -1085,6 +1128,8 @@ impl AssetLoader {
                 .materials
                 .add_texture(&engine.gpu, &crate::face_detail::tile())
                 .ok(),
+            TextureKey::EyeGlow { id, light } => crate::eye_glow::glow_map(store, *id, *light)
+                .and_then(|px| engine.materials.add_texture(&engine.gpu, &px).ok()),
             TextureKey::LaterPicture { id, fit } => TextureSource::new(store)
                 .decode_with(*id, |_, _, bgra| {
                     if let Some(f) = fit {
@@ -1136,7 +1181,7 @@ impl AssetLoader {
         swap: Option<PaletteSwap>,
     ) -> Option<(u32, u32)> {
         self.material_with(
-            engine, store, surface, two_sided, swap, None, false, false, None,
+            engine, store, surface, two_sided, swap, None, false, false, None, None,
         )
     }
 
@@ -1188,6 +1233,9 @@ impl AssetLoader {
             dress.smoke,
             false,
             dress.scroll,
+            dress.eyes.filter(|_| {
+                effective.is_some_and(|t| crate::face_detail::is_face_picture(store, t))
+            }),
         )
     }
 
@@ -1361,6 +1409,7 @@ impl AssetLoader {
         smoke: bool,
         polished: bool,
         scroll: Option<[u32; 2]>,
+        eyes: Option<EyeLight>,
     ) -> Option<(u32, u32)> {
         let key = (
             surface.0,
@@ -1370,6 +1419,7 @@ impl AssetLoader {
             smoke,
             polished,
             scroll,
+            eyes,
         );
         if let Some(m) = self.materials.get(&key) {
             return *m;
@@ -1401,8 +1451,8 @@ impl AssetLoader {
             if crate::asset::material::is_lava_sheet(&s, &|t| self.print_of(Some(store), t)) {
                 pack.kind = Some(SurfaceKind::Lava);
             }
-            if key.2.is_some() {
-                // A tinted picture is the dat's; the pack's picture would lose the tint.
+            if key.2.is_some() && !pack.painted_for_palettes {
+                // A tinted picture is the dat's; the pack's would lose the tint, unless painted for it.
                 pack.base = None;
             }
             if pack != PackMaps::default() {
@@ -1429,6 +1479,17 @@ impl AssetLoader {
                     (desc.flags & blends == 0 && desc.base.is_some())
                         .then(|| (t, face_desc(&desc, t)))
                 });
+            let glow = eyes.and_then(|light| {
+                let c = crate::eye_glow::colour(store, s.orig_texture_id?, key.2.as_ref())?;
+                Some((light, c))
+            });
+            let face = match (face, glow) {
+                (Some((t, full)), Some(c)) => {
+                    let strip = crate::face_detail::is_eye_strip(store, t);
+                    Some((t, light_eyes(&mut desc, full, t, strip, c)))
+                }
+                (f, _) => f,
+            };
             let Some((t, full)) = face else {
                 return self.add_material(engine, store, &desc);
             };
@@ -1496,8 +1557,8 @@ impl AssetLoader {
             .maps_for(surface, s.orig_texture_id, &palettes, laid, &|t| {
                 self.print_of(Some(store), t)
             });
-        if swap.is_some() {
-            // A tinted picture is the dat's; the pack's picture would lose the tint.
+        if swap.is_some() && !pack.painted_for_palettes {
+            // A tinted picture is the dat's; the pack's would lose the tint, unless painted for it.
             pack.base = None;
         }
         pack.matter.clear = matter.clear.filter(|_| !matter.solid);
@@ -1744,7 +1805,7 @@ impl AssetLoader {
             let two_sided = s.sides == Sides::Both;
             let m = if polished {
                 self.material_with(
-                    engine, store, surface, two_sided, None, None, false, true, None,
+                    engine, store, surface, two_sided, None, None, false, true, None, None,
                 )
             } else {
                 self.material(engine, store, surface, two_sided)
@@ -1925,16 +1986,11 @@ impl AssetLoader {
             self.shaded.insert((id.0, own.0), None);
             return None;
         }
-        let keep =
-            decode::<GfxObj>(store, DbType::GfxObj, own).map_or_else(Vec::new, |o| o.surfaces);
-        let wraps = decode::<GfxObj>(store, DbType::GfxObj, id).is_some_and(|o| {
-            o.surfaces.iter().any(|s| keep.contains(s))
-                && o.surfaces.iter().any(|s| !keep.contains(s))
-        });
-        let made = if wraps {
-            self.load_mesh(engine, store, id, false, 0, &keep)
-        } else {
+        let keep = crate::face_detail::kept_skin(store, id, own);
+        let made = if keep.is_empty() {
             None
+        } else {
+            self.load_mesh(engine, store, id, false, 0, &keep)
         };
         // A hooded player's head is shaped in full only near, as a bare one.
         if let Some(m) = made.filter(|_| crate::face_detail::is_head(store, id)) {
@@ -2001,17 +2057,7 @@ impl AssetLoader {
         // Not a hair style's (see `shaded_mesh`).
         let own = own.filter(|_| !crate::face_detail::is_bare_head(store, id));
         let keep = own.filter(|o| *o != id).map_or_else(Vec::new, |own| {
-            let keep =
-                decode::<GfxObj>(store, DbType::GfxObj, own).map_or_else(Vec::new, |o| o.surfaces);
-            let wraps = decode::<GfxObj>(store, DbType::GfxObj, id).is_some_and(|o| {
-                o.surfaces.iter().any(|s| keep.contains(s))
-                    && o.surfaces.iter().any(|s| !keep.contains(s))
-            });
-            if wraps {
-                keep
-            } else {
-                Vec::new()
-            }
+            crate::face_detail::kept_skin(store, id, own)
         });
         self.head_keeps.insert(key, keep.clone());
         keep
@@ -2416,6 +2462,18 @@ impl AssetLoader {
             }
         }
         for level in degrade_chain(store, gfxobj) {
+            let level = crate::asset::object::DegradeLevel {
+                switch: if self.retail_reach {
+                    level.last
+                } else {
+                    level.switch
+                },
+                ..level
+            };
+            if level.mesh.is_none() && self.retail_reach {
+                engine.scene.set_lod(at, None, level.switch);
+                break;
+            }
             let Some(next) = level.mesh.and_then(|g| {
                 if dress.is_plain() {
                     self.mesh(engine, store, g, foliage)
@@ -3078,6 +3136,74 @@ impl AssetLoader {
         let out = first.map(|f| (f, sway));
         self.pack_meshes.insert(key, out);
         out
+    }
+
+    /// The pack's model for retail object `id` in the pieces it wakes by, picked as
+    /// [`Self::pack_object`] picks it; `None` for a model that does not wake. Made once.
+    pub fn pack_waking(
+        &mut self,
+        engine: &mut Engine,
+        store: &RetailDatStore,
+        id: DataId,
+        pick: u32,
+        block: Option<u16>,
+    ) -> Option<crate::waking::WakingMeshes> {
+        let look = self.object_look(store, id, pick, block)?;
+        if let Some(w) = self.pack_wakings.get(&(id.0, look)) {
+            return w.clone();
+        }
+        let pack = Arc::clone(self.pack.as_ref()?);
+        let made = pack
+            .model_for_look(id, || self.print_of(Some(store), id), look)
+            .and_then(|model| {
+                let waking = model.waking.as_ref()?;
+                let still = self.pack_piece(engine, store, model, None)?;
+                let pieces = (0..waking.pieces.len())
+                    .map(|k| self.pack_piece(engine, store, model, u16::try_from(k).ok()))
+                    .collect();
+                Some(crate::waking::WakingMeshes {
+                    model: Arc::clone(waking),
+                    still,
+                    pieces,
+                })
+            });
+        self.pack_wakings.insert((id.0, look), made.clone());
+        made
+    }
+
+    /// The primitives of `piece` of a pack model (none: what stands still), its levels linked.
+    fn pack_piece(
+        &mut self,
+        engine: &mut Engine,
+        store: &RetailDatStore,
+        model: &pyreal_art_pack::PackModel,
+        piece: Option<u16>,
+    ) -> Option<MeshId> {
+        let levels: Vec<(f32, Option<MeshId>)> = model
+            .lods
+            .iter()
+            .take_while(|l| l.views.is_none())
+            .filter(|l| !l.shadows_only)
+            .map(|l| {
+                let own = crate::pack::PackLod {
+                    primitives: l
+                        .primitives
+                        .iter()
+                        .filter(|p| p.piece == piece)
+                        .cloned()
+                        .collect(),
+                    ..l.clone()
+                };
+                let mesh = self.pack_lod(engine, &own, model.foliage, Some((store, model.id)), 0);
+                (l.distance, mesh)
+            })
+            .collect();
+        for w in levels.windows(2) {
+            if let Some(at) = w[0].1 {
+                engine.scene.set_lod(at, w[1].1, w[0].0);
+            }
+        }
+        levels.first()?.1
     }
 
     /// Pack mesh `base` drawn in a server object's dress: each primitive bound to a plain retail
@@ -5142,6 +5268,10 @@ fn within_block_shape(store: &RetailDatStore, id: DataId) -> Option<WithinBlockS
     })
 }
 
+/// How many blocks out from the centre retail gave rooms, buildings, objects and scenery, whatever
+/// its Landscape Draw Distance: the ones it kept at full detail.
+pub const RETAIL_OBJECT_BLOCKS: i32 = 1;
+
 /// The landblocks around a centre, in the engine's render space: metres from the centre block's
 /// south-west corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5293,9 +5423,29 @@ pub fn set_far(
     field: crate::far::FarField,
     first_range: f32,
 ) {
+    engine.far = Some(far_terrain(
+        engine,
+        loader,
+        store,
+        region,
+        field,
+        first_range,
+    ));
+}
+
+/// `field` on the GPU, its finest level drawn out to `first_range` metres, with the pipelines of a
+/// far terrain already there.
+pub fn far_terrain(
+    engine: &mut Engine,
+    loader: &mut AssetLoader,
+    store: &RetailDatStore,
+    region: &Region,
+    field: crate::far::FarField,
+    first_range: f32,
+) -> crate::far::FarTerrain {
     let material = loader.terrain_material(engine).unwrap_or(0);
     let grounds = far_grounds(engine, loader, store, region);
-    engine.far = Some(crate::far::FarTerrain::new(
+    crate::far::FarTerrain::new(
         &engine.gpu,
         &engine.renderer.frame_layout,
         &engine.materials.layout,
@@ -5303,8 +5453,12 @@ pub fn set_far(
         first_range,
         material,
         &grounds,
-        engine.far.as_ref().map(crate::far::FarTerrain::pipelines),
-    ));
+        engine
+            .far
+            .as_ref()
+            .or(engine.above_land.as_ref())
+            .map(crate::far::FarTerrain::pipelines),
+    )
 }
 
 /// Builds the far terrain `radius` blocks out around `area` (whose exact cells it leaves alone),
@@ -5552,6 +5706,8 @@ pub struct BlockPlan {
     /// order: a small one stands on the drawn ground ([`crate::drawn::small_static`]); empty
     /// without Landscape Smoothing.
     pub static_lifts: Vec<f32>,
+    /// The detail ring its ground is laid on.
+    pub ring: crate::terrain::Ring,
 }
 
 impl Planner {
@@ -5807,6 +5963,46 @@ impl Planner {
             drawn,
             ground,
             static_lifts,
+            ring: crate::terrain::FULL_DETAIL,
+        }
+    }
+
+    /// Block `(bx, by)` as retail kept it past its full-detail ones: its ground alone, on detail
+    /// ring `ring`.
+    pub fn bare_block(
+        store: &RetailDatStore,
+        (bx, by): (i32, i32),
+        ring: crate::terrain::Ring,
+    ) -> BlockPlan {
+        let around: Vec<_> = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dy| (bx + dx, by + dy)))
+            .map(|(x, y)| {
+                let real = (0..=0xFE).contains(&x) && (0..=0xFE).contains(&y);
+                let did = || landblock_did(block_id(x, y));
+                let r = real
+                    .then(|| decode::<CellLandblock>(store, DbType::LandBlock, did()))
+                    .flatten();
+                ((x, y), r)
+            })
+            .collect();
+        BlockPlan {
+            block: (bx, by),
+            record: around
+                .iter()
+                .find(|(b, _)| *b == (bx, by))
+                .and_then(|(_, r)| r.clone()),
+            around,
+            info: None,
+            cells: Vec::new(),
+            sealed: Vec::new(),
+            cell_failures: 0,
+            scenery: Vec::new(),
+            reaches: Vec::new(),
+            land: None,
+            drawn: None,
+            ground: None,
+            static_lifts: Vec::new(),
+            ring,
         }
     }
 
@@ -6538,7 +6734,7 @@ pub fn place_ground(
             region,
             later: later.as_deref(),
         };
-        build_block(
+        build_ring_block(
             lb,
             region,
             &table,
@@ -6548,6 +6744,7 @@ pub fn place_ground(
             0,
             &mut g,
             plan.ground.as_deref(),
+            plan.ring,
         )
     };
     let boxes: Vec<(Vec3, Vec3)> = ground
@@ -6841,12 +7038,24 @@ pub fn load_area_smoothed(
             .collect(),
     );
     let mut planner = Planner::new(region).smoothing(smoothing).keeping(kept);
+    let (cx, cy) = area.center_block();
+    let retail = loader.retail_reach;
+    let furnished = |(bx, by): (i32, i32)| {
+        !retail || (bx - cx).abs().max((by - cy).abs()) <= RETAIL_OBJECT_BLOCKS
+    };
     let plans: Vec<BlockPlan> = area
         .blocks()
         .into_iter()
-        .map(|b| planner.block(store, region, b))
+        .map(|b| {
+            if furnished(b) {
+                planner.block(store, region, b)
+            } else {
+                let ring = pyreal_landscape::block_orient(b.0 - cx, b.1 - cy);
+                Planner::bare_block(store, b, ring)
+            }
+        })
         .collect();
-    for p in &plans {
+    for p in plans.iter().filter(|p| furnished(p.block)) {
         place_rooms(
             engine,
             loader,
@@ -6860,24 +7069,29 @@ pub fn load_area_smoothed(
         if let Some(g) = place_ground(engine, loader, store, region, p, origin) {
             let _ = engine.scene.add_instance(g.instance());
         }
-        place_statics(engine, loader, store, p, origin);
-        place_scenery(engine, loader, store, p, origin, 0..p.scenery.len());
+        if furnished(p.block) {
+            place_statics(engine, loader, store, p, origin);
+            place_scenery(engine, loader, store, p, origin, 0..p.scenery.len());
+        }
     }
     let _ = loader.take_placed();
     engine.renderer.world_origin = area.world_origin();
     if engine.renderer.cover.is_none() {
         load_cover(engine, loader, store, region);
     }
-    let (cx, cy) = area.center_block();
-    let blocks = usize::try_from(area.radius * 2 + 1).unwrap_or(1);
+    let reach = if retail {
+        area.radius.min(RETAIL_OBJECT_BLOCKS)
+    } else {
+        area.radius
+    };
+    let blocks = usize::try_from(reach * 2 + 1).unwrap_or(1);
     let lands: Vec<&crate::land::BlockLand> =
         plans.iter().filter_map(|p| p.land.as_ref()).collect();
     let land = land_field(
         &lands,
-        (cx - area.radius, cy - area.radius),
+        (cx - reach, cy - reach),
         blocks,
-        area.block_origin(cx - area.radius, cy - area.radius)
-            .truncate(),
+        area.block_origin(cx - reach, cy - reach).truncate(),
     );
     set_land(engine, land);
     if let Some(m) = loader.terrain_material(engine) {

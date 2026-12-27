@@ -117,7 +117,9 @@ snowman's puddle, retail's one see-through cyan with no picture, is drawn as wat
 
 The Bael'Zharon statues are listed too, though their model is the same in 2005: the developer wants every
 era to draw End of Retail's, with its redrawn face. A server places them, so the client swaps their
-parts one by one (`AssetLoader::later_part`). Their dark red body has no picture; the pack's
+parts one by one (`AssetLoader::later_part`), as it does any plain prop a server makes of a listed
+setup. A server's creatures and corpses, and whatever it dresses in other models, pictures or
+palettes, keep the older world's look. The statues' dark red body has no picture; the pack's
 `[[solid]]` stone is laid on End of Retail's surface for it and on 2005's, each told apart by its
 colour, so the statue keeps the stone even without End of Retail's files beside it.
 

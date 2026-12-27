@@ -95,7 +95,8 @@ const FACE_MOVES: u32 = 65536u;
 // A player's head point pushed along its normal by its face picture's height (a beard, a brow,
 // the lips, the eyes' domes), as far as its weight (above the low
 // byte of its first extra word, kept as how far short of whole) allows: nothing at a picture's
-// border, so neighbouring pictures meet unmoved.
+// border, so neighbouring pictures meet unmoved. Above the moving bit is how far short of the
+// furthest push it stops, to stay under what is worn over it (an eye patch).
 fn face_push(material: u32, local: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, extra: u32) -> vec3<f32> {
     let m = materials[material];
     if ((m.flags & M_FACE) == 0u || (extra & FACE_MOVES) == 0u) {
@@ -104,7 +105,9 @@ fn face_push(material: u32, local: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, 
     let w = 1.0 - f32((extra >> 8u) & 255u) / 255.0;
     let e = textureSampleLevel(textures[m.views >> 16u], samp_clamp, uv, FACE_PUSH_LEVEL);
     // An eye's dome stands half as far: an eyeball shows a few millimetres past its lids.
-    return local + normal * (e.a - 0.5) * FACE_PUSH * w * (1.0 - 0.5 * e.b);
+    let push = (e.a - 0.5) * w * (1.0 - 0.5 * e.b);
+    let most = 0.5 - 0.5 * f32((extra >> 17u) & 255u) / 255.0;
+    return local + normal * min(push, most) * FACE_PUSH;
 }
 
 // How dark a model's skin goes where what it wears hides all its sky (`shade_inside`).

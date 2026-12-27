@@ -21,6 +21,7 @@ use pyreal_codecs::surface::surface_type as st;
 use pyreal_primitives::DataId;
 
 use crate::asset::texture::PaletteSwap;
+use crate::eye_glow::EyeLight;
 
 /// The material flags the shaders branch on. The `HAS_*` bits say which maps exist.
 pub mod flags {
@@ -396,6 +397,8 @@ pub enum TextureKey {
     FaceEdges { id: DataId },
     /// The face detail's shared tile ([`crate::face_detail::tile`]).
     FaceTile,
+    /// An eye strip's glow ([`crate::eye_glow::glow_map`]).
+    EyeGlow { id: DataId, light: EyeLight },
     /// A picture of End of Retail's model beside an older world, with its clip-map keying, tinted
     /// toward the older model by `fit` under Classic Ground Coloring ([`crate::later_models`]).
     LaterModel {
@@ -409,6 +412,8 @@ pub enum TextureKey {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PackMaps {
     pub base: Option<TextureKey>,
+    /// Whether `base` is painted for the palettes the surface is drawn in, so it keeps their tint.
+    pub painted_for_palettes: bool,
     pub normal: Option<TextureKey>,
     pub height: Option<TextureKey>,
     pub roughness_metal: Option<TextureKey>,
@@ -499,6 +504,9 @@ pub struct MaterialDesc {
     pub brighten: f32,
     /// A face or hair picture's face map, edge map and the shared tile ([`flags::FACE`]).
     pub face: Option<[TextureKey; 3]>,
+    /// A face picture's eyes' own light, linear ([`crate::eye_glow`]): an eye strip's glow map is
+    /// in `occlusion`, whose slot a lit eye takes.
+    pub eyes: Option<(EyeLight, [f32; 3])>,
     /// The metres one repeat of a projected material covers ([`flags::PROJECTED`]).
     pub projected: Option<f32>,
     /// A model's water's terrain type ([`flags::BODY`]).
@@ -715,6 +723,7 @@ pub fn describe_surface(
             1.0
         },
         face: None,
+        eyes: None,
         projected: pack.projected.filter(|_| grain),
         water,
         scroll: None,
@@ -879,6 +888,10 @@ impl MaterialRecord {
         // A glow map that will not load glows nowhere.
         if desc.glow_map.is_some() && pad & VIEWS_GLOW_MAP == 0 {
             emissive[0] = 0.0;
+        }
+        // A lit eye's light takes the emissive word: how it runs, then its colour.
+        if let Some((light, c)) = desc.eyes.filter(|_| flags & flags::FACE != 0) {
+            emissive = [light.word(), c[0], c[1], c[2]];
         }
         if let Some([u, v]) = desc
             .scroll
@@ -1052,6 +1065,7 @@ mod tests {
             clear: [0.0; 2],
             brighten: 1.0,
             face: None,
+            eyes: None,
             projected: None,
             water: None,
             scroll: None,
@@ -1072,6 +1086,25 @@ mod tests {
         let mut ice = plain_desc(flags::TINTED_ICE);
         ice.scroll = Some([0.0, 0.45]);
         assert_eq!(MaterialRecord::new(&ice, |_| None).pad & VIEWS_SCROLL, 0);
+    }
+
+    #[test]
+    fn a_face_with_lit_eyes_carries_their_colour_only_while_it_is_drawn_in_detail() {
+        let mut desc = plain_desc(flags::FACE);
+        desc.face = Some([
+            TextureKey::FaceTile,
+            TextureKey::FaceTile,
+            TextureKey::FaceTile,
+        ]);
+        for light in [EyeLight::Radiant, EyeLight::Ember] {
+            desc.eyes = Some((light, [0.1, 0.8, 0.3]));
+            let lit = MaterialRecord::new(&desc, |_| Some(7));
+            assert_eq!(lit.emissive, [light.word(), 0.1, 0.8, 0.3]);
+        }
+        // Without its maps it is drawn plain.
+        let plain = MaterialRecord::new(&desc, |_| None);
+        let own = MaterialRecord::new(&plain_desc(0), |_| None);
+        assert_eq!(plain.emissive, own.emissive);
     }
 
     #[test]

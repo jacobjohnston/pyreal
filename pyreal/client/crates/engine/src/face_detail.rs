@@ -23,11 +23,12 @@ use pyreal_primitives::num::math::{atan2f, cosf, sinf};
 use pyreal_primitives::DataId;
 
 use crate::asset::texture::{PixelLayout, TexturePixels, TextureSource};
+use crate::eye_glow::EyeLight;
 
 /// A body's palette: skin, hair and eye entries.
 const SKIN: (u16, u16) = (0, 192);
 const HAIR: (u16, u16) = (192, 256);
-const EYE: (u16, u16) = (256, 320);
+pub(crate) const EYE: (u16, u16) = (256, 320);
 
 /// The shared tile's side.
 const TILE: usize = 256;
@@ -42,6 +43,16 @@ const MAP_SIDE: usize = 256;
 const BEARD_RISE: f32 = 0.25;
 /// How far a brow stands off the skin.
 const BROW_RISE: f32 = 0.22;
+
+/// How deep in a glowing eye its light is still white, and over how much more it turns to its own
+/// colour, as shares of the way from its lids to its middle.
+const WHITE_TO: f32 = 0.5;
+const WHITE_IN: f32 = 0.3;
+/// How deep in an ember's eye it starts to brighten, over how much more it is in full, and how much
+/// of its light is left at the lids.
+const EMBER_FROM: f32 = 0.35;
+const EMBER_IN: f32 = 0.6;
+const EMBER_LIDS: f32 = 0.08;
 
 /// The Detailed Faces option as last set: 0 off, 1 on, 2 not set (on).
 static SWITCH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
@@ -106,6 +117,43 @@ pub fn is_face_picture(store: &RetailDatStore, id: DataId) -> bool {
     face_pictures(store).contains_key(&id.0)
 }
 
+/// The skin model `id` keeps of part model `own` it is worn over, where it covers some of it (a
+/// face in a hood): `own`'s surfaces, and a head's others painted in skin (the forehead and neck a
+/// hood brings of its own). Empty where it keeps none or adds nothing over it.
+#[must_use]
+pub fn kept_skin(store: &RetailDatStore, id: DataId, own: DataId) -> Vec<DataId> {
+    let surfaces =
+        |m| read::<GfxObj>(store, DbType::GfxObj, m).map_or_else(Vec::new, |o| o.surfaces);
+    let (worn, mut keep) = (surfaces(id), surfaces(own));
+    if !worn.iter().any(|s| keep.contains(s)) {
+        return Vec::new();
+    }
+    if is_player_head(store, id) {
+        let more: Vec<DataId> = worn
+            .iter()
+            .filter(|s| !keep.contains(s))
+            .filter(|s| {
+                read::<Surface>(store, DbType::Surface, **s)
+                    .and_then(|s| s.orig_texture_id)
+                    .is_some_and(|t| is_face_picture(store, t) && painted_in_skin(store, t))
+            })
+            .copied()
+            .collect();
+        keep.extend(more);
+    }
+    if worn.iter().all(|s| keep.contains(s)) {
+        return Vec::new();
+    }
+    keep
+}
+
+/// Whether most of picture `id` is drawn from the palette's skin entries.
+fn painted_in_skin(store: &RetailDatStore, id: DataId) -> bool {
+    indices(store, id).is_some_and(|(_, _, idx, ..)| {
+        idx.iter().filter(|i| (SKIN.0..SKIN.1).contains(*i)).count() * 2 > idx.len()
+    })
+}
+
 fn read<T: Decode>(store: &RetailDatStore, kind: DbType, id: DataId) -> Option<T> {
     let bytes = store.read_typed(kind, id).ok()?;
     T::decode_payload_in(store.era_of(id), id, &bytes).ok()
@@ -138,6 +186,8 @@ struct Sets {
     noses: HashSet<u32>,
     /// The eye, nose and mouth strips' pictures and those they replace.
     strips: HashSet<u32>,
+    /// The eye strips' alone.
+    eyes: HashSet<u32>,
     /// The head models creation's caps swap in: their face pictures rounded, the cap left be.
     caps: HashSet<u32>,
 }
@@ -146,6 +196,43 @@ struct Sets {
 #[must_use]
 pub fn is_head(store: &RetailDatStore, id: DataId) -> bool {
     enabled() && is_player_head(store, id)
+}
+
+/// Whether picture `id` is an eye strip's, whether or not face detail is on.
+#[must_use]
+pub fn is_eye_strip(store: &RetailDatStore, id: DataId) -> bool {
+    sets(store).eyes.contains(&id.0)
+}
+
+/// [`crate::eye_glow::glow_map`].
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn eye_glow_map(
+    store: &RetailDatStore,
+    id: DataId,
+    light: EyeLight,
+) -> Option<TexturePixels> {
+    let (w, h, idx, _, rgb) = indices(store, id)?;
+    let open = opening(w, h, &idx, &rgb);
+    let edge = blur(&along_edges(&open, 2.5), 0.55, false);
+    // How deep in the eye, against its own deepest: a narrow one keeps its colour too.
+    let deep = blur(&open, 1.5, false);
+    let deepest = deep.v.iter().fold(1e-3f32, |m, &d| m.max(d));
+    let mut rgba = vec![0u8; w * h * 4];
+    for i in 0..w * h {
+        let depth = deep.v[i] / deepest;
+        let (shine, white) = match light {
+            EyeLight::Radiant => (1.0, 1.0 - ((depth - WHITE_TO) / WHITE_IN).clamp(0.0, 1.0)),
+            EyeLight::Ember => {
+                let hot = ((depth - EMBER_FROM) / EMBER_IN).clamp(0.0, 1.0);
+                let hot = hot * hot * (3.0 - 2.0 * hot);
+                (EMBER_LIDS + (1.0 - EMBER_LIDS) * hot, 0.0)
+            }
+        };
+        rgba[i * 4] = byte(edge.v[i] * shine);
+        rgba[i * 4 + 1] = byte(edge.v[i] * shine * white);
+        rgba[i * 4 + 3] = 255;
+    }
+    Some(with_levels(w, h, rgba))
 }
 
 fn sets(store: &RetailDatStore) -> &'static Sets {
@@ -159,6 +246,7 @@ fn sets(store: &RetailDatStore) -> &'static Sets {
         let mut mouths = HashSet::new();
         let mut noses = HashSet::new();
         let mut strips = HashSet::new();
+        let mut eyes = HashSet::new();
         let heads = std::cell::RefCell::new(HashSet::new());
         let mut caps = HashSet::new();
         let Some(cg) = read::<CharGen>(store, DbType::CharGen, DataId(0x0E00_0002)) else {
@@ -167,6 +255,7 @@ fn sets(store: &RetailDatStore) -> &'static Sets {
                 heads: HashSet::new(),
                 noses: HashSet::new(),
                 strips: HashSet::new(),
+                eyes: HashSet::new(),
                 caps: HashSet::new(),
             };
         };
@@ -200,6 +289,11 @@ fn sets(store: &RetailDatStore) -> &'static Sets {
                 }
                 for n in &sx.nose_strips {
                     noses.extend(n.1.texture_changes.iter().flat_map(|c| [c.1 .0, c.2 .0]));
+                }
+                for e in &sx.eye_strips {
+                    for od in [&e.objdesc, &e.objdesc_bald] {
+                        eyes.extend(od.texture_changes.iter().flat_map(|c| [c.1 .0, c.2 .0]));
+                    }
                 }
                 let strip_ods = sx
                     .eye_strips
@@ -290,6 +384,7 @@ fn sets(store: &RetailDatStore) -> &'static Sets {
             heads,
             noses,
             strips,
+            eyes,
             caps,
         }
     });
@@ -388,6 +483,54 @@ const BORDER_FADE: f32 = 0.006;
 /// The cosine of the sharpest turn between two triangles that is still rounded over (90 degrees).
 const CREASE: f32 = 0.0;
 
+/// How far below what is worn over it (a patch, a mask) a head's rise stops, metres.
+const COVER_GAP: f32 = 0.001;
+/// How much further a head may rise for each metre off to the side of what is worn over it.
+const COVER_SLOPE: f32 = 0.5;
+/// How high over the head something worn is looked for, metres: past any rise.
+const COVER_REACH: f32 = 0.04;
+/// The furthest a face picture's height moves a point out (half `face_push`'s `FACE_PUSH`), metres.
+const HEIGHT_PUSH: f32 = 0.012;
+
+/// How far the point `at` of a head may rise along `n` and stay under the triangles `cover` worn
+/// over it, those within `spread` to the side counting as over it.
+fn room_under(cover: &[[glam::Vec3; 3]], at: glam::Vec3, n: glam::Vec3, spread: f32) -> f32 {
+    let mut room = f32::MAX;
+    for t in cover {
+        let d = closest_on(t, at) - at;
+        let up = d.dot(n);
+        // What only touches the head here (a cap's seam) lies over none of it.
+        if up > 0.0005 && up < COVER_REACH {
+            let aside = ((d - n * up).length() - spread).max(0.0);
+            room = room.min((up - COVER_GAP).max(0.0) + aside * COVER_SLOPE);
+        }
+        if let Some(up) = crate::asset::mesh::hit(at, n, t) {
+            room = room.min((up - COVER_GAP).max(0.0));
+        }
+    }
+    room
+}
+
+/// The point of triangle `t` nearest `p`.
+fn closest_on(t: &[glam::Vec3; 3], p: glam::Vec3) -> glam::Vec3 {
+    let [a, b, c] = *t;
+    let n = (b - a).cross(c - a);
+    let inside = [(a, b), (b, c), (c, a)]
+        .iter()
+        .all(|(s, e)| (*e - *s).cross(p - *s).dot(n) >= 0.0);
+    if inside && n.length_squared() > 0.0 {
+        return p - n * ((p - a).dot(n) / n.length_squared());
+    }
+    [(a, b), (b, c), (c, a)]
+        .map(|(s, e)| {
+            let along = (p - s).dot(e - s) / (e - s).length_squared().max(1e-12);
+            s + (e - s) * along.clamp(0.0, 1.0)
+        })
+        .into_iter()
+        .min_by(|x, y| x.distance_squared(p).total_cmp(&y.distance_squared(p)))
+        .unwrap_or(a)
+}
+
 /// `mesh` rounded: each triangle cut into `4^levels`, its new points lifted onto the curved
 /// surface the corners' smoothed normals describe, with the picture coordinates kept as they were,
 /// so every face picture lies where it did. Corners at one place share one normal, so neighbouring
@@ -395,7 +538,9 @@ const CREASE: f32 = 0.0;
 /// low byte, how far short it lies of a few millimetres from its picture's border (0 there), and
 /// whether it moves with its picture's height (the `moves` sub-meshes', cut once finer). The
 /// `kept` sub-meshes (a cap's cloth) are left as made and out of the shaping: where the rest meets
-/// them is an open edge, held still, so nothing opens between them.
+/// them is an open edge, held still, so nothing opens between them. Where they lie over the rest (an
+/// eye patch) it rises no further than just below them, and the extra word's top bits carry how much
+/// of the height's push that leaves, kept as how far short of whole.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -541,11 +686,27 @@ fn round_mesh(
             (kb, ka)
         }
     };
+    // What is worn over the head, each triangle with its bounding sphere.
+    let ball = |t: &[glam::Vec3; 3]| {
+        let c = (t[0] + t[1] + t[2]) / 3.0;
+        (c, t.iter().map(|p| p.distance(c)).fold(0.0, f32::max))
+    };
+    let at = |t: &[u32; 3]| t.map(|i| glam::Vec3::from(mesh.vertices[i as usize].position));
+    let worn: Vec<([glam::Vec3; 3], (glam::Vec3, f32))> = mesh
+        .submeshes
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| is_kept(*k))
+        .flat_map(|(_, sm)| mesh.indices[range(sm)].as_chunks::<3>().0)
+        .map(|t| (at(t), ball(&at(t))))
+        .collect();
     // The eye, nose and mouth pictures move with their height (`face_push`), the whole head cut
     // once finer for a beard's or an eye's shape (all alike, so every shared edge meets).
     let levels = levels + u32::from(moves.contains(&true));
     let n = 1u32 << levels;
     let nf = n as f32;
+    // About a new triangle's side: what is worn over part of one holds all its corners.
+    let spread = 0.03 / nf;
     let mut out = MeshData::default();
     for (sk, sm) in mesh.submeshes.iter().enumerate() {
         let smooth_sub = smooth_subs.get(sk).copied().unwrap_or(false);
@@ -616,6 +777,12 @@ fn round_mesh(
                 }
             });
             let lift = v.map(|x| place(x.position));
+            let (mid, reach) = ball(&at(t));
+            let cover: Vec<[glam::Vec3; 3]> = worn
+                .iter()
+                .filter(|(_, (c, r))| c.distance(mid) < r + reach + COVER_REACH)
+                .map(|(t, _)| *t)
+                .collect();
             let base = u32::try_from(out.vertices.len()).unwrap_or(0);
             let mut grid = vec![0u32; ((n + 1) * (n + 1)) as usize];
             let mut next = base;
@@ -636,7 +803,24 @@ fn round_mesh(
                             phong[k] += w[c] * (lin[k] - d * ln[k] * smooth);
                         }
                     }
-                    let pos = std::array::from_fn(|k| lin[k] + ROUNDING * (phong[k] - lin[k]));
+                    let mut rise: [f32; 3] =
+                        std::array::from_fn(|k| ROUNDING * (phong[k] - lin[k]));
+                    let mut short = 0;
+                    if !cover.is_empty() {
+                        // Along the places' normals, the same for every triangle there.
+                        let up = (0..3)
+                            .map(|c| glam::Vec3::from(lift[c].0) * w[c])
+                            .sum::<glam::Vec3>()
+                            .normalize_or_zero();
+                        let room = room_under(&cover, lin.into(), up, spread);
+                        let risen = glam::Vec3::from(rise).dot(up);
+                        if risen > room {
+                            rise = rise.map(|v| v * room / risen);
+                        }
+                        let left = ((room - risen) / HEIGHT_PUSH).clamp(0.0, 1.0);
+                        short = 255 - (left * 255.0) as u32;
+                    }
+                    let pos = std::array::from_fn(|k| lin[k] + rise[k]);
                     let normal = unit(std::array::from_fn(|k| {
                         w[0] * nn[0][k] + w[1] * nn[1][k] + w[2] * nn[2][k]
                     }));
@@ -658,7 +842,10 @@ fn round_mesh(
                         normal,
                         uv,
                         extra: [
-                            (v[0].extra[0] & 0xFF) | ((255 - weight) << 8) | move_bit,
+                            (v[0].extra[0] & 0xFF)
+                                | ((255 - weight) << 8)
+                                | move_bit
+                                | (short << 17),
                             (v[0].extra[1] & !0xFF) | shade.min(255),
                         ],
                     });
@@ -684,7 +871,7 @@ fn round_mesh(
             ..*sm
         });
     }
-    smooth_shade(&mut out);
+    smooth_shade(&mut out, kept);
     out.fit_bounds();
     out
 }
@@ -695,29 +882,27 @@ const SHADE_ROUNDS: usize = 24;
 
 /// The shade baked inside what a head wears (the low byte of each vertex's second extra word),
 /// worked out at the dats' coarse corners, made smooth over the finer cut: each place's averaged
-/// with its neighbours', over the sub-meshes that carry any (the skin), never the hair or cloth.
+/// with its neighbours', over every sub-mesh but the `kept` cloth, those with none of it too, so it
+/// never stops short at a picture's edge.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn smooth_shade(mesh: &mut crate::asset::mesh::MeshData) {
+fn smooth_shade(mesh: &mut crate::asset::mesh::MeshData, kept: &[bool]) {
     let key = |p: [f32; 3]| p.map(|v| (v * 20_000.0).round() as i64);
-    let mut skin = vec![false; mesh.vertices.len()];
-    for sm in &mesh.submeshes {
-        let range = sm.first_index as usize..(sm.first_index + sm.index_count) as usize;
-        let tris = &mesh.indices[range];
-        if tris
-            .iter()
-            .any(|&i| mesh.vertices[i as usize].extra[1] & 0xFF != 0)
-        {
-            for &i in tris {
-                skin[i as usize] = true;
-            }
-        }
-    }
-    if !skin.contains(&true) {
+    if mesh.vertices.iter().all(|v| v.extra[1] & 0xFF == 0) {
         return;
+    }
+    let mut skin = vec![false; mesh.vertices.len()];
+    for (k, sm) in mesh.submeshes.iter().enumerate() {
+        if kept.get(k).copied().unwrap_or(false) {
+            continue;
+        }
+        let range = sm.first_index as usize..(sm.first_index + sm.index_count) as usize;
+        for &i in &mesh.indices[range] {
+            skin[i as usize] = true;
+        }
     }
     // The places on the skin, their neighbours and their shade.
     let mut place: HashMap<[i64; 3], usize> = HashMap::new();
