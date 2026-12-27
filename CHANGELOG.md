@@ -7,6 +7,39 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-27
+
+### Added
+
+- On DreamWeave, the health bars over the monsters and pets near you are live, as they are on an Empyrean world. Your selection's bar still comes from the server's answer for it. This needs DreamWeave's own update that sends the health. Until the server has it, only your selection shows its health, as before.
+- On DreamWeave, the DreamWeave window's Quests page has a Kill Tasks view. It lists your kill tasks by where they stand, with their counts, their NPCs and the time until you can take one again. Directions shows the way to a task's NPC. The view appears when the server sends your kill tasks.
+- On DreamWeave, the Activity card lists your kill tasks in progress with their counts, and how many are ready to turn in. Right-click the section to put it away until you take another.
+- On DreamWeave, when a quest step has parts you can do in any order, each part with a known place has its own Directions button.
+
+### Changed
+
+- On DreamWeave, a random quest is offered to you first, with its levels and rewards. You can accept it, pick another or close the offer.
+- On DreamWeave, Find Quests shows a quest's best levels as a range when the server gives one.
+- Big battles run more smoothly again, above all when waves of monsters come at a crowd that is casting. Spell effects, the monsters and everything round them take less work to draw, and so does each message from the server. The short pause when new kinds of monsters first come into view is much smaller. The picture looks the same.
+- On DreamWeave, the headings, buttons, labels and tooltip titles of the DreamWeave window are in title case, such as In the Bank, Sort by Level and Daily Reset.
+- Target and Attackers, the choice Health Bars starts on, now shows a bar over all the monsters near you, whether or not they have hit you. It used to show one only over your target and what had hit you in the last 20 seconds. All Nearby adds pets, and other players on an Empyrean world. On a world that sends only your selection's health, the other monsters show their name and, once you have assessed them, their level.
+- On DreamWeave, RynthSuite and plugins know the health of the monsters you have not selected, from the server. Auto-Combat goes by it when it picks the weakest monster, chooses a drain and judges whether a monster is about to die. The wobjectgethealth expression in a meta reads it too.
+- RynthSuite says in the chat and the log when it gives up on a debuff for a monster, and whether that was for resists and fizzles or for being out of range. The log also has a line each time a debuff is resisted, fizzles or is out of range, and Show Casting puts those in the chat.
+
+### Fixed
+
+- With Volumetric Smoke on, a frost elemental's snow could stop the graphics driver on AMD Radeon graphics. Snow, acid, dust, dark whirls, swamp wisps and a Shadow's crown smoke now each have a shader of their own, as steam, smoke and fumes did. They also take less work to draw.
+- On DreamWeave, the mule's Effigies view shows the body your mule really took. DreamWeave can refuse a switch made too soon after another, and the view marked the new effigy Active anyway. Now Use waits until your mule can switch again, and after each switch Pyreal checks which body your mule wears. An effigy the server saved for later says Next summon.
+- Raising a vital twice quickly while its current value changed could spend experience on only part of a point. The raise buttons now wait for the new price, and those of attributes and skills do too.
+- RynthSuite notices when a monster resists Corrosion or Corruption from far away, and casts it again. These two fly to the monster, so the resist arrives late, and it was missed or put down to the next debuff cast. Auto-Combat now waits the moment it takes them to arrive before it casts anything else.
+- RynthSuite casts a debuff that fizzled again before it attacks, as it does one that was resisted. It used to attack for 5 seconds first. As in RynthAi, fizzles and resists count together toward the three tries.
+- RynthSuite tries a resisted debuff again when the fight comes back to a monster after another one, as RynthAi does. It used to leave the debuff off that monster for five minutes.
+- RynthSuite counts a debuff that was out of range apart from the resists. After three times out of range it still gives up on that debuff, until the monster comes nearer or five minutes pass.
+
+### Thanks
+
+- vicomte found why a frost elemental's snow stopped Radeon graphics and made the fix.
+
 ## [0.6.0] - 2026-12-26
 
 ### Added
@@ -2971,7 +3004,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.1
 [0.6.0]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.0
 [0.5.7]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.7
 [0.5.7-preview.2]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.7-preview.2
