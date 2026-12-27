@@ -7,7 +7,7 @@ use pyreal_engine::puffs::{
     half_bodies, half_size, half_slot, screen_share, ACID, DUST, GAS, HALF_BODIES, HALF_COLUMNS,
     HALF_FROM, HALF_PIXELS, HALF_SHIFT, OUTLINE_WIDEN, SMOKE, SNOW, STEAM, VORTEX, WISP,
 };
-use pyreal_engine::puffs::{marched_alone, MARCHED_ALONE};
+use pyreal_engine::puffs::{marched_alone, KIND_NAMES, MARCHED_ALONE};
 use pyreal_engine::renderer::source;
 use pyreal_engine::Camera;
 use pyreal_primitives::num::math;
@@ -204,6 +204,15 @@ fn each_kind_marched_alone_has_a_shader_of_its_own() {
             .unwrap_or_else(|e| panic!("{entry} for kind {kind}: {e:?}"));
         }
     }
-    assert_eq!(marched_alone(ACID), None);
-    assert_eq!(marched_alone(WISP), None);
+}
+
+/// No kind is left to a shader that holds them all, which hung Radeon cards: every kind has its
+/// own, at its own number.
+#[test]
+fn every_kind_is_marched_alone() {
+    for (k, name) in KIND_NAMES.iter().enumerate() {
+        let kind = u8::try_from(k).expect("a few kinds");
+        assert_eq!(marched_alone(kind), Some(k), "{name}");
+    }
+    assert_eq!(MARCHED_ALONE.len(), KIND_NAMES.len());
 }

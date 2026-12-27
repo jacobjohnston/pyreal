@@ -7,6 +7,10 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+### Fixed
+
+- A frost elemental's snow no longer stops the graphics driver on AMD Radeon graphics with Volumetric Smoke on. Its snow, and the acid, dust, dark whirls, swamp wisps and crown smoke that were drawn the same way, are each drawn by a shader of their own, as steam, smoke and fumes already were.
+
 ## [0.5.7] - 2026-12-24
 
 ### Added

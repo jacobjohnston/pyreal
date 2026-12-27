@@ -791,13 +791,20 @@ pub struct View<'a> {
 
 /// `puffs.wgsl`'s `PUFF_ONLY` for each of [`crate::puffs::MARCHED_ALONE`].
 #[allow(clippy::cast_lossless)] // a kind's number, in a const
-const PUFF_ALONE: [&[(&str, f64)]; 6] = [
+const PUFF_ALONE: [&[(&str, f64)]; crate::puffs::MARCHED_ALONE.len()] = [
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[0] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[1] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[2] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[3] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[4] as f64)],
     &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[5] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[6] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[7] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[8] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[9] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[10] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[11] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[12] as f64)],
 ];
 
 /// The drawn pixels a level's mean triangle edge must cover before it gives way to the next: the
@@ -1917,15 +1924,13 @@ pub struct Renderer {
     /// Liquid balls ([`crate::particles::Look::Blob`]).
     blob_pipeline: wgpu::RenderPipeline,
     haze_pipeline: wgpu::RenderPipeline,
-    /// Vapour, a volume a body ([`crate::particles::Look::Puff`]): in the ice stage, and among the
-    /// sorted translucent.
+    /// Vapour, a volume a body ([`crate::particles::Look::Puff`]), every kind in one shader: only
+    /// in the ice stage under [`Self::oit`], which draws all the bodies at once.
     puff_pipeline: wgpu::RenderPipeline,
-    /// The big vapour bodies marched at half size ([`crate::puffs::half_bodies`]).
-    puff_half_pipeline: wgpu::RenderPipeline,
-    puff_sorted_pipeline: wgpu::RenderPipeline,
-    /// [`crate::puffs::MARCHED_ALONE`]'s pipelines, at half size and among the translucent.
-    puff_half_alone: Vec<wgpu::RenderPipeline>,
+    /// [`crate::puffs::MARCHED_ALONE`]'s pipelines among the sorted translucent, and at half size
+    /// ([`crate::puffs::half_bodies`]; none for a kind never marched so).
     puff_sorted_alone: Vec<wgpu::RenderPipeline>,
+    puff_half_alone: Vec<Option<wgpu::RenderPipeline>>,
     /// The summed vapour's ([`crate::vapour`]), none where it is all marched: the balls' light, the
     /// bodies summed small, and the small picture laid in.
     vapour_pipelines: Vec<wgpu::RenderPipeline>,
@@ -3695,8 +3700,8 @@ impl Renderer {
         };
         let puff = |label, sorted, only| puff_with(label, sorted, "vs_puff", "fs_puff", only);
         let puff_pipeline = puff("puffs", false, &[]);
-        let puff_sorted_pipeline = puff("puffs sorted", true, &[]);
-        // The kinds marched alone, each by its own: a shader holding one kind's code is lighter.
+        // Each kind by its own: a shader holding one kind's code is lighter, and the one holding
+        // them all hangs Radeon cards ([`crate::puffs::MARCHED_ALONE`]).
         let puff_sorted_alone: Vec<_> = PUFF_ALONE
             .iter()
             .map(|only| puff("puffs sorted, one kind", true, only))
@@ -3797,8 +3802,11 @@ impl Renderer {
                 vapour_noise.size(),
             );
         }
-        let puff_half_pipeline = puff_half(&[]);
-        let puff_half_alone: Vec<_> = PUFF_ALONE.iter().map(|only| puff_half(only)).collect();
+        let puff_half_alone: Vec<_> = PUFF_ALONE
+            .iter()
+            .zip(crate::puffs::MARCHED_ALONE)
+            .map(|(only, kind)| crate::puffs::halves(kind).then(|| puff_half(only)))
+            .collect();
         // The lamps' rays: the G-buffer's depth and normals, the world's top level, the
         // shadows out, the lamps and the slots they are traced for.
         let ray_slots = device.create_buffer(&wgpu::BufferDescriptor {
@@ -4722,9 +4730,10 @@ impl Renderer {
             blob_pipeline: blob_pipeline.wait(),
             haze_pipeline: haze_pipeline.wait(),
             puff_pipeline: puff_pipeline.wait(),
-            puff_half_pipeline: puff_half_pipeline.wait(),
-            puff_sorted_pipeline: puff_sorted_pipeline.wait(),
-            puff_half_alone: puff_half_alone.into_iter().map(|p| p.wait()).collect(),
+            puff_half_alone: puff_half_alone
+                .into_iter()
+                .map(|p| p.map(|p| p.wait()))
+                .collect(),
             vapour_pipelines: vapour_pipelines.into_iter().map(|p| p.wait()).collect(),
             vapour_noise,
             puff_sorted_alone: puff_sorted_alone.into_iter().map(|p| p.wait()).collect(),
@@ -7602,7 +7611,6 @@ impl Renderer {
             pass.set_bind_group(1, &self.scene_group, &[]);
             pass.set_bind_group(2, &material_group, &[]);
             pass.set_bind_group(3, &t.vapour_light_group, &[]);
-            pass.set_pipeline(&self.puff_half_pipeline);
             let (w, h) = (t.width.div_ceil(2).max(1), t.height.div_ceil(2).max(1));
             #[allow(clippy::cast_precision_loss)] // a frame's size
             for &(run, quarter) in &half_runs {
@@ -7612,10 +7620,12 @@ impl Renderer {
                 }
                 let alone = view
                     .particles
-                    .and_then(|p| crate::puffs::marched_alone(p.run_kind(run)));
-                pass.set_pipeline(
-                    alone.map_or(&self.puff_half_pipeline, |k| &self.puff_half_alone[k]),
-                );
+                    .and_then(|p| crate::puffs::marched_alone(p.run_kind(run)))
+                    .and_then(|k| self.puff_half_alone[k].as_ref());
+                let Some(alone) = alone else {
+                    continue;
+                };
+                pass.set_pipeline(alone);
                 let (x, y) = crate::puffs::half_slot(t.width, t.height, quarter);
                 pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
                 pass.draw(0..6, first..first + count);
@@ -7716,10 +7726,10 @@ impl Renderer {
                     let alone = view
                         .particles
                         .and_then(|p| crate::puffs::marched_alone(p.run_kind(runs[r - 1])));
-                    pass.set_pipeline(
-                        alone.map_or(&self.puff_sorted_pipeline, |k| &self.puff_sorted_alone[k]),
-                    );
-                    pass.draw(0..6, first..first + count);
+                    if let Some(k) = alone {
+                        pass.set_pipeline(&self.puff_sorted_alone[k]);
+                        pass.draw(0..6, first..first + count);
+                    }
                     current = None;
                     continue;
                 }
