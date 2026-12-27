@@ -105,6 +105,76 @@ fn blip_kind(v: &impl GameView, r: &pyreal_client_contract::view::RadarEntry) ->
     }
 }
 
+/// The Mules and summoned creatures among `targets`, and whether each is the player's own:
+/// those with an `owner`, and on DreamWeave a Mule by its name, the player's by `own_mule`.
+fn pets_near(
+    targets: &[Blip],
+    player: pyreal_primitives::ObjectId,
+    own_mule: Option<&str>,
+    owner: impl Fn(pyreal_primitives::ObjectId) -> Option<pyreal_primitives::ObjectId>,
+) -> std::collections::HashMap<pyreal_primitives::ObjectId, bool> {
+    use crate::ui::panels::dreamweave::mule::is_fighter;
+    targets
+        .iter()
+        .filter(|t| matches!(t.kind, BlipKind::Creature | BlipKind::Npc))
+        .filter_map(|t| {
+            let of = owner(t.id);
+            let mule = own_mule.filter(|_| is_fighter(&t.name));
+            let own = of == Some(player) || mule == Some(t.name.as_str());
+            (of.is_some() || mule.is_some()).then_some((t.id, own))
+        })
+        .collect()
+}
+
+/// The first object with one of `names` among those about the player, taking the names in
+/// order: in the world and no player, though the interface may hide it. The player's mule is
+/// named one way as a fighter and another as the storage it opens in town.
+fn mule_near(
+    objects: &[pyreal_client_contract::view::RadarEntry],
+    names: &[String],
+    name: impl Fn(pyreal_primitives::ObjectId) -> String,
+) -> Option<pyreal_primitives::ObjectId> {
+    let near: Vec<(pyreal_primitives::ObjectId, String)> = objects
+        .iter()
+        .filter(|r| !r.is_self && !r.is_player && r.in_world)
+        .map(|r| (r.id, name(r.id)))
+        .collect();
+    names
+        .iter()
+        .find_map(|n| near.iter().find(|(_, named)| named == n))
+        .map(|(id, _)| *id)
+}
+
+/// Those of `pets` that the game's radar leaves out (a server sends a summon as never shown), in
+/// the kinds the dungeon map draws them in.
+fn radar_pets(
+    targets: &[Blip],
+    blips: &[Blip],
+    pets: &std::collections::HashMap<pyreal_primitives::ObjectId, bool>,
+    bits: &std::collections::HashMap<pyreal_primitives::ObjectId, u32>,
+    selection: Option<pyreal_primitives::ObjectId>,
+) -> Vec<Blip> {
+    use crate::ui::awareness::{classic_look, mark_of};
+    targets
+        .iter()
+        .filter(|t| pets.contains_key(&t.id) && !blips.iter().any(|b| b.id == t.id))
+        .map(|t| {
+            let mark = mark_of(t.kind, bits.get(&t.id).copied().unwrap_or(0), false);
+            let (shape, colour) = classic_look(mark);
+            Blip {
+                kind: if Some(t.id) == selection {
+                    BlipKind::Selected
+                } else {
+                    t.kind
+                },
+                colour,
+                shape: shape as u8,
+                ..t.clone()
+            }
+        })
+        .collect()
+}
+
 /// The player's corpses in the world and the last outside death the game keeps, for the corpse
 /// marker.
 fn corpse_state<S: Shell>(cx: &crate::runtime::Cx<'_, S>, v: &impl GameView, g: &mut GameState) {
@@ -372,6 +442,8 @@ pub fn snapshot<S: Shell>(
     }
     g.unassigned_xp = u64::try_from(v.available_experience()).unwrap_or(0);
     g.luminance = v.luminance();
+    g.luminance_earned = v.luminance_earned();
+    // DreamWeave's total counts banked pyreals too: `GameState::pyreals_note` says so.
     g.pyreals = v
         .int_stat(me, int::COIN_VALUE)
         .and_then(|c| u64::try_from(c).ok())
@@ -404,6 +476,7 @@ pub fn snapshot<S: Shell>(
     {
         use pyreal_ui_logic::radar as retail;
         let objects = v.radar_objects();
+        let player = me;
         let me = objects.iter().find(|r| r.is_self);
         g.radar_range = retail::radar_range(v.player_outside());
         g.blips = objects
@@ -438,11 +511,35 @@ pub fn snapshot<S: Shell>(
             |r| blip_kind(&v, r),
             |id| v.name(id).unwrap_or_default().to_owned(),
         );
+        let world = cx.model();
+        let owner = |id| {
+            let of = world.weenie(id)?.pwd.pet_owner;
+            of.filter(|o| o.0 != 0)
+        };
+        let own_mule = crate::ui::panels::dreamweave::on_dreamweave(&g)
+            .then(|| crate::ui::panels::dreamweave::mule::fighter_name(&g.name));
+        g.pets_near = pets_near(&g.targets, player, own_mule.as_deref(), owner);
+        g.mule_near = own_mule.as_ref().and_then(|fighter| {
+            let names = [
+                fighter.clone(),
+                crate::ui::panels::dreamweave::mule::vault_name(&g.name),
+            ];
+            mule_near(objects, &names, |id| {
+                v.name(id).unwrap_or_default().to_owned()
+            })
+        });
+        g.radar_pets = radar_pets(
+            &g.targets,
+            &g.blips,
+            &g.pets_near,
+            &g.blip_bits,
+            v.selection(),
+        );
     }
     g.player_module_strings = v.player_module_strings();
-    // The shortcut bar's eighteen slots.
-    for slot in 0..18u32 {
-        if let Some(id) = v.shortcut(slot) {
+    // The shortcut bar's slots: the game's eighteen, and those past them.
+    for slot in 0..crate::ui::panels::command_buttons::BAR_SLOTS {
+        if let Some(id) = cx.shortcut_at(slot as usize) {
             g.shortcuts.push(Shortcut {
                 index: slot,
                 name: v.name(id).unwrap_or_default().to_owned(),
@@ -797,7 +894,7 @@ pub const fn name_fade(outside: bool) -> NameFade {
 pub const NAMEPLATE_RANGE: f32 = NAME_FADE_OUTDOORS.gone;
 
 /// The objects whose names may show over them this frame: each blip within range that is not a
-/// thing.
+/// thing, and each quest giver, whose mark shows as far as the radar reaches.
 #[must_use]
 pub fn nameplate_candidates(state: &GameState) -> Vec<pyreal_primitives::ObjectId> {
     // The selection is marked wherever it is and whatever it is: a door, a corpse or a thing on
@@ -809,6 +906,7 @@ pub fn nameplate_candidates(state: &GameState) -> Vec<pyreal_primitives::ObjectI
             b.kind == BlipKind::Selected
                 || (b.dx * b.dx + b.dy * b.dy <= NAMEPLATE_RANGE * NAMEPLATE_RANGE
                     && b.kind != BlipKind::Item)
+                || state.quest_givers.contains_key(&b.id)
         })
         .map(|b| b.id)
         .collect();
@@ -862,12 +960,13 @@ pub type Projections = std::collections::BTreeMap<
 >;
 
 /// Where the point over each object's body that its name stands on is on screen, as the shell
-/// projected it.
-pub type Tops = std::collections::BTreeMap<pyreal_primitives::ObjectId, (f32, f32)>;
+/// projected it, and its depth (0 at the near plane, 1 at the far), where that is known.
+pub type Tops = std::collections::BTreeMap<pyreal_primitives::ObjectId, (f32, f32, Option<f32>)>;
 
 /// The names over the people and creatures near the player: each blip within range whose box is
 /// on screen, standing on the point over its body that `tops` gives; on the top of its box where
-/// that is not known.
+/// that is not known. The furthest from the camera is first, so what stands over a nearer one is
+/// drawn over it, and the selection last.
 pub fn nameplates(
     v: &impl GameView,
     state: &GameState,
@@ -878,8 +977,14 @@ pub fn nameplates(
 ) -> Vec<crate::ui::game::Nameplate> {
     let selected = state.target.as_ref().map(|t| t.id);
     let outside = v.player_outside();
-    nameplate_candidates(state)
-        .into_iter()
+    let mut ids = nameplate_candidates(state);
+    let depth = |id: &pyreal_primitives::ObjectId| tops.get(id).and_then(|t| t.2).unwrap_or(0.0);
+    let key = |id: &pyreal_primitives::ObjectId| (Some(*id) == selected, -depth(id));
+    ids.sort_by(|a, b| {
+        let (a, b) = (key(a), key(b));
+        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+    });
+    ids.into_iter()
         .filter_map(|id| {
             let kind = if Some(id) == selected {
                 BlipKind::Selected
@@ -902,7 +1007,7 @@ pub fn nameplates(
             // box's top, centred on the origin where that is known (the box swings with what it
             // holds and how it stands).
             #[allow(clippy::cast_precision_loss)]
-            let (x, y) = tops.get(&id).copied().unwrap_or_else(|| {
+            let (x, y) = tops.get(&id).map(|t| (t.0, t.1)).unwrap_or_else(|| {
                 (
                     origins
                         .get(&id)
@@ -987,6 +1092,7 @@ pub fn examined(
         level: ex::level_value(p.level),
         rows: Vec::new(),
         misc: Vec::new(),
+        misc_all: None,
         kind: None,
         heritage: None,
         profession: None,
@@ -1083,15 +1189,17 @@ pub fn examined(
                 .enumerate()
                 .map(|(i, (l, v))| (l, v, colours.get(i).copied().unwrap_or(0)))
                 .collect();
-            let misc = if pane == ExaminePane::Character {
-                ex::char_misc_rows(&p)
+            let (misc, all) = if pane == ExaminePane::Character {
+                (ex::char_misc_rows(&p), ex::char_misc_rows_all(&p))
             } else {
-                ex::creature_misc_rows(&p)
+                (ex::creature_misc_rows(&p), ex::creature_misc_rows_all(&p))
             };
-            e.misc = misc
-                .into_iter()
-                .map(|m| (m.label, m.value, m.color))
-                .collect();
+            let cells = |rows: Vec<ex::MiscRow>| -> Vec<(String, String, u8)> {
+                let rows = rows.into_iter();
+                rows.map(|m| (m.label, m.value, m.color)).collect()
+            };
+            e.misc_all = (all != misc).then(|| cells(all));
+            e.misc = cells(misc);
             if pane == ExaminePane::Character {
                 e.heritage = p.gender_heritage_display.clone();
                 e.profession = p.profession.clone();
@@ -1312,18 +1420,22 @@ fn local_clock(offset_secs: i32) -> Option<String> {
     Some(format!("{h12}:{m:02} {half}"))
 }
 
-/// The next level that grants skill credits. DreamWeave's levels go on past the table, so the
-/// table can't say there are none.
+/// The next level that grants skill credits. DreamWeave's levels go on past the table, with a
+/// credit every 25 levels from level 300.
 fn next_skill_credit(level_credits: &[u32], g: &GameState) -> crate::ui::game::NextSkillCredit {
     use crate::ui::game::NextSkillCredit;
+    use pyreal_rules::advancement;
     if level_credits.is_empty() || g.level == 0 {
         return NextSkillCredit::Unknown;
     }
-    match pyreal_rules::advancement::next_skill_credit(level_credits, g.level) {
-        Some((level, credits)) => NextSkillCredit::At { level, credits },
-        None if crate::ui::panels::dreamweave::on_dreamweave(g) => NextSkillCredit::Unknown,
-        None => NextSkillCredit::None,
-    }
+    let next = if crate::ui::panels::dreamweave::on_dreamweave(g) {
+        advancement::next_skill_credit_past_table(level_credits, g.level)
+    } else {
+        advancement::next_skill_credit(level_credits, g.level)
+    };
+    next.map_or(NextSkillCredit::None, |(level, credits)| {
+        NextSkillCredit::At { level, credits }
+    })
 }
 
 /// The level table shared between frames, copied only when it changes.
@@ -1348,7 +1460,7 @@ mod tests {
 
     /// No table says nothing, and on DreamWeave the table's end isn't the last credit.
     #[test]
-    fn the_next_skill_credit_is_unknown_without_a_table_and_past_dreamweave_s() {
+    fn the_next_skill_credit_is_unknown_without_a_table_and_goes_on_past_dreamweave_s() {
         use crate::ui::game::NextSkillCredit;
         let table = [0, 0, 1, 1];
         let mut g = GameState {
@@ -1366,7 +1478,51 @@ mod tests {
         g.level = 3;
         assert_eq!(next_skill_credit(&table, &g), NextSkillCredit::None);
         g.server_id = Some(crate::ui::panels::dreamweave::ID.to_owned());
-        assert_eq!(next_skill_credit(&table, &g), NextSkillCredit::Unknown);
+        assert_eq!(
+            next_skill_credit(&table, &g),
+            NextSkillCredit::At {
+                level: 28,
+                credits: 1
+            },
+            "25 levels past the table's last"
+        );
+        // The game's table ends at 275: 300 is next from there, and 325 from 300.
+        let table = vec![0; 276];
+        for (level, at) in [(275, 300), (299, 300), (300, 325)] {
+            g.level = level;
+            assert_eq!(
+                next_skill_credit(&table, &g),
+                NextSkillCredit::At {
+                    level: at,
+                    credits: 1
+                }
+            );
+        }
+        assert_eq!(next_skill_credit(&[], &g), NextSkillCredit::Unknown);
+    }
+
+    /// The interface's chart past the table and the rules' one plugins read are the same chart.
+    #[test]
+    fn the_interface_and_the_rules_agree_on_the_levels_past_the_table() {
+        use crate::ui::panels::dreamweave::xp;
+        use pyreal_rules::advancement::{level_span_past_table, PAST_TABLE_TOTAL_CAP};
+        assert_eq!(xp::TOTAL_CAP, PAST_TABLE_TOTAL_CAP);
+        let mut retail = vec![0u64; 273];
+        retail.extend([184_493_669_177, 187_835_858_847, 191_226_310_247]);
+        let flat = [0, 10, 20];
+        for table in [&retail[..], &flat[..], &[][..], &[0, 10][..]] {
+            for level in [
+                0, 1, 2, 3, 200, 274, 275, 276, 300, 344, 999, 5_000, 100_000,
+            ] {
+                let total = 600_303_541_190;
+                assert_eq!(
+                    xp::past_table(table, total, level),
+                    level_span_past_table(table, total, level),
+                    "level {level} of a table of {}",
+                    table.len()
+                );
+            }
+        }
     }
 
     #[test]
@@ -1409,6 +1565,35 @@ mod tests {
         }
         let e = examined(&View, ObjectId(0x5000_0002)).unwrap();
         assert_eq!(e.pk.as_deref(), Some("Free Player Killer"));
+    }
+
+    #[test]
+    fn the_ratings_the_game_s_panel_leaves_out_are_kept_beside_its_own_rows() {
+        use pyreal_client_contract::view::AppraisalView;
+        use pyreal_primitives::ObjectId;
+        #[derive(Debug)]
+        struct View(Option<i32>);
+        impl GameView for View {
+            fn name(&self, _: ObjectId) -> Option<&str> {
+                Some("Drudge")
+            }
+            fn appraisal(&self, _: ObjectId) -> Option<AppraisalView> {
+                let mut p = AppraisalView {
+                    creature: true,
+                    nether_resist_rating: self.0,
+                    ..AppraisalView::default()
+                };
+                p.ratings[0] = Some(4);
+                Some(p)
+            }
+        }
+        let has = |rows: &[(String, String, u8)]| rows.iter().any(|r| r.0 == "Crit/Nether");
+        let e = examined(&View(Some(3)), ObjectId(0x7000_0002)).unwrap();
+        assert!(!has(&e.misc), "the game's rows are as they were");
+        assert!(e.misc_all.as_deref().is_some_and(has));
+        // With none of the four there is no second list to show.
+        let e = examined(&View(None), ObjectId(0x7000_0002)).unwrap();
+        assert_eq!(e.misc_all, None);
     }
 
     #[test]
@@ -1585,6 +1770,107 @@ mod tests {
     }
 
     #[test]
+    fn the_player_s_mule_is_found_by_its_name_though_the_interface_hides_it() {
+        use pyreal_client_contract::view::RadarEntry;
+        use pyreal_primitives::ObjectId;
+        let entry = |id: u32, bitfield: u32| RadarEntry {
+            id: ObjectId(id),
+            bitfield,
+            in_world: true,
+            ..RadarEntry::default()
+        };
+        let name = |id: ObjectId| match id.0 {
+            1..=3 => "Tester's Mule".to_owned(),
+            4 => "Borin's Mule".to_owned(),
+            5 => "Tester's Vault".to_owned(),
+            _ => String::new(),
+        };
+        let names = ["Tester's Mule".to_owned(), "Tester's Vault".to_owned()];
+        // A player of that name is no mule, nor is one that has left the world.
+        let objects = [
+            RadarEntry {
+                is_player: true,
+                ..entry(1, 0)
+            },
+            RadarEntry {
+                in_world: false,
+                ..entry(2, 0)
+            },
+            entry(4, 0),
+            entry(3, bits::UI_HIDDEN),
+        ];
+        assert_eq!(mule_near(&objects, &names, name), Some(ObjectId(3)));
+        assert_eq!(mule_near(&objects[..3], &names, name), None);
+        // In town it is the storage it opens; the fighter comes first where both stand.
+        let town = [entry(4, 0), entry(5, 0)];
+        assert_eq!(mule_near(&town, &names, name), Some(ObjectId(5)));
+        let both = [entry(5, 0), entry(3, 0)];
+        assert_eq!(mule_near(&both, &names, name), Some(ObjectId(3)));
+    }
+
+    #[test]
+    fn mules_and_summons_kept_off_the_radar_come_with_the_dungeon_map_s_marks() {
+        use crate::ui::awareness::{classic_look, Mark};
+        use pyreal_primitives::ObjectId;
+        let thing = |id: u32, kind: BlipKind, name: &str| Blip {
+            id: ObjectId(id),
+            dx: 1.0,
+            dy: 2.0,
+            kind,
+            colour: 0,
+            shape: 0,
+            name: name.into(),
+        };
+        let targets = [
+            thing(1, BlipKind::Npc, "Tester's Mule"),
+            thing(2, BlipKind::Creature, "Tester's Wisp"),
+            thing(3, BlipKind::Npc, "Borin's Mule"),
+            // The game's radar shows it already.
+            thing(4, BlipKind::Creature, "Borin's Wisp"),
+            // Nobody's, a player by the Mule's name, and a thing with an owner.
+            thing(5, BlipKind::Creature, "Hidden Lurker"),
+            thing(6, BlipKind::Player, "Tester's Mule"),
+            thing(7, BlipKind::Item, "Borin's Chest"),
+        ];
+        let (me, borin) = (ObjectId(100), ObjectId(200));
+        let near = |own_mule: Option<&str>| {
+            pets_near(&targets, me, own_mule, |id| match id.0 {
+                2 => Some(me),
+                4 | 7 => Some(borin),
+                _ => None,
+            })
+        };
+        let pets = near(Some("Tester's Mule"));
+        let mut sorted: Vec<(u32, bool)> = pets.iter().map(|(id, own)| (id.0, *own)).collect();
+        sorted.sort_unstable();
+        assert_eq!(sorted, [(1, true), (2, true), (3, false), (4, false)]);
+        assert_eq!(
+            near(None).len(),
+            2,
+            "a Mule by its name on DreamWeave alone"
+        );
+
+        let blips = [targets[3].clone()];
+        let shown = radar_pets(
+            &targets,
+            &blips,
+            &pets,
+            &Default::default(),
+            Some(ObjectId(2)),
+        );
+        let ids: Vec<u32> = shown.iter().map(|b| b.id.0).collect();
+        assert_eq!(ids, [1, 2, 3]);
+        for b in &shown {
+            let (kind, mark) = match b.id.0 {
+                2 => (BlipKind::Selected, Mark::Monster),
+                _ => (BlipKind::Npc, Mark::Person),
+            };
+            let (shape, colour) = classic_look(mark);
+            assert_eq!((b.kind, b.shape, b.colour), (kind, shape as u8, colour));
+        }
+    }
+
+    #[test]
     fn a_selection_just_picked_up_is_not_marked_where_it_lay() {
         let coin = pyreal_primitives::ObjectId(0x8000_0042);
         let mut state = GameState {
@@ -1712,6 +1998,64 @@ mod tests {
         };
         assert!((nearness_at(true) - 1.0).abs() < 1e-6, "outdoors: whole");
         assert!(nearness_at(false).abs() < 1e-6, "indoors: gone");
+    }
+
+    /// Names and marks overlap as the bodies they stand over do: the nearest to the camera is last,
+    /// drawn over the rest, whatever order the radar has them in.
+    #[test]
+    fn the_nearest_name_is_drawn_over_the_ones_behind_it() {
+        use pyreal_primitives::ObjectId;
+        #[derive(Debug)]
+        struct Town;
+        impl GameView for Town {
+            fn name(&self, _: ObjectId) -> Option<&str> {
+                Some("Aun Laria")
+            }
+            fn player_outside(&self) -> bool {
+                true
+            }
+        }
+        let depths = [(1, 0.991), (2, 0.998), (3, 0.985), (4, 0.995)];
+        let id = |n: u32| ObjectId(0x7000_0000 + n);
+        let mut state = GameState {
+            blips: depths
+                .iter()
+                .map(|&(n, _)| crate::ui::game::Blip {
+                    id: id(n),
+                    dx: 0.0,
+                    dy: 10.0,
+                    kind: BlipKind::Npc,
+                    colour: 0,
+                    shape: 0,
+                    name: "Aun Laria".into(),
+                })
+                .collect(),
+            ..GameState::default()
+        };
+        let on_screen = pyreal_client_contract::target::Projection::OnScreen((900, 400, 940, 500));
+        let order = |state: &GameState| -> Vec<_> {
+            nameplates(
+                &Town,
+                state,
+                &depths.iter().map(|&(n, _)| (id(n), on_screen)).collect(),
+                &std::collections::BTreeMap::new(),
+                &depths
+                    .iter()
+                    .map(|&(n, z)| (id(n), (920.0, 400.0, Some(z))))
+                    .collect(),
+                &std::collections::BTreeMap::new(),
+            )
+            .iter()
+            .map(|p| p.id)
+            .collect()
+        };
+        assert_eq!(order(&state), [2, 4, 1, 3].map(id));
+        // The selection's is over them all.
+        state.target = Some(crate::ui::game::Target {
+            id: id(4),
+            ..Default::default()
+        });
+        assert_eq!(order(&state), [2, 1, 3, 4].map(id));
     }
 
     #[test]

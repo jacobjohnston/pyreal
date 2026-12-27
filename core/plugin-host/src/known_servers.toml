@@ -24,7 +24,8 @@ multi_client = "allow"   # two accounts at once are allowed
 text = "This server does not allow automation."
 """
 
-# No policy: DreamWeave publishes none. Its row turns on RynthSuite's DreamWeave window.
+# No policy: DreamWeave publishes none. Its row turns on RynthSuite's DreamWeave window. The
+# server's own switch for automation is asked in the world (src/server_switch.rs).
 [[server]]
 id = "dreamweave"
 name = "DreamWeave"

@@ -1421,6 +1421,19 @@ impl GameView for HudView<'_> {
         (int64(AVAILABLE_LUMINANCE), int64(MAXIMUM_LUMINANCE))
     }
 
+    /// Int64 quality 9102, where a server sends it.
+    fn luminance_earned(&self) -> Option<i64> {
+        /// The luminance earned this login, as some servers count it for the client.
+        const LUMINANCE_EARNED_THIS_SESSION: u32 = 9102;
+        match self.player_desc()?.get(pyreal_client_model::StatKey::new(
+            pyreal_client_model::StatType::Int64,
+            LUMINANCE_EARNED_THIS_SESSION,
+        )) {
+            Some(pyreal_client_model::StatValue::Int64(n)) => Some(n),
+            _ => None,
+        }
+    }
+
     /// The name text's source.
     ///
     /// The client reads the player's object name first, then falls back to string property 1 on
@@ -1894,8 +1907,8 @@ impl GameView for HudView<'_> {
     /// and the retired retail UI could not depend on `pyreal-client-model` or on a dat table.
     ///
     /// The arithmetic returns zero when sharing is disabled, uses the member count for an even
-    /// split, or divides this member's level proportion by the fellowship total. It then multiplies
-    /// by 100 and truncates toward zero.
+    /// split (by the server's fellowship rules), or divides this member's level proportion by the
+    /// fellowship total. It then multiplies by 100 and truncates toward zero.
     ///
     /// With no experience table loaded the third arm cannot be taken and the share reads `0`,
     /// which is the same number the *share off* arm produces — the two are not distinguishable in
@@ -1920,9 +1933,7 @@ impl GameView for HudView<'_> {
         let sum = xp.map_or(0, |t| f.experience_proportion_sum(t));
         // The share is held as an `f32` (the panel stores it single precision before the multiply),
         // then widened: that is what makes six members read 44% rather than 45%.
-        let even = f64::from(pyreal_rules::fellowship::even_split_xp_percentage(
-            f.members.len(),
-        ));
+        let even = f64::from(self.world.fellowship_rules.even_share(f.members.len()));
         let members = f
             .members
             .iter()
@@ -1945,11 +1956,13 @@ impl GameView for HudView<'_> {
                     f64::from(share)
                 };
                 let xp_percent = pyreal_primitives::num::to_i32_f64(share * 100.0);
+                let xp_permille = pyreal_primitives::num::to_i32_f64((share * 1000.0).round());
                 FellowEntry {
                     id: *id,
                     name: m.name.clone(),
                     level: m.level,
                     xp_percent,
+                    xp_permille,
                     current_health: m.current_health,
                     max_health: m.max_health,
                     current_stamina: m.current_stamina,
@@ -2607,6 +2620,7 @@ impl GameView for HudView<'_> {
                 0x182, 0x183,
             ]
             .map(|k| am::inq::int(p, k)),
+            nether_resist_rating: am::inq::int(p, 0x14B),
             fellowship: am::inq::string(p, 0x0A),
             date_of_birth: am::inq::string(p, 0x2B),
             age: am::inq::int(p, 0x7D),

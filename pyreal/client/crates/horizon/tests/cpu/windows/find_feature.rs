@@ -129,3 +129,41 @@ fn the_first_group_sits_below_the_count_line_until_the_list_is_scrolled() {
     h.frame(&state);
     assert!(control(&h, "group Windows").y < first.y);
 }
+
+/// DreamWeave's options are found only while the Interface tab shows them.
+#[test]
+fn a_server_s_own_options_are_found_only_where_they_show() {
+    let dreamweave = GameState {
+        server_id: Some("dreamweave".into()),
+        ..in_world()
+    };
+    let mut h = opened(&dreamweave);
+    let mut found = |state: &GameState, shown: bool, words: &str| -> Vec<String> {
+        h.ui.options.server_interfaces = shown;
+        h.ui.windows.find_feature.set_query(words);
+        h.frame(state);
+        h.frame(state);
+        let ids = labels(&h).into_iter();
+        ids.filter_map(|l| l.strip_prefix("open ").map(str::to_owned))
+            .collect()
+    };
+    let (root, quests, debuffs) = (
+        "Show DreamWeave Interface",
+        "Show Quest Markers on NPCs",
+        "Show Debuffs on All Monsters",
+    );
+    let has = |ids: Vec<String>, id: &str| ids.iter().any(|i| i == id);
+    for (words, id, nested) in [
+        (root, "core.server-picker", false),
+        (quests, "py.dreamweave-quest-markers", true),
+        (debuffs, "py.dreamweave-all-debuffs", true),
+    ] {
+        assert!(has(found(&dreamweave, true, words), id), "{words}");
+        assert_eq!(
+            has(found(&dreamweave, false, words), id),
+            !nested,
+            "{words}"
+        );
+        assert!(!has(found(&in_world(), true, words), id), "{words}");
+    }
+}

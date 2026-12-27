@@ -37,6 +37,8 @@ pub fn shop(w: &pyreal_client_model::World) -> ShopView {
             obj_type: inq_type(w, p.iid, p.pwd.obj_type),
             max_stack_size: max_stack_size(w, p.iid, &p.pwd),
             stack_size: i32::from(p.pwd.stack_size.unwrap_or(0)),
+            sell_part: None,
+            no_room_to_split: false,
             contained_items: num_contained_items(w, p.iid),
             contained_containers: num_contained_containers(w, p.iid),
             // The vendor item list prices a stock row at one unit; the count changes only when the
@@ -64,6 +66,8 @@ pub fn shop(w: &pyreal_client_model::World) -> ShopView {
                 obj_type: inq_type(w, *id, pwd.obj_type),
                 max_stack_size: max_stack_size(w, *id, pwd),
                 stack_size: i32::from(pwd.stack_size.unwrap_or(0)),
+                sell_part: None,
+                no_room_to_split: false,
                 contained_items: num_contained_items(w, *id),
                 contained_containers: num_contained_containers(w, *id),
                 price: w.shop_sell_price(pwd, *n),
@@ -87,9 +91,11 @@ pub fn shop(w: &pyreal_client_model::World) -> ShopView {
                 obj_type: pwd.obj_type,
                 max_stack_size: u32::from(pwd.max_stack_size.unwrap_or(0)),
                 stack_size: i32::from(pwd.stack_size.unwrap_or(0)),
+                sell_part: w.sell_part(*id),
+                no_room_to_split: w.sell_part(*id).is_some() && !w.room_to_split(*id),
                 contained_items: num_contained_items(w, *id),
                 contained_containers: num_contained_containers(w, *id),
-                price: w.shop_buy_price(pwd),
+                price: w.sell_row_price(*id, pwd),
                 unit_value: pyreal_client_model::vendor::unit_value(pwd),
                 plural_name: pyreal_client_model::weenie::plural_name(pwd),
                 // The row a player can see a refusal on. `refusal_message` is the four-string
@@ -119,6 +125,9 @@ pub fn shop(w: &pyreal_client_model::World) -> ShopView {
                 .map(|_| *n)
         })),
         sell_items: basket_items(s.sell_list.iter().filter_map(|(id, _)| {
+            if let Some(part) = w.sell_part(*id) {
+                return i32::try_from(part).ok();
+            }
             Some(i32::from(
                 w.vendor_basket_description(*id)?
                     .stack_size
@@ -126,11 +135,14 @@ pub fn shop(w: &pyreal_client_model::World) -> ShopView {
                     .max(1),
             ))
         })),
+        sale_splitting: s.split_sale.is_some(),
+        splitting: s.pending_sell_split.map(|p| p.placeholder),
         total_value: s.total_value,
         currency: currency(w),
         type_filters: type_filters(w),
         sell_rate_bits: s.profile.sell_price.to_bits(),
         notes_cash_anywhere: w.era_features.trade_notes_cash_anywhere,
+        price_per_unit: w.vendors_price_per_unit(),
         buy_rate_bits: s.profile.buy_price.to_bits(),
         // A negative limit is none.
         buy_max_value: u32::try_from(s.profile.max_value).ok(),

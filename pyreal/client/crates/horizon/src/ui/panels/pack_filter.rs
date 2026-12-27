@@ -43,6 +43,8 @@ pub enum Attr {
     Rare,
     /// Words anywhere in what assessing the item says: its spells, set, requirements.
     Details,
+    /// On DreamWeave, a mod by its name, with a number after it for its least roll.
+    Mod,
 }
 
 /// Every attribute, in the order the list offers them.
@@ -67,7 +69,17 @@ pub const ATTRS: &[Attr] = &[
     Attr::Attuned,
     Attr::Rare,
     Attr::Details,
+    Attr::Mod,
 ];
+
+/// The attributes the list offers: [`Attr::Mod`], the last, only with DreamWeave's `mods`.
+fn offered(mods: bool) -> &'static [Attr] {
+    if mods {
+        ATTRS
+    } else {
+        &ATTRS[..ATTRS.len() - 1]
+    }
+}
 
 impl Attr {
     /// Its name in the list.
@@ -86,6 +98,7 @@ impl Attr {
             Self::Attuned => "Attuned",
             Self::Rare => "Rare",
             Self::Details => "Details",
+            Self::Mod => "Mod",
         }
     }
 
@@ -105,7 +118,7 @@ impl Attr {
             Self::Kind | Self::Mark => &[Test::Is, Test::IsNot],
             Self::Value | Self::StackSize | Self::Stat(_) => &[Test::AtLeast, Test::AtMost],
             Self::Imbued | Self::Tinkered | Self::Attuned | Self::Rare => &[Test::Yes, Test::No],
-            Self::Details => &[Test::Has, Test::HasNot],
+            Self::Details | Self::Mod => &[Test::Has, Test::HasNot],
         }
     }
 
@@ -393,6 +406,13 @@ fn rule_verdict(
                     .any(|t| t.to_lowercase().contains(typed.as_str()));
             pass(if rule.test == Test::HasNot { !has } else { has })
         }
+        Attr::Mod => {
+            let Some(k) = known else {
+                return Verdict::Unknown;
+            };
+            let has = typed.is_empty() || pyreal_presentation::item_mods::named(&k.mods, &typed);
+            pass(if rule.test == Test::HasNot { !has } else { has })
+        }
     }
 }
 
@@ -467,7 +487,7 @@ impl Windows {
             .pack_filter
             .rules
             .iter()
-            .any(|r| matches!(r.attr, Attr::Stat(_) | Attr::Details));
+            .any(|r| matches!(r.attr, Attr::Stat(_) | Attr::Details | Attr::Mod));
         if reads_answers && self.filtering(state) {
             out.watch_appraisals.extend(
                 state
@@ -570,6 +590,7 @@ impl Windows {
         let k = p.scale;
         let row_h = 32.0 * k;
         let small = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
+        let attrs = offered(self.dreamweave_shown(state));
         // The rules, scrolling where there are more than fit.
         let area = Rect::new(
             panel.x,
@@ -600,7 +621,7 @@ impl Windows {
             let rule = self.pack_filter.rules.get(i)?;
             let (attr_r, test_r) = boxes_at(self.filter_scroll, i);
             shown(attr_r.y).then(|| match l {
-                FilterList::Attr(_) => (attr_r, ATTRS.len()),
+                FilterList::Attr(_) => (attr_r, attrs.len()),
                 FilterList::Test(_) => (test_r, rule.attr.tests().len()),
             })
         }) {
@@ -773,7 +794,7 @@ impl Windows {
             };
             if let Some(rule) = self.pack_filter.rules.get(i).cloned() {
                 let names: Vec<String> = match list {
-                    FilterList::Attr(_) => ATTRS
+                    FilterList::Attr(_) => attrs
                         .iter()
                         .map(|a| {
                             if a.assessed() {
@@ -792,7 +813,7 @@ impl Windows {
                 };
                 let refs: Vec<&str> = names.iter().map(String::as_str).collect();
                 let at = match list {
-                    FilterList::Attr(_) => ATTRS.iter().position(|a| *a == rule.attr).unwrap_or(0),
+                    FilterList::Attr(_) => attrs.iter().position(|a| *a == rule.attr).unwrap_or(0),
                     FilterList::Test(_) => rule
                         .attr
                         .tests()
@@ -806,8 +827,8 @@ impl Windows {
                     let r = &mut self.pack_filter.rules[i];
                     match list {
                         FilterList::Attr(_) => {
-                            if ATTRS[c] != r.attr {
-                                *r = Rule::new(ATTRS[c]);
+                            if attrs[c] != r.attr {
+                                *r = Rule::new(attrs[c]);
                             }
                         }
                         FilterList::Test(_) => r.test = r.attr.tests()[c],
@@ -923,6 +944,40 @@ mod tests {
             f.judge(&helm(), None, Some(&assessed(250.0))),
             Verdict::Fail
         );
+    }
+
+    #[test]
+    fn a_mod_rule_names_a_dreamweave_mod_and_its_least_roll() {
+        let modded = Appraised {
+            success: true,
+            mods: pyreal_presentation::item_mods::read(
+                "Weapon Mods:\n- Heft [70%]: +15.4 damage\n- Precision [88%]: +21.9% critical chance",
+            ),
+            ..Appraised::default()
+        };
+        let judge = |test, value: &str, known: Option<&Appraised>| {
+            filter(false, &[(Attr::Mod, test, value)]).judge(&helm(), None, known)
+        };
+        assert_eq!(judge(Test::Has, "precision", None), Verdict::Unknown);
+        assert_eq!(judge(Test::Has, "precision", Some(&modded)), Verdict::Pass);
+        assert_eq!(
+            judge(Test::Has, "Precision 85", Some(&modded)),
+            Verdict::Pass
+        );
+        assert_eq!(
+            judge(Test::Has, "precision 90", Some(&modded)),
+            Verdict::Fail
+        );
+        assert_eq!(judge(Test::Has, "deadeye", Some(&modded)), Verdict::Fail);
+        assert_eq!(judge(Test::HasNot, "deadeye", Some(&modded)), Verdict::Pass);
+        assert_eq!(
+            judge(Test::Has, "heft", Some(&assessed(300.0))),
+            Verdict::Fail
+        );
+        // The list offers it last, and only with DreamWeave's interface.
+        assert_eq!(offered(true).last(), Some(&Attr::Mod));
+        assert!(!offered(false).contains(&Attr::Mod));
+        assert_eq!(Attr::from_key("mod"), Some(Attr::Mod));
     }
 
     #[test]

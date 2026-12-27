@@ -100,9 +100,10 @@ pub struct World {
     ///
     /// Updated when corpse contents arrive and queried by [`Self::has_corpse_been_opened`].
     pub opened_corpses: std::collections::BTreeSet<ObjectId>,
-    /// How many items were left in each corpse whose contents this client has seen, kept until the
-    /// server deletes the corpse. Read by [`Self::corpse_loot`].
-    pub corpse_items_seen: std::collections::BTreeMap<ObjectId, usize>,
+    /// The items left in each corpse whose contents this client has seen, kept until the server
+    /// deletes the corpse. Read by [`Self::corpse_loot`].
+    pub corpse_items_seen:
+        std::collections::BTreeMap<ObjectId, std::collections::BTreeSet<ObjectId>>,
     /// The last successful use time; uses inside the following 200 ms are refused.
     ///
     /// `None` until the first use. The retail static starts at 0.0, which
@@ -229,6 +230,8 @@ pub struct World {
     pub player_initialized: bool,
     /// The current fellowship, or `None` when not in one.
     pub fellowship: Option<pyreal_rules::fellowship::Fellowship>,
+    /// The server's fellowship rules: retail's unless the host knows the server's own.
+    pub fellowship_rules: pyreal_rules::fellowship::Rules,
     /// The AI Players in the player's company and their modes, from the world's `Py_AiFellows`; empty
     /// from a world without the extension.
     pub ai_fellows: Vec<crate::dereth_extensions::AiFellow>,
@@ -408,6 +411,7 @@ impl World {
             minigame: crate::minigame::MiniGame::new(),
             player_initialized: false,
             fellowship: None,
+            fellowship_rules: pyreal_rules::fellowship::Rules::RETAIL,
             ai_fellows: Vec::new(),
             trade: crate::trade::TradeSystem::default(),
             shop: crate::vendor::Shop::default(),
@@ -872,6 +876,13 @@ impl World {
     /// have no part array and cannot enter. No transition means no re-run of enter_cell: late
     /// placeholder initialisation by itself must not acquire its unchanged parent's cell.
     pub fn publish_physics_cell(&mut self, id: ObjectId, cell: Option<CellId>) {
+        // Every object is published after each message, and few have changed cell.
+        if self.tables.physics.get(id).is_some_and(|p| p.cell == cell) {
+            if let Some(w) = self.tables.weenies.get_mut(id) {
+                w.phys_has_cell = cell.is_some();
+            }
+            return;
+        }
         let mut pending = vec![id];
         let mut visited = std::collections::BTreeSet::new();
         while let Some(id) = pending.pop() {
@@ -1068,6 +1079,7 @@ impl World {
         } else if self.player.is_some_and(|p| p.0 != 0 && p == wielder_now) || is_update {
             self.server_says_move_item(id, ObjectId(0), 0, new_wielder, new_location, true, out);
         }
+        self.note_corpse_item_at(id, new_container, new_wielder);
         self.follow_appraisal_desc(id);
         self.declare_valid(id, now, out);
         ask
@@ -1607,6 +1619,7 @@ impl World {
         now: ServerTime,
         dispatch: &mut dyn FnMut(&mut Self, Notice),
     ) {
+        self.note_corpse_item_gone(id);
         if self.weenie(id).is_none() {
             dispatch(
                 self,
@@ -1985,8 +1998,10 @@ impl World {
         // real row in one pass and never shows two.
         self.flush_pending_row_for(id, [old_container, container]);
 
+        let mut being_removed = false;
         let mut fire_attributes_changed = false;
         if let Some(w) = self.tables.weenies.get_mut(id) {
+            being_removed = w.being_removed;
             w.pwd.location = Some(location);
             w.determine_position_state();
             if w.waiting {
@@ -2038,8 +2053,12 @@ impl World {
         if self.top_owner(id) != owner_before {
             self.appraised_object_moved(id, owner_before);
         }
+        if container.0 == 0 && wielder.0 == 0 && !being_removed {
+            self.note_corpse_item_gone(id);
+        } else {
+            self.note_corpse_item_at(id, container, wielder);
+        }
         if old_container != container {
-            self.note_corpse_item_moved(old_container, container, wielder);
             self.pack_contents_changed(old_container);
             self.pack_contents_changed(container);
         }
@@ -2076,6 +2095,7 @@ impl World {
         slot: u32,
         container_properties: u32,
     ) -> bool {
+        self.note_corpse_item_at(item, container, ObjectId(0));
         if !self.tables.weenies.contains_key(container) {
             return false;
         }
@@ -2119,7 +2139,13 @@ impl World {
         reason: u32,
         out: &mut dyn NoticeSink,
     ) {
-        if self.request_lock.pending == crate::inventory::requests::InventoryRequest::ShopEvent {
+        let shop =
+            self.request_lock.pending == crate::inventory::requests::InventoryRequest::ShopEvent;
+        // The answer to a second purchase finds the lock released by the first, and names the player.
+        if shop || (self.request_lock.is_idle() && self.player == Some(id)) {
+            self.answer_counted_buy();
+        }
+        if shop {
             self.refuse_vendor_transaction();
         }
         let object = self.weenie(id);
@@ -2276,12 +2302,18 @@ impl World {
         let guarded = request_object == Some(id) || owned_by_player;
         let was_in = w.pwd.container_id.unwrap_or_default();
         let effect = mirror_stat_update(w, key, &value, guarded);
+        let wielder = w.pwd.wielder_id.unwrap_or_default();
         // A move the client didn't ask for (a Loot All's items): out of the old container's list;
         // the `0x0022` that follows puts it in the new one's.
         let now_in = w.pwd.container_id.unwrap_or_default();
         if effect.move_item && now_in != was_in && was_in.0 != 0 {
             if let Some(inv) = self.tables.inventories.get_mut(was_in) {
                 inv.remove_content(id);
+            }
+            if now_in.0 == 0 && wielder.0 == 0 {
+                self.note_corpse_item_gone(id);
+            } else {
+                self.note_corpse_item_at(id, now_in, wielder);
             }
         }
         if effect.icon_changed {

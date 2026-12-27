@@ -85,6 +85,7 @@ automation domain.
 | `nameplates` | Health bars over monsters |
 | `travel` | Planning a trip by portals and recalls |
 | `walk_to` | Walking to a place on its own (also `nav`) |
+| `reconnect` | Signing in again by itself after a lost connection |
 
 **Automation features.** A `[bots]` table says which of the client's automation features the
 world allows, each `allow`, `attended` (only while the player is at the keyboard) or `deny`. A
@@ -197,6 +198,13 @@ it was and when it read it:
 The first two give the document inline or as an `https://` URL. The launcher hands the client what
 the status ping or the entry gave (`--plugin-policy <file or URL>`, and
 `--plugin-policy-source server` when it was the status ping).
+
+DreamWeave also has a switch of its own, which its owners can turn off for everyone. While
+RynthSuite is enabled the client asks once in the world (`0x44570016`), and the server answers
+then and whenever its setting changes (`0x44570017`). While it says automation is not allowed, a
+policy that denies every domain, `session` and every automation feature but `multi_client` is in
+force, read as the server's own. What the sources above gave comes back when the server allows
+automation again. No answer means allowed (`core/plugin-host/src/server_switch.rs`).
 
 **A world that publishes none** allows everything: every domain and `session` `allow`, with or
 without a gesture, automation while a player killer too, no cap on peers, every client

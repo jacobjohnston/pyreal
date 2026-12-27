@@ -39,7 +39,7 @@ pub struct Row {
     pub place: String,
     /// When it was seen, in seconds since 1970.
     pub seen: u64,
-    /// The name's words, and with them the material and spells, lower case.
+    /// The name's words, and with them the material, spells and mod names, lower case.
     name_words: Vec<String>,
     wide_words: Vec<String>,
 }
@@ -371,6 +371,9 @@ fn row(owner: usize, it: &ItemRecord, st: Option<&StorageRecord>, seen: u64) -> 
     for s in &it.spells {
         wide_words.extend(words_of(s));
     }
+    for m in &it.mods {
+        wide_words.extend(words_of(record::mod_name(m)));
+    }
     Row {
         owner,
         item: it.clone(),
@@ -583,6 +586,30 @@ mod tests {
                 .len(),
             1
         );
+        // A DreamWeave mod is found by its name, with the materials and spells.
+        let mut bow = item(4, "Yew Bow", 1);
+        bow.mods = vec![
+            "Heft [70%]: +15.4 damage".into(),
+            "Harbinger's Guard [72%]: +86 shield armor".into(),
+        ];
+        let modded = Index::build(
+            vec![("c".into(), snap("Srv", "C", 1, vec![bow]))],
+            None,
+            "Srv",
+        );
+        let search = |text: &str, wide| {
+            let q = Query {
+                text: text.into(),
+                wide,
+                storage: true,
+                equipped: true,
+                ..Query::default()
+            };
+            modded.query(&q).rows.len()
+        };
+        assert_eq!((search("heft", false), search("heft", true)), (0, 1));
+        assert_eq!(search("harb guard", true), 1);
+        assert_eq!(search("damage", true), 0, "what a mod does is not its name");
         assert_eq!(terms(r#"a "b c" d"#), ["a", "b c", "d"]);
         assert_eq!(thousands(1_234_567), "1,234,567");
         assert_eq!(age(100, 100 + 7200), "2 hours ago");

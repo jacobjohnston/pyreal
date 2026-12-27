@@ -121,6 +121,7 @@ pub mod quest_flags;
 pub mod quests;
 pub mod reads;
 pub mod search;
+mod server_switch;
 pub mod services;
 pub mod session;
 pub mod shown;
@@ -712,6 +713,10 @@ pub struct PluginHost {
     automation_marks: std::collections::BTreeMap<u32, pyreal_automation::Mark>,
     /// The interface's Automations switch, for the engines opened after.
     automations_allowed: bool,
+    /// The next login's engine waits for Start, with this line in the log (a reconnect's).
+    automation_login_hold: Option<String>,
+    /// DreamWeave's own switch for automation ([`server_switch`]).
+    server_switch: server_switch::ServerSwitch,
     /// Leases the automation engine ended, for their plugins at the next frame.
     lease_events: Vec<(String, Event)>,
     /// The address of the world's own weakness table, from its list entry.
@@ -871,6 +876,8 @@ impl PluginHost {
             automation_steady: false,
             automation_marks: std::collections::BTreeMap::new(),
             automations_allowed: true,
+            automation_login_hold: None,
+            server_switch: server_switch::ServerSwitch::default(),
             lease_events: Vec::new(),
             weakness_url: None,
             weakness_request: WEAKNESS_REQUESTS,
@@ -906,6 +913,12 @@ impl PluginHost {
     /// `unix_ms` (UTC) at frame time 0, for the engines opened after.
     pub fn set_automation_wall(&mut self, unix_ms: Option<u64>) {
         self.automation_wall = unix_ms;
+    }
+
+    /// The engine opened at the next login waits for the player's Start, with `why` in the log,
+    /// whatever its settings start by themselves; `None` takes the hold back.
+    pub fn hold_automation_at_login(&mut self, why: Option<String>) {
+        self.automation_login_hold = why;
     }
 
     /// The interface's Automations switch: off stops the engine's runs and refuses every start.
@@ -1064,7 +1077,7 @@ impl PluginHost {
         let names = n.names_for_import(frame);
         let text = text.map_err(|why| {
             let file = automation::files::import::shown(file);
-            format!("{file}: {why} Nothing changed.")
+            format!("{file}: {why} No settings were changed.")
         });
         match text.and_then(|t| n.import_profile(file, &t, &names)) {
             Ok(done) => {
@@ -1489,7 +1502,7 @@ impl PluginHost {
             botwords::Word::MetaLine(line) if !runner && !n.metas.runner_stopped() => {
                 let id = automation::metas::RUNNER;
                 self.tell(&format!(
-                    "{line} was not run: the {id} plugin is not loaded. /plugin reload {id} loads it."
+                    "{line} could not run because the {id} plugin is not loaded. Enter /plugin reload {id} to load it."
                 ));
                 return;
             }
@@ -1755,6 +1768,11 @@ impl PluginHost {
     /// The world's policy, as its world entry published it (or the policy of a world that
     /// publishes none, which allows everything).
     pub fn set_world_policy(&mut self, policy: WorldPolicy) {
+        // Kept for when the server's own switch lets automation go on.
+        if let Some(sourced) = &mut self.server_switch.sourced {
+            sourced.0 = policy;
+            return;
+        }
         if policy != self.config.policy {
             self.config.policy = policy;
             self.policy_changed = true;
@@ -1766,7 +1784,10 @@ impl PluginHost {
         if let Some(why) = &origin.refused {
             tracing::warn!("the world's policy was refused: {why}; everything is allowed");
         }
-        self.config.policy_origin = origin;
+        match &mut self.server_switch.sourced {
+            Some(sourced) => sourced.1 = origin,
+            None => self.config.policy_origin = origin,
+        }
         self.set_world_policy(policy);
     }
 
@@ -1774,6 +1795,7 @@ impl PluginHost {
     /// its welcome message's rules are forgotten, and the defaults apply until the new world's
     /// policy is set.
     pub fn forget_world_policy(&mut self) {
+        self.forget_server_switch();
         self.policy_coming = None;
         self.welcome_lines = 0;
         self.welcome_fetch = None;
@@ -1822,7 +1844,7 @@ impl PluginHost {
             return;
         }
         self.welcome_lines += 1;
-        if !PolicySource::WelcomeMessage.outranks(&self.config.policy_origin.source) {
+        if !PolicySource::WelcomeMessage.outranks(&self.sourced_origin().source) {
             return;
         }
         if let Some(url) = policy_source::welcome_rules_url(line.ty, &line.body) {
@@ -1871,7 +1893,7 @@ impl PluginHost {
             return;
         }
         // A stronger source may have come while it was fetched.
-        if origin.source.outranks(&self.config.policy_origin.source) {
+        if origin.source.outranks(&self.sourced_origin().source) {
             self.set_world_policy_from(policy, origin);
         }
     }
@@ -2082,10 +2104,10 @@ impl PluginHost {
         {
             let word = if on { "enabled" } else { "disabled" };
             if b.on == on {
-                self.tell(&format!("{} is {word} already.", b.name));
+                self.tell(&format!("{} is already {word}.", b.name));
             } else {
                 self.built_in_asks.push((b.id, on));
-                self.tell(&format!("{} {word}.", b.name));
+                self.tell(&format!("{} is {word}.", b.name));
             }
             return Ok(());
         }
@@ -3566,6 +3588,7 @@ impl PluginHost {
             }
             self.policy_coming = None;
         }
+        self.server_switch_step(frame);
         self.frame_spent = std::time::Duration::ZERO;
         // The places a plugin searches, kept up with the client's stores here, outside every
         // plugin's share of the frame: from the first frame a plugin that plans journeys is
@@ -3851,6 +3874,9 @@ impl PluginHost {
                     );
                     n.set_steady_clock(self.automation_steady);
                     n.set_allowed(self.automations_allowed);
+                    if let Some(why) = self.automation_login_hold.take() {
+                        n.hold_at_login(&why);
+                    }
                     // A view with no era plays the end of retail's, as the client does.
                     self.weakness_era = frame.view.era().map_or("eor", |e| e.era.name());
                     n.weakness.set_world(
@@ -4763,6 +4789,16 @@ impl PluginHost {
                 .filter(|s| s.state.status == Status::Running && s.state.active)
                 .map(|s| (s.state.manifest.id.as_str(), &s.state.markers)),
         );
+        self.overlays.walk = self.shared.nav.own_walk().and_then(|w| match w {
+            nav::OwnWalk::Straight(to) => Some(overlay::Walk::Straight(to)),
+            nav::OwnWalk::Journey(travel) => {
+                let trip = frame.travel.trip.as_ref().filter(|t| t.id == travel)?;
+                Some(overlay::Walk::Round {
+                    way: trip.way.clone(),
+                    goal: trip.goal,
+                })
+            }
+        });
         self.batches = self
             .plugins
             .iter()
@@ -5541,9 +5577,9 @@ impl PluginHost {
                 }
                 self.runner_wait = ((wait * 2.0).min(RUNNER_BACK.1), self.now);
                 self.runner_back = Some(self.now + wait);
-                format!("It starts again in {wait:.0} seconds.")
+                format!("It will restart in {wait:.0} seconds.")
             });
-            let back = back.unwrap_or_else(|| format!("/plugin reload {id} starts it again."));
+            let back = back.unwrap_or_else(|| format!("/plugin reload {id} restarts it."));
             self.tell(&format!("{id} was suspended ({reason}). {back}"));
             self.host_log(format!("{id} suspended: {reason}"));
             if id == automation::metas::RUNNER {
@@ -5993,9 +6029,9 @@ impl PluginHost {
                 }
                 for b in self.built_in.clone() {
                     self.tell(&if b.on {
-                        format!("{} {BUILT_IN} running", b.id)
+                        format!("{} {BUILT_IN} running", b.name)
                     } else {
-                        format!("{} {BUILT_IN} disabled (/plugin enable {})", b.id, b.id)
+                        format!("{} {BUILT_IN} disabled (/plugin enable {})", b.name, b.id)
                     });
                 }
                 for b in off {

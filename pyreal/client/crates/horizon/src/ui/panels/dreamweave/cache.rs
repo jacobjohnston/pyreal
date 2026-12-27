@@ -105,6 +105,9 @@ pub struct SavedMule {
     /// What `/mule status` last said, and when.
     pub status: Option<mule::Status>,
     pub status_seen: Option<u64>,
+    /// Its duels, off for a time after a loss.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duels: Option<mule::Duels>,
     /// What each row's assessment showed, by its id.
     pub details: BTreeMap<u32, mule::Detail>,
 }
@@ -259,6 +262,7 @@ impl DreamWeave {
             area: m.area.clone(),
             status: m.status.clone(),
             status_seen: m.status_seen,
+            duels: m.duels,
             details: m.details.clone(),
         }
     }
@@ -277,6 +281,7 @@ impl DreamWeave {
         m.area = s.area;
         m.status = s.status;
         m.status_seen = s.status_seen;
+        m.duels = s.duels;
         m.details = s.details;
     }
 
@@ -301,6 +306,7 @@ impl DreamWeave {
         mule.saved_at = self.cache.mule_saved_at;
         // The backup has the items' assessments whole.
         mule.details.clear();
+        mule.duels = None;
         Some(self.backup_part(&mule))
     }
 

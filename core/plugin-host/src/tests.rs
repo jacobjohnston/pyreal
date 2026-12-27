@@ -19,6 +19,8 @@ use pyreal_primitives::ObjectId;
 mod importing;
 /// What plugins got with API 0.17, and RynthSuite's own paths beside it.
 mod rynthsuite;
+/// DreamWeave's own switch for automation.
+mod server_switch;
 /// RynthSuite as the player changes character or world.
 mod switching;
 
@@ -2273,7 +2275,11 @@ fn a_built_in_part_is_listed_first_and_its_switch_is_asked_of_the_client() {
     h.host.set_built_in(&[part(true)]);
     h.frame_with(0.05, &[], &[typed("plugin", "list")]);
     let printed = h.printed_text();
-    for line in ["Part disabled.", "Part enabled.", "part Built-In running"] {
+    for line in [
+        "Part is disabled.",
+        "Part is enabled.",
+        "Part Built-In running",
+    ] {
         assert!(
             printed.iter().any(|l| l.ends_with(line)),
             "{line}: {printed:?}"
@@ -3380,7 +3386,7 @@ fn a_runner_suspended_for_its_time_starts_again_by_itself() {
         run.frames(5);
         assert!(!run.on());
         let told = run.h.printed_text();
-        let line = format!("It starts again in {wait:.0} seconds.");
+        let line = format!("It will restart in {wait:.0} seconds.");
         assert!(told.iter().any(|l| l.contains(&line)), "{told:?}");
         run.h.frame_with(wait - 2.0, &[], &[]);
         run.frames(5);

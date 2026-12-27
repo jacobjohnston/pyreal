@@ -5,7 +5,7 @@
 use pyreal_client_contract::view::SlotDecoration;
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
-use pyreal_horizon::ui::game::{ChatLine, GameState, Item, Relation, Target};
+use pyreal_horizon::ui::game::{Blip, BlipKind, ChatLine, GameState, Item, Relation, Target};
 use pyreal_horizon::ui::panels::dreamweave::mule::{Level, Scope};
 use pyreal_horizon::ui::panels::dreamweave::native::MULE_PAGE;
 use pyreal_horizon::ui::panels::WindowId;
@@ -252,7 +252,7 @@ fn the_search_view_asks_quietly_and_reads_the_answer_into_its_list() {
         press(&mut h, &state, "Show in Mule Dark Anarchy"),
         ["/mule search \"Dark Anarchy\" armoredillo"]
     );
-    press(&mut h, &state, "Your mule");
+    press(&mut h, &state, "Your Mule");
     assert_eq!(h.ui.windows.dreamweave.mule.scope, Scope::Mine);
     assert_eq!(
         press(&mut h, &state, "Search"),
@@ -262,7 +262,7 @@ fn the_search_view_asks_quietly_and_reads_the_answer_into_its_list() {
         &state,
         &["No matches for \"armoredillo\" in 1 mule(s)."],
     ));
-    press(&mut h, &state, "One mule");
+    press(&mut h, &state, "One Mule");
     h.ui.windows.dreamweave.mule.owner_text = "Borin".into();
     h.frame(&state);
     assert_eq!(
@@ -367,7 +367,21 @@ fn the_activity_view_reads_the_log_quietly_and_again_when_asked() {
     }
     let log = h.ui.windows.dreamweave.mule.log.clone().expect("the log");
     assert_eq!(log[0].verb(), "Took out");
-    assert_eq!(press(&mut h, &state, "Read Again"), ["/mule log"]);
+    // The view has no button of its own for it: the window's Refresh reads the log again.
+    let controls = &h.ui.windows.dreamweave.mule.controls;
+    assert!(!controls.iter().any(|(k, _)| k == "Read Again"));
+    assert_eq!(refreshed(&mut h, &state), ["/mule log"]);
+}
+
+/// Press the window's Refresh, then nine seconds of frames; the `/mule` commands sent.
+fn refreshed(h: &mut Harness, state: &GameState) -> Vec<String> {
+    h.ui.windows.dreamweave.refresh_shown();
+    let mut got = Vec::new();
+    for _ in 0..540 {
+        got.extend(sent(&h.frame(state)));
+    }
+    got.retain(|c| c.starts_with("/mule"));
+    got
 }
 
 /// A Beast Effigy in the pack: `name`, with `slain` of `most` kills.
@@ -399,7 +413,7 @@ fn click(h: &mut Harness, state: &GameState, key: &str) -> Vec<UiRequest> {
 }
 
 #[test]
-fn the_form_view_lists_the_effigies_carried_and_wears_or_attunes_them() {
+fn the_effigies_view_lists_the_effigies_carried_and_uses_or_attunes_them() {
     let (mut h, mut state) = mule_page(4);
     state.pack = vec![
         Item {
@@ -426,14 +440,59 @@ fn the_form_view_lists_the_effigies_carried_and_wears_or_attunes_them() {
         [
             "Summon Mule",
             "Dismiss Mule",
-            "Wear Bokrok Lugian 2147483652",
+            "Use Bokrok Lugian 2147483652",
             "Attune Blank 2147483650"
         ]
     );
     assert_eq!(
-        click(&mut h, &state, "Wear Bokrok Lugian 2147483652"),
+        click(&mut h, &state, "Use Bokrok Lugian 2147483652"),
         [UiRequest::Use(ObjectId(0x8000_0004))]
     );
+    // The effigy worn is the row lit, with nothing to press, and the mule's body has its place.
+    h.frame(&state);
+    let d = &h.ui.windows.dreamweave;
+    assert!(!d.mule.controls.iter().any(|(k, _)| k.starts_with("Use ")));
+    let (place, _, near, key) = d.mule_figure.clone().expect("a place for the body");
+    assert!(place.w > 0.0 && place.h > 0.0 && near.is_none());
+    assert!(key.ends_with("'s Mule as Bokrok Lugian"), "{key}");
+    // The mule standing near is the body shown.
+    state.mule_near = Some(ObjectId(0x8000_0012));
+    h.frame(&state);
+    let near =
+        h.ui.windows
+            .dreamweave
+            .mule_figure
+            .clone()
+            .expect("a place")
+            .2;
+    assert_eq!(near, Some(ObjectId(0x8000_0012)));
+    // With its body shown, dragging it turns it, and the foot under it says so.
+    h.ui.windows.dreamweave.mule_figure_shown = true;
+    h.frame(&state);
+    let place =
+        h.ui.windows
+            .dreamweave
+            .mule_figure
+            .clone()
+            .expect("a place")
+            .0;
+    let (x, y) = (place.x + place.w / 2.0, place.y + place.h / 2.0);
+    h.move_to(x, y);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.move_to(x + 50.0, y);
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    h.move_to(0.0, 0.0);
+    let turned = h.ui.windows.dreamweave.mule_turn.turned;
+    assert!(
+        (turned + 50.0 * pyreal_horizon::ui::turn::DEGREES_PER_POINT).abs() < 1e-3,
+        "{turned}"
+    );
+    h.ui.windows.dreamweave.mule_figure_shown = false;
+    state.mule_near = None;
     // A blank effigy is attuned to the monster selected, and to nothing else.
     assert!(click(&mut h, &state, "Attune Blank 2147483650").is_empty());
     state.target = Some(Target {
@@ -456,6 +515,170 @@ fn the_form_view_lists_the_effigies_carried_and_wears_or_attunes_them() {
     assert!(click(&mut h, &state, "Attune Blank 2147483650").is_empty());
 }
 
+/// The fighting mule's lines as DreamWeave said them on 2026-12-21.
+const SLAIN: &str = "Your mule was slain by another player's mule. Mule kill is OFF for 1 hour: your mule will not fight other players' mules. Type /mk on to fight again sooner.";
+const DUELS_ON: &str = "Mule kill ON: your mule will fight other players' mules again.";
+const DUELS_OFF: &str = "Mule kill OFF for 60 minutes more: your mule will not fight other players' mules. This only lasts until 1 hour after your mule was killed by another mule, then mule kill turns back on.";
+
+/// The Fighting view's place among the page's views.
+const FIGHTING: usize = 5;
+const WALL: u64 = 1_797_910_000;
+
+fn blip(id: u32, name: &str, kind: BlipKind) -> Blip {
+    Blip {
+        id: ObjectId(id),
+        dx: 3.0,
+        dy: 4.0,
+        kind,
+        colour: 0,
+        shape: 0,
+        name: name.into(),
+    }
+}
+
+/// The interface at `scale`, on a window large enough to offer it.
+fn at_scale(h: &mut Harness, scale: f32) {
+    h.ui.options.scale = Some(scale);
+    h.screen = (1920.0 * scale, 1080.0 * scale);
+    assert!((h.ui.layout_scale(h.screen) - scale).abs() < 1e-6);
+}
+
+/// Click the control `key`, then nine seconds of frames; the commands sent.
+fn commands(h: &mut Harness, state: &GameState, key: &str) -> Vec<String> {
+    let r = control(h, key);
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let mut got = sent(&h.frame(state));
+    h.press();
+    got.extend(sent(&h.frame(state)));
+    h.release();
+    for _ in 0..540 {
+        got.extend(sent(&h.frame(state)));
+    }
+    h.move_to(0.0, 0.0);
+    h.frame(state);
+    got.retain(|c| c.starts_with("/mule") || c.starts_with("/mk"));
+    got
+}
+
+/// Whether the control `key` can be pressed: pressed, it sends something.
+fn enabled(h: &Harness, key: &str) -> bool {
+    h.ui.windows
+        .dreamweave
+        .mule
+        .controls
+        .iter()
+        .any(|(k, _)| k == key)
+}
+
+#[test]
+fn the_fighting_view_turns_duels_on_and_off_with_mk_in_the_hour_after_a_loss() {
+    for scale in [1.0, 1.5] {
+        let (mut h, mut state) = mule_page(FIGHTING);
+        at_scale(&mut h, scale);
+        state.wall = WALL;
+        h.frame(&state);
+        h.frame(&state);
+        // No loss: DreamWeave takes no /mk off, so the button does nothing.
+        assert!(commands(&mut h, &state, "Turn Off").is_empty());
+        h.frame(&says(&state, &[SLAIN]));
+        h.frame(&state);
+        assert_eq!(commands(&mut h, &state, "Turn On"), ["/mk on"]);
+        h.frame(&says(&state, &[DUELS_ON]));
+        h.frame(&state);
+        let m = &h.ui.windows.dreamweave.mule;
+        assert_eq!(m.duels.and_then(|d| d.off_for(WALL)), None);
+        assert_eq!(m.said, Some((DUELS_ON.into(), false)));
+        assert_eq!(commands(&mut h, &state, "Turn Off"), ["/mk off"]);
+        h.frame(&says(&state, &[DUELS_OFF]));
+        h.frame(&state);
+        assert!(enabled(&h, "Turn On"));
+        // The hour over, they are on again with nothing said, and can't be turned off.
+        state.wall += 3600;
+        h.frame(&state);
+        assert!(commands(&mut h, &state, "Turn Off").is_empty());
+    }
+}
+
+#[test]
+fn the_fighting_view_selects_and_assesses_the_character_s_own_mule_near_it() {
+    for scale in [1.0, 1.5] {
+        let (mut h, mut state) = mule_page(FIGHTING);
+        at_scale(&mut h, scale);
+        // Another player's mule, and a player with the name, are not it.
+        state.targets = vec![
+            blip(0x8000_0010, "Borin's Mule", BlipKind::Npc),
+            blip(0x5000_0011, "Ethanbow's Mule", BlipKind::Player),
+        ];
+        h.frame(&state);
+        h.frame(&state);
+        let press_both = |h: &mut Harness, state: &GameState| {
+            let mut got = Vec::new();
+            for key in ["Select Mule", "Assess Mule"] {
+                let r = control(h, key);
+                h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+                got.extend(h.frame(state).requests);
+                h.press();
+                got.extend(h.frame(state).requests);
+                h.release();
+                got.extend(h.frame(state).requests);
+            }
+            h.move_to(0.0, 0.0);
+            got.retain(|r| matches!(r, UiRequest::Select(_) | UiRequest::Examine(_)));
+            got
+        };
+        assert!(press_both(&mut h, &state).is_empty());
+        state
+            .targets
+            .push(blip(0x8000_0012, "Ethanbow's Mule", BlipKind::Npc));
+        h.frame(&state);
+        let mule = ObjectId(0x8000_0012);
+        assert_eq!(
+            press_both(&mut h, &state),
+            [UiRequest::Select(mule), UiRequest::Examine(mule)]
+        );
+    }
+}
+
+#[test]
+fn the_fighting_view_reads_the_status_once_and_again_when_asked() {
+    let (mut h, state) = mule_page(0);
+    h.ui.windows.dreamweave.mule.view = FIGHTING;
+    h.ui.windows.dreamweave.mule_shown();
+    let mut got = Vec::new();
+    for _ in 0..400 {
+        got.extend(sent(&h.frame(&state)));
+    }
+    got.retain(|c| c.starts_with("/mule"));
+    assert_eq!(got, ["/mule status"]);
+    h.frame(&says(
+        &state,
+        &[
+            "Your Lugian mule is level 122 (13746 XP to level 123).",
+            "Mule bonus for your account: +605 vault entries, +121 market listings (highest mule level 122).",
+            "Monster kills: 3. Mule duel wins: 6.",
+        ],
+    ));
+    for _ in 0..90 {
+        h.frame(&state);
+    }
+    let s = h.ui.windows.dreamweave.mule.status.clone().expect("read");
+    assert_eq!((s.level, s.kills, s.duel_wins), (122, Some(3), Some(6)));
+    h.ui.windows.dreamweave.mule_shown();
+    for _ in 0..400 {
+        assert!(!sent(&h.frame(&state))
+            .iter()
+            .any(|c| c.starts_with("/mule")));
+    }
+    // The view has no button of its own for it: the window's Refresh reads the status again.
+    let controls = &h.ui.windows.dreamweave.mule.controls;
+    assert!(!controls.iter().any(|(k, _)| k == "Read Again"));
+    assert_eq!(refreshed(&mut h, &state), ["/mule status"]);
+    // On the Form view too.
+    h.ui.windows.dreamweave.mule.view = 4;
+    h.frame(&state);
+    assert_eq!(refreshed(&mut h, &state), ["/mule status"]);
+}
+
 #[test]
 fn the_mule_page_and_its_reading_are_only_on_dreamweave() {
     let mut h = Harness::with_built_in_art();
@@ -471,6 +694,8 @@ fn the_mule_page_and_its_reading_are_only_on_dreamweave() {
     assert!(!h.ui.windows.is_open(WindowId::DreamWeave));
     assert_eq!(h.ui.windows.dreamweave.mule.used, None);
     assert!(h.ui.windows.dreamweave.mule.controls.is_empty());
+    h.frame(&says(&elsewhere, &[SLAIN]));
+    assert_eq!(h.ui.windows.dreamweave.mule.duels, None);
     // On DreamWeave the page is one of the window's.
     assert_eq!(
         pyreal_horizon::ui::panels::dreamweave::native::PAGES[MULE_PAGE],
@@ -478,7 +703,82 @@ fn the_mule_page_and_its_reading_are_only_on_dreamweave() {
     );
 }
 
-/// An instrument: the Mule page's five views with sample answers, into
+/// An instrument: the Mule page's Form and Fighting views at two scales with sample answers, the
+/// mule near, then recovering after a lost duel, into
+/// `<PYREAL_UI_SHOTS>/dreamweave-mule-{form,near,lost}-{100,150}.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_fighting_view_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    for (scale, percent) in [(1.0, 100), (1.5, 150)] {
+        let (mut h, mut state) = mule_page(4);
+        at_scale(&mut h, scale);
+        state.wall = WALL;
+        state.level = 180;
+        state.pack = vec![
+            effigy(0x8000_0002, "Beast Effigy", 0, 50),
+            effigy(0x8000_0003, "Beast Effigy (Tusker Guard)", 12, 50),
+            effigy(0x8000_0004, "Beast Effigy of the Bokrok Lugian", 50, 50),
+        ];
+        h.ui.windows.dreamweave.bank.balances =
+            vec![("Marks of the Hopeslayer".into(), "14".into())];
+        h.frame(&says(
+            &state,
+            &[
+                "Vault: 390 of 1705 entries. A whole stack of one item counts as a single entry, however many units it holds.",
+                "Your Bokrok Lugian mule is level 122 (1213746 XP to level 123).",
+                "Mule bonus for your account: +605 vault entries, +121 market listings (highest mule level 122).",
+                "Monster kills: 1873. Mule duel wins: 6.",
+            ],
+        ));
+        for name in ["form", "form-body", "near", "lost"] {
+            // The frame as it stands with a body in it, which only the device draws.
+            h.ui.windows.dreamweave.mule_figure_shown = name == "form-body";
+            match name {
+                "near" => {
+                    h.ui.windows.dreamweave.mule.view = FIGHTING;
+                    state.targets = vec![blip(0x8000_0012, "Ethanbow's Mule", BlipKind::Npc)];
+                    state.target = Some(Target {
+                        id: ObjectId(0x8000_0012),
+                        name: "Ethanbow's Mule".into(),
+                        relation: Relation::Npc,
+                        health: Some(0.62),
+                        ..Target::default()
+                    });
+                }
+                "lost" => {
+                    state.targets.clear();
+                    state.target = None;
+                    h.frame(&says(&state, &[SLAIN]));
+                    state.wall += 14;
+                }
+                _ => {}
+            }
+            for _ in 0..30 {
+                h.frame(&state);
+                h.ui.windows.dreamweave.wanted.clear();
+            }
+            let r =
+                h.ui.windows
+                    .rects(scale)
+                    .into_iter()
+                    .find(|(id, _)| *id == WindowId::DreamWeave)
+                    .map(|(_, r)| r);
+            crate::ui_shots::write_part(
+                &dir.join(format!("dreamweave-mule-{name}-{percent}.png")),
+                &h,
+                &h.ui.art.clone(),
+                r,
+            );
+        }
+    }
+}
+
+/// An instrument: the Mule page's five other views with sample answers, into
 /// `<PYREAL_UI_SHOTS>/dreamweave-mule-{items,search,sharing,activity,form}.png`.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]

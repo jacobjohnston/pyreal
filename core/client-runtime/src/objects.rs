@@ -600,6 +600,13 @@ struct ReceivedPosition {
 /// initialization. A default of `0` here would be
 /// `Placement.Default`, a pose the client does *not* draw at.
 impl Presence {
+    /// Whether a placement, a movement buffer or a velocity is waiting for the object's body.
+    pub(crate) const fn update_waiting(&self) -> bool {
+        self.pending_placement.is_some()
+            || self.pending_movement.is_some()
+            || self.pending_vector.is_some()
+    }
+
     /// A position the **wire** named, which in retail is one write and here is two fields.
     ///
     /// Position-event handling and object creation both name
@@ -909,6 +916,27 @@ impl ObjectStream {
         world: &mut pyreal_physics::PhysicsWorld,
         now: LocalTime,
     ) {
+        self.sync_physics_retrying(store, world, now, true);
+    }
+
+    /// [`Self::sync_physics_at`] after one message of a frame's: an object the client could not
+    /// place is tried again by the frame's own sync, not by this one.
+    pub fn sync_physics_after_message(
+        &mut self,
+        store: &RetailDatStore,
+        world: &mut pyreal_physics::PhysicsWorld,
+        now: LocalTime,
+    ) {
+        self.sync_physics_retrying(store, world, now, false);
+    }
+
+    fn sync_physics_retrying(
+        &mut self,
+        store: &RetailDatStore,
+        world: &mut pyreal_physics::PhysicsWorld,
+        now: LocalTime,
+        retry: bool,
+    ) {
         // Initializing a loaded interior consumes its lost-object list before each
         // visibility reentry. Do not infer availability from a saved wire position. A cell the
         // local body's arrival loaded ahead of its block's static objects is not initialized yet.
@@ -1001,7 +1029,7 @@ impl ObjectStream {
             world: game,
             ..
         } = self;
-        physics.sync(store, world, presences, game, game.player);
+        physics.sync_retrying(store, world, presences, game, game.player, retry);
         // The tail of smart-box create-object handling.
         // An object whose `position.objcell_id` is non-zero and whose
         // `cell` is null after the placement goes on the object manager's destruction queue
@@ -1949,12 +1977,21 @@ impl ObjectStream {
                 };
                 // Delete-object handling rejects the player and accepts only the matching
                 // existing physics instance. Session owns parking of unknown/newer packets.
+                // What a world sent of it goes too, on one let go of here already as well.
+                if self
+                    .presence(m.id)
+                    .is_none_or(|p| p.instance == m.instance_sequence)
+                {
+                    self.world.server_feed.debuffs.forget(m.id);
+                    self.world.server_feed.quest_givers.forget(m.id);
+                }
                 if self.world.player != Some(m.id)
                     && self
                         .presence(m.id)
                         .is_some_and(|p| p.instance == m.instance_sequence)
                 {
                     self.remove(m.id, now, dispatch);
+                    self.world.note_corpse_loot_deleted(m.id);
                 }
             }
             // Smart-box parent-event handling dispatches the parent event.
@@ -2153,9 +2190,12 @@ impl ObjectStream {
             // Received beside this stream: the teleport state reads the same events and takes
             // this one up. It has nothing to say to the object tables, the player's own position
             // arriving as a position event. A learning run stops.
-            Opcode::EFFECTS_PLAYER_TELEPORT => self.world.interrupt_learning(
-                pyreal_client_model::inventory::item_run::ItemRunEnd::Teleported,
-            ),
+            Opcode::EFFECTS_PLAYER_TELEPORT => {
+                self.world.interrupt_learning(
+                    pyreal_client_model::inventory::item_run::ItemRunEnd::Teleported,
+                );
+                self.world.server_feed.zone.teleport();
+            }
             // `stats.unhandled` says *how many*, not *which*, and "which" is the whole
             // question when chasing a dropped message. The ledger names the opcode once, in
             // the log, the first time it is dropped.
@@ -2566,7 +2606,6 @@ impl ObjectStream {
                 }
                 notices.0.push(notice);
             });
-        self.world.forget_corpse_loot(id);
         self.apply_notice_projection(notices, dispatch.is_none());
     }
 
@@ -3290,8 +3329,10 @@ impl ObjectStream {
         fresh.loot_all_batch = self.world.loot_all_batch;
         // The server is the session's, not the character's.
         fresh.server_feed.dreamweave = self.world.server_feed.dreamweave;
+        fresh.fellowship_rules = self.world.fellowship_rules;
         // The kept assessments are written by the runtime once the character has gone.
-        self.world.close_kept_appraisals();
+        self.world
+            .close_appraisals(pyreal_client_model::appraisal_store::Owner::Character);
         fresh.appraisal.kept = std::mem::take(&mut self.world.appraisal.kept);
         // The account's storage's answers go on for the account's next character.
         fresh.appraisal.account = std::mem::take(&mut self.world.appraisal.account);
@@ -3699,6 +3740,28 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_creature_s_debuffs_are_forgotten_known_here_or_not() {
+        let id = ObjectId(0x38);
+        let mut s = ObjectStream::new();
+        // A snapshot: spell 2 on it with no end.
+        let mut body = vec![
+            1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0x38, 0, 0, 0, 1, 0, 2, 0, 0, 0,
+        ];
+        body.extend((-1.0f32).to_le_bytes());
+        assert!(s.world.server_feed.debuffs.receive(&body, 1.0));
+        assert_eq!(s.world.server_feed.debuffs.on(id, 1.0).count(), 1);
+        let delete = ItemDeleteObject {
+            id,
+            instance_sequence: 0,
+        };
+        s.apply_event(
+            &ev(ItemDeleteObject::OPCODE, write_body(&delete).unwrap()),
+            LocalTime(2.0),
+        );
+        assert_eq!(s.world.server_feed.debuffs.on(id, 2.0).count(), 0);
+    }
+
+    #[test]
     fn a_deleted_corpse_s_loot_count_is_forgotten() {
         let id = ObjectId(0x38);
         let mut s = ObjectStream::new();
@@ -3709,7 +3772,9 @@ mod tests {
             ),
             LocalTime(1.0),
         );
-        s.world.corpse_items_seen.insert(id, 2);
+        s.world
+            .corpse_items_seen
+            .insert(id, [ObjectId(0x39)].into());
         let delete = ItemDeleteObject {
             id,
             instance_sequence: 0,

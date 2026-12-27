@@ -32,6 +32,19 @@ pub struct FeatureEntry {
     pub open: String,
     pub settings: Vec<String>,
     pub keywords: Vec<String>,
+    /// The one server it is on, by its id (`dreamweave`), or empty for any.
+    pub server: String,
+    /// It is there only while that server's interface is shown.
+    pub under_server: bool,
+}
+
+impl FeatureEntry {
+    /// Whether it is on `server`, the one the session is on, with its interface shown or not.
+    #[must_use]
+    pub fn on(&self, server: Option<&str>, shown: bool) -> bool {
+        self.server.is_empty()
+            || (server == Some(self.server.as_str()) && (shown || !self.under_server))
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -54,6 +67,7 @@ struct Change {
     where_: Option<Vec<String>>,
     command: Option<String>,
     open: Option<String>,
+    server: Option<String>,
     keywords_add: Vec<String>,
 }
 
@@ -166,6 +180,7 @@ fn plain_words(e: &mut FeatureEntry) {
             .replace('\u{22ef}', "Options")
             .replace('\u{2699}', "Settings")
             .replace('\u{2026}', "...")
+            .replace("Chat command (no button)", "Chat command only")
     };
     e.name = plain(&e.name);
     e.summary = plain(&e.summary);
@@ -193,6 +208,7 @@ fn apply(e: &mut FeatureEntry, c: &Change) {
     set(&mut e.summary, &c.summary);
     set(&mut e.command, &c.command);
     set(&mut e.open, &c.open);
+    set(&mut e.server, &c.server);
     if let Some(w) = &c.where_ {
         e.where_.clone_from(w);
     }

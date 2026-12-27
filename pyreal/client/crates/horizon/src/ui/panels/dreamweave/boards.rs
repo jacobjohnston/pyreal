@@ -49,7 +49,7 @@ const fn board(
 }
 
 /// Every board, in the order the window lists them.
-pub const BOARDS: [Board; 19] = [
+pub const BOARDS: [Board; 20] = [
     board(
         "level",
         "Level",
@@ -191,7 +191,7 @@ pub const BOARDS: [Board; 19] = [
         "Mule level",
         "/top mule",
         Kind::Standard,
-        "",
+        "Top Mule Level",
         "The highest mule levels.",
     ),
     board(
@@ -199,8 +199,17 @@ pub const BOARDS: [Board; 19] = [
         "Mule duels",
         "/top mulepvp",
         Kind::Standard,
-        "",
+        "Mule Duel Kills",
         "The mules that do best in duels with other households' mules.",
+    ),
+    // Its title is not known: the header that answers its own command is taken.
+    board(
+        "gauntlet",
+        "Allegiance Gauntlet",
+        "/top gauntlet",
+        Kind::Standard,
+        "",
+        "The best run of each allegiance's Avatar in the Allegiance Gauntlet.",
     ),
 ];
 
@@ -336,8 +345,7 @@ impl Boards {
         let Some(r) = self.shown(key) else {
             return "Not read yet".to_owned();
         };
-        let mine =
-            |row: &Row| row.marked || (!you.is_empty() && row.name.eq_ignore_ascii_case(you));
+        let mine = |row: &Row| yours(row, key, you);
         let account = |row: &Row| if row.account { ", your account" } else { "" };
         if let Some(row) = r.rows.iter().find(|row| mine(row)) {
             return format!("#{}{}", row.rank, account(row));
@@ -347,6 +355,24 @@ impl Boards {
             None => "Not on it".to_owned(),
         }
     }
+}
+
+/// Whether `row` of board `key` is `you`: by name, or on the mule boards by the owner's name
+/// (`Borin's Lugian`).
+#[must_use]
+pub fn yours(row: &Row, key: &str, you: &str) -> bool {
+    if row.marked {
+        return true;
+    }
+    if you.is_empty() {
+        return false;
+    }
+    let owned = key.starts_with("mule")
+        && row
+            .name
+            .split_once("'s ")
+            .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(you));
+    owned || row.name.eq_ignore_ascii_case(you)
 }
 
 /// A reply's board and what it says, when `text` is one; `expected` is the board just asked for.
@@ -364,8 +390,8 @@ pub fn read(text: &str, expected: Option<&'static str>) -> Option<(&'static str,
         ("winners", "Speed Trial Winners".to_owned())
     } else if let Some(c) = HEADER.captures(first) {
         let title = c[1].to_owned();
-        // Any other title answers a board whose title isn't known (the speed trial's season, the
-        // mule boards) when that board was just asked for.
+        // Any other title answers a board whose title isn't known (the speed trial's season) when
+        // that board was just asked for.
         let untitled = |k: &&str| BOARDS.iter().any(|b| b.key == *k && b.title.is_empty());
         let key = titled(&title, Kind::Standard).or(expected.filter(untitled))?;
         (key, title)
@@ -563,27 +589,21 @@ mod tests {
         assert_eq!(b.hear(refusal, 7.0), None, "too late to be the board's");
     }
 
+    /// The mule boards as DreamWeave sent them on 2026-12-24.
     #[test]
-    fn a_mule_board_takes_the_header_that_answers_its_own_command() {
-        let reply = "=== Mule Leaderboard (Top 20) ===\n1. Ethangar - 42\n2. Borin - 30";
+    fn the_mule_boards_are_read_and_find_your_mule_by_its_owner() {
         let mut b = Boards::default();
-        assert_eq!(b.hear(reply, 0.0), None, "not asked for");
-        b.expect("/top mule", 1.0);
-        assert_eq!(b.hear(reply, 2.0), Some("mule"));
-        let r = b.shown("mule").expect("the board");
-        assert_eq!((r.title.as_str(), r.rows.len()), ("Mule", 2));
-        assert_eq!(b.standing("mule", "Borin"), "#2");
-        b.expect("/top mulepvp", 3.0);
-        assert_eq!(
-            b.hear("=== Mule Duel Leaderboard (Top 20) ===\n1. Borin - 7", 4.0),
-            Some("mulepvp")
-        );
-        // A known board's header is still its own.
-        b.expect("/top mule", 5.0);
-        assert_eq!(
-            b.hear("=== Level Leaderboard (Top 20) ===\n1. Alpha - 344", 6.0),
-            Some("level")
-        );
+        let levels = "=== Top Mule Level Leaderboard (Top 20) ===\n1. Tall Lark's Marsh Wasp Swarm - Level 307\n2. +Wren's The Old Shell - Level 300\n3. Rowan's Sir Oak - Level 156";
+        assert_eq!(b.hear(levels, 0.0), Some("mule"));
+        assert_eq!(b.shown("mule").unwrap().rows[0].value, "Level 307");
+        assert_eq!(b.standing("mule", "Rowan"), "#3");
+        assert_eq!(b.standing("mule", "Tall"), "Not on it");
+        let duels = "=== Mule Duel Kills Leaderboard (Top 20) ===\n1. Tall Lark's Marsh Wasp Swarm - 29\n2. Finch's Clay Golem Pebble - 10";
+        assert_eq!(b.hear(duels, 4.0), Some("mulepvp"));
+        assert_eq!(b.standing("mulepvp", "Finch"), "#2");
+        // Another board's row is the player's by its whole name alone.
+        let row = &b.shown("mule").unwrap().rows[2];
+        assert!(!super::yours(row, "level", "Rowan"));
     }
 
     #[test]
@@ -602,5 +622,16 @@ mod tests {
         ] {
             assert_eq!(read(not, Some("level")), None, "{not}");
         }
+    }
+    #[test]
+    fn the_gauntlet_board_takes_the_header_that_answers_its_own_command() {
+        let board = "=== Allegiance Gauntlet Leaderboard (Top 20) ===\n1. Avatar of the Vale - Wave 31\n2. Avatar of the Reach - Wave 12";
+        // Unasked, a title no board has is nobody's.
+        let mut b = Boards::default();
+        assert_eq!(b.hear(board, 0.0), None);
+        b.expect("/top gauntlet", 1.0);
+        assert_eq!(b.hear(board, 2.0), Some("gauntlet"));
+        assert_eq!(b.shown("gauntlet").unwrap().rows.len(), 2);
+        assert_eq!(key_of_command("/top gauntlet"), Some("gauntlet"));
     }
 }

@@ -317,7 +317,7 @@ runs, so a read made again in the same run (a field of `game.player` or of an ob
 | `name` | the character's name |
 | `level` | the character's level |
 | `health`, `stamina`, `mana` | `{ current, max }`, where the host has the data to compute them |
-| `xp` | `{ total, unassigned, to_level }` (`to_level` nil without the experience table) |
+| `xp` | `{ total, unassigned, to_level }` (`to_level` nil without the experience table; past level 275 on DreamWeave it is the server's own chart's) |
 | `luminance` | `{ earned, max }` |
 | `burden` | the carried load, as a fraction of capacity |
 | `coords` | `{ x, y }`, the map coordinates |

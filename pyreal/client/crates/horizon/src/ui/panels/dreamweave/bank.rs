@@ -23,6 +23,15 @@ static DEPOSIT: LazyLock<Regex> = LazyLock::new(|| {
 static DEPOSIT_ALL: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^\[BANK\]\s+Deposited all\..*\|\s*Luminance:\s*([\d,]+)\s*\|"));
 
+/// A change the server tells of with no balance Pyreal reads from it: a deposit of anything but
+/// luminance, a purchase paid from the bank, a withdrawal, a transfer.
+static CHANGE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)^\[BANK\]\s+(?:Deposited|Debited|Withdrew|Transferred|Received|Credited)\b")
+});
+
+static PROCEEDS: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^\[BANK\]\s+Vendor auto-deposit is (?:now )?(ON|OFF)\b"));
+
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
 }
@@ -44,6 +53,81 @@ pub fn reply_line(line: &str) -> Option<bool> {
         || ALT_BONUS.is_match(line)
         || (BALANCE.is_match(line) && !DEPOSIT.is_match(line) && !DEPOSIT_ALL.is_match(line));
     part.then_some(false)
+}
+
+/// Whether DreamWeave banks what a vendor pays, as `/b ad` and its switch say it.
+#[must_use]
+pub fn proceeds_line(line: &str) -> Option<bool> {
+    PROCEEDS.captures(line.trim()).map(|c| &c[1] == "ON")
+}
+
+/// Whether `line` says a balance changed in a way only a new `/b` shows.
+#[must_use]
+pub fn changed(line: &str) -> bool {
+    let line = line.trim();
+    CHANGE.is_match(line) && !DEPOSIT.is_match(line)
+}
+
+/// What the bank does with a currency for one of the form's actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    /// The server refuses it.
+    No,
+    /// The amount given.
+    Amount,
+    /// All that is carried, whatever amount is given.
+    All,
+}
+
+/// What `/b` does with the currency of `letter` for action `act`: 0 deposit, 1 withdraw,
+/// 2 transfer. Keys, notes and peas go in whole, luminance never comes out, and only pyreals,
+/// keys and promissory notes move to another character.
+#[must_use]
+pub fn takes(act: usize, letter: &str) -> Takes {
+    match (act, letter) {
+        (0, "p" | "l" | "m") | (1, "p" | "k" | "pn" | "n" | "m") | (2, "p" | "k" | "pn") => {
+            Takes::Amount
+        }
+        (0, "k" | "pn" | "n" | "pea") => Takes::All,
+        _ => Takes::No,
+    }
+}
+
+/// An amount as `/b` reads one: digits, a decimal point and a `k`, `m`, `b`, `t` or `q` at the
+/// end, without the commas and spaces a player may type. `None` for anything else.
+#[must_use]
+pub fn amount(text: &str) -> Option<String> {
+    let a: String = text
+        .chars()
+        .filter(|c| *c != ',' && !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let digits = a.trim_end_matches(['k', 'm', 'b', 't', 'q']);
+    let whole = a.len() - digits.len() <= 1
+        && !digits.is_empty()
+        && digits.chars().filter(|c| *c == '.').count() <= 1
+        && digits.chars().any(|c| c.is_ascii_digit())
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
+    whole.then_some(a)
+}
+
+/// The form's command for action `act` on the currency of `letter`, or `None` while it cannot go.
+#[must_use]
+pub fn form_command(act: usize, letter: &str, typed: &str, to: &str) -> Option<String> {
+    let first = ["d", "w", "t"].get(act)?;
+    match takes(act, letter) {
+        Takes::No => None,
+        Takes::All => Some(format!("/b {first} {letter}")),
+        Takes::Amount => {
+            let a = amount(typed)?;
+            let to = to.trim();
+            match act {
+                2 if to.is_empty() => None,
+                2 => Some(format!("/b t {letter} {a} {to}")),
+                _ => Some(format!("/b {first} {letter} {a}")),
+            }
+        }
+    }
 }
 
 /// The bank as last read.
@@ -237,5 +321,73 @@ mod tests {
         b.hear("[BANK] Luminance: 9", 5.0);
         assert_eq!(b.balances, [("Luminance".to_owned(), "9".to_owned())]);
         assert_eq!(b.alt_bonus, None);
+    }
+    #[test]
+    fn the_form_sends_only_what_the_bank_takes() {
+        use super::{amount, form_command, takes, Takes};
+        // Keys, notes and peas go in whole: no amount is sent, whatever was typed.
+        for letter in ["k", "pn", "n", "pea"] {
+            assert_eq!(takes(0, letter), Takes::All, "{letter}");
+            assert_eq!(
+                form_command(0, letter, "5", ""),
+                Some(format!("/b d {letter}"))
+            );
+        }
+        assert_eq!(
+            form_command(0, "p", "1,500", "").as_deref(),
+            Some("/b d p 1500")
+        );
+        assert_eq!(
+            form_command(0, "l", " 2.5M ", "").as_deref(),
+            Some("/b d l 2.5m")
+        );
+        assert_eq!(form_command(1, "k", "10", "").as_deref(), Some("/b w k 10"));
+        assert_eq!(form_command(1, "n", "3", "").as_deref(), Some("/b w n 3"));
+        // Luminance never comes out, and only pyreals, keys and promissory notes are sent on.
+        assert_eq!(takes(1, "l"), Takes::No);
+        assert_eq!(takes(1, "pea"), Takes::No);
+        for letter in ["l", "n", "m", "pea"] {
+            assert_eq!(form_command(2, letter, "1", "Ann"), None, "{letter}");
+        }
+        assert_eq!(
+            form_command(2, "pn", "4", " Ann ").as_deref(),
+            Some("/b t pn 4 Ann")
+        );
+        assert_eq!(form_command(2, "p", "4", " "), None, "nobody named");
+        for bad in ["", "k", "1.2.3", "12x", "1kk", "-5"] {
+            assert_eq!(amount(bad), None, "{bad}");
+        }
+        assert_eq!(amount("7q").as_deref(), Some("7q"));
+    }
+    #[test]
+    fn a_change_with_no_balance_read_from_it_asks_for_the_bank_again() {
+        use super::changed;
+        for line in [
+            "[BANK] Deposited 1,500 pyreals to your bank. Balance: 32,119,117",
+            "[BANK] Debited 250,000 pyreals from your bank.",
+            "[BANK] Debited 2 Trade Notes (250,000) (500,000 pyreals) from your bank.",
+            "[BANK] Debited 1 Class Ability Points from your bank.",
+            "[BANK] Withdrew 12 use(s) of legendary keys as 1 durable (10 uses) + 2 aged (2 use). Balance: 40",
+        ] {
+            assert!(changed(line), "{line}");
+        }
+        // A luminance deposit carries its balance, and a balance is no change.
+        assert!(!changed("[BANK] Deposited 500 luminance. Balance: 1,500"));
+        assert!(!changed("[BANK] Luminance: 12,819"));
+        assert!(!changed("You deposited your coins."));
+    }
+    #[test]
+    fn the_sale_proceeds_switch_is_read_from_the_server_s_lines() {
+        use super::proceeds_line;
+        let on = "[BANK] Vendor auto-deposit is ON - sale proceeds go straight to your bank. Use /b ad off to be paid in coins instead.";
+        let off = "[BANK] Vendor auto-deposit is now OFF. Sale proceeds arrive as coins in your pack, so you need free pack space; anything that will not fit is banked instead.";
+        assert_eq!(proceeds_line(on), Some(true));
+        assert_eq!(proceeds_line(off), Some(false));
+        assert_eq!(
+            proceeds_line("[BANK] Vendor auto-deposit is now ON."),
+            Some(true)
+        );
+        assert_eq!(proceeds_line("[BANK] Your balances:"), None);
+        assert_eq!(proceeds_line("Vendor auto-deposit is ON"), None);
     }
 }

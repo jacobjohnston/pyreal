@@ -485,8 +485,7 @@ impl Call<'_, '_> {
                         .with("unassigned", unassigned)
                         .with(
                             "to_level",
-                            view.experience_header()
-                                .map(|h| i64::try_from(h.to_level).unwrap_or(i64::MAX)),
+                            crate::observe::experience_to_level(f.world, view),
                         )
                 })
             }
@@ -1206,12 +1205,7 @@ impl Call<'_, '_> {
                 return Ok(match n.engine.switch_by(&mut n.world, &me, &name, f, on) {
                     Ok(()) => Value::map().with("ok", true).with(
                         "said",
-                        format!(
-                            "{} is switched {}.",
-                            f.name(),
-                            if on { "on" } else { "off" }
-                        )
-                        .as_str(),
+                        format!("{} is now {}.", f.name(), if on { "on" } else { "off" }).as_str(),
                     ),
                     Err(why) => Value::map().with("ok", false).with("why", why.as_str()),
                 });

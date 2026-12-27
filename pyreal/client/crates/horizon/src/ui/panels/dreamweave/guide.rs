@@ -1,7 +1,8 @@
 //! DreamWeave's Ability Guide, ported from RynthSuite's RynthDreamWeave (RynthServers 2026.12.12.1,
 //! `AbilityGuideModel.cs` and `AbilityGuide.<Class>.cs`): what every class ability does by rank,
 //! and how its affinity skill changes it. The numbers are the DreamWeave server's default tunables
-//! as of 2026-11-02; a server that tunes them differs.
+//! as of 2026-11-28, and its wiki's patch notes to 2026-12-24 where an entry says so; a server that
+//! tunes them differs.
 //!
 //! Affinity: an ability's own rank bonus is multiplied by 1 + skill / 100 x 0.09 (Trained) or
 //! x 0.14 (Specialized), on the skill's buffed value; an untrained skill is x1. Rows that depart
@@ -390,14 +391,12 @@ pub fn all() -> &'static [Ability] {
     &ALL
 }
 
-/// The guide's ability whose name matches a server catalog entry's display name or command name.
+/// The guide's ability whose name matches a server catalog entry's display name, or else its
+/// command name (Elemental Proficiency's command is another ability's display name).
 #[must_use]
 pub fn find(display: &str, command: &str) -> Option<usize> {
-    let (d, c) = (key(display), key(command));
-    all().iter().position(|a| {
-        let k = key(a.name);
-        k == d || k == c
-    })
+    let by = |want: String| all().iter().position(|a| key(a.name) == want);
+    by(key(display)).or_else(|| by(key(command)))
 }
 
 /// What each tier needs, under its heading.
@@ -414,13 +413,13 @@ pub const fn tier_text(tier: u32) -> &'static str {
 pub const RULE: &str = "Each class ability has a skill that makes it stronger: its own bonus is multiplied by 1 + (your skill / 100 x 0.09 if Trained, or x 0.14 if Specialized). An untrained skill adds nothing.";
 
 /// Where the numbers come from, at the page's foot.
-pub const SOURCE: &str = "These are DreamWeave's default numbers from its class ability code (the server snapshot of 2026-11-02). If the server changes an ability or tunes a number, it differs from this page. Every ability here works against monsters only, never other players.";
+pub const SOURCE: &str = "These are DreamWeave's default numbers from its class ability code (the server snapshot of 2026-11-28), with its patch notes to 2026-12-24 where an entry says so. If the server changes an ability or tunes a number, it differs from this page. Every ability here works against monsters only, never other players.";
 
 /// The generated passive abilities (Training bundles, Enhanced stats, Ratings).
 pub const PASSIVES: [&str; 3] = [
     "Training bundles (Tier 1 of each class, 1 point per rank): +10, then +25, then +50 at ranks 1-3 to EACH skill in the bundle (the value at that rank, not cumulative). Archer: Fletching, Assess Creature, Run, Missile Defense. Rogue: Lockpick, Alchemy, Sneak Attack, Deception. Vanguard: Armor Tinkering, Shield, Assess Person. Berserker: Dual Wield, Recklessness, Weapon Tinkering, Salvaging. Archmage: Mana Conversion, Arcane Lore, Magic Item Tinkering. Void / Summon: Loyalty, Leadership. Blood Mage: Healing, Creature Enchantment, Cooking. Spellsword: Item Enchantment, Dirty Fighting, Jump, Item Tinkering. These raise the very skills the affinities above read.",
-    "Enhanced skills, attributes and vitals (1 point per rank, Enhanced Health 2): +10, then +25, then +50 to one skill, attribute or maximum vital. It is a base-value increase: it counts toward wield requirements, and an attribute cascades into the skills and vitals it governs. Offered per class - Archer: Missile Weapons (T1), Coordination (T2). Rogue: Finesse Weapons (T1), Quickness (T2), Melee Defense (T2). Vanguard: Heavy Weapons (T1), Endurance (T2), Health (T3). Berserker: Two-Handed Combat (T1), Strength (T2). Archmage: War Magic (T1), Mana (T1), Focus (T2), Magic Defense (T2). Void / Summon: Void Magic (T1), Self (T2), Summoning (T2). Blood Mage: Life Magic (T1). Spellsword: Light Weapons (T1).",
-    "Ratings (1 point per rank, Crit Resist Rating 2): +3, then +6, then +10 to a rating pool, the same pool gear and luminance auras feed. Crit Rating (Archer T3), Crit Damage Rating (Rogue T3), Crit Resist Rating (Vanguard T2), Damage Resist Rating (Vanguard T3), Damage Rating (Berserker T3), Heal Boost Rating (Blood Mage T2). Damage Rating also adds 30/60/100% of your total Critical Damage Rating to your Damage Rating. Heal Boost Rating (healing you receive is stronger) also adds +1/+4/+10 Damage Rating. Ratings are not scaled by any skill. The game's character panel does not show Crit Rating, Crit Resist Rating or Heal Boost Rating, but they work.",
+    "Enhanced skills, attributes and vitals (1 point per rank): +10, then +25, then +50 to one skill, attribute or maximum vital. It is a base-value increase: it counts toward wield requirements, and an attribute cascades into the skills and vitals it governs. Offered per class - Archer: Missile Weapons (T1), Coordination (T2). Rogue: Finesse Weapons (T1), Quickness (T2), Melee Defense (T2). Vanguard: Heavy Weapons (T1), Endurance (T2), Health (T3). Berserker: Two-Handed Combat (T1), Strength (T2). Archmage: War Magic (T1), Mana (T1), Focus (T2), Magic Defense (T2). Void / Summon: Void Magic (T1), Self (T2), Summoning (T2). Blood Mage: Life Magic (T1). Spellsword: Light Weapons (T1).",
+    "Ratings (1 point per rank): +3, then +6, then +10 to a rating pool, the same pool gear and luminance auras feed. Crit Rating (Archer T3), Crit Damage Rating (Rogue T3), Crit Resist Rating (Vanguard T2), Damage Resist Rating (Vanguard T3), Damage Rating (Berserker T3), Heal Boost Rating (Blood Mage T2). Damage Rating also adds 30/60/100% of your total Critical Damage Rating to your Damage Rating. Crit Resist Rating also adds 30/60/100% of your total Crit Resist Rating to your Damage Resist Rating. Damage Resist Rating also raises Thorns damage by 0.5/1/1.5% per point of your Damage Resist Rating. Heal Boost Rating (healing you receive is stronger) also adds +1/+4/+10 Damage Rating. Ratings are not scaled by any skill. The game's character panel does not show Crit Rating, Crit Resist Rating or Heal Boost Rating, but they work.",
 ];
 
 #[cfg(test)]

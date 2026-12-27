@@ -587,7 +587,7 @@ impl Windows {
                 let mut verbs = file_verbs(kind, chosen.is_some());
                 if kind == FileKind::Profile {
                     let why = (!self.exchange.can_browse)
-                        .then(|| "This system has no file picker for Pyreal to open.".to_owned());
+                        .then(|| "File selection is unavailable on this system.".to_owned());
                     verbs.push((FileVerb::Import, why));
                 }
                 files.push((
@@ -815,7 +815,7 @@ impl Windows {
             }
             // The Lua button opens the plugin panel, which is always there.
             Window::Plugins => true,
-            // Only on DreamWeave, while Server-Specific Interfaces is on.
+            // Only on DreamWeave, while Show DreamWeave Interface is on.
             Window::DreamWeave => state.in_world && self.dreamweave_shown(state),
             _ => place(w).is_some_and(|id| self.offers(id)),
         }
@@ -895,7 +895,7 @@ impl Windows {
         let patrols = state.in_dungeon && self.patrolling();
         // RynthAi's four lines, from what the hunt says it does.
         let status = if patrols {
-            "The Dungeon Patrol is hunting this dungeon."
+            "Dungeon Patrol is active in this dungeon."
         } else if lower.starts_with("walking to") {
             "Walking to a monster."
         } else if lower.contains("roaming") || lower.contains("patrolling") {

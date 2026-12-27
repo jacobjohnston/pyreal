@@ -85,7 +85,21 @@ impl VendorProfile {
         pwd: &PublicWeenieDesc,
         count: i32,
     ) -> i32 {
-        sell_price_on_world(
+        self.vendor_sell_price_rounded(false, notes_cash_anywhere, pwd, count)
+    }
+
+    /// [`Self::vendor_sell_price_on`], with each one rounded up before counting where `per_unit`
+    /// says the vendor does.
+    #[must_use]
+    pub fn vendor_sell_price_rounded(
+        &self,
+        per_unit: bool,
+        notes_cash_anywhere: bool,
+        pwd: &PublicWeenieDesc,
+        count: i32,
+    ) -> i32 {
+        sell_price_rounded(
+            per_unit,
             notes_cash_anywhere,
             unit_value(pwd),
             pwd.obj_type,
@@ -98,12 +112,25 @@ impl VendorProfile {
     /// anywhere. A refused item prices at **0**.
     #[must_use]
     pub fn vendor_buy_price_on(&self, notes_cash_anywhere: bool, pwd: &PublicWeenieDesc) -> i32 {
+        let n = i32::from(pwd.stack_size.unwrap_or(0));
+        self.vendor_buy_price_of(notes_cash_anywhere, pwd, if n != 0 { n } else { 1 })
+    }
+
+    /// [`Self::vendor_buy_price_on`] for `count` of the stack: what the vendor pays for that many
+    /// split off it.
+    #[must_use]
+    pub fn vendor_buy_price_of(
+        &self,
+        notes_cash_anywhere: bool,
+        pwd: &PublicWeenieDesc,
+        count: i32,
+    ) -> i32 {
         if self.inq_acceptability(pwd) != 0 {
             return 0;
         }
         let value = i32::try_from(pwd.value.unwrap_or(0)).unwrap_or(i32::MAX);
         let n = i32::from(pwd.stack_size.unwrap_or(0));
-        let (unit, count) = if n != 0 { (value / n, n) } else { (value, 1) };
+        let unit = if n != 0 { value / n } else { value };
         buy_price_on_world(
             notes_cash_anywhere,
             unit,
@@ -211,14 +238,37 @@ pub struct Shop {
     /// what the server counted beyond it (a bank, or a balance kept on the character) stays
     /// counted while the pack changes. `None` before the pack was known.
     pub profile_carried: Option<i32>,
-    /// A part of a stack dropped on the sell list, waiting for the server to make it.
+    /// How many of a listed stack to sell, for each row that sells only part of its stack. The
+    /// rows themselves name the whole stacks, and always count 1.
+    pub sell_parts: std::collections::BTreeMap<ObjectId, u32>,
+    /// A sale waiting for the parts it sells to be split off.
+    pub split_sale: Option<SplitSale>,
+    /// The part of a stack the sale waits for the server to make.
     ///
-    /// The drop asks for the split and puts the **source** stack on the list as the row's
-    /// placeholder; when an object of the same class and exactly the split size is declared, it
-    /// takes the placeholder's row. Closing the shop drops the wait with the rest of the state.
+    /// The **source** stack holds the row as its placeholder; when an object of the same class
+    /// and exactly the split size is declared, it takes the placeholder's row. Closing the shop
+    /// drops the wait with the rest of the state.
     pub pending_sell_split: Option<PendingSellSplit>,
     /// Submitted rows awaiting the merchant's inventory refresh.
     pub pending_transaction: Option<PendingTransaction>,
+    /// Purchases of counted stock the server has not answered, oldest first.
+    pub counted_buys: std::collections::VecDeque<CountedBuy>,
+    /// Purchases answered without a new stock list, waiting for their items' descriptions.
+    pub uncounted: Vec<CountedBuy>,
+}
+
+/// A purchase of stock the vendor counts, kept until the vendor's list shows it.
+///
+/// DreamWeave's Mule answers a purchase that leaves some of a row with the items and an empty
+/// failure, and no list; a refused one is the same with no items. The items are the difference.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CountedBuy {
+    /// The rows bought from: the row, its class and how many were asked for.
+    pub rows: Vec<(ObjectId, u32, i32)>,
+    /// The items the server put in the pack since the purchase before this one was answered.
+    pub received: Vec<ObjectId>,
+    /// The vendor's list came while this was the oldest.
+    pub listed: bool,
 }
 
 /// A purchase in the vendor's alternate currency the server has not yet answered.
@@ -266,6 +316,13 @@ pub struct PendingSellSplit {
     pub placeholder: ObjectId,
     pub wcid: u32,
     pub stack_size: u32,
+}
+
+/// A sale of the list, or of one row of it, that splits stacks first.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SplitSale {
+    /// The rows it sells, less those whose split was refused; rows listed since are not in it.
+    pub rows: Vec<ObjectId>,
 }
 
 impl Shop {
@@ -393,19 +450,6 @@ impl Shop {
             // The alternate currency spent. Zero for a pyreal shop, which is every vendor in the
             // corpus: both recorded `VendorProfile`s carry `trade_id == 0`.
             alternate_currency_id: 0,
-        })
-    }
-
-    /// Build the `0x0060` sale request, which has **no** currency field.
-    #[must_use]
-    pub fn event_sell(&self) -> Option<pyreal_protocol::trade::VendorSell> {
-        let vendor_id = self.vendor_id?;
-        if self.sell_list.is_empty() {
-            return None;
-        }
-        Some(pyreal_protocol::trade::VendorSell {
-            vendor_id,
-            items: Self::wire_items(&self.sell_list),
         })
     }
 }
@@ -570,6 +614,8 @@ pub const NOT_CARRIED: &str = "You can only sell items you are carrying";
 pub const CONTAINER_NOT_EMPTY: &str = "Cannot sell container that isn't empty";
 /// Refusal to sell part of a stack.
 pub const PART_OF_A_STACK: &str = "Cannot sell part of a stack";
+/// Refusal to sell while the server is still making the part to sell.
+pub const STILL_SPLITTING: &str = "Wait until the stacks are split";
 /// Affordability refusal shared by immediate purchase and Buy All.
 pub const NOT_ENOUGH_MONEY: &str = "You don't have enough money";
 /// Capacity refusal shared by immediate purchase and Buy All.
@@ -665,7 +711,25 @@ impl crate::world::World {
         let pending_sell_split = same_vendor
             .then_some(self.shop.pending_sell_split)
             .flatten();
+        let (sell_parts, split_sale) = if same_vendor {
+            (
+                std::mem::take(&mut self.shop.sell_parts),
+                self.shop.split_sale.take(),
+            )
+        } else {
+            Default::default()
+        };
         let (pending_spend, profile_spent) = self.answer_pending_spend(m.merchant_id);
+        let mut counted_buys = std::mem::take(&mut self.shop.counted_buys);
+        if !same_vendor {
+            counted_buys.clear();
+        }
+        if counted_buys.front().is_some_and(|b| b.listed) {
+            counted_buys.pop_front();
+        }
+        if let Some(oldest) = counted_buys.front_mut() {
+            oldest.listed = true;
+        }
         let taken = stock.len();
         self.shop = Shop {
             vendor_id: Some(m.merchant_id),
@@ -688,12 +752,17 @@ impl crate::world::World {
             pending_spend,
             profile_spent,
             profile_carried: None,
+            sell_parts,
+            split_sale,
             pending_sell_split,
             pending_transaction: if same_vendor {
                 self.shop.pending_transaction.take()
             } else {
                 None
             },
+            counted_buys,
+            // The list already counts every purchase answered before it.
+            uncounted: Vec::new(),
         };
         self.shop.profile_carried = self.trade_currency_carried();
         // **The client's purse refresh.**
@@ -1332,10 +1401,18 @@ impl crate::world::World {
         Ok(true)
     }
 
+    /// Whether this world's vendors round each one of a stack up before counting them:
+    /// DreamWeave's do.
+    #[must_use]
+    pub const fn vendors_price_per_unit(&self) -> bool {
+        self.server_feed.dreamweave
+    }
+
     /// What the open vendor charges for `count` of `pwd`, by the rules of this world.
     #[must_use]
     pub fn shop_sell_price(&self, pwd: &PublicWeenieDesc, count: i32) -> i32 {
-        self.shop.profile.vendor_sell_price_on(
+        self.shop.profile.vendor_sell_price_rounded(
+            self.vendors_price_per_unit(),
             self.era_features.trade_notes_cash_anywhere,
             pwd,
             count,
@@ -1348,6 +1425,19 @@ impl crate::world::World {
         self.shop
             .profile
             .vendor_buy_price_on(self.era_features.trade_notes_cash_anywhere, pwd)
+    }
+
+    /// What the open vendor pays for the row of `item`: for the part of its stack to sell.
+    #[must_use]
+    pub fn sell_row_price(&self, item: ObjectId, pwd: &PublicWeenieDesc) -> i32 {
+        match self.sell_part(item).and_then(|n| i32::try_from(n).ok()) {
+            Some(n) => self.shop.profile.vendor_buy_price_of(
+                self.era_features.trade_notes_cash_anywhere,
+                pwd,
+                n,
+            ),
+            None => self.shop_buy_price(pwd),
+        }
     }
 
     /// Price the buy basket through the vendor profile's sell-price formula.
@@ -1371,7 +1461,7 @@ impl crate::world::World {
             .iter()
             .filter_map(|(id, _)| {
                 self.vendor_basket_description(*id)
-                    .map(|pwd| self.shop_buy_price(pwd))
+                    .map(|pwd| self.sell_row_price(*id, pwd))
             })
             .sum()
     }
@@ -1493,6 +1583,10 @@ impl crate::world::World {
             return Ok(false);
         };
         let stack = i32::from(w.pwd.stack_size.unwrap_or(0));
+        if self.shop.split_sale.is_some() {
+            self.refuse_shop(out, STILL_SPLITTING);
+            return Err(STILL_SPLITTING);
+        }
         if self.needs_pack_slot(item) {
             let held = self
                 .inventory(item)
@@ -1501,6 +1595,9 @@ impl crate::world::World {
                 self.refuse_shop(out, CONTAINER_NOT_EMPTY);
                 return Err(CONTAINER_NOT_EMPTY);
             }
+        }
+        if self.sell_part(item).is_some() {
+            return Ok(self.begin_split_sale(vec![item], req, out, now));
         }
         if stack >= 2 && !split.is_whole_stack() {
             self.refuse_shop(out, PART_OF_A_STACK);
@@ -1542,18 +1639,43 @@ impl crate::world::World {
         out: &mut dyn crate::NoticeSink,
         now: pyreal_primitives::ServerTime,
     ) -> bool {
-        let _ = out;
         let Some(vendor) = self.shop.vendor_id else {
             return false;
         };
-        let Some(m) = self.shop.event_sell() else {
+        if self.shop.split_sale.is_some() {
+            self.refuse_shop(out, STILL_SPLITTING);
             return false;
-        };
-        self.begin_vendor_sale(&m.items.iter().map(|row| row.iid).collect::<Vec<_>>());
-        req.send(crate::Request::VendorSell(m));
-        self.record_shop_request(vendor, now);
-        self.clear_sell_marks();
+        }
+        let rows = self.shop.sell_list.clone();
+        if rows.is_empty() {
+            return false;
+        }
+        if rows.iter().any(|(id, _)| self.sell_part(*id).is_some()) {
+            return self.begin_split_sale(rows.iter().map(|(id, _)| *id).collect(), req, out, now);
+        }
+        self.send_sale(vendor, &rows, req, now);
         true
+    }
+
+    /// The one sale message for `rows`, which stay listed until the vendor has taken them.
+    fn send_sale(
+        &mut self,
+        vendor: ObjectId,
+        rows: &[(ObjectId, i32)],
+        req: &mut dyn crate::RequestSink,
+        now: pyreal_primitives::ServerTime,
+    ) {
+        let ids: Vec<ObjectId> = rows.iter().map(|(id, _)| *id).collect();
+        self.begin_vendor_sale(&ids);
+        // The `0x0060` sale request has no currency field.
+        req.send(crate::Request::VendorSell(
+            pyreal_protocol::trade::VendorSell {
+                vendor_id: vendor,
+                items: Shop::wire_items(rows),
+            },
+        ));
+        self.record_shop_request(vendor, now);
+        self.clear_sell_marks(&ids);
     }
 
     /// Add a dragged item to the sell list and mark its sale state.
@@ -1571,32 +1693,149 @@ impl crate::world::World {
         // The sell list's add-item call with position `-1`, whose
         // `recurse` is **1** and whose `check_acceptable` is **0**: `drag_item_acceptable` above has
         // already spoken for the thing the player dragged, and the children get their own gate.
-        self.vendor_add_item(item, true, false, out)
+        let added = self.vendor_add_item(item, true, false, out);
+        // A stack listed in part is listed whole by dragging it again.
+        self.set_sell_part(item, u32::MAX);
+        added
     }
 
-    /// The sell list's drop with only part of a stack dialled in.
-    ///
-    /// The same acceptability test as a whole stack comes first. Then the split is asked for:
-    /// the dialled amount is placed beside the source, in the source's own container. If that
-    /// cannot be asked, the drop is refused with [`CANNOT_SPLIT_TO_SELL`]. Otherwise the player is
-    /// told the stack is being split, the source stack goes on the list as the row's placeholder,
-    /// and the class and size of the part are remembered so that
-    /// [`Self::vendor_split_item_attributes_changed`] can put the new object in that row.
-    ///
-    /// Returns whether the split was asked for.
-    #[allow(clippy::too_many_arguments)]
-    pub fn split_item_to_sell(
+    /// The sell list's drop with only part of a stack dialled in: the stack is listed, or keeps
+    /// its row, with that many of it to sell. Nothing is asked of the server until the sale.
+    pub fn list_part_to_sell(
         &mut self,
         item: ObjectId,
-        split: crate::inventory::SplitState,
-        now: pyreal_primitives::ServerTime,
+        part: u32,
         out: &mut dyn crate::NoticeSink,
-        req: &mut dyn crate::RequestSink,
     ) -> bool {
         if let Some(text) = self.drag_item_acceptable(item) {
             self.refuse_shop(out, text);
             return false;
         }
+        self.vendor_add_item(item, true, false, out);
+        self.set_sell_part(item, part)
+    }
+
+    /// Sell `part` of a listed stack, or all of it from its whole size up. A stack being split
+    /// for a sale keeps its amount. Returns whether the item is on the list to set.
+    pub fn set_sell_part(&mut self, item: ObjectId, part: u32) -> bool {
+        if !self.shop.sell_list.iter().any(|(id, _)| *id == item) || self.splitting_to_sell(item) {
+            return false;
+        }
+        if part < self.stack_of(item) {
+            self.shop.sell_parts.insert(item, part.max(1));
+        } else {
+            self.shop.sell_parts.remove(&item);
+        }
+        true
+    }
+
+    /// How many of a listed stack to sell, when that is not all of it.
+    #[must_use]
+    pub fn sell_part(&self, item: ObjectId) -> Option<u32> {
+        let part = self.shop.sell_parts.get(&item).copied()?;
+        (part < self.stack_of(item)).then_some(part)
+    }
+
+    /// Whether some pack has the free slot that splitting `item` takes.
+    #[must_use]
+    pub fn room_to_split(&self, item: ObjectId) -> bool {
+        let Some((player, w)) = self.player.zip(self.weenie(item)) else {
+            return false;
+        };
+        let one = crate::inventory::SplitState {
+            split_size: 1,
+            max_split_size: self.stack_of(item),
+        };
+        let own = w.pwd.container_id.unwrap_or_default();
+        self.spill_target(item, player, own, one).is_some()
+    }
+
+    fn stack_of(&self, item: ObjectId) -> u32 {
+        self.weenie(item)
+            .map_or(1, |w| u32::from(w.pwd.stack_size.unwrap_or(1).max(1)))
+    }
+
+    fn splitting_to_sell(&self, item: ObjectId) -> bool {
+        self.shop
+            .pending_sell_split
+            .is_some_and(|p| p.placeholder == item)
+    }
+
+    /// Start a sale of `rows` that first splits off each part to sell.
+    fn begin_split_sale(
+        &mut self,
+        rows: Vec<ObjectId>,
+        req: &mut dyn crate::RequestSink,
+        out: &mut dyn crate::NoticeSink,
+        now: pyreal_primitives::ServerTime,
+    ) -> bool {
+        if let Err(text) = self.ready_for_inventory_request() {
+            self.refuse_shop(out, text);
+            return false;
+        }
+        self.shop.split_sale = Some(SplitSale { rows });
+        self.advance_split_sale(req, out, now);
+        true
+    }
+
+    /// Take a sale that splits stacks as far as the server's answers allow: ask for the next
+    /// split, one at a time, and once every part is made send the one sale. A stack that can't be
+    /// split stays on the list unsold. Returns whether the sale was sent.
+    pub fn advance_split_sale(
+        &mut self,
+        req: &mut dyn crate::RequestSink,
+        out: &mut dyn crate::NoticeSink,
+        now: pyreal_primitives::ServerTime,
+    ) -> bool {
+        let Some(vendor) = self.shop.vendor_id else {
+            return false;
+        };
+        loop {
+            let Some(sale) = self.shop.split_sale.clone() else {
+                return false;
+            };
+            // The last split is answered in full before anything else is asked for.
+            if self.shop.pending_sell_split.is_some() || self.ready_for_inventory_request().is_err()
+            {
+                return false;
+            }
+            let rows: Vec<(ObjectId, i32)> = self
+                .shop
+                .sell_list
+                .iter()
+                .copied()
+                .filter(|(id, _)| sale.rows.contains(id))
+                .collect();
+            let next = rows
+                .iter()
+                .find_map(|(id, _)| self.sell_part(*id).map(|part| (*id, part)));
+            if let Some((item, part)) = next {
+                if self.split_off_to_sell(item, part, now, out, req) {
+                    return false;
+                }
+                self.refuse_shop(out, CANNOT_SPLIT_TO_SELL);
+                self.leave_unsold(item);
+                continue;
+            }
+            self.shop.split_sale = None;
+            if rows.is_empty() {
+                return false;
+            }
+            self.send_sale(vendor, &rows, req, now);
+            return true;
+        }
+    }
+
+    /// Ask for `part` of `item` beside it, in its own container, and remember what identifies the
+    /// object the server makes.
+    fn split_off_to_sell(
+        &mut self,
+        item: ObjectId,
+        part: u32,
+        now: pyreal_primitives::ServerTime,
+        out: &mut dyn crate::NoticeSink,
+        req: &mut dyn crate::RequestSink,
+    ) -> bool {
         let Some((container, wcid, name)) = self.weenie(item).map(|w| {
             (
                 w.pwd.container_id.unwrap_or_default(),
@@ -1609,19 +1848,21 @@ impl crate::world::World {
         let Some(player) = self.player else {
             return false;
         };
-        if !self
-            .attempt_to_place_in_container(req, out, item, player, container, false, 0, split, now)
-        {
-            self.refuse_shop(out, CANNOT_SPLIT_TO_SELL);
+        let split = crate::inventory::SplitState {
+            split_size: part,
+            max_split_size: self.stack_of(item),
+        };
+        // The row's own amount, whatever is selected.
+        if !self.with_split_on(item, split, |w| {
+            w.attempt_to_place_in_container(req, out, item, player, container, false, 0, split, now)
+        }) {
             return false;
         }
-        let stack_size = self.object_split_size(item, split);
         self.refuse_shop_owned(out, splitting_before_selling(&name));
-        self.vendor_add_item(item, true, false, out);
         self.shop.pending_sell_split = Some(PendingSellSplit {
             placeholder: item,
             wcid,
-            stack_size,
+            stack_size: part,
         });
         true
     }
@@ -1641,7 +1882,7 @@ impl crate::world::World {
         let Some(pending) = self.shop.pending_sell_split else {
             return false;
         };
-        if kind & 1 == 0 {
+        if kind & 1 == 0 || item == pending.placeholder {
             return false;
         }
         let Some(w) = self.weenie(item) else {
@@ -1654,6 +1895,13 @@ impl crate::world::World {
         }
         let description = w.pwd.clone();
         self.shop.pending_sell_split = None;
+        if let Some(sale) = self.shop.split_sale.as_mut() {
+            for row in &mut sale.rows {
+                if *row == pending.placeholder {
+                    *row = item;
+                }
+            }
+        }
         let empty = self
             .inventory(item)
             .is_none_or(|i| i.items.is_empty() && i.containers.is_empty());
@@ -1677,6 +1925,24 @@ impl crate::world::World {
             self.remove_from_sell_list(pending.placeholder);
         }
         true
+    }
+
+    /// The server refused a request on `item`: a split the sale waited for on it is off, and its
+    /// stack stays on the list unsold. Returns whether there was one.
+    pub fn vendor_split_refused(&mut self, item: ObjectId) -> bool {
+        if !self.splitting_to_sell(item) {
+            return false;
+        }
+        self.shop.pending_sell_split = None;
+        self.leave_unsold(item);
+        true
+    }
+
+    /// Take `item` out of the sale under way; it stays on the list.
+    fn leave_unsold(&mut self, item: ObjectId) {
+        if let Some(sale) = self.shop.split_sale.as_mut() {
+            sale.rows.retain(|id| *id != item);
+        }
     }
 
     /// Insert into the sell list, including one level of container contents: *"drag your whole
@@ -1781,6 +2047,10 @@ impl crate::world::World {
         if self.shop.sell_list.len() == before {
             return false;
         }
+        // A split still waited for has no row to take.
+        if self.splitting_to_sell(item) {
+            self.shop.pending_sell_split = None;
+        }
         if let Some(w) = self.weenie_mut(item) {
             w.sell_state = 0;
         }
@@ -1793,13 +2063,16 @@ impl crate::world::World {
     ///
     /// Explicitly clearing or closing also discards the rows.
     pub fn flush_sell_list_sell_state(&mut self) -> usize {
-        let n = self.clear_sell_marks();
+        let ids: Vec<ObjectId> = self.shop.sell_list.iter().map(|(id, _)| *id).collect();
+        let n = self.clear_sell_marks(&ids);
         self.shop.sell_list.clear();
+        self.shop.split_sale = None;
+        self.shop.pending_sell_split = None;
         self.prune_vendor_basket_descriptions();
         n
     }
 
-    /// Forget descriptions no remaining cart row refers to.
+    /// Forget descriptions and amounts to sell no remaining cart row refers to.
     pub fn prune_vendor_basket_descriptions(&mut self) {
         let shop = &mut self.shop;
         shop.basket_descriptions.retain(|id, _| {
@@ -1808,14 +2081,15 @@ impl crate::world::World {
                 .chain(&shop.sell_list)
                 .any(|(row, _)| row == id)
         });
+        shop.sell_parts
+            .retain(|id, _| shop.sell_list.iter().any(|(row, _)| row == id));
     }
 
     /// Submitting a sale clears its pending marks without discarding the basket.
-    fn clear_sell_marks(&mut self) -> usize {
-        let ids: Vec<ObjectId> = self.shop.sell_list.iter().map(|(id, _)| *id).collect();
+    fn clear_sell_marks(&mut self, ids: &[ObjectId]) -> usize {
         let mut n = 0;
         for id in ids {
-            if let Some(w) = self.weenie_mut(id) {
+            if let Some(w) = self.weenie_mut(*id) {
                 if w.sell_state != 0 {
                     w.sell_state = 0;
                     n += 1;
@@ -1850,6 +2124,131 @@ impl crate::world::World {
             owned: self.owned_vendor_quantities(),
             refreshed: false,
         });
+        self.note_counted_buy(requested);
+    }
+
+    /// Remember a purchase of rows the vendor counts until the server answers it.
+    fn note_counted_buy(&mut self, requested: &[(ObjectId, i32)]) {
+        let mut rows: Vec<(ObjectId, u32, i32)> = Vec::new();
+        for &(id, amount) in requested {
+            let Some(row) = self.shop.stock_item(id).filter(|row| row.amount != -1) else {
+                continue;
+            };
+            let wcid = row.pwd.wcid;
+            match rows.iter_mut().find(|(item, ..)| *item == id) {
+                Some((_, _, asked)) => *asked += amount,
+                None => rows.push((id, wcid, amount)),
+            }
+        }
+        if !rows.is_empty() {
+            self.shop.counted_buys.push_back(CountedBuy {
+                rows,
+                ..CountedBuy::default()
+            });
+        }
+    }
+
+    /// The server put `item` in `container`: part of the oldest purchase, when it is the player's.
+    pub fn note_bought_item(&mut self, item: ObjectId, container: ObjectId) {
+        if self.player != Some(container) && !self.is_owned_by_player(container) {
+            return;
+        }
+        if let Some(buy) = self.shop.counted_buys.front_mut() {
+            buy.received.push(item);
+        }
+    }
+
+    /// The server answered the oldest purchase with a failure. Items that came first mean it went
+    /// through after all, and no list follows.
+    pub fn answer_counted_buy(&mut self) {
+        let Some(buy) = self.shop.counted_buys.pop_front() else {
+            return;
+        };
+        if !buy.received.is_empty() {
+            self.shop.uncounted.push(buy);
+            self.count_bought_items();
+        }
+    }
+
+    /// Take each delivered purchase off the rows it came from, once its items are described.
+    fn count_bought_items(&mut self) {
+        for buy in std::mem::take(&mut self.shop.uncounted) {
+            let known: Option<Vec<(u32, i64)>> = buy
+                .received
+                .iter()
+                .map(|id| {
+                    let pwd = &self.weenie(*id)?.pwd;
+                    Some((pwd.wcid, i64::from(pwd.stack_size.unwrap_or(1).max(1))))
+                })
+                .collect();
+            let Some(known) = known else {
+                self.shop.uncounted.push(buy);
+                continue;
+            };
+            for &(item, wcid, amount) in &buy.rows {
+                // The Mule hands over all of a purchase or none of it, so a class short of what
+                // was asked for came from somewhere else.
+                let came: i64 = known.iter().filter(|k| k.0 == wcid).map(|k| k.1).sum();
+                let asked: i64 = buy
+                    .rows
+                    .iter()
+                    .filter(|r| r.1 == wcid)
+                    .map(|r| i64::from(r.2))
+                    .sum();
+                if came >= asked {
+                    self.take_from_stock(item, amount);
+                    self.take_from_buy_list(item, amount);
+                }
+            }
+            self.prune_vendor_basket_descriptions();
+        }
+    }
+
+    /// Lower a counted row by `amount`, in its count and in its name. A row the server emptied is
+    /// taken away by its list alone, so one stays at the least.
+    fn take_from_stock(&mut self, item: ObjectId, amount: i32) {
+        let Some(row) = self
+            .shop
+            .stock
+            .iter_mut()
+            .find(|row| row.iid == item && row.amount != -1)
+        else {
+            return;
+        };
+        row.amount = row.amount.saturating_sub(amount).max(1);
+        Self::lower_vault_count(&mut row.pwd, amount);
+        if let Some(w) = self.weenie_mut(item) {
+            Self::lower_vault_count(&mut w.pwd, amount);
+        }
+    }
+
+    fn lower_vault_count(pwd: &mut PublicWeenieDesc, amount: i32) {
+        // The server names the last of an item that does not stack without a count.
+        let stacks = pwd.max_stack_size.unwrap_or(0) > 0;
+        for name in std::iter::once(&mut pwd.name).chain(pwd.plural_name.as_mut()) {
+            let Some((base, held)) = split_vault_count(name) else {
+                continue;
+            };
+            let left = (held - i64::from(amount)).max(1);
+            *name = if left > 1 || stacks {
+                with_vault_count(base, left)
+            } else {
+                base.to_owned()
+            };
+        }
+    }
+
+    /// Take `amount` of `item` off the shopping list.
+    fn take_from_buy_list(&mut self, item: ObjectId, amount: i32) {
+        let mut remaining = amount;
+        for (id, listed) in &mut self.shop.buy_list {
+            if *id == item {
+                let removed = (*listed).min(remaining);
+                *listed -= removed;
+                remaining -= removed;
+            }
+        }
+        self.shop.buy_list.retain(|(_, listed)| *listed > 0);
     }
 
     fn begin_vendor_sale(&mut self, requested: &[ObjectId]) {
@@ -1889,6 +2288,9 @@ impl crate::world::World {
 
     /// End an unsuccessful request without treating a generic acknowledgement as delivery.
     pub fn vendor_use_done(&mut self, error: u32) {
+        if self.shop.counted_buys.front().is_some_and(|b| b.listed) {
+            self.shop.counted_buys.pop_front();
+        }
         let refreshed = match &self.shop.pending_transaction {
             Some(
                 PendingTransaction::Buy { refreshed, .. }
@@ -1935,6 +2337,9 @@ impl crate::world::World {
 
     /// Consume admitted inventory delivery against the matching merchant receipt once.
     pub fn reconcile_vendor_transaction(&mut self) {
+        if !self.shop.uncounted.is_empty() {
+            self.count_bought_items();
+        }
         let Some(mut transaction) = self.shop.pending_transaction.take() else {
             return;
         };
@@ -1972,16 +2377,8 @@ impl crate::world::World {
                             i32::try_from(amount).unwrap_or(i32::MAX)
                         };
                     row.amount -= completed;
-                    let mut remaining = completed;
-                    for (id, amount) in &mut self.shop.buy_list {
-                        if *id == row.iid {
-                            let removed = (*amount).min(remaining);
-                            *amount -= removed;
-                            remaining -= removed;
-                        }
-                    }
+                    self.take_from_buy_list(row.iid, completed);
                 }
-                self.shop.buy_list.retain(|(_, amount)| *amount > 0);
                 rows.iter().all(|row| row.amount <= 0)
             }
             _ => false,
@@ -2307,6 +2704,51 @@ mod tests {
             .insert(player, crate::objects::ObjectInventory::new(player));
         assert_eq!(w.trade_currency_held(), Some(0), "the pack holds none");
         assert!(w.trade_currency_item().is_none());
+    }
+
+    /// On DreamWeave a stack costs each one's rounded price times the count, in the basket's
+    /// total and in what the purse must cover. Any other world rounds the stack once.
+    #[test]
+    fn a_stack_costs_each_ones_rounded_price_only_on_dreamweave() {
+        let vendor = ObjectId(0x8000_0001);
+        let row = ObjectId(0x8000_0010);
+        let at = |dreamweave: bool, purse: i32| {
+            let mut w = crate::World::new();
+            w.server_feed.dreamweave = dreamweave;
+            w.shop.vendor_id = Some(vendor);
+            w.shop.profile = VendorProfile {
+                sell_price: 1.2,
+                ..shop()
+            };
+            w.shop.total_value = purse;
+            w.shop.stock.push(ItemProfile {
+                amount: -1,
+                iid: row,
+                pwd: item(3, 0, item_type::MISC),
+            });
+            w.shop.buy_list.push((row, 100));
+            w
+        };
+        let stack = item(3, 0, item_type::MISC);
+        assert_eq!(at(false, 0).shop_sell_price(&stack, 100), 360);
+        assert_eq!(at(true, 0).shop_sell_price(&stack, 100), 400);
+        assert_eq!(at(true, 0).shop_sell_price(&stack, 1), 4);
+        assert_eq!(at(false, 0).transaction_value(), 360);
+        assert_eq!(at(true, 0).transaction_value(), 400);
+        assert!(at(false, 360).can_afford(at(false, 0).transaction_value()));
+        let w = at(true, 399);
+        assert!(
+            !w.can_afford(w.transaction_value()),
+            "399 no longer buys them"
+        );
+        let w = at(true, 400);
+        assert!(w.can_afford(w.transaction_value()));
+        // What the vendor pays is the same on both.
+        let sold = item(300, 100, item_type::MISC);
+        assert_eq!(
+            at(true, 0).shop_buy_price(&sold),
+            at(false, 0).shop_buy_price(&sold)
+        );
     }
 
     #[test]

@@ -35,6 +35,9 @@ static XP_LOCKED: LazyLock<Regex> =
     LazyLock::new(|| re(r"^Experience purchases:\s*unlocked at level {N} \(you are {N}\)\."));
 static OFF: LazyLock<Regex> =
     LazyLock::new(|| re(r"^Class abilities are not currently enabled on this server\.\s*$"));
+/// A rank bought at a class trainer: `You learn Parry rank 2. (5 class ability points left.)`.
+static RANK: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^You learn .+ rank {N}\. \({N} class ability points? left\.\)\s*$"));
 static GAIN: LazyLock<Regex> =
     LazyLock::new(|| re(r"^You gain {N} class ability points? from (.+?)\. Available: {N}\."));
 
@@ -273,6 +276,15 @@ impl Default for Abilities {
     }
 }
 
+/// Whether `line` says a rank was learned or unlearned, which changes the lists.
+#[must_use]
+pub fn rank_changed(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("You have learned ")
+        || line.starts_with("You have unlearned ")
+        || RANK.is_match(line)
+}
+
 /// Whether `line` is part of the `/abilities points` reply, and whether it is its last line.
 #[must_use]
 pub fn reply_line(line: &str) -> Option<bool> {
@@ -331,6 +343,11 @@ impl Abilities {
         }
         if OFF.is_match(line) {
             self.off = true;
+            self.read_at = Some(now);
+            return true;
+        }
+        if let Some(c) = RANK.captures(line) {
+            self.available = n32(&c[2]);
             self.read_at = Some(now);
             return true;
         }
@@ -470,5 +487,21 @@ mod tests {
             [1, 2, 3, 4, 11, 12, 13, 21, 22, 111].map(ordinal),
             ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "111th"]
         );
+    }
+    #[test]
+    fn a_rank_bought_at_a_trainer_gives_the_points_left_and_changes_the_lists() {
+        let mut a = Abilities::default();
+        let line = "You learn Enhanced Focus rank 2. (5 class ability points left.)";
+        assert!(a.hear(line, 3.0));
+        assert_eq!((a.available, a.read_at), (Some(5), Some(3.0)));
+        assert!(a.hear("You learn Parry rank 1. (1 class ability point left.)", 4.0));
+        assert_eq!(a.available, Some(1));
+        assert!(super::rank_changed(line));
+        assert!(super::rank_changed(
+            "You have unlearned Parry. Points: 2 available, 9 lifetime earned."
+        ));
+        // A spell learned from a scroll is not a rank.
+        assert!(!super::rank_changed("You learn the Nether Bolt VII spell."));
+        assert!(!a.hear("You learn the Nether Bolt VII spell.", 5.0));
     }
 }

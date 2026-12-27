@@ -242,6 +242,7 @@ pub fn fields(ty: i64) -> Option<&'static [Field]> {
             ("Attack", Number),
         ],
         7000..=7002 => &[("Must be", YesNo)],
+        7003 | 7004 => &[("Mod name", Pattern), ("At least", Number)],
         _ => return None,
     })
 }
@@ -296,6 +297,8 @@ pub fn type_name(ty: i64) -> String {
         7000 => "Scroll of a spell not known",
         7001 => "Scroll of a spell you can learn now",
         7002 => "Level VIII component needed",
+        7003 => "DreamWeave mod roll at least",
+        7004 => "DreamWeave mod number at least",
         DISABLED => "Switched off",
         t => return format!("Requirement type {t}"),
     }
@@ -303,9 +306,9 @@ pub fn type_name(ty: i64) -> String {
 }
 
 /// Every type a requirement may be added as, in the picker's order.
-pub const ADDABLE: [i64; 29] = [
+pub const ADDABLE: [i64; 31] = [
     1, 7, 3, 2, 12, 13, 11, 5, 4, 0, 9, 8, 10, 1002, 1003, 1000, 1004, 1001, 2000, 2001, 2003,
-    2005, 2006, 2007, 2008, 7000, 7001, 7002, 6,
+    2005, 2006, 2007, 2008, 7000, 7001, 7002, 7003, 7004, 6,
 ];
 
 /// The ready-made requirements the Add list offers first: a name, a type and its lines.
@@ -355,6 +358,7 @@ pub fn blank(ty: i64) -> LootReq {
         2005 => &["0", "29"],
         2008 => &["0", "0", "0"],
         7000..=7002 => &["1"],
+        7003 | 7004 => &["", "0"],
         _ => &[],
     };
     LootReq {
@@ -494,6 +498,16 @@ pub fn words(q: &LootReq) -> String {
             l(1),
             l(2),
             l(0)
+        ),
+        7003 => format!(
+            "a DreamWeave mod matching \"{}\" with a roll of at least {}",
+            l(0),
+            l(1)
+        ),
+        7004 => format!(
+            "a DreamWeave mod matching \"{}\" with a number of at least {}",
+            l(0),
+            l(1)
         ),
         7000..=7002 => {
             let what = type_name(q.ty).to_lowercase();

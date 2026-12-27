@@ -1,7 +1,8 @@
 //! The enlightenment planner: what the character still needs before the Font of Enlightenment
 //! and Rebirth takes them, and what enlightening gives, takes and leaves. It plans and never
 //! acts. Enlightenment came with the Spring 2014 patch, so only a world with luminance has it, and
-//! a world may turn the planner off (`enlightenment_calculator`).
+//! a world may turn the planner off (`enlightenment_calculator`). DreamWeave retired
+//! enlightenment in August 2026, so the planner is not offered there.
 //!
 //! The needs are the server's own checks: level 275, the luminance auras but the two skill credit
 //! ones at full rank (65 ranks), Master of a society, 25 free slots in the main pack, and fewer
@@ -149,9 +150,12 @@ fn ordinal(n: i32) -> &'static str {
 }
 
 impl Windows {
-    /// Whether the planner is offered: the world has luminance and allows it.
+    /// Whether the planner is offered: the world has luminance and allows it, and is not
+    /// DreamWeave, which has no enlightenment.
     pub(super) fn enlightenment_shown(&self, state: &GameState) -> bool {
-        state.allows_feature(FEATURE) && self.world.features.is_none_or(|f| f.luminance)
+        state.allows_feature(FEATURE)
+            && self.world.features.is_none_or(|f| f.luminance)
+            && !super::dreamweave::on_dreamweave(state)
     }
 
     /// The Profile tab's enlightenment lines and the button that opens the planner, from `y`;
@@ -349,6 +353,17 @@ mod tests {
             }),
             ..GameState::default()
         }
+    }
+
+    #[test]
+    fn the_planner_is_not_offered_on_dreamweave() {
+        let w = Windows::default();
+        let mut state = ready();
+        assert!(w.enlightenment_shown(&state));
+        state.server_id = Some("levistras".into());
+        assert!(w.enlightenment_shown(&state));
+        state.server_id = Some(super::super::dreamweave::ID.into());
+        assert!(!w.enlightenment_shown(&state));
     }
 
     #[test]

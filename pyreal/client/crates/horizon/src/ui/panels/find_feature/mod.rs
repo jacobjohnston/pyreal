@@ -16,6 +16,7 @@ use pyreal_rynthai_panel::ui::{Face, Ui};
 use self::catalog::{FeatureEntry, CATALOG};
 use super::{WindowId, Windows};
 use crate::draw::Rect;
+use crate::ui::game::GameState;
 use crate::ui::kit::Ctx;
 use crate::ui::paint::Painter;
 
@@ -111,6 +112,7 @@ impl Windows {
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
+        state: &GameState,
         panel: Rect,
     ) {
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
@@ -118,7 +120,7 @@ impl Windows {
         let pressed = ctx.input.pressed[0] || ctx.input.pressed[1];
         let now = ctx.time;
         let mut ui = Ui::with_theme(p, &mut ctx.kit, size, theme);
-        let asked = self.find_feature_body(&mut ui, panel);
+        let asked = self.find_feature_body(&mut ui, state, panel);
         ui.flush_text();
         let (controls, _, tip) = ui.finish();
         self.find_feature.controls = controls;
@@ -193,7 +195,12 @@ impl Windows {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn find_feature_body(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect) -> Vec<Do> {
+    fn find_feature_body(
+        &mut self,
+        ui: &mut Ui<'_, '_, '_>,
+        state: &GameState,
+        panel: Rect,
+    ) -> Vec<Do> {
         let t = ui.t;
         let (gap, ctl) = (ui.px(6.0), ui.px(flat::CONTROL_H));
         let line_h = ui.px(flat::ROW_H);
@@ -249,8 +256,13 @@ impl Windows {
         }
         let query = self.find_feature.query.clone();
         let typed = !catalog::words(&query).is_empty();
-        let hits = catalog::search(&CATALOG, &query);
-        let count = if typed { hits.len() } else { CATALOG.len() };
+        // A server's own options only where the Interface tab shows them.
+        let server = state.server_id.as_deref().filter(|_| state.connected);
+        let interface = self.server_interfaces;
+        let here = |e: &FeatureEntry| e.on(server, interface);
+        let mut hits = catalog::search(&CATALOG, &query);
+        hits.retain(|(e, _)| here(e));
+        let count = hits.len();
         let dim = ui.style(Face::Narrow11, t.dim, 0.0);
         let plain = ui.style(Face::Narrow11, t.text, 0.0);
         let bold = ui.style(Face::NarrowBold11, t.accent, 0.0);
@@ -316,7 +328,11 @@ impl Windows {
                 entry_rows(e, &mut rows);
             }
         } else {
-            for (name, entries) in catalog::grouped(&CATALOG) {
+            for (name, mut entries) in catalog::grouped(&CATALOG) {
+                entries.retain(|e| here(e));
+                if entries.is_empty() {
+                    continue;
+                }
                 let open = self.find_feature.open_groups.contains(&name);
                 rows.push(Row::Group {
                     name: name.clone(),
