@@ -96,9 +96,9 @@ Each client checks for a newer release every time it opens. It reads the website
 the latest index, https://pyrealclient.app/release.json, named by `PYREAL_BUILD_UPDATE_URL`. When
 the site does not answer with a Pyreal index, it reads `release.json` from `releases/latest/download/`
 in the repository its build names (`PYREAL_BUILD_SOURCE_URL`). It reads the `product`, `version`,
-`tag` and `prerelease` fields, so those stay in the index, and from the site's copy also `page`, the
-site page its Download button opens. Without it the button opens the site's front page, or the
-GitHub Release when the answer came from GitHub. A client built with neither URL never checks.
+`tag` and `prerelease` fields, so those stay in the index. Its Download button always opens the
+site's downloads. Clients before 0.6.0 open the page the site's copy names as `page`, so that field
+stays too. A client built with neither URL never checks.
 
 The website's build copies the latest GitHub Release's `release.json` into the site and adds
 `page`, so the site's copy changes when the site is deployed for a release. GitHub's latest
