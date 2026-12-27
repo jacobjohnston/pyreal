@@ -273,6 +273,8 @@ pub struct Facts<'a> {
     pub deaths: u32,
     /// Keep Hunting After Death is on.
     pub keep_after_death: bool,
+    /// Auto-Unlock Doors is on.
+    pub unlock_doors: bool,
     /// The route points the walk passed over as not reached since the last frame, with why.
     pub given_up: Vec<(usize, String)>,
     pub world: &'a dyn PatrolWorld,
@@ -1368,6 +1370,7 @@ impl PatrolWorld for FrameWorld<'_, '_> {
                     x: f64::from(at.frame.origin.x),
                     y: f64::from(at.frame.origin.y),
                     z: f64::from(at.frame.origin.z),
+                    facing: way_through(&at.frame),
                     open: self
                         .frame
                         .world
@@ -1404,6 +1407,16 @@ impl PatrolWorld for FrameWorld<'_, '_> {
 
 /// The physics state of a door standing open (`IsDoorOpen`).
 const DOOR_OPEN: u32 = 0x0000_0004;
+
+/// The level way through a door placed at `frame`, a unit vector: its model's y axis.
+pub(super) fn way_through(frame: &pyreal_primitives::Frame) -> Option<(f64, f64)> {
+    use pyreal_primitives::frame::{l2g, localtoglobalvec};
+    let y = pyreal_primitives::Vec3::new(0.0, 1.0, 0.0);
+    let v = localtoglobalvec(l2g(frame.rotation), y);
+    let (x, y) = (f64::from(v.x), f64::from(v.y));
+    let len = (x * x + y * y).sqrt();
+    (len > 0.9).then(|| (x / len, y / len))
+}
 
 impl super::Native {
     /// Where the hazard cells are kept, none without a settings folder.
@@ -1483,6 +1496,7 @@ impl super::Native {
             portal_radius: patrol_portal_radius(&self.where_to_hunt),
             deaths: self.world.obs.deaths,
             keep_after_death: self.engine.is_on(BotFeature::CombatUnattended),
+            unlock_doors: self.where_to_hunt.unlock_doors,
             given_up,
             world,
         }

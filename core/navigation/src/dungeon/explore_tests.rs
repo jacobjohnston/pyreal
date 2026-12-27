@@ -462,6 +462,7 @@ fn door_sighting(d: &Sample) -> DoorSighting {
         x: 0.3,
         y: 25.0,
         z: 0.0,
+        facing: None,
         open: false,
         puzzle: false,
         usable: 0,
@@ -582,7 +583,7 @@ fn a_door_in_no_opening_is_left_alone_and_the_reasons_a_door_is_shut() {
     s.x = 15.0;
     s.y = 15.0;
     assert_eq!(
-        door_openings(&d.graph, Some(&geo), s.cell, s.x, s.y, s.z).len(),
+        door_openings(&d.graph, Some(&geo), s.cell, (s.x, s.y, s.z), s.facing).len(),
         1
     );
     // A door in a cell the map doesn't have stands in no opening.
@@ -618,8 +619,31 @@ fn a_door_in_no_opening_is_left_alone_and_the_reasons_a_door_is_shut() {
     assert!(is_door_object(0x7E7E_9003, false, None, "Iron Portcullis"));
 
     // Without the map the step is to the neighbour whose shared midpoint is nearest.
-    let e = door_openings(&d.graph, None, d.hall[0][2], 0.3, 25.0, 0.0);
+    let e = door_openings(&d.graph, None, d.hall[0][2], (0.3, 25.0, 0.0), None);
     assert_eq!(e, vec![edge_key(d.hall[0][2], d.w1)]);
+}
+
+#[test]
+fn a_door_across_a_hall_closes_the_way_through_it_and_not_the_side_doorway_nearer_it() {
+    // Cell 0182015F of 0182, where the door stands 3 m short of the hall's far end.
+    let mut d = Sample::new();
+    let hall = d.cell(100.0, 100.0, 103.4, 110.0);
+    let before = d.cell(100.0, 90.0, 103.4, 100.0);
+    let behind = d.cell(100.0, 110.0, 103.4, 120.0);
+    let side = d.cell(90.0, 103.3, 100.0, 106.7);
+    d.open_y(before, hall, 100.0, 100.0, 103.4);
+    d.open_y(hall, behind, 110.0, 100.0, 103.4);
+    d.open_x(side, hall, 100.0, 103.3, 106.7);
+    let geo = d.geo();
+    let closed =
+        |y: f64, facing| door_openings(&d.graph, Some(&geo), hall, (101.7, y, 0.0), facing);
+    let (nearest, through) = (vec![edge_key(hall, side)], vec![edge_key(hall, behind)]);
+    assert_eq!(closed(107.0, None), nearest, "RynthAi's");
+    assert_eq!(closed(107.0, Some((0.0, 1.0))), through);
+    assert_eq!(closed(107.0, Some((0.0, -1.0))), through);
+    // One that stands in an opening, and one the hall goes on past, are as RynthAi has them.
+    assert_eq!(closed(109.9, Some((0.0, 1.0))), through);
+    assert_eq!(closed(107.0, Some((1.0, 0.0))), nearest);
 }
 
 #[test]

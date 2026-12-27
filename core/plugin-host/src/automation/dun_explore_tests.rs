@@ -126,6 +126,7 @@ impl Rig {
             portal_radius: 3.0,
             deaths: 0,
             keep_after_death: false,
+            unlock_doors: false,
             given_up: self.given_up.clone(),
             world,
         }
@@ -376,6 +377,7 @@ fn a_shut_door_closes_its_opening_and_the_walk_is_laid_round_it() {
         x: 10.0,
         y: -20.0,
         z: 0.0,
+        facing: None,
         open: false,
         puzzle: false,
         usable: 1,
@@ -504,6 +506,7 @@ fn a_lever_errand_walks_pulls_and_goes_through_the_door() {
         x: 10.0,
         y: -20.0,
         z: 0.0,
+        facing: None,
         open: false,
         puzzle: false,
         usable: 1,
@@ -812,7 +815,7 @@ fn where_the_patrol_is_off_an_explore_ends_and_none_starts() {
     let dos = r.tick();
     let lines = said(&dos);
     assert!(
-        lines[0].contains("asks for no dungeon patrols"),
+        lines[0].contains("does not allow Dungeon Patrol here"),
         "{lines:?}"
     );
     assert_eq!(lines[1], PATROL_OFF_MESSAGE);

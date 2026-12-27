@@ -602,6 +602,61 @@ fn a_world_sets_the_polygon_tests_parallel_band() {
     }
 }
 
+/// A landing whose interpolation is used up, on a body climbing out of the floor by 2 mm in 0.3 m:
+/// in the final client's rules it is thrown over 100 m along its move. A body held to short steps
+/// keeps its place, and lands as ever while the interpolation is unspent.
+/// Behaviour: movement.landing.a-spent-landing-throws-no-creature-off-its-floor
+#[test]
+fn a_spent_landing_does_not_throw_a_body_held_to_short_steps() {
+    use pyreal_physics::source::PhysicsPart;
+    use pyreal_physics::transition::TreeScale;
+    let world = HostWorld::new(false);
+    let middle = Vec3::new(80.0, 80.0, 10.0);
+    let part = PhysicsPart {
+        pos: Position::new(CellId(0x1020_0001), Frame::new(middle, Quat::IDENTITY)),
+        physics_bsp: Some(Arc::new(square_floor())),
+        ..PhysicsPart::default()
+    };
+    // How far the landing moves the body, and whether it found ground.
+    let land = |short_steps: bool, walk_interp: f32, rise: f32| {
+        let mut from = at(0x1020_0001, middle.x, middle.y);
+        from.frame.origin.z = middle.z - 0.1;
+        let mut to = from;
+        to.frame.origin.x += 0.3;
+        to.frame.origin.z += rise;
+        let (mut t, objects) = walk(TransitionRules::default(), from, to);
+        t.sphere_path.set_check_pos(&to, Some(to.cell));
+        t.sphere_path.collide = true;
+        t.sphere_path.walk_interp = walk_interp;
+        t.sphere_path.walkable_allowance = pyreal_physics::globals::LANDING_Z;
+        t.short_steps = short_steps;
+        let cells = BTreeMap::new();
+        let ctx = TransitionCtx {
+            land: &world,
+            objects: &objects,
+            cells: &cells,
+            mover: t.object_info.object,
+            object_table: None,
+            entry_host: None,
+        };
+        let r = collide::object_part_find_obj_collisions_scaled(
+            &ctx,
+            &mut t,
+            &part,
+            TreeScale::Uniform(1.0),
+        );
+        let moved = t.sphere_path.check_pos.frame.origin.sub(to.frame.origin);
+        (moved.mag2().sqrt(), r == TransitionState::Adjusted)
+    };
+    let (thrown, landed) = land(false, -0.000_02, 0.002);
+    assert!(landed && thrown > 100.0, "the final client's: {thrown} m");
+    assert_eq!(land(true, -0.000_02, 0.002), (0.0, false));
+
+    let ordinary = land(false, 1.0, -0.3);
+    assert!(ordinary.1 && ordinary.0 > 0.1, "{ordinary:?}");
+    assert_eq!(land(true, 1.0, -0.3), ordinary);
+}
+
 thread_local! {
     /// The normals the recording slide below was handed, on this test's thread.
     static HANDED: std::cell::RefCell<Vec<Vec3>> = const { std::cell::RefCell::new(Vec::new()) };

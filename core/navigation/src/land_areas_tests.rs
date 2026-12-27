@@ -8,12 +8,14 @@ use pyreal_primitives::{CellId, Frame, Quat, Vec3};
 const SIDE: u8 = 4;
 
 /// The height index of the made-up world's vertex at global vertex `x, y`: a plateau 17 cells a
-/// side closed by cliffs, a mound 3 cells a side on the low land, and the low land.
+/// side closed by cliffs, a mound 3 cells a side and a ledge of one on the low land, and the low land.
 fn height_at(x: u32, y: u32) -> u8 {
     let within = |lo: u32, hi: u32| (lo..=hi).contains(&x) && (lo..=hi).contains(&y);
     if within(6, 23) {
         100
-    } else if (26..=29).contains(&x) && (2..=5).contains(&y) {
+    } else if ((26..=29).contains(&x) && (2..=5).contains(&y))
+        || ((26..=27).contains(&x) && (12..=13).contains(&y))
+    {
         60
     } else {
         0
@@ -75,7 +77,7 @@ fn a_plateau_closed_by_cliffs_is_an_area_apart_from_the_land_round_it() {
     let top = a.area_at(&at(14.0 * 24.0, 14.0 * 24.0)).expect("the top");
     let below = a.area_at(&at(2.0 * 24.0, 2.0 * 24.0)).expect("the land");
     assert_ne!(top, below);
-    assert_eq!(a.count(), 2, "the top and the land: the mound is a pocket");
+    assert_eq!(a.count(), 3, "the top, the mound and the land");
     // Across the world, round the plateau: one area.
     assert_eq!(a.area_at(&at(90.0 * 0.5, 740.0)), Some(below));
     assert_eq!(a.area_at(&at(740.0, 90.0 * 0.5)), Some(below));
@@ -88,12 +90,26 @@ fn a_pocket_and_a_cliff_take_the_nearest_area() {
     let a = areas();
     let below = a.area_at(&at(2.0 * 24.0, 2.0 * 24.0)).expect("the land");
     let top = a.area_at(&at(14.0 * 24.0, 14.0 * 24.0)).expect("the top");
-    // On the mound's top: a pocket, so the land round it.
-    assert_eq!(a.area_at(&at(27.5 * 24.0, 3.5 * 24.0)), Some(below));
+    // On the ledge: a pocket, so the land round it.
+    assert_eq!(a.area_at(&at(26.5 * 24.0, 12.5 * 24.0)), Some(below));
     // On the cliff, nearer the top's edge than the foot: the top; nearer the foot, the land.
     let cliff = 5.5 * 24.0;
     assert_eq!(a.area_at(&at(cliff + 10.0, 14.0 * 24.0)), Some(top));
     assert_eq!(a.area_at(&at(cliff - 10.0, 14.0 * 24.0)), Some(below));
+}
+
+#[test]
+fn a_small_plateau_is_an_area_of_its_own_with_the_land_below_its_side() {
+    let a = areas();
+    let below = a.area_at(&at(2.0 * 24.0, 2.0 * 24.0)).expect("the land");
+    let on = at(27.5 * 24.0, 3.5 * 24.0);
+    let mound = a.area_at(&on).expect("the mound");
+    assert_ne!(mound, below);
+    assert_eq!(a.size(mound), Some(2 * 3 * 3));
+    assert_eq!(a.off_small(&on), Some((mound, below)));
+    // Neither the land nor the wide plateau is small.
+    assert_eq!(a.off_small(&at(2.0 * 24.0, 2.0 * 24.0)), None);
+    assert_eq!(a.off_small(&at(14.0 * 24.0, 14.0 * 24.0)), None);
 }
 
 #[test]

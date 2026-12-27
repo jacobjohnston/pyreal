@@ -610,7 +610,7 @@ pub(super) fn build_dun_patrol(
     let shut_openings: BTreeSet<u64> = ask
         .shut_doors
         .iter()
-        .flat_map(|d| door_openings(w.graph, w.geo, d.cell, d.x, d.y, d.z))
+        .flat_map(|d| door_openings(w.graph, w.geo, d.cell, (d.x, d.y, d.z), d.facing))
         .collect();
     if !shut_openings.is_empty() {
         log.push(format!(

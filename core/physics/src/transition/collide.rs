@@ -968,6 +968,14 @@ fn bsp_find_collisions_on(
             &mut changed,
             t.rules.parallel_band,
         );
+        // The interpolation bounds the push only while some of it is left. Used up, it lets the
+        // body be thrown any distance along its own move, through the walls and under the floor.
+        if changed && t.short_steps {
+            let push = valid.center.sub(local.center);
+            if push.dot(movement) > 0.0 || push.mag2() > LANDING_PUSH_SQ * movement.mag2() {
+                return TransitionState::Ok;
+            }
+        }
         if changed {
             let Some(poly_idx) = hit else {
                 return TransitionState::Ok;
@@ -1152,6 +1160,10 @@ fn bsp_find_collisions_on(
     }
     TransitionState::Ok
 }
+
+/// How far back along its move a landing may push a body of [`Transition::short_steps`], in moves
+/// squared: the whole move, and the half more [`crate::globals::WALK_INTERP_FLOOR_PLANE`] allows.
+const LANDING_PUSH_SQ: f32 = 1.5 * 1.5;
 
 /// The `PATH_CLIPPED` arm of [`bsp_find_collisions`],
 /// and **the only caller of [`crate::geom::BspTree::adjust_to_plane`]** in the client.
@@ -1943,6 +1955,10 @@ fn meets_drawn_shapes(ctx: &TransitionCtx<'_>, t: &Transition) -> bool {
                 .is_some_and(|o| o.meets_drawn_shapes))
 }
 
+/// Room [`out_of_reach`] leaves for rounding: a share of the object's reach, and metres.
+const REACH_SLACK: f32 = 1.01;
+const REACH_MARGIN: f32 = 0.05;
+
 /// Walk the cell's **shadow** list.
 ///
 /// Skipped entirely for [`InsertType::InitialPlacement`], which is why an object being placed for
@@ -1989,6 +2005,10 @@ pub fn cell_find_obj_collisions(
             }
             continue;
         }
+        if out_of_reach(t, o) {
+            t.counters.objects_out_of_reach += 1;
+            continue;
+        }
         // The whole setup collision half, not just the spheres: object collision search chooses
         // between the parts' BSPs and the spheres, and only the geometry knows which. The parts
         // keep the pose the last animation update wrote, not the setup's placement frame.
@@ -2006,6 +2026,39 @@ pub fn cell_find_obj_collisions(
         }
     }
     TransitionState::Ok
+}
+
+/// Whether `o` collides by spheres alone and stands too far from the mover for any of them to
+/// touch it, so that [`find_obj_collisions_geom`] would answer OK and change nothing. Never said of
+/// an object with cylinder spheres, whose test caches the mover's local spheres even on a miss.
+#[inline]
+fn out_of_reach(t: &Transition, o: &crate::obj::PhysicsObj) -> bool {
+    let (g, sp) = (&*o.geometry, &t.sphere_path);
+    if o.state.has_physics_bsp()
+        || !(g.cyl_spheres.is_empty()
+            && g.added_cyl_spheres.is_empty()
+            && g.camera_cyl_spheres.is_empty())
+        || sp.obstruction_ethereal
+    {
+        return false;
+    }
+    // The sum of a center's coordinates is never less than its distance, however it is turned.
+    let reach = g.path_spheres().iter().fold(0.0_f32, |far, s| {
+        let c = s.center;
+        far.max(c.x.abs() + c.y.abs() + c.z.abs() + s.radius.abs())
+    });
+    // A rotation of squared length `n` lengthens a vector by at most `2n - 1`.
+    let q = o.position.frame.rotation;
+    let n = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
+    let turned = (2.0 * n - 1.0).max(1.0);
+    let reach = reach * o.scale.abs() * turned * REACH_SLACK + REACH_MARGIN;
+    // Every sphere of the mover is tested at the first one's radius.
+    let sum = reach + sp.global_sphere[0].radius.abs();
+    let off = t.rules.block_offset(sp.check_pos.cell, o.position.cell);
+    let at = o.position.frame.origin.add(off);
+    sp.global_sphere[..sp.num_sphere]
+        .iter()
+        .all(|s| s.center.sub(at).mag2() > sum * sum)
 }
 
 /// Graphics-object collision: the bounding-sphere prune, then the tree.

@@ -620,15 +620,28 @@ pub fn reachable_cells(graph: &Graph, start_cell: u32, hazards: Hazards<'_>) -> 
 /// The opening or openings a door at `(x, y, z)` in `cell` stands in (`DoorOpenings`): the map's
 /// doorway nearest it within 3 m on its level, and any within 0.75 m more of that, a double door.
 /// Without the map, the step from its cell to the neighbour whose shared midpoint is nearest it.
-/// Empty when nothing is near enough.
+/// Empty when nothing is near enough. Not RynthAi's: where that leaves the way through the door
+/// open, it is [`openings_past`] the door, by `facing`, the level way through it.
 #[must_use]
 pub fn door_openings(
     graph: &Graph,
     geo: Option<&DungeonGeometry>,
     cell: u32,
-    x: f64,
-    y: f64,
-    z: f64,
+    at: (f64, f64, f64),
+    facing: Option<(f64, f64)>,
+) -> Vec<u64> {
+    let near = openings_nearest(graph, geo, cell, at);
+    geo.zip(facing)
+        .and_then(|(g, f)| openings_past(graph, g, cell, at, f, &near))
+        .unwrap_or(near)
+}
+
+/// The opening nearest a door, by [`door_openings`]' first rule.
+fn openings_nearest(
+    graph: &Graph,
+    geo: Option<&DungeonGeometry>,
+    cell: u32,
+    (x, y, z): (f64, f64, f64),
 ) -> Vec<u64> {
     let mut edges: Vec<u64> = Vec::new();
     if let Some(geo) = geo.filter(|g| g.doorway_count() > 0) {
@@ -675,6 +688,69 @@ pub fn door_openings(
         edges.push(edge_key(cell, pick));
     }
     edges
+}
+
+/// A door this near an opening that faces its way stands in it, metres.
+const IN_OPENING: f64 = 2.0;
+
+/// The openings on one side of a door that stands across the middle of `cell`, where a side doorway
+/// may be nearer it than the way through: the side with the fewer, or else the nearer ones. `None`
+/// when `closed` has the opening it stands in or shuts one side already, or the cell is wider than
+/// a door or goes on past it.
+fn openings_past(
+    graph: &Graph,
+    geo: &DungeonGeometry,
+    cell: u32,
+    (x, y, z): (f64, f64, f64),
+    (fx, fy): (f64, f64),
+    closed: &[u64],
+) -> Option<Vec<u64>> {
+    // Each opening's distance through the door, and its cells' key.
+    let (mut front, mut back) = (Vec::new(), Vec::new());
+    for d in geo.doorways_near(x, y, z, f64::MAX.sqrt(), f64::MAX) {
+        let (dx, dy) = (d.x - x, d.y - y);
+        let (along, across) = (dx * fx + dy * fy, (dx * fy - dy * fx).abs());
+        let square = (d.nx * fx + d.ny * fy).abs();
+        let key = edge_key(d.cell_a, d.cell_b);
+        if square > 0.9
+            && along.abs() <= IN_OPENING
+            && across <= d.width / 2.0 + 0.3
+            && (d.z - z).abs() < 2.0
+            && closed.contains(&key)
+        {
+            return None;
+        }
+        if (d.cell_a != cell && d.cell_b != cell)
+            || !graph.contains_key(&d.cell_a)
+            || !graph.contains_key(&d.cell_b)
+        {
+            continue;
+        }
+        if d.is_wide() {
+            return None;
+        }
+        // An opening on both sides of the door: the way goes on past it.
+        if along.abs() + 0.3 < d.width / 2.0 * (1.0 - square * square).max(0.0).sqrt() {
+            return None;
+        }
+        let side = if along > 0.0 { &mut front } else { &mut back };
+        side.push((along.abs(), key));
+    }
+    let shut = |s: &[(f64, u64)]| s.iter().all(|o| closed.contains(&o.1));
+    if shut(&front) || shut(&back) {
+        return None;
+    }
+    let nearest = |s: &[(f64, u64)]| s.iter().map(|o| o.0).fold(f64::MAX, f64::min);
+    let past = match front.len().cmp(&back.len()) {
+        std::cmp::Ordering::Less => front,
+        std::cmp::Ordering::Greater => back,
+        std::cmp::Ordering::Equal if nearest(&front) <= nearest(&back) => front,
+        std::cmp::Ordering::Equal => back,
+    };
+    let mut edges: Vec<u64> = past.into_iter().map(|o| o.1).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    Some(edges)
 }
 
 /// Each cell its own room, in id order: the explore without the dungeon map (`CellRooms`).

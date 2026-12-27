@@ -84,6 +84,7 @@ fn facts<'a>(world: &'a Scripted, now_ms: i64, route: Option<&Arc<Route>>) -> Fa
         portal_radius: 3.0,
         deaths: 0,
         keep_after_death: false,
+        unlock_doors: false,
         given_up: Vec::new(),
         world,
     }
@@ -1154,6 +1155,7 @@ fn door(id: u32, x: f64, y: f64, usable: i32) -> DoorSighting {
         x,
         y,
         z: 0.0,
+        facing: None,
         open: false,
         puzzle: false,
         usable,
@@ -1346,4 +1348,16 @@ fn where_the_patrol_is_off_one_running_is_stood_down_and_none_starts() {
     assert_eq!(said(&dos), vec![PATROL_OFF_MESSAGE.to_owned()]);
     assert!(asks(&dos).is_empty() && dos.contains(&Do::Flag(false)));
     assert!(!p.is_active() && !p.is_starting());
+}
+
+#[test]
+fn a_doors_way_through_is_level_and_turns_with_it() {
+    use pyreal_primitives::{frame::set_heading, Frame, Quat, Vec3};
+    let mut at = Frame::new(Vec3::new(0.0, 0.0, 0.0), Quat::IDENTITY);
+    let near = |a: Option<(f64, f64)>, b: (f64, f64)| {
+        a.is_some_and(|a| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3)
+    };
+    assert!(near(super::way_through(&at), (0.0, 1.0)));
+    set_heading(&mut at, 90.0);
+    assert!(near(super::way_through(&at), (1.0, 0.0)));
 }

@@ -1,0 +1,145 @@
+dereth-navigation-store	4
+# The end of retail: empyrean-world v0.1.2 (2014-05-may-patch), the same as ACE World Database v0.9.296.
+# Written by tools/sender-lists: the people and things that send a character on when talked to or used.
+portal	hint	33014	Broken Seal of the Elder Spirits	0x007E0242 200.000 -320.000 -24.000	0x007E0229 200.000 -172.000 -29.995	0	0	0	-	-	-	quest ElderSpiritsSealStamp	no-recall;sender
+portal	hint	35870	The Master	0x00AF0133 42.500 -70.000 0.000	0x00B60111 30.000 -333.000 -12.000	0	0	0	-	-	-	quest AccessBoss18	no-recall;sender
+portal	hint	35869	Gladiator Diemos	0x00AF0142 60.000 -37.300 0.008	0x00B6012C 220.000 -333.000 -12.000	0	0	0	-	-	-	quest ColosseumBoss10xPass	no-recall;sender
+portal	hint	36532	Arena of the Pumpkin King	0x00AF0152 140.000 -42.528 0.000	0x00AF016F 380.000 -53.000 0.000	0	0	0	-	-	-	quest BlueBlanketGivenComplete	no-recall;sender
+portal	hint	42335	Operations Aid	0x00B7010E 83.741 -27.137 -23.995	0x8A030180 80.000 -211.186 0.005	0	0	0	-	-	-	test SocietyRankCelhan	no-recall;sender
+portal	hint	41175	Master Statue of 'Freebooter Isle' Transport	0x00B70295 112.226 -34.478 0.000	0xF7310124 84.000 108.000 85.000	0	0	0	-	-	-	test SocietyRankCelhan_1001-1001	no-recall;sender
+portal	hint	41176	Master Statue of 'Moarsman City' Transport	0x00B70295 107.747 -34.446 0.000	0x3E0D000C 31.700 80.760 9.580	0	0	0	-	-	-	test SocietyRankCelhan_1001-1001	no-recall;sender
+portal	hint	42336	Operations Aid	0x00B8010E 83.485 -27.191 -23.995	0x8A0302A2 350.000 -223.000 0.005	0	0	0	-	-	-	test SocietyRankEldweb_1001	no-recall;sender
+portal	hint	41175	Master Statue of 'Freebooter Isle' Transport	0x00B80295 112.428 -34.556 0.000	0xF7310124 84.000 108.000 85.000	0	0	0	-	-	-	test SocietyRankCelhan_1001-1001	no-recall;sender
+portal	hint	41176	Master Statue of 'Moarsman City' Transport	0x00B80295 107.512 -34.548 0.000	0x3E0D000C 31.700 80.760 9.580	0	0	0	-	-	-	test SocietyRankCelhan_1001-1001	no-recall;sender
+portal	hint	42337	Operations Aid	0x00B9010E 83.601 -27.693 -23.995	0x8A030212 220.046 -421.131 0.005	0	0	0	-	-	-	test SocietyRankRadblo_1001	no-recall;sender
+portal	hint	41175	Master Statue of 'Freebooter Isle' Transport	0x00B90295 112.289 -34.330 0.000	0xF7310124 84.000 108.000 85.000	0	0	0	-	-	-	test SocietyRankCelhan_1001-1001	no-recall;sender
+portal	hint	41176	Master Statue of 'Moarsman City' Transport	0x00B90295 107.740 -34.354 0.000	0x3E0D000C 31.700 80.760 9.580	0	0	0	-	-	-	test SocietyRankCelhan_1001-1001	no-recall;sender
+portal	hint	34948	Rock	0x00CE02AA 3.434 -119.989 0.600	0x00D40610 226.418 -86.950 -11.995	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	34949	Statue	0x00CE0490 140.000 -174.000 12.000	0x006202CF 70.015 -44.056 0.005	0	0	0	-	-	-	quest EnhancingMucor_Wait	no-recall;sender
+portal	hint	34955	Statue	0x00CE0498 146.000 -80.000 12.000	0x006C0278 110.062 -18.743 0.005	0	0	0	-	-	-	quest BurunLiberator_Start	no-recall;sender
+portal	hint	38039	Statue	0x00CE04E3 174.000 -130.000 12.000	0x00DA019A 110.000 -20.000 0.005	0	0	0	-	-	-	quest CHDSStarted0608	no-recall;sender
+portal	hint	72202	Ringleader's Chambers	0x00D00110 79.725 -140.341 -6.063	0x00D00113 80.136 -150.450 -5.995	0	0	0	-	-	-	quest KillTaskSawatoBandit	no-recall;sender
+portal	hint	34947	Rock	0x00D40610 232.913 -90.045 -9.495	0x00CE02AC 7.490 -117.796 0.005	0	0	0	-	-	-	quest BurunLiberator_Start	no-recall;sender
+portal	hint	29721	Guardian	0x00F90730 84.481 -154.897 6.005	0x016001DC 20.000 -100.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29753	Portal Gateway	0x00FA06F4 90.000 -154.308 7.530	0x016001EB 50.000 -40.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29747	Portal Gateway	0x00FB06DC 90.000 -154.308 7.530	0x0160027D 80.000 -50.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29741	Portal Gateway	0x00FC06B7 90.000 -154.308 7.530	0x01600307 120.411 -36.550 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29735	Portal Gateway	0x00FD06D4 90.000 -154.308 7.530	0x01600313 140.000 -90.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29708	Portal Gateway	0x00FE0739 90.000 -154.308 7.530	0x016002A5 80.000 -160.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	40810	Apostate Nexus Gateway	0x0110028A 40.000 -140.000 12.055	0x7F0202A6 70.000 -510.000 18.005	0	0	0	-	-	-	quest ApostateNexusFlag	no-recall;sender
+portal	hint	29721	Guardian	0x01600103 20.000 -120.000 -23.995	0x016001DC 20.000 -100.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29746	Portal Gateway	0x016A0101 80.000 -170.000 -11.995	0x00F50153 30.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29740	Portal Gateway	0x016B0271 250.000 -130.000 -17.995	0x00F60153 30.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29041	Guardian	0x016D0101 60.000 -5.250 -5.995	0x017001FB 70.000 -80.000 0.005	0	0	0	100	-	-	-	no-recall;sender
+portal	hint	29040	Guardian	0x016D010A 70.000 -5.250 -5.995	0x016F01FB 70.000 -80.000 0.005	0	0	0	80	109	-	-	no-recall;sender
+portal	hint	29039	Guardian	0x016D0122 80.000 -5.225 -5.995	0x016E01FB 70.000 -80.000 0.005	0	0	0	60	89	-	-	no-recall;sender
+portal	hint	29036	Guardian	0x016E0103 90.000 -51.774 -59.995	0x017102C1 70.000 -120.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29037	Guardian	0x016F0103 90.000 -51.774 -59.995	0x017202C1 70.000 -120.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29038	Guardian	0x01700103 90.000 -51.774 -59.995	0x017302C1 70.000 -120.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29734	Portal Gateway	0x01F00271 250.000 -130.000 -17.995	0x00F70153 30.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29752	Portal Gateway	0x01F20101 80.000 -170.000 -11.995	0x00F40153 30.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	28424	Guardian	0x0272012A 50.000 -170.000 0.005	0x027502C0 80.000 -110.000 0.005	0	0	0	100	-	-	-	no-recall;sender
+portal	hint	28423	Guardian	0x02720158 60.000 -170.000 0.005	0x027402C0 80.000 -110.000 0.005	0	0	0	80	99	-	-	no-recall;sender
+portal	hint	28422	Guardian	0x02720173 70.000 -170.000 0.005	0x027302C0 80.000 -110.000 0.005	0	0	0	60	79	-	-	no-recall;sender
+portal	hint	28429	Conveyor of the Arena	0x0276027D 97.500 -70.000 -5.995	0x02760372 200.000 -110.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	28429	Conveyor of the Arena	0x02760287 97.500 -110.000 -5.995	0x02760372 200.000 -110.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	28429	Conveyor of the Arena	0x02760291 97.500 -150.000 -5.995	0x02760372 200.000 -110.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	29707	Portal Gateway	0x02D90101 80.000 -170.000 -11.995	0x00F80153 30.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	33914	Black Totem Gateway	0x090B0002 12.000 36.000 16.000	0x009901E1 110.000 -200.000 0.005	0	0	0	100	149	-	quest BlackTotemTemple_Flag	no-recall;sender
+portal	hint	31411	Nightmare Gate	0x0A0F0033 156.000 59.989 281.000	0x00F10625 110.000 -150.000 0.005	0	0	0	-	-	-	quest NightmareGateFlagged	no-recall;sender
+portal	hint	11406	Aun Firanauri the Gate Keeper	0x1DB6001E 76.621 134.649 90.006	0x1DB60025 98.500 98.100 120.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	87827	Altar of T'thuun	0x24C0011F -23.919 23.000 94.400	0x3A11012B 84.045 108.378 32.814	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	51604	Rynthid Crystal Access Device	0x2D300025 111.290 107.765 62.532	0x587401E1 180.015 -75.427 0.005	0	0	0	-	-	-	quest VisitorsGotAccess_0713	no-recall;sender
+portal	hint	88215	Sanctum Guardian Spirit	0x3150041C 81.772 97.009 -41.295	0x31500338 152.000 117.000 -53.595	0	0	0	-	-	-	quest SecondSisterStarted_1112	no-recall;sender
+portal	hint	40104	Resonant Portal	0x316D002A 132.375 44.597 258.000	0x316D003A 170.867 36.066 290.005	0	0	0	50	-	-	-	no-recall;sender
+portal	hint	29217	Guardian	0x356F010A 155.000 76.000 13.805	0x016D0132 60.000 -70.000 0.005	0	0	0	60	-	-	-	no-recall;sender
+portal	hint	28095	King Toad Idol	0x3F4E0022 112.751 43.991 -0.100	0x017C02AE 130.000 -120.000 0.005	0	0	0	-	-	-	quest BurunIngressDirelands	no-recall;sender
+portal	hint	33913	White Totem Gateway	0x42EC001F 84.000 156.000 4.000	0x009A02CE 40.000 -500.000 0.005	0	0	0	-	99	-	quest WhiteTotemTemple_Flag	no-recall;sender
+portal	hint	28430	Odd Looking Vine	0x444F010A 27.564 147.482 -22.195	0x02720136 60.000 -80.000 0.005	0	0	0	60	-	-	-	no-recall;sender
+portal	hint	41953	Mhoire Castle Southwest Tower Portal	0x452D002D 132.114 114.248 114.250	0x8C03079A -0.023 -180.047 24.010	0	0	0	-	-	-	quest MhoireCastleGotAccess;quest mhoireSWportalflag	no-recall;sender
+portal	hint	41951	Mhoire Castle Northwest Tower Portal	0x452E0021 107.633 11.512 14.448	0x8C0307BD 39.969 0.005 24.005	0	0	0	-	-	-	quest MhoireCastleGotAccess;quest mhoireNWportalflag	no-recall;sender
+portal	hint	41952	Mhoire Castle Southeast Tower Portal	0x462D0026 101.832 134.590 67.790	0x8C0307C7 179.977 -220.008 24.005	0	0	0	-	-	-	quest MhoireCastleGotAccess;quest mhoireSEportalflag	no-recall;sender
+portal	hint	41950	Mhoire Castle Northeast Tower Portal	0x462E0001 18.286 13.007 67.790	0x8C0307E6 219.624 -0.717 24.005	0	0	0	-	-	-	quest MhoireCastleGotAccess	no-recall;sender
+portal	hint	48859	Mysterious Hatch	0x4AE1010C 102.475 39.237 60.000	0x654C0681 90.000 -330.000 0.010	0	0	0	200	-	-	quest DefeatHoshinoKeiStarted_0113	no-recall;sender
+portal	hint	48875	Mysterious Hatch	0x4BE20014 63.544 85.876 172.094	0x654D0593 150.000 -170.000 0.010	0	0	0	200	-	-	quest HoshinoMnemosynesDone	no-recall;sender
+portal	hint	48858	Mysterious Hatch	0x4CE10124 131.994 138.095 53.500	0x654C06A7 150.000 -330.000 0.010	0	0	0	200	-	-	quest DefeatHoshinoKeiStarted_0113	no-recall;sender
+portal	hint	48857	Mysterious Hatch	0x4CE30104 29.909 28.848 60.000	0x654C0666 30.000 -330.000 0.010	0	0	0	180	-	-	quest DefeatHoshinoKeiStarted_0113	no-recall;sender
+portal	hint	43987	Menhir	0x5652024E 69.998 -150.000 -41.945	0x56520245 129.912 -201.253 -59.995	0	0	0	-	-	-	quest CavernEnchantedMnemosynesFound	no-recall;sender
+portal	hint	45137	Up to the Previous Level	0x57640163 32.000 -32.000 -24.210	0x576401E0 0.000 0.000 -5.995	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	45130	Deeper into the Oubliette	0x576401A2 30.000 -30.000 -18.210	0x57640163 30.000 -30.000 -23.995	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	45136	Up to the Previous Level	0x576401E0 2.000 2.000 -6.210	0x57640249 30.000 0.000 0.010	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	45135	Up to the Previous Level	0x57640249 28.000 2.000 -0.210	0x57640280 20.000 -20.000 6.010	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	45134	Up to the Previous Level	0x57640280 22.000 -22.000 5.790	0x576402A2 0.000 -30.000 12.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	45128	Deeper into the Oubliette	0x57640287 30.000 0.000 5.790	0x57640249 30.000 0.000 0.010	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	45133	Up to the Previous Level	0x576402A2 2.000 -32.000 11.790	0x5764030F 30.000 -30.000 18.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	45126	Deeper into the Oubliette	0x576402E0 0.000 -30.000 17.790	0x576402A2 0.000 -30.000 12.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	45132	Up to the Previous Level	0x5764030F 32.000 -32.000 17.790	0x5764031E 0.000 -30.000 24.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	45131	Exit from the Oubliette	0x5764031E 2.500 -32.500 23.790	0x8C030137 100.000 -110.000 -5.995	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	88364	Door	0x57680266 257.853 -40.000 6.055	0x5768020E 189.700 -190.015 6.110	0	0	0	-	-	-	quest SclavusPresentPortalDoor	no-recall;sender
+portal	hint	52253	Altar	0x58660124 120.000 -100.000 0.000	0x58660112 24.922 -125.395 0.050	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	72178	Corrupted Statue	0x596601D9 90.066 -27.119 0.055	0x596601CE 89.914 -20.566 0.005	0	0	0	-	-	-	test PlayerKillerStatus_4-4	no-recall;sender
+portal	hint	53289	Lair of Holcha	0x596B0115 130.000 -16.286 0.000	0x59690110 80.000 -20.000 0.050	0	0	0	-	-	-	test SocietyRankRadblo_1-1001;quest GauntletBossHolcha_Flag	no-recall;sender
+portal	hint	53288	Lair of Holcha	0x596B0117 130.000 -86.286 0.000	0x59680110 80.000 -20.000 0.050	0	0	0	-	-	-	test SocietyRankEldweb_1-1001;quest GauntletBossHolcha_Flag	no-recall;sender
+portal	hint	53287	Lair of Tremb'Orh	0x596B0119 140.000 -4.524 0.001	0x59690112 80.000 -130.000 0.005	0	0	0	-	-	-	test SocietyRankRadblo_1-1001;quest GauntletBossTrembOrh_Flag	no-recall;sender
+portal	hint	53286	Lair of Tremb'Orh	0x596B011B 140.000 -74.524 0.001	0x59680112 80.000 -130.000 0.005	0	0	0	-	-	-	test SocietyRankEldweb_1-1001;quest GauntletBossTrembOrh_Flag	no-recall;sender
+portal	hint	52872	Lair of Holcha	0x596B011E 140.000 -166.286 0.000	0x59670110 80.000 -20.000 0.050	0	0	0	-	-	-	test SocietyRankCelhan_1-1001;quest GauntletBossHolcha_Flag	no-recall;sender
+portal	hint	53285	Lair of the Gromnus Champion	0x596B0120 150.000 -16.243 0.050	0x59690104 13.005 -70.000 0.050	0	0	0	-	-	-	test SocietyRankRadblo_1-1001;quest GauntletBossGromnusChampion_Flag	no-recall;sender
+portal	hint	53284	Lair of the Gromnus Champion	0x596B0122 150.000 -86.243 0.050	0x59680104 13.005 -70.000 0.050	0	0	0	-	-	-	test SocietyRankEldweb_1-1001;quest GauntletBossGromnusChampion_Flag	no-recall;sender
+portal	hint	52873	Lair of Tremb'Orh	0x596B0123 150.000 -154.524 0.001	0x59670112 80.000 -130.000 0.005	0	0	0	-	-	-	test SocietyRankCelhan_1-1001;quest GauntletBossTrembOrh_Flag	no-recall;sender
+portal	hint	52871	Lair of the Gromnus Champion	0x596B0126 160.000 -166.243 0.050	0x59670104 13.005 -70.000 0.050	0	0	0	-	-	-	test SocietyRankCelhan_1-1001;quest GauntletBossGromnusChampion_Flag	no-recall;sender
+portal	hint	22641	Tusker Shrine Statue	0x5C4A017F 199.987 3.057 -17.987	0xF6820033 145.700 49.855 58.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	22641	Tusker Shrine Statue	0x5D43017F 199.987 3.057 -17.987	0xF6820033 145.700 49.855 58.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	22641	Tusker Shrine Statue	0x5D44017F 199.987 3.057 -17.987	0xF6820033 145.700 49.855 58.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	36780	Quiddity Seed	0x5E450229 42.289 -170.739 -6.000	0x01EE02BA 15.820 -166.947 -41.995	0	0	0	130	-	-	-	no-recall;sender
+portal	hint	25719	Graven Idol	0x5E4C0103 20.000 3.500 -35.995	0x5E4D01C4 166.970 -90.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27954	Guardian	0x5F4C0331 90.000 -3.750 36.005	0x5F4F01B1 70.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27953	Guardian	0x5F4D0331 90.000 -3.750 36.005	0x5F5001B1 70.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27959	Guardian	0x5F4E0331 90.000 -3.750 36.005	0x5F5101B1 70.000 -80.000 0.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27239	Guardian	0x62430126 14.900 -20.000 -29.995	0x624407E4 40.000 -190.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27240	Guardian of the High Matriarch	0x6243016B 14.900 -200.000 -29.995	0x62440889 220.000 -210.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27241	Guardian	0x6243021A 254.900 -40.000 -29.995	0x624507E4 40.000 -190.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27238	Guardian	0x6243025F 255.000 -190.000 -29.995	0x62450889 220.000 -210.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27161	Guardian	0x624305A6 130.000 -34.947 -5.995	0x624407BF 40.000 -100.000 0.000	0	0	0	40	59	-	-	no-recall;sender
+portal	hint	27162	Guardian	0x624305B3 130.000 -45.133 -5.995	0x62440864 220.000 -110.000 0.000	0	0	0	60	79	-	-	no-recall;sender
+portal	hint	27163	Guardian	0x624305C0 150.000 -34.909 -5.995	0x624507BF 40.000 -100.000 0.000	0	0	0	80	99	-	-	no-recall;sender
+portal	hint	27164	Guardian	0x624305CD 150.000 -45.100 -5.995	0x62450864 220.000 -110.000 0.000	0	0	0	99	-	-	-	no-recall;sender
+portal	hint	27165	Guardian	0x62440105 80.000 -143.945 -35.995	0x62430653 10.000 -110.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27166	Guardian of the High Matriarch	0x6244010E 260.000 -153.997 -35.995	0x6243065D 10.000 -290.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27167	Guardian	0x62450105 80.000 -143.900 -35.995	0x624306B7 250.000 -130.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27168	Guardian	0x6245010E 260.000 -153.900 -35.995	0x624306C1 250.000 -280.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	26562	Guardian of the Crypt	0x65470100 60.000 -170.000 0.005	0x6547036F 60.000 -150.000 30.000	0	0	0	40	69	-	-	no-recall;sender
+portal	hint	26558	Guardian of the Crypt	0x65470102 70.000 -170.000 0.005	0x65470373 70.000 -140.000 30.000	0	0	0	70	99	-	-	no-recall;sender
+portal	hint	26560	Guardian of the Crypt	0x65470104 80.000 -170.000 0.005	0x6547037A 80.000 -150.000 30.000	0	0	0	100	-	-	-	no-recall;sender
+portal	hint	26563	Guardian of the Crypt	0x6547013C 70.000 -284.684 6.005	0x65450223 180.000 -210.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	26561	Guardian of the Crypt	0x6547016C 155.881 -140.000 6.005	0x6546031B 180.000 -290.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	26559	Guardian of the Crypt	0x65470231 160.000 -15.585 12.005	0x6546032B 200.000 -110.000 0.000	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	43805	Pillar	0x77E701E3 39.713 -79.602 100.800	0x79E90394 12.000 19.000 138.000	0	0	0	-	-	-	quest CanEnterLordKastellarsLab	no-recall;sender
+portal	hint	31961	Lurza	0x79110040 180.135 179.864 200.005	0x003B0309 40.000 -217.860 -5.995	0	0	0	-	-	-	quest LurzaSezzhereisLairGiven	no-recall;sender
+portal	hint	31962	Dmesne	0x79110040 188.620 169.241 200.005	0x003B0364 210.000 -109.996 0.082	0	0	0	-	-	-	quest DmesnePyrealBarGiven	no-recall;sender
+portal	hint	31963	Rhujun	0x79110040 169.030 169.198 200.005	0x2DAF000E 38.420 132.800 48.005	0	0	0	-	-	-	quest RhujunSwampStoneGiven	no-recall;sender
+portal	hint	43806	Pillar	0x79E903B4 12.000 31.299 156.456	0x79E9033A -147.000 16.500 139.000	0	0	0	-	-	-	quest BloodstoneFactoryStarted_0211	no-recall;sender
+portal	hint	44308	Ancient Portal	0x88650032 155.803 33.233 -0.063	0x57540261 80.000 -130.000 0.005	0	0	0	180	-	-	quest SandMiniOne_CanEnter_0511	no-recall;sender
+portal	hint	44311	Ancient Portal	0x88650035 158.747 105.259 -0.063	0x57540322 130.000 -130.000 0.005	0	0	0	180	-	-	quest SandMiniFour_CanEnter_0511	no-recall;sender
+portal	hint	44309	Ancient Portal	0x8865003D 172.938 101.884 19.653	0x57540302 130.000 -30.000 0.005	0	0	0	180	-	-	quest SandMiniTwo_CanEnter_0511	no-recall;sender
+portal	hint	44310	Ancient Portal	0x8865003F 176.583 154.902 -0.063	0x57540313 130.000 -80.000 0.005	0	0	0	180	-	-	quest SandMiniThree_CanEnter_0511	no-recall;sender
+portal	hint	43986	Menhir	0x8B64000A 31.532 35.867 10.438	0x5652038A 69.919 -158.948 0.005	0	0	0	-	-	-	quest RitualTimeStarted_0411	no-recall;sender
+portal	hint	43987	Menhir	0x8B64000A 37.689 35.847 10.183	0x56520245 129.912 -201.253 -59.995	0	0	0	-	-	-	quest CavernEnchantedMnemosynesFound	no-recall;sender
+portal	hint	45124	Entry to the Oubliette	0x8C03015F 110.000 -110.000 -6.210	0x5764031E 0.000 -30.000 24.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	41950	Mhoire Castle Northeast Tower Portal	0x8C0303AB 110.000 -140.000 -0.210	0x8C0307E6 219.624 -0.717 24.005	0	0	0	-	-	-	quest MhoireCastleGotAccess	no-recall;sender
+portal	hint	41949	Mhoire Castle Great Hall Portal	0x8C0307CD 190.000 -20.000 23.790	0x8C0303D9 119.945 -130.876 0.010	0	0	0	-	-	-	quest MhoireGreatHall	no-recall;sender
+portal	hint	42052	Exit to Mhoire Castle Courtyard	0x8C0307DD 210.000 0.000 23.790	0x452D0038 158.787 170.966 68.005	0	0	0	-	-	-	-	no-recall;sender
+portal	hint	27174	Odd Looking Vine	0x8E4C0100 58.670 83.187 10.005	0x624306AD 140.000 -100.000 0.050	0	0	0	40	-	-	-	no-recall;sender
+portal	hint	37169	Master's Sentinel	0x96DC001F 93.531 163.307 302.597	0x00D80228 10.066 -239.624 0.005	0	0	0	-	-	-	quest mastersealturnedin	no-recall;sender
+portal	hint	44075	Cavern	0xA1A30131 88.866 149.142 48.737	0xA1A30110 128.920 170.906 36.805	0	0	0	-	-	-	test FletchSpec	no-recall;sender
+portal	hint	34593	Portal to Bur	0xA5D30026 107.500 132.000 405.937	0x009C0247 160.000 -70.000 -17.995	0	0	0	-	-	-	quest BurFlagged(Permanent)	no-recall;sender
+portal	hint	37095	Northern Resonating Crystal	0xA8BF000F 36.000 156.000 86.055	0x00EC0147 270.000 -180.000 0.005	0	0	0	-	-	-	quest NorthernResonatingCrystalFlag	no-recall;sender
+portal	hint	31968	Ruined Watcher	0xB3EC001D 93.379 110.690 -0.095	0x003A053C 222.076 -42.361 0.005	0	0	0	-	-	-	quest RuinedWatcherFlagged	no-recall;sender
+portal	hint	37094	Southern Resonating Crystal	0xB93D0035 156.000 108.000 54.055	0x00EC0120 110.000 -210.000 0.005	0	0	0	-	-	-	quest SouthernResonatingCrystalFlag	no-recall;sender
+portal	hint	26587	Odd Looking Vine	0xBB64010D 2.217 85.641 1.205	0x65450287 310.000 -190.000 10.000	0	0	0	40	-	-	-	no-recall;sender
+portal	hint	31967	Devastated Watcher	0xBFEC001C 82.141 93.447 -0.095	0x003D053C 222.070 -42.360 0.005	0	0	0	-	-	-	quest DevastatedWatcherFlagged	no-recall;sender
+portal	hint	35858	Shrine of Black Water	0xC6610103 156.000 36.000 8.000	0x00CD020B 210.000 -260.000 0.005	0	0	0	-	-	-	quest ShrineofBlackWater_Flag	no-recall;sender
+portal	hint	33915	Abyssal Totem Gateway	0xC7EB0005 12.000 108.000 0.000	0x009801BC 10.000 -540.000 0.005	0	0	0	-	-	-	quest AbyssalTotemGatewayFlag	no-recall;sender
+portal	hint	25720	Tree	0xE744002C 130.590 73.282 32.112	0xF2220127 109.750 89.800 18.005	0	0	0	-	-	-	quest DameNoir1	no-recall;sender
+portal	hint	38074	Statue of Transport	0xEE18001A 83.911 36.632 23.341	0xF7310124 84.000 108.000 85.000	0	0	0	-	-	-	test SocietyRankCelhan_301-1001	no-recall;sender
+portal	hint	36925	Ithaenc Quiddity Seed	0xF4180009 34.000 6.000 181.895	0x00A702AA 277.057 -60.482 72.005	0	0	0	-	-	-	quest quiddityseedquestflag	no-recall;sender
+portal	hint	38370	Statue of Transport	0xF9390027 108.317 153.149 127.395	0x00BB0331 90.008 -120.075 0.005	0	0	0	-	-	-	quest OnMasterTest	no-recall;sender

@@ -7,6 +7,10 @@
 //! with Dereth's own portal table code, each naming its world in its header. Empyrean's end of
 //! retail world and ACE's give the same list, so one serves both; Empyrean's February 2005 and
 //! launch worlds and the AC1999 server have their own.
+//!
+//! The people who send a character on when talked to ([`crate::Trait::Sender`]) are lists of their
+//! own, `data/senders-*.tsv`, written by `tools/sender-lists`. A journey goes by them on every
+//! world, as no server's portal table tells of them all.
 
 use std::sync::OnceLock;
 
@@ -64,6 +68,21 @@ pub fn portal_list(world: PortalWorld) -> &'static [PortalEdge] {
         PortalWorld::Ac1999 => {
             AC1999.get_or_init(|| parse(include_str!("../data/portals-ac1999.tsv")))
         }
+    }
+}
+
+/// The people and things of `world` that send a character on when talked to or used. The 1999
+/// worlds have none.
+#[must_use]
+pub fn sender_list(world: PortalWorld) -> &'static [PortalEdge] {
+    static INFILTRATION: OnceLock<Vec<PortalEdge>> = OnceLock::new();
+    static EOR: OnceLock<Vec<PortalEdge>> = OnceLock::new();
+    match world {
+        PortalWorld::Launch | PortalWorld::Ac1999 => &[],
+        PortalWorld::Infiltration => {
+            INFILTRATION.get_or_init(|| parse(include_str!("../data/senders-infiltration.tsv")))
+        }
+        PortalWorld::Eor => EOR.get_or_init(|| parse(include_str!("../data/senders-eor.tsv"))),
     }
 }
 

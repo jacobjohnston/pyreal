@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::time::Instant;
 
 use pyreal_navigation::dungeon::explore::{
-    build_explore_route, doorway_at, opening_key, stacked_step_openings, ExplorePlan,
+    build_explore_route, door_openings, doorway_at, opening_key, stacked_step_openings, ExplorePlan,
 };
 use pyreal_navigation::dungeon::holes::leg_on_floor;
 use pyreal_navigation::dungeon::options::{DungeonPatrolOptions, PatrolCoverage};
@@ -789,4 +789,25 @@ fn thread_0192_explore_never_steps_over_a_ledge() {
         })
         .count();
     assert_eq!(over, 0, "no leg steps over a ledge");
+}
+
+#[test]
+fn the_door_across_a_hall_of_0182_closes_the_way_behind_it() {
+    // Door 0x70182043. The side doorway to 0160 is 2.6 m from it, the way on to 0161 is 3 m.
+    let map = map_of(&cells_source(), 0x0182);
+    let hall = cell(0x0182, 0x015F);
+    let closed = |facing| {
+        door_openings(
+            &map.graph,
+            Some(&map.geometry),
+            hall,
+            (20.0, -52.0, -6.0),
+            facing,
+        )
+    };
+    assert_eq!(closed(None), [opening_key(hall, cell(0x0182, 0x0160))]);
+    assert_eq!(
+        closed(Some((0.0, 1.0))),
+        [opening_key(hall, cell(0x0182, 0x0161))]
+    );
 }

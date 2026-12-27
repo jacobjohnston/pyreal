@@ -207,6 +207,39 @@ fn a_route_file_is_followed_through_the_client_and_fights_on_the_way() {
 }
 
 #[test]
+fn a_routes_leg_round_a_wall_tells_the_way_it_is_walked_and_a_clear_one_goes_straight() {
+    use pyreal_plugin_host::overlay::Walk;
+    let (mut run, mut dir) = rig("hunt-way", &[("Square.nav", nav(1, &square()))], Vec::new());
+    // A wall across the leg from the second point to the third.
+    let across = (HERE.0, HERE.1 + STEP);
+    run.wall((HERE.0, across.1 - 0.035), (HERE.0, across.1 + 0.035));
+    choose(
+        &mut run,
+        WhereToHunt {
+            route: Some("Square.nav".into()),
+            ..WhereToHunt::default()
+        },
+    );
+    switch(&mut run, BotFeature::CombatRoute, true);
+    let (mut straight, mut round) = (false, false);
+    for _ in 0..240 {
+        run.advance(0.25);
+        match run.host().overlays().walk.clone() {
+            Some(Walk::Straight(_)) => straight = true,
+            // The scripted walks tell no corners, only where the walk ends.
+            Some(Walk::Round { way, goal }) => round |= way.last() == Some(&goal),
+            None => {}
+        }
+    }
+    assert!(straight, "{:#?}", log(&mut run));
+    assert!(round, "{:?}", run.moves());
+    switch(&mut run, BotFeature::CombatRoute, false);
+    run.advance(1.0);
+    assert_eq!(run.host().overlays().walk, None, "stopped");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
 fn roaming_stays_inside_its_radius_through_the_client_and_leaves_what_is_outside() {
     let inside = monster(0x8000_0711, (HERE.0 + 0.05, HERE.1 + 0.03));
     // Sixty metres out, beyond a 30 metre area and its margin.
@@ -879,6 +912,7 @@ fn next_portal_waits(file: bool) {
     let portal = PlannedStep::Portal {
         name: "Obsidian Rim Portal".into(),
         exit,
+        sender: false,
     };
     if file {
         choose(
@@ -919,6 +953,81 @@ fn next_portal_waits(file: bool) {
     assert_eq!(uses(&run), 1, "not at once: {:#?}", log(&mut run));
     run.advance(1.5);
     assert_eq!(uses(&run), 2, "used again: {:#?}", log(&mut run));
+    dir.cleanup().expect("cleaned up");
+}
+
+/// Navigate's route at a person who sends the character on: talked to once and waited for, and
+/// with nothing come of it the trip is stopped, says so and is planned again. Someone of the name
+/// standing elsewhere is not walked to.
+#[test]
+fn a_person_navigate_talks_to_who_does_not_send_the_character_on_stops_the_trip() {
+    for (off, uses_wanted, why) in [
+        (
+            6.0,
+            1,
+            "Aun Firanauri the Gate Keeper did not send your character on. Their reply in chat may explain why.",
+        ),
+        (40.0, 0, "Aun Firanauri the Gate Keeper was not found."),
+    ] {
+        person_step(off, uses_wanted, why);
+    }
+}
+
+fn person_step(off: f64, uses_wanted: usize, why: &str) {
+    use pyreal_client_model::Request;
+    use pyreal_plugin_host::automation::route_edit::{NavAsk, PlannedStep, Spot};
+    const KEEPER: u32 = 0x8000_0903;
+    let listed = (HERE.0, HERE.1 + 6.0 / 240.0);
+    let person = ScriptedObject {
+        id: KEEPER,
+        name: "Aun Firanauri the Gate Keeper".into(),
+        obj_type: item_type::CREATURE,
+        bitfield: bitfield::STUCK,
+        place: Some((HERE.0, HERE.1 + off / 240.0)),
+        ..ScriptedObject::default()
+    };
+    let (mut run, mut dir) = rig("route-person", &[], vec![person]);
+    let spot = |(ns, ew): (f64, f64)| {
+        let p = pyreal_plugin_host::places::from_coords(ns, ew, 0.0).expect("on the map");
+        let (east, north, up) = pyreal_plugin_host::places::global(&p);
+        Spot {
+            east,
+            north,
+            up,
+            cell: None,
+        }
+    };
+    let exit = spot((HERE.0 + 10.0, HERE.1));
+    let talk = PlannedStep::Portal {
+        name: "Aun Firanauri the Gate Keeper".into(),
+        exit,
+        sender: true,
+    };
+    run.host().nav_ask(NavAsk::NewRoute {
+        steps: vec![(talk, spot(listed)), (PlannedStep::Point, exit)],
+        said: "To Waypoint: 2 steps.".into(),
+        to_waypoint: true,
+    });
+    switch(&mut run, BotFeature::CombatRoute, true);
+    let uses = |run: &PluginRun| {
+        run.requests()
+            .iter()
+            .filter(|r| matches!(r, Request::UseEvent(m) if m.object.0 == KEEPER))
+            .count()
+    };
+    let again = |run: &mut PluginRun| {
+        let n = run.host().automation().expect("an engine");
+        let (times, why) = n.nav_trip_again();
+        (times, why.to_owned())
+    };
+    if uses_wanted > 0 {
+        run.advance(25.0);
+        assert_eq!(uses(&run), 1, "{:#?}", log(&mut run));
+        assert_eq!(again(&mut run).0, 0, "a long speech is heard out");
+    }
+    run.advance(12.0);
+    assert_eq!(uses(&run), uses_wanted, "{:#?}", log(&mut run));
+    assert_eq!(again(&mut run), (1, why.to_owned()), "{:#?}", log(&mut run));
     dir.cleanup().expect("cleaned up");
 }
 
