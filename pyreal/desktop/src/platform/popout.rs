@@ -442,6 +442,7 @@ impl Popouts {
                         let (x, wide) = (m.position().x, m.size().width);
                         (x, x.saturating_add_unsigned(wide))
                     }),
+                    in_front: OWNED,
                 })
             })
             .collect()

@@ -79,6 +79,8 @@ pub struct PopoutWindow {
     /// The left and right edges of the screen it stands on, in the same pixels, where the system
     /// says.
     pub screen: Option<(i32, i32)>,
+    /// Whether it always stands in front of the game's window, as one that window owns does.
+    pub in_front: bool,
 }
 
 /// What the player did to a popped-out window.

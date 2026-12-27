@@ -1,8 +1,11 @@
 //! Loot All: every item in the open chest or corpse moved to the player's pack, one at a time.
 //!
 //! Each move waits for the inventory lock to clear, which is the server's answer to the one
-//! before. A refused item is skipped. A full pack or an overloaded player stops the run with a
-//! chat line, and so does the container closing.
+//! before. An item the server is too busy to move is tried again a few times, and one it refuses
+//! for another reason is skipped, but a stack it will not merge first gets a slot of its own. A
+//! full pack still takes what joins a carried stack, then ends
+//! the run with a chat line. An overloaded player stops it with one, and the container closing
+//! stops it quietly.
 //!
 //! An item the character can take only once is left behind with a line saying why: one past its
 //! `Unique` carry limit (known from an assessment), or one the server refused for that limit or
@@ -36,9 +39,14 @@ const QUEST_TOO_RECENT: u32 = 0x043E;
 const QUEST_TOO_MANY: u32 = 0x043F;
 /// `WeenieError::ItemRequiresQuestToBePickedUp`.
 const QUEST_REQUIRED: u32 = 0x0445;
+/// `WeenieError::YoureTooBusy`.
+const TOO_BUSY: u32 = 0x1D;
+/// `WeenieError::YouCannotMergeDifferentStacks` and `YouCannotMergeEnchantedItems`.
+const MERGE_DIFFERENT: u32 = 0x0427;
+const MERGE_ENCHANTED: u32 = 0x0428;
 /// How long a Loot All request waits for its answer, in seconds.
 const BATCH_WAIT: f64 = 30.0;
-/// How long after a busy answer the request is sent again, in seconds, and how many times.
+/// How long after a busy answer the move or request is sent again, in seconds, and how many times.
 const BUSY_RETRY: f64 = 0.75;
 const BUSY_TRIES: u32 = 4;
 /// The most refusal lines one answer shows; the rest are counted.
@@ -55,15 +63,21 @@ pub struct LootAll {
     pub refusal: Option<u32>,
     /// Items the player was refused, left where they are.
     pub skipped: BTreeSet<ObjectId>,
+    /// Items the server would not merge, which get a slot of their own.
+    pub apart: BTreeSet<ObjectId>,
+    /// Items passed over because no pack has a slot for them.
+    pub no_room: BTreeSet<ObjectId>,
     /// Items left behind because the character can take them only once.
     pub left: BTreeSet<ObjectId>,
     /// The Loot All request that is out, and when it went.
     pub batch: Option<(u32, ServerTime)>,
     /// The world said the player was busy: the request goes again after a moment.
     pub busy: bool,
-    /// How many busy answers came, and when to ask again.
+    /// How many busy answers came to the request or the item, and when to ask again.
     pub busy_tries: u32,
     pub retry_at: Option<ServerTime>,
+    /// When the last item was seen taken.
+    pub taken_at: Option<ServerTime>,
     /// How many items the world's answer left for other reasons.
     pub refused: usize,
 }
@@ -90,6 +104,9 @@ pub struct LootMemory {
     done_classes: BTreeSet<u32>,
     /// The last Loot All request id.
     last_request: u32,
+    /// The server refused a merge while the character stood up from the item before, so later
+    /// merges wait for that.
+    merges_wait: bool,
 }
 
 impl LootMemory {
@@ -194,49 +211,100 @@ impl World {
             let why = refused
                 .then(|| self.once_only_refusal(item, run.refusal))
                 .flatten();
+            let merging = self.loot_merges(item);
             let run = self.loot_all.as_mut()?;
+            let busy = refused && run.refusal == Some(TOO_BUSY);
+            if busy && merging && run.taken_at.is_some() {
+                self.loot_memory.merges_wait = true;
+            }
+            if !refused {
+                run.taken_at = Some(now);
+            }
             run.waiting_on = None;
-            run.refusal = None;
-            match why {
+            let refusal = run.refusal.take();
+            // Some servers refuse a stack merge while the character stands up from the last item.
+            if busy && run.busy_tries < BUSY_TRIES {
+                run.busy_tries += 1;
+                run.retry_at = Some(ServerTime(now.0 + BUSY_RETRY));
+                return None;
+            }
+            run.busy_tries = 0;
+            // Before the once-only reasons: a refused merge has no reason on ACE, like a carry limit.
+            let unmerged = refused
+                && merging
+                && matches!(refusal, None | Some(0 | MERGE_DIFFERENT | MERGE_ENCHANTED));
+            if unmerged {
+                run.apart.insert(item);
+            }
+            match why.filter(|_| !unmerged) {
                 Some(why) => self.leave_behind(out, container, item, why),
-                None if refused => {
+                None if refused && !unmerged => {
                     run.skipped.insert(item);
                 }
                 None => {}
             }
         }
+        let run = self.loot_all.as_mut()?;
+        if run.retry_at.is_some_and(|at| now.0 < at.0) {
+            return None;
+        }
+        run.retry_at = None;
+        let player = self.player?;
         let item = loop {
             let run = self.loot_all.as_ref()?;
-            let Some(item) = self
-                .loot_items(container)
-                .into_iter()
-                .find(|i| !run.skipped.contains(i) && !run.left.contains(i))
-            else {
-                return Some(self.end_loot_all(out, LootAllEnd::Done));
+            let Some(item) = self.loot_items(container).into_iter().find(|i| {
+                !run.skipped.contains(i) && !run.left.contains(i) && !run.no_room.contains(i)
+            }) else {
+                let end = if run.no_room.is_empty() {
+                    LootAllEnd::Done
+                } else {
+                    LootAllEnd::PackFull
+                };
+                return Some(self.end_loot_all(out, end));
             };
-            match self.cannot_take(container, item) {
-                Some(why) => self.leave_behind(out, container, item, why),
-                None => break item,
+            if let Some(why) = self.cannot_take(container, item) {
+                self.leave_behind(out, container, item, why);
+                continue;
+            }
+            if self.loot_merges(item)
+                || self
+                    .spill_target(item, player, player, self.whole_stack_of(item))
+                    .is_some()
+            {
+                break item;
+            }
+            // With no room for it, an item is passed over: a later one may join a carried stack.
+            let is_pack = self
+                .weenie(item)
+                .is_some_and(crate::weenie::Weenie::is_container);
+            let run = self.loot_all.as_mut()?;
+            if is_pack {
+                run.skipped.insert(item);
+            } else {
+                run.no_room.insert(item);
             }
         };
+        let standing = self.loot_memory.merges_wait
+            && self
+                .loot_all
+                .as_ref()?
+                .taken_at
+                .is_some_and(|at| now.0 < at.0 + BUSY_RETRY)
+            && self.loot_merges(item);
+        if standing {
+            return None;
+        }
         if self.loot_would_overload(item) {
             return Some(self.end_loot_all(out, LootAllEnd::Overloaded));
         }
-        let player = self.player?;
         let stack = self.weenie(item).and_then(|w| w.pwd.stack_size);
-        let whole = SplitState::whole_stack(stack.map_or(1, u32::from));
-        if self.place_in_backpack(req, out, item, true, whole, now) {
+        let whole = self.whole_stack_of(item);
+        let merge = self.loot_merges(item);
+        if self.place_in_backpack_as(req, out, item, true, merge, whole, now) {
             if let Some(run) = self.loot_all.as_mut() {
                 run.waiting_on = Some((item, stack));
             }
             return None;
-        }
-        // A full pack stops the run; a pack the player has no room for is only skipped.
-        let is_pack = self
-            .weenie(item)
-            .is_some_and(crate::weenie::Weenie::is_container);
-        if !is_pack && self.spill_target(item, player, player, whole).is_none() {
-            return Some(self.end_loot_all(out, LootAllEnd::PackFull));
         }
         if let Some(run) = self.loot_all.as_mut() {
             run.skipped.insert(item);
@@ -375,6 +443,24 @@ impl World {
             QUEST_REQUIRED => Some(LeftBehind::QuestNeeded),
             _ => None,
         }
+    }
+
+    fn whole_stack_of(&self, item: ObjectId) -> SplitState {
+        let stack = self.weenie(item).and_then(|w| w.pwd.stack_size);
+        SplitState::whole_stack(stack.map_or(1, u32::from))
+    }
+
+    /// Whether taking `item` puts it on a stack the player carries.
+    fn loot_merges(&self, item: ObjectId) -> bool {
+        let whole = self.whole_stack_of(item);
+        let apart = self
+            .loot_all
+            .as_ref()
+            .is_some_and(|r| r.apart.contains(&item));
+        !apart
+            && self
+                .player
+                .is_some_and(|p| self.auto_merge_target(item, p, whole).is_some())
     }
 
     /// What Loot All takes from `container`: its loose items, then its packs.
@@ -1165,5 +1251,164 @@ mod tests {
             w.weenie(ObjectId(60)).unwrap().pwd.container_id,
             Some(PLAYER)
         );
+    }
+
+    const PEA: u32 = 8330;
+    const PEAS: ObjectId = ObjectId(80);
+
+    /// A corpse with a helm (60) and a pea (61), and a pack that holds a stack of the peas.
+    fn corpse_with_a_pea() -> World {
+        let mut w = corpse_with(&[60, 61], 102);
+        let mut held = crate::weenie::Weenie::new(PEAS);
+        held.valid = true;
+        held.pwd.container_id = Some(PLAYER);
+        w.tables.weenies.insert(PEAS, held);
+        for (id, size) in [(PEAS, 7), (ObjectId(61), 1)] {
+            let pwd = &mut w.weenie_mut(id).unwrap().pwd;
+            pwd.wcid = PEA;
+            pwd.name = "Gold Pea".into();
+            pwd.stack_size = Some(size);
+            pwd.max_stack_size = Some(100);
+        }
+        let mut pack = crate::objects::ObjectInventory::new(PLAYER);
+        pack.items = vec![PEAS];
+        w.tables.inventories.insert(PLAYER, pack);
+        w
+    }
+
+    /// The merges sent: from, onto and how many.
+    fn merges(req: &RecordingRequests) -> Vec<(ObjectId, ObjectId, i32)> {
+        req.0
+            .iter()
+            .filter_map(|r| match r {
+                Request::StackableMerge(m) => Some((m.merge_from, m.merge_to, m.amount)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The server is too busy for the move that is out: its error, then the attempt-failed.
+    fn too_busy(w: &mut World, out: &mut RecordingSink) {
+        w.note_loot_refusal(TOO_BUSY, false);
+        let item = w.request_lock.object.unwrap();
+        w.server_says_attempt_failed(item, 0, out);
+    }
+
+    #[test]
+    fn loot_all_merges_a_pea_again_after_the_server_was_too_busy() {
+        let mut w = corpse_with_a_pea();
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        taken(&mut w, ObjectId(60));
+        // The pea goes while the character still stands up from the helm.
+        w.loot_all_step(&mut req, &mut out, NOW);
+        let merge = (ObjectId(61), PEAS, 1);
+        assert_eq!(merges(&req), [merge]);
+        too_busy(&mut w, &mut out);
+        // It is not sent again at once, but after a moment.
+        assert_eq!(w.loot_all_step(&mut req, &mut out, NOW), None);
+        assert_eq!(merges(&req), [merge]);
+        let later = ServerTime(NOW.0 + BUSY_RETRY);
+        assert_eq!(w.loot_all_step(&mut req, &mut out, later), None);
+        assert_eq!(merges(&req), [merge, merge]);
+        taken(&mut w, ObjectId(61));
+        assert_eq!(
+            w.loot_all_step(&mut req, &mut out, later),
+            Some(LootAllEnd::Done)
+        );
+        assert!(!lines(&out).iter().any(|l| l.contains("behind")));
+    }
+
+    #[test]
+    fn loot_all_leaves_an_item_the_server_stays_too_busy_for_and_goes_on() {
+        let mut w = corpse_with(&[60, 61], 102);
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        let mut now = NOW;
+        for _ in 0..=BUSY_TRIES {
+            w.loot_all_step(&mut req, &mut out, now);
+            too_busy(&mut w, &mut out);
+            w.loot_all_step(&mut req, &mut out, now);
+            now.0 += BUSY_RETRY;
+        }
+        let mut sent = vec![ObjectId(60); BUSY_TRIES as usize + 1];
+        sent.push(ObjectId(61));
+        assert_eq!(sent_items(&req), sent);
+        taken(&mut w, ObjectId(61));
+        w.loot_all_step(&mut req, &mut out, now);
+        assert_eq!(
+            lines(&out).last().map(String::as_str),
+            Some("Loot All left 1 item behind.")
+        );
+    }
+
+    #[test]
+    fn loot_all_waits_to_merge_once_the_server_refused_one_too_soon() {
+        let mut w = corpse_with_a_pea();
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        let later = ServerTime(NOW.0 + BUSY_RETRY);
+        // A server that has refused none gets the pea at once.
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        taken(&mut w, ObjectId(60));
+        w.loot_all_step(&mut req, &mut out, NOW);
+        assert_eq!(merges(&req).len(), 1);
+        too_busy(&mut w, &mut out);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        w.stop_loot_all();
+        // The next run waits before the pea, and takes what needs its own place at once.
+        let corpse = w.tables.inventories.get_mut(CORPSE).unwrap();
+        corpse.items.insert(0, ObjectId(60));
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        assert_eq!(sent_items(&req), [ObjectId(60), ObjectId(60)]);
+        taken(&mut w, ObjectId(60));
+        assert_eq!(w.loot_all_step(&mut req, &mut out, NOW), None);
+        assert_eq!(merges(&req).len(), 1);
+        w.loot_all_step(&mut req, &mut out, later);
+        assert_eq!(merges(&req).len(), 2);
+    }
+
+    #[test]
+    fn loot_all_with_a_full_pack_still_takes_what_joins_a_stack() {
+        let mut w = corpse_with_a_pea();
+        // The peas fill the only slot, and the helm comes first.
+        w.weenie_mut(PLAYER).unwrap().pwd.items_capacity = Some(1);
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        assert_eq!(w.loot_all_step(&mut req, &mut out, NOW), None);
+        assert_eq!(merges(&req), [(ObjectId(61), PEAS, 1)]);
+        taken(&mut w, ObjectId(61));
+        assert_eq!(
+            w.loot_all_step(&mut req, &mut out, NOW),
+            Some(LootAllEnd::PackFull)
+        );
+        assert!(sent_items(&req).is_empty());
+        assert_eq!(lines(&out), ["Loot All stopped because your pack is full."]);
+    }
+
+    #[test]
+    fn loot_all_puts_an_item_the_server_will_not_merge_in_its_own_slot() {
+        let mut w = corpse_with_a_pea();
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        taken(&mut w, ObjectId(60));
+        w.loot_all_step(&mut req, &mut out, NOW);
+        assert_eq!(merges(&req).len(), 1);
+        // ACE's refusal of a merge has no reason, as its refusal at a carry limit has none.
+        w.server_says_attempt_failed(ObjectId(61), 0, &mut out);
+        assert_eq!(w.loot_all_step(&mut req, &mut out, NOW), None);
+        assert_eq!(merges(&req).len(), 1);
+        assert_eq!(sent_items(&req), [ObjectId(60), ObjectId(61)]);
+        assert!(!lines(&out).iter().any(|l| l.contains("behind")));
+        // Refused there too, it is left.
+        w.server_says_attempt_failed(ObjectId(61), 0, &mut out);
+        assert_eq!(
+            w.loot_all_step(&mut req, &mut out, NOW),
+            Some(LootAllEnd::Done)
+        );
+        assert_eq!(sent_items(&req).len(), 2);
     }
 }

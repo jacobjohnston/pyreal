@@ -742,13 +742,18 @@ pub enum UiRequest {
     VendorAddToSell {
         item: ObjectId,
     },
-    /// The sell list's drop with only part of a stack dialled in. The host asks for the split
-    /// and puts the source on the list as the row's placeholder; the object the server makes
-    /// takes that row when it arrives. `split` and `max` are the splitter as the drop left it.
+    /// The sell list's drop with only part of a stack dialled in: the stack is listed with
+    /// `split` of it to sell. `split` and `max` are the splitter as the drop left it. Local only;
+    /// the sale splits the stack first.
     VendorSplitToSell {
         item: ObjectId,
         split: u32,
         max: u32,
+    },
+    /// How many of a stack on the sell list to sell; the whole stack from its size up.
+    VendorSetSellAmount {
+        item: ObjectId,
+        amount: u32,
     },
 
     /// The client's message `0x2F` arm — the player

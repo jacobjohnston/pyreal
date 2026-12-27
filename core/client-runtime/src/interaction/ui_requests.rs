@@ -893,22 +893,17 @@ feedback,channel: 0x1A, text},
                         self.stats.requests_refused += 1;
                     }
                 }
-                // Part of a stack: the split is asked for here, which is a real request, and the
-                // row the split will take is held by the source until the new object arrives
-                // (`absorb`'s attribute-change arm).
+                // Part of a stack: listed with its amount. The sale asks for the split.
                 UiRequest::VendorSplitToSell { item, split, max } => {
-                    if game.split_item_to_sell(
-                        item,
-                        SplitState {
-                            split_size: split,
-                            max_split_size: max,
-                        },
-                        now,
-                        &mut out,
-                        &mut req,
-                    ) {
+                    let part = if split < max { split } else { u32::MAX };
+                    if game.list_part_to_sell(item, part, &mut out) {
                         self.stats.vendor_basket_rows += 1;
                     } else {
+                        self.stats.requests_refused += 1;
+                    }
+                }
+                UiRequest::VendorSetSellAmount { item, amount } => {
+                    if !game.set_sell_part(item, amount) {
                         self.stats.requests_refused += 1;
                     }
                 }
@@ -1633,6 +1628,8 @@ feedback,channel: 0x1A, text},
         self.follow_health_watch(game, &mut req);
         // So does an item run.
         game.item_run_step(&mut req, &mut out, now);
+        // And a sale that splits stacks first.
+        game.advance_split_sale(&mut req, &mut out, now);
         self.absorb(game, out, req);
         unowned
     }
@@ -1817,6 +1814,23 @@ feedback,channel: 0x1A, text},
                 self.pick.wait_for_the_picture();
                 return;
             }
+            DropTarget::Object(onto) => {
+                let on_ground = self.player_on_ground == Some(true);
+                if !game.attempt_place_in_3d(
+                    req,
+                    out,
+                    item,
+                    Some(onto),
+                    false,
+                    on_ground,
+                    game.split,
+                    now,
+                ) {
+                    self.stats.requests_refused += 1;
+                    game.set_waiting_state(item, false);
+                }
+                return;
+            }
             DropTarget::Container(c) => {
                 if whole {
                     game.attempt_put_in_container(req, out, item, c, 0, now, false)
@@ -1914,8 +1928,7 @@ feedback,channel: 0x1A, text},
                 if let Some(old) = displaced.filter(|old| *old != item) {
                     // Is the slot the drag came from available?
                     let back = usize::try_from(from).ok().filter(|n| {
-                        *n < pyreal_client_model::player::SHORTCUT_SLOTS
-                            && game.player_system.shortcut_at(*n).is_none()
+                        *n < self.shortcut_slots() && self.shortcut_at(*n, game).is_none()
                     });
                     if let Some(n) = back {
                         self.add_shortcut(old, n, game, req, now);

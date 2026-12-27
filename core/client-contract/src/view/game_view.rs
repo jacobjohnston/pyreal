@@ -548,6 +548,12 @@ pub trait GameView: std::fmt::Debug {
         (0, 0)
     }
 
+    /// The luminance the character has earned this login, where the server keeps that count for
+    /// the client (64-bit quality 9102, a baseline of 0 at login and a new total on each gain).
+    fn luminance_earned(&self) -> Option<i64> {
+        None
+    }
+
     /// Integer quality `0x18` — **available skill credits**, the number the skill panel's
     /// default footer and its untrained-selection footer both
     /// put on the footer's second and first lines respectively.

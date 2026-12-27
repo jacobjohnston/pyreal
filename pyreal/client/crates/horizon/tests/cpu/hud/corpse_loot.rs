@@ -1,5 +1,5 @@
-//! The loot icon after a selected corpse's name: one picture and tooltip for each state, the count
-//! in its badge, and Show Corpse Loot.
+//! The loot icon after a selected corpse's name: one picture for each state, its tooltip, no
+//! number, and Show Corpse Loot.
 
 use pyreal_client_contract::view::CorpseLoot;
 use pyreal_horizon::draw::Rect;
@@ -48,7 +48,7 @@ fn icons(h: &Harness, k: f32) -> Vec<(&'static str, Rect)> {
         .collect()
 }
 
-/// The badge's ground, if one is drawn.
+/// The ground of a number's badge, if one is drawn.
 fn badge(h: &Harness) -> Option<Rect> {
     h.list
         .quads
@@ -74,25 +74,14 @@ fn shown(h: &mut Harness, state: &GameState, k: f32) -> (&'static str, String) {
 fn the_icon_and_its_tooltip_follow_the_corpse_from_unopened_to_empty() {
     for k in [1.0, 2.0] {
         let mut h = at_scale(k);
-        for (loot, icon, tip, badged) in [
-            (CorpseLoot::Unopened, ICONS[0], "Loot Not Opened", false),
-            (
-                CorpseLoot::Items(3),
-                ICONS[1],
-                "Loot Opened (3 Items to Loot)",
-                true,
-            ),
-            (
-                CorpseLoot::Items(1),
-                ICONS[1],
-                "Loot Opened (1 Item to Loot)",
-                true,
-            ),
-            (CorpseLoot::Empty, ICONS[2], "Loot Opened (Empty)", false),
+        for (loot, icon, tip) in [
+            (CorpseLoot::Unopened, ICONS[0], "Unlooted"),
+            (CorpseLoot::Items(3), ICONS[1], "Looted"),
+            (CorpseLoot::Empty, ICONS[2], "Looted"),
         ] {
             let state = selected("Corpse of Drudge Prowler", Some(loot));
             assert_eq!(shown(&mut h, &state, k), (icon, tip.to_owned()), "at {k}");
-            assert_eq!(badge(&h).is_some(), badged, "{loot:?} at {k}");
+            assert_eq!(badge(&h), None, "no number: {loot:?} at {k}");
         }
     }
 }
@@ -119,21 +108,16 @@ fn show_corpse_loot_off_leaves_the_icon_out() {
 }
 
 #[test]
-fn a_long_name_is_cut_short_so_the_icon_and_a_large_count_stay_in_the_bar() {
+fn a_long_name_is_cut_short_so_the_icon_stays_in_the_bar() {
     for k in [1.0, 2.0] {
         let mut h = at_scale(k);
         let long = "Corpse of the Most Honorable Grand Master of the Ancient Falatacot Order";
         h.frame(&selected(long, Some(CorpseLoot::Items(102))));
         let (_, icon) = icons(&h, k)[0];
-        let count = badge(&h).expect("the count");
         // The target bar's width, in the middle of the screen.
         assert!(
-            icon.x > 740.0 * k && count.right() <= 1180.0 * k + 0.5,
-            "at {k}: {icon:?} {count:?}"
-        );
-        assert!(
-            count.x > icon.x && count.bottom() <= icon.bottom() + 0.5,
-            "at {k}: {icon:?} {count:?}"
+            icon.x > 740.0 * k && icon.right() <= 1180.0 * k + 0.5,
+            "at {k}: {icon:?}"
         );
     }
 }

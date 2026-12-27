@@ -1,7 +1,8 @@
 //! What is left in each corpse the player has opened, as this client last saw it.
 //!
-//! The server lists a corpse's contents to whoever has it open and to nobody else, so the count
-//! is live while the corpse is open and stands still once it is closed.
+//! The server lists a corpse's contents to whoever has it open and to nobody else, so what others
+//! take from a closed corpse is unknown until it is opened again. What the player takes counts
+//! whenever the server says so, open or closed.
 
 use pyreal_client_contract::view::CorpseLoot;
 use pyreal_primitives::ObjectId;
@@ -17,47 +18,61 @@ impl World {
     #[must_use]
     pub fn corpse_loot(&self, id: ObjectId) -> Option<CorpseLoot> {
         self.weenie(id).filter(|w| w.is_corpse())?;
-        Some(match self.corpse_items_seen.get(&id) {
+        Some(match self.corpse_items_seen.get(&id).map(|s| s.len()) {
             None => CorpseLoot::Unopened,
             Some(0) => CorpseLoot::Empty,
-            Some(n) => CorpseLoot::Items(*n),
+            Some(n) => CorpseLoot::Items(n),
         })
     }
 
-    /// Count the contents listed for `id`, if it is a corpse.
+    /// Remember the contents listed for `id`, if it is a corpse.
     pub(crate) fn note_corpse_contents(&mut self, id: ObjectId) {
         if !self.weenie(id).is_some_and(Weenie::is_corpse) {
             return;
         }
         if let Some(inv) = self.tables.inventories.get(id) {
             self.corpse_items_seen
-                .insert(id, inv.items.len() + inv.containers.len());
+                .insert(id, inv.all_contents().into_iter().collect());
         }
     }
 
-    /// An item moved from `from` to `to` or to `wielder`. A closed corpse's items leave the client
-    /// with no destination a while after it closes, and are still in it.
-    pub(crate) fn note_corpse_item_moved(
+    /// The server says `item` is in `container` or on `wielder`, so it is in no other corpse.
+    /// With neither it says nothing: see [`Self::note_corpse_item_gone`].
+    pub(crate) fn note_corpse_item_at(
         &mut self,
-        from: ObjectId,
-        to: ObjectId,
+        item: ObjectId,
+        container: ObjectId,
         wielder: ObjectId,
     ) {
-        for id in [from, to] {
-            if self.ground_object == Some(id) {
-                self.note_corpse_contents(id);
-            }
+        if container.0 == 0 && wielder.0 == 0 {
+            return;
         }
-        // The answer to a pickup can come just after the corpse closed.
-        if self.ground_object != Some(from) && (to.0 != 0 || wielder.0 != 0) {
-            if let Some(n) = self.corpse_items_seen.get_mut(&from) {
-                *n = n.saturating_sub(1);
+        for (corpse, items) in &mut self.corpse_items_seen {
+            if *corpse == container {
+                items.insert(item);
+            } else {
+                items.remove(&item);
             }
         }
     }
 
-    /// Forget the corpse `id`, which the server deleted.
-    pub fn forget_corpse_loot(&mut self, id: ObjectId) {
+    /// The server took `item` out of wherever it was. Not for the client tidying a closed corpse's
+    /// items away, which are still in it.
+    pub(crate) fn note_corpse_item_gone(&mut self, item: ObjectId) {
+        for items in self.corpse_items_seen.values_mut() {
+            items.remove(&item);
+        }
+    }
+
+    /// The server deleted `id`: a corpse is forgotten, and an item leaves the corpse that is open.
+    /// One from a closed corpse may only be out of the player's sight.
+    pub fn note_corpse_loot_deleted(&mut self, id: ObjectId) {
         self.corpse_items_seen.remove(&id);
+        if let Some(items) = self
+            .ground_object
+            .and_then(|open| self.corpse_items_seen.get_mut(&open))
+        {
+            items.remove(&id);
+        }
     }
 }

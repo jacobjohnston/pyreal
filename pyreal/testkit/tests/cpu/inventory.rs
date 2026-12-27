@@ -9,6 +9,8 @@
 //! the claim is booked through `assert_behaviour` on a model client at the end, as
 //! `tests/cpu/frame.rs` does.
 
+mod vault_counts;
+
 use pyreal_client_contract::UiRequest;
 use pyreal_client_model::inventory::requests::{InventoryRequest, BUSY_MESSAGE};
 use pyreal_client_model::inventory::use_object::{
@@ -4797,4 +4799,306 @@ fn something_taken_off_no_longer_reads_as_wielded() {
         !reads_wielded(&c),
         "dropped from the hand, it no longer reads as wielded"
     );
+}
+
+const PART: ObjectId = ObjectId(0x7000_00B1);
+
+/// A solvent player at a shop with a stack of 100 tapers, `part` of it asked to be sold.
+fn part_of_the_tapers_to_sell(part: u32) -> HeadlessClient {
+    let mut c = at_a_shop(&[(OIL, "Oil of Rendering", 100)]);
+    add_carried(c.world_mut(), PLAYER, MY_TAPERS, item_type::MISC, 1_000);
+    let tapers = c.world_mut().weenie_mut(MY_TAPERS).expect("carried");
+    tapers.pwd.stack_size = Some(100);
+    tapers.pwd.max_stack_size = Some(100);
+    c.world_mut()
+        .weenie_mut(PLAYER)
+        .expect("the player")
+        .pwd
+        .items_capacity = Some(102);
+    c.when(Player::Ui(vec![UiRequest::VendorSplitToSell {
+        item: MY_TAPERS,
+        split: part,
+        max: 100,
+    }]));
+    c
+}
+
+/// The server makes the part of the tapers asked for, `left` staying in the old stack.
+fn the_tapers_split(c: &mut HeadlessClient, part: u16, left: u32) {
+    the_stack_splits(c, MY_TAPERS, PART, part, left);
+}
+
+/// The server makes `made`, `part` of `source`, `left` staying in it.
+fn the_stack_splits(
+    c: &mut HeadlessClient,
+    source: ObjectId,
+    made: ObjectId,
+    part: u16,
+    left: u32,
+) {
+    use pyreal_protocol::objects::{ItemCreateObject, ObjectCreatePayload};
+    c.when(Inbound::world_view(&ItemCreateObject(
+        ObjectCreatePayload {
+            id: made,
+            wdesc: PublicWeenieDesc {
+                header: pwd_header::STACK_SIZE
+                    | pwd_header::MAX_STACK_SIZE
+                    | pwd_header::VALUE
+                    | pwd_header::CONTAINER_ID,
+                name: "thing".into(),
+                obj_type: item_type::MISC,
+                value: Some(u32::from(part) * 10),
+                stack_size: Some(part),
+                max_stack_size: Some(100),
+                container_id: Some(PLAYER),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )));
+    // The client hands these on each frame.
+    let notices = c.objects_mut().take_notices();
+    let (interaction, world) = c.interaction_and_world_mut();
+    interaction.apply_object_notices(world, notices);
+    c.when(Inbound::message(
+        &pyreal_protocol::objects::ItemServerSaysContainId {
+            item: made,
+            container: PLAYER,
+            slot: 1,
+            container_properties: 0,
+        },
+    ));
+    c.when(Inbound::message(&new_count(1, source, left, left * 10)));
+}
+
+/// What each sale sent named, in order.
+fn sales(c: &HeadlessClient) -> Vec<Vec<ObjectId>> {
+    c.outbound()
+        .iter()
+        .filter_map(|r| match r {
+            Request::VendorSell(m) => Some(m.items.iter().map(|i| i.iid).collect()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The sell list with how many of each row a sale would take.
+fn listed(c: &HeadlessClient) -> Vec<(ObjectId, Option<u32>)> {
+    let w = c.view().world();
+    w.shop
+        .sell_list
+        .iter()
+        .map(|(id, _)| (*id, w.sell_part(*id)))
+        .collect()
+}
+
+/// How many splits of the tapers were asked for, and of how many.
+fn splits(c: &HeadlessClient) -> Vec<i32> {
+    c.outbound()
+        .iter()
+        .filter_map(|r| match r {
+            Request::StackableSplitToContainer(m) if m.stack == MY_TAPERS => Some(m.amount),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A frame with nothing asked of it.
+fn a_frame(c: &mut HeadlessClient) {
+    c.when(Player::Ui(Vec::new()));
+}
+
+const NO_SALE: [Vec<ObjectId>; 0] = [];
+
+/// Listing part of a stack, or changing how many, asks nothing of the server; the price and the
+/// total are for that many, and dragging the stack again lists all of it.
+#[test]
+fn part_of_a_stack_is_listed_and_changed_without_a_split() {
+    let mut c = part_of_the_tapers_to_sell(10);
+    assert_eq!(listed(&c), [(MY_TAPERS, Some(10))]);
+    let paid = |c: &HeadlessClient| {
+        let shop = pyreal_client_runtime::vendor_view::shop(c.view().world());
+        (
+            shop.sell_items,
+            shop.sell_transaction,
+            shop.sell_list[0].price,
+        )
+    };
+    assert_eq!(paid(&c), (10, 90, 90));
+    let set = |c: &mut HeadlessClient, amount| {
+        c.when(Player::ui(UiRequest::VendorSetSellAmount {
+            item: MY_TAPERS,
+            amount,
+        }));
+    };
+    set(&mut c, 25);
+    assert_eq!(listed(&c), [(MY_TAPERS, Some(25))]);
+    assert_eq!(paid(&c), (25, 225, 225));
+    set(&mut c, 0);
+    assert_eq!(listed(&c), [(MY_TAPERS, Some(1))]);
+    set(&mut c, 100);
+    assert_eq!(listed(&c), [(MY_TAPERS, None)]);
+    assert_eq!(paid(&c), (100, 900, 900));
+    set(&mut c, 25);
+    c.when(Player::ui(UiRequest::VendorAddToSell { item: MY_TAPERS }));
+    assert_eq!(listed(&c), [(MY_TAPERS, None)]);
+    assert_eq!(splits(&c), Vec::<i32>::new());
+    // Off the list, its amount goes with it.
+    set(&mut c, 25);
+    c.when(Player::ui(UiRequest::VendorClearList {
+        sell: true,
+        item: Some(MY_TAPERS),
+    }));
+    assert!(c.view().world().shop.sell_parts.is_empty());
+}
+
+/// Sell All splits the part off, waits for the server, then sends one sale of the part and the
+/// whole rows; the rest of the stack is never named.
+#[test]
+fn a_sale_splits_the_part_off_first() {
+    let mut c = part_of_the_tapers_to_sell(10);
+    add_carried(c.world_mut(), PLAYER, MY_RING, item_type::MISC, 200);
+    // Another item selected: the row's own amount is split all the same.
+    c.when(Player::Ui(vec![
+        UiRequest::VendorAddToSell { item: MY_RING },
+        UiRequest::Select(MY_RING),
+        UiRequest::VendorSellAll,
+    ]));
+    assert_eq!(splits(&c), [10]);
+    // Pressed again, it neither splits nor sells twice.
+    c.when(Player::Ui(vec![
+        UiRequest::VendorSellAll,
+        UiRequest::VendorSellSingle { item: MY_RING },
+    ]));
+    a_frame(&mut c);
+    assert_eq!(splits(&c), [10]);
+    assert_eq!(sales(&c), NO_SALE);
+    the_tapers_split(&mut c, 10, 90);
+    a_frame(&mut c);
+    assert_eq!(sales(&c), [vec![PART, MY_RING]]);
+    assert!(c.view().world().shop.split_sale.is_none());
+}
+
+/// Sell Item splits and sells its own row alone.
+#[test]
+fn sell_item_splits_and_sells_its_own_row_alone() {
+    let mut c = part_of_the_tapers_to_sell(10);
+    add_carried(c.world_mut(), PLAYER, MY_RING, item_type::MISC, 200);
+    c.when(Player::Ui(vec![
+        UiRequest::VendorAddToSell { item: MY_RING },
+        UiRequest::VendorSellSingle { item: MY_TAPERS },
+    ]));
+    the_tapers_split(&mut c, 10, 90);
+    a_frame(&mut c);
+    assert_eq!(sales(&c), [vec![PART]]);
+    assert_eq!(listed(&c), [(PART, None), (MY_RING, None)]);
+}
+
+/// A split the server refuses leaves the stack on the list unsold, its amount kept, and sells the
+/// rest.
+#[test]
+fn a_refused_split_is_not_sold_and_the_rest_is() {
+    let mut c = part_of_the_tapers_to_sell(10);
+    add_carried(c.world_mut(), PLAYER, MY_RING, item_type::MISC, 200);
+    c.when(Player::Ui(vec![
+        UiRequest::VendorAddToSell { item: MY_RING },
+        UiRequest::VendorSellAll,
+    ]));
+    c.when(Inbound::message(&a_refusal(MY_TAPERS, 0x1D)));
+    a_frame(&mut c);
+    assert_eq!(sales(&c), [vec![MY_RING]]);
+    assert!(listed(&c).contains(&(MY_TAPERS, Some(10))));
+}
+
+/// With every pack full nothing is split and the stack is not sold.
+#[test]
+fn a_part_with_no_room_to_split_it_is_not_sold() {
+    let mut c = part_of_the_tapers_to_sell(10);
+    let room = |c: &HeadlessClient| {
+        !pyreal_client_runtime::vendor_view::shop(c.view().world()).sell_list[0].no_room_to_split
+    };
+    assert!(room(&c));
+    let held = c
+        .view()
+        .world()
+        .inventory(PLAYER)
+        .map_or(0, |i| i.items.len());
+    c.world_mut()
+        .weenie_mut(PLAYER)
+        .expect("the player")
+        .pwd
+        .items_capacity = u8::try_from(held).ok();
+    assert!(!room(&c));
+    c.when(Player::ui(UiRequest::VendorSellAll));
+    a_frame(&mut c);
+    assert_eq!(splits(&c), Vec::<i32>::new());
+    assert_eq!(sales(&c), NO_SALE);
+    assert_eq!(listed(&c), [(MY_TAPERS, Some(10))]);
+    assert!(c.view().world().shop.split_sale.is_none());
+}
+
+/// Clearing the list while a stack is split calls the sale off; the part stays in the pack.
+#[test]
+fn clearing_the_list_calls_a_waiting_sale_off() {
+    let mut c = part_of_the_tapers_to_sell(10);
+    c.when(Player::ui(UiRequest::VendorSellAll));
+    c.when(Player::ui(UiRequest::VendorClearList {
+        sell: true,
+        item: None,
+    }));
+    the_tapers_split(&mut c, 10, 90);
+    a_frame(&mut c);
+    assert_eq!(sales(&c), NO_SALE);
+    assert_eq!(listed(&c), []);
+}
+
+/// Two stacks sold in part are split one after the other, then sold together.
+#[test]
+fn two_parts_are_split_in_turn_and_sold_together() {
+    const PEAS: ObjectId = ObjectId(0x7000_00B2);
+    const PEAS_PART: ObjectId = ObjectId(0x7000_00B3);
+    let mut c = part_of_the_tapers_to_sell(10);
+    add_carried(c.world_mut(), PLAYER, PEAS, item_type::MISC, 500);
+    let peas = &mut c.world_mut().weenie_mut(PEAS).expect("carried").pwd;
+    peas.stack_size = Some(50);
+    peas.max_stack_size = Some(100);
+    c.when(Player::Ui(vec![
+        UiRequest::VendorSplitToSell {
+            item: PEAS,
+            split: 5,
+            max: 50,
+        },
+        UiRequest::VendorSellAll,
+    ]));
+    let asked = |c: &HeadlessClient| -> Vec<(ObjectId, i32)> {
+        c.outbound()
+            .iter()
+            .filter_map(|r| match r {
+                Request::StackableSplitToContainer(m) => Some((m.stack, m.amount)),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = asked(&c);
+    assert_eq!(first.len(), 1, "one at a time");
+    a_frame(&mut c);
+    assert_eq!(asked(&c), first);
+    for (source, n) in first {
+        assert!([(PEAS, 5), (MY_TAPERS, 10)].contains(&(source, n)));
+        if source == PEAS {
+            the_stack_splits(&mut c, PEAS, PEAS_PART, 5, 45);
+            a_frame(&mut c);
+            the_tapers_split(&mut c, 10, 90);
+        } else {
+            the_tapers_split(&mut c, 10, 90);
+            a_frame(&mut c);
+            the_stack_splits(&mut c, PEAS, PEAS_PART, 5, 45);
+        }
+    }
+    a_frame(&mut c);
+    assert_eq!(asked(&c).len(), 2);
+    let mut sold = sales(&c);
+    assert_eq!(sold.len(), 1, "one sale");
+    sold[0].sort_unstable();
+    assert_eq!(sold[0], [PART, PEAS_PART]);
 }

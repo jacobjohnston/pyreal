@@ -697,6 +697,9 @@ pub enum DropTarget {
     EquipCanvas,
     /// The world viewport, which forwards element message `0x15`.
     World,
+    /// This creature or person, named by the interface: what a drop on its body in the world
+    /// does, and never a drop on the ground.
+    Object(ObjectId),
     /// A container object.
     Container(ObjectId),
     /// An inventory item-list slot, **resolved** into the four facts its drag accept
@@ -1475,6 +1478,10 @@ pub struct ShopRow {
     /// The list sets a stackable row's size whenever this is not the size it wants, because the
     /// shop advertises its stock again after every sale at its own sizes.
     pub stack_size: i32,
+    /// How many of the stack to sell when that is not all of it; only ever set on a sell row.
+    pub sell_part: Option<u32>,
+    /// The part to sell can't be split off, with no free slot in any pack.
+    pub no_room_to_split: bool,
     /// The live contained-item count.
     ///
     /// A stock row is omitted when either its contained-item count or its contained-
@@ -1578,8 +1585,12 @@ pub struct ShopView {
     /// `"item"` / `"items"` fork on `count == 1`, so a station that only compared the
     /// money could not tell the two apart.
     pub buy_items: i32,
-    /// The sell basket's item count, summing each offered object's stack size (at least one).
+    /// The sell basket's item count, summing how many of each offered stack are to sell.
     pub sell_items: i32,
+    /// A sale is waiting for the stacks it sells part of to be split.
+    pub sale_splitting: bool,
+    /// The stack being split for the sale.
+    pub splitting: Option<ObjectId>,
     /// The vendor window's total value — the **player's purse**, `PropertyInt` 20
     /// `CoinValue`, drawn into **both** `0x100000C8` and `0x100000D1` by the two
     /// total-value updates. See the type's own doc.
@@ -1605,6 +1616,8 @@ pub struct ShopView {
     /// cash anywhere: with a row's [`ShopRow::unit_value`], what a count of it costs.
     pub sell_rate_bits: u32,
     pub notes_cash_anywhere: bool,
+    /// Whether the vendor rounds each one of a stack up before counting them (DreamWeave's do).
+    pub price_per_unit: bool,
     /// What the vendor pays for an item, as the bits of its `f32` buy rate.
     pub buy_rate_bits: u32,
     /// The most an item may be worth for the vendor to buy it; `None` for no limit.
@@ -1647,6 +1660,8 @@ pub struct TradeRow {
     pub name: String,
     /// The object's icon id.
     pub icon: Option<DataId>,
+    /// How many its stack holds; 1 for what doesn't stack.
+    pub count: u32,
 }
 
 /// Secure-trade state as one snapshot.

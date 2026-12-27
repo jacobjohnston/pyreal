@@ -259,6 +259,10 @@ impl ObjectStream {
                 Some(callback) => self.remove(id, LocalTime(now), Some(&mut **callback)),
                 None => self.remove(id, LocalTime(now), None),
             }
+            // What the client only forgot is there when the player comes back.
+            if gone {
+                self.world.note_corpse_loot_deleted(id);
+            }
             self.ghosts.forget(id);
         }
     }

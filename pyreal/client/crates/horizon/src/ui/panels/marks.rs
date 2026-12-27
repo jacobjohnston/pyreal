@@ -406,6 +406,10 @@ pub fn guarded(request: &UiRequest) -> Option<(ObjectId, &'static str)> {
             item,
             target: DropTarget::World,
         } => Some((*item, "give or drop")),
+        UiRequest::DragDrop {
+            item,
+            target: DropTarget::Object(_),
+        } => Some((*item, "give")),
         _ => None,
     }
 }

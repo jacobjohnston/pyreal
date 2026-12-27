@@ -92,6 +92,23 @@ fn a_monster_out_of_view_for_thirty_seconds_is_taken_out() {
     assert_eq!(s.take_ghost_lines().len(), 1);
 }
 
+/// A corpse the player walks away from and comes back to is as they left it.
+#[test]
+fn a_corpse_forgotten_out_of_view_keeps_its_loot_count_until_the_server_disowns_it() {
+    let mut s = with_monster(FAR);
+    let left = std::collections::BTreeSet::from([ObjectId(0x8000_0099)]);
+    s.world.corpse_items_seen.insert(MONSTER, left.clone());
+    s.watch_view(1.0, dungeon(&[]));
+    tick(&mut s, 31.0);
+    assert!(!holds(&s), "the premise");
+    assert_eq!(s.world.corpse_items_seen.get(&MONSTER), Some(&left));
+    create(&mut s, MONSTER, NEXT, false, 40.0);
+    s.world.disowned.push(MONSTER);
+    tick(&mut s, 41.0);
+    assert!(!holds(&s), "the premise");
+    assert_eq!(s.world.corpse_items_seen.get(&MONSTER), None);
+}
+
 /// A teleport's release gives what it leaves behind 25 seconds; the forgetting waits for that.
 #[test]
 fn an_object_released_with_a_deadline_waits_out_that_deadline() {

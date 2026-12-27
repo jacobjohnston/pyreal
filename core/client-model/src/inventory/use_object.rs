@@ -1317,6 +1317,21 @@ impl World {
         split: SplitState,
         now: ServerTime,
     ) -> bool {
+        self.place_in_backpack_as(req, out, item, force_main_pack, true, split, now)
+    }
+
+    /// [`Self::place_in_backpack`], joining a carried stack only with `auto_merge`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn place_in_backpack_as(
+        &mut self,
+        req: &mut dyn RequestSink,
+        out: &mut dyn NoticeSink,
+        item: ObjectId,
+        force_main_pack: bool,
+        auto_merge: bool,
+        split: SplitState,
+        now: ServerTime,
+    ) -> bool {
         if item.0 == 0 {
             return false;
         }
@@ -1329,9 +1344,9 @@ impl World {
         } else {
             self.open_container.unwrap_or(player)
         };
-        if self
-            .attempt_to_place_in_container(req, out, item, player, container, true, 0, split, now)
-        {
+        if self.attempt_to_place_in_container(
+            req, out, item, player, container, auto_merge, 0, split, now,
+        ) {
             return true;
         }
         // Clear the waiting state through the private helper in this
@@ -1872,12 +1887,41 @@ impl World {
         Ok(())
     }
 
-    /// Find the first legal automatic-merge destination and send the merge request.
+    /// The first legal automatic-merge destination for `item`, and how many go onto it.
     ///
     /// The scan is over the **owner's** exhaustive contained-items list — the main pack then each
     /// side pack — and the first candidate that is a legal merge target *and* has room for the
     /// whole amount wins. The amount is the split size for the selected object and the whole source
     /// stack otherwise; a stack size of 0 counts as 1.
+    pub(super) fn auto_merge_target(
+        &self,
+        item: ObjectId,
+        owner: ObjectId,
+        split: SplitState,
+    ) -> Option<(ObjectId, u32)> {
+        let src = self.weenie(item)?;
+        if src.pwd.max_stack_size.unwrap_or(0) <= 1 || self.weenie(owner).is_none() {
+            return None;
+        }
+        let amount = if Some(item) == self.selected {
+            split.split_size
+        } else {
+            u32::from(src.pwd.stack_size.unwrap_or(0).max(1))
+        };
+        self.exhaustive_contained_items(owner)
+            .into_iter()
+            .find(|cand| {
+                self.is_merge_attempt_legal(item, *cand).is_ok()
+                    && self.weenie(*cand).is_some_and(|d| {
+                        let room = u32::from(d.pwd.max_stack_size.unwrap_or(0))
+                            .saturating_sub(u32::from(d.pwd.stack_size.unwrap_or(0).max(1)));
+                        amount <= room
+                    })
+            })
+            .map(|cand| (cand, amount))
+    }
+
+    /// Send the merge onto [`Self::auto_merge_target`], if there is one.
     fn attempt_auto_merge(
         &mut self,
         req: &mut dyn RequestSink,
@@ -1887,40 +1931,15 @@ impl World {
         split: SplitState,
         now: ServerTime,
     ) -> bool {
-        let Some(src) = self.weenie(item) else {
+        let Some((target, amount)) = self.auto_merge_target(item, owner, split) else {
             return false;
         };
-        if src.pwd.max_stack_size.unwrap_or(0) <= 1 || self.weenie(owner).is_none() {
-            return false;
+        let sent = self
+            .attempt_merge(req, out, item, target, amount, now, false)
+            .is_ok();
+        if sent {
+            self.set_selected_object(Some(target), false, out);
         }
-        let src_stack = u32::from(src.pwd.stack_size.unwrap_or(0).max(1));
-        for cand in self.exhaustive_contained_items(owner) {
-            if cand == item || self.weenie(cand).is_none() {
-                continue;
-            }
-            if self.is_merge_attempt_legal(item, cand).is_err() {
-                continue;
-            }
-            let Some(d) = self.weenie(cand) else { continue };
-            let room = u32::from(d.pwd.max_stack_size.unwrap_or(0))
-                .saturating_sub(u32::from(d.pwd.stack_size.unwrap_or(0).max(1)));
-            let want = if Some(item) == self.selected {
-                split.split_size
-            } else {
-                src_stack
-            };
-            if want > room {
-                continue;
-            }
-            let amount = want;
-            let sent = self
-                .attempt_merge(req, out, item, cand, amount, now, false)
-                .is_ok();
-            if sent {
-                self.set_selected_object(Some(cand), false, out);
-            }
-            return sent;
-        }
-        false
+        sent
     }
 }

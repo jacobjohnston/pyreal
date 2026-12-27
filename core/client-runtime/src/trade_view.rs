@@ -25,6 +25,10 @@ pub fn trade(w: &pyreal_client_model::World) -> TradeView {
         icon: w
             .weenie(id)
             .and_then(|o| (o.pwd.icon_id != 0).then_some(pyreal_primitives::DataId(o.pwd.icon_id))),
+        count: w
+            .weenie(id)
+            .and_then(|o| o.pwd.stack_size)
+            .map_or(1, |n| u32::from(n.max(1))),
     };
     TradeView {
         open: true,

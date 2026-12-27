@@ -88,6 +88,7 @@ fn hosted(h: &mut Harness, state: &GameState, dt: f64, screen: Option<(i32, i32)
             pixels_per_unit: 1.0,
             origin: Some((left, PANE_AT.1)),
             screen,
+            in_front: true,
         });
         left += 2000;
     }
