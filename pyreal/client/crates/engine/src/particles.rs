@@ -5110,11 +5110,10 @@ fn shared_card(engine: &mut crate::Engine, corners: &[crate::asset::mesh::Vertex
         ..MeshData::default()
     };
     mesh.fit_bounds();
-    let id = engine
-        .scene
-        .add_mesh(&engine.gpu, &mesh, |_| Some((0, PipelineKind::Translucent)))
-        .ok()?;
-    let first = engine.scene.mesh(id)?.draws.first()?.first_index;
+    let id = engine.scene.add_mesh(&engine.gpu, &mesh, |_| None).ok()?;
+    // The pictures draw it, never an instance: kept from eviction, as `cards` is.
+    engine.scene.pin(id);
+    let first = u32::try_from(engine.scene.mesh(id)?.first_index).ok()?;
     engine.particles.cards.insert(key, first);
     Some(first)
 }

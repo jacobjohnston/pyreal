@@ -807,6 +807,51 @@ fn own_picture(engine: &mut Engine, bgra: [u8; 4]) -> (pyreal_engine::scene::Mes
     (id, picture)
 }
 
+/// The cards the particles' pictures share are kept as the pictures are: after a sweep nothing
+/// loaded later takes their place, and a picture made then finds them where they were.
+#[test]
+fn eviction_keeps_the_cards_particles_share() {
+    /// The Umbraen male body, whose default script trails smoke.
+    const SMOKING: pyreal_primitives::DataId = pyreal_primitives::DataId(0x0200_196F);
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let mut engine = super::engine();
+    let mut loader = AssetLoader::default();
+    engine.particles.assets = Some(Arc::new(
+        pyreal_world_data::anim_assets::DatAnimAssets::new(Arc::clone(&store)),
+    ));
+    let pictures = engine.particles.setup_sprites(SMOKING);
+    let cards = |engine: &Engine| -> Vec<u32> {
+        let sprites = &engine.particles.sprites;
+        let made = pictures.iter().filter_map(|g| sprites[&g.0].as_ref());
+        made.flat_map(|s| s.draws.iter().map(|d| d.first_index))
+            .collect()
+    };
+    for &g in &pictures {
+        pyreal_engine::particles::prepare_sprite(&mut engine, &mut loader, &store, g);
+    }
+    let before = cards(&engine);
+    assert!(!before.is_empty() && !engine.particles.cards.is_empty());
+    pyreal_engine::evict::evict(&mut engine, &mut loader, []);
+    for _ in 0..64 {
+        let (later, _) = own_picture(&mut engine, [10, 20, 30, 255]);
+        let m = engine.scene.mesh(later).expect("the mesh");
+        let taken = m.first_index..m.first_index + m.index_count;
+        for card in engine.particles.cards.values().chain(&before) {
+            assert!(
+                !taken.contains(&u64::from(*card)),
+                "a later mesh took a card's place at {card}"
+            );
+        }
+    }
+    // Its pictures' own meshes go with them, and are read again.
+    engine.particles.sprites.clear();
+    pyreal_engine::evict::evict(&mut engine, &mut loader, []);
+    for &g in &pictures {
+        pyreal_engine::particles::prepare_sprite(&mut engine, &mut loader, &store, g);
+    }
+    assert!(cards(&engine).iter().all(|c| before.contains(c)));
+}
+
 /// Over budget, what has been unused longest goes first, and only as much as brings the pools
 /// under the target: the place left last is kept for a return.
 #[test]
