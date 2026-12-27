@@ -4,10 +4,15 @@
 //! the host's questions in its own top tier ([`ClientShell::seat_plugins_in_horizon`]). The marks
 //! are worked out here ([`plugin_marks`]).
 
+use pyreal_client_runtime::app::PlaceMark;
 use pyreal_plugin_host::{PluginHook, PluginHost};
+use pyreal_primitives::ObjectId;
 
 use super::{ClientShell, Cx};
 use crate::platform::host::Host;
+
+/// How far over its place a plugin's marker in the world stands, metres.
+const MARKER_RISE: f32 = 2.0;
 
 /// What the shell keeps for the plugins from one frame to the next.
 #[derive(Debug, Default)]
@@ -691,9 +696,14 @@ impl<H: Host> ClientShell<H> {
             .map(|h| &h.host);
         if let Some(host) = host {
             let core = &*cx;
-            let mark = |points: &[pyreal_primitives::Position], color: u32, width: i32, on_top| {
-                let points: Vec<[f32; 3]> =
-                    points.iter().filter_map(|p| core.render_point(p)).collect();
+            let mark = |points: &[pyreal_primitives::Position],
+                        (of, over): (Option<ObjectId>, f32),
+                        (color, width): (u32, i32),
+                        on_top| {
+                let points: Vec<[f32; 3]> = points
+                    .iter()
+                    .filter_map(|place| core.render_point(&PlaceMark { place, of, over }))
+                    .collect();
                 #[allow(clippy::cast_precision_loss)] // 1 to 6 pixels
                 (!points.is_empty()).then_some(crate::present::WorldMark {
                     points,
@@ -704,7 +714,7 @@ impl<H: Host> ClientShell<H> {
             };
             time = host.overlays().time;
             // Each plugin's batch of world drawing, as filled triangles in the drawing's space.
-            let place = |p: &pyreal_primitives::Position| core.render_point(p);
+            let place = |p: &pyreal_primitives::Position| core.render_point(&PlaceMark::at(p));
             fills = host
                 .batches()
                 .iter()
@@ -717,9 +727,8 @@ impl<H: Host> ClientShell<H> {
             for m in &host.overlays().markers {
                 match m.kind {
                     Kind::World => {
-                        let Some(mut at) = m.at else { continue };
-                        at.frame.origin.z += 2.0;
-                        marks.extend(mark(&[at], m.color, 6, m.on_top));
+                        let Some(at) = m.at else { continue };
+                        marks.extend(mark(&[at], (m.object, MARKER_RISE), (m.color, 6), m.on_top));
                     }
                     Kind::Shape if m.shape == Some(ShapeKind::Trail) => {
                         // How strongly it is drawn, coming in or going out: its colour's top byte,
@@ -777,7 +786,7 @@ impl<H: Host> ClientShell<H> {
                         paths.push((m.path.clone(), style.clone(), picture, (strength, m.along)));
                     }
                     Kind::Shape if m.shape != Some(ShapeKind::Text) => {
-                        marks.extend(mark(&m.path, m.color, m.width, m.on_top));
+                        marks.extend(mark(&m.path, (None, 0.0), (m.color, m.width), m.on_top));
                     }
                     _ => {}
                 }
@@ -898,13 +907,13 @@ pub(super) fn plugin_marks<H: Host>(
             // far nearer the camera than its place it is tested, so a nametag clears the object it
             // names; `rank` puts a plugin's own text before nametags.
             let mut label = |m: &pyreal_plugin_host::OverlayView,
-                             at: &pyreal_primitives::Position,
+                             spot: PlaceMark<'_>,
                              (rank, toward): (u8, f32),
                              dy: i32| {
                 if m.label.is_empty() {
                     return;
                 }
-                let Some((x, y, depth)) = core.screen_point_depth(at, toward) else {
+                let Some((x, y, depth)) = core.screen_point_depth(&spot, toward) else {
                     return;
                 };
                 let key = format!("{}#{}#{}", m.plugin, m.id, m.object.map_or(0, |o| o.0));
@@ -916,7 +925,9 @@ pub(super) fn plugin_marks<H: Host>(
                         return;
                     }
                 }
-                let distance = ov.player.map_or(0.0, |me| places::distance(&me, at));
+                let distance = ov
+                    .player
+                    .map_or(0.0, |me| places::distance(&me, spot.place));
                 let strength = m.reach.map_or(1.0, |r| {
                     pyreal_plugin_host::overlay::nametag_strength(distance, r)
                 });
@@ -935,9 +946,13 @@ pub(super) fn plugin_marks<H: Host>(
             for m in &ov.markers {
                 match m.kind {
                     Kind::World => {
-                        let Some(mut at) = m.at else { continue };
-                        at.frame.origin.z += 2.0;
-                        label(m, &at, (2, 0.5), -20);
+                        let Some(at) = m.at else { continue };
+                        let spot = PlaceMark {
+                            place: &at,
+                            of: m.object,
+                            over: MARKER_RISE,
+                        };
+                        label(m, spot, (2, 0.5), -20);
                     }
                     Kind::Radar => {
                         let (Some(me), Some(at)) = (ov.player, m.at) else {
@@ -968,16 +983,16 @@ pub(super) fn plugin_marks<H: Host>(
                     }),
                     Kind::Shape if m.shape == Some(ShapeKind::Text) => {
                         let Some(at) = m.at else { continue };
-                        label(m, &at, (2, 0.5), 0);
+                        label(m, PlaceMark::on(&at, m.object), (2, 0.5), 0);
                     }
                     Kind::Shape => {
                         if let Some(first) = m.path.first() {
-                            label(m, first, (2, 0.5), -16);
+                            label(m, PlaceMark::at(first), (2, 0.5), -16);
                         }
                     }
                     Kind::Nametag => {
                         let Some(at) = m.at else { continue };
-                        label(m, &at, (1, 3.0), 0);
+                        label(m, PlaceMark::on(&at, m.object), (1, 3.0), 0);
                     }
                     Kind::Nametags => {}
                     Kind::Arrow => {
