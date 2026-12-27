@@ -168,6 +168,9 @@ fn what_comes_with_the_land_shows_at_once_and_what_comes_later_eases_in() {
     let quiet = Duration::from_secs_f64(ARRIVAL_QUIET + 0.3);
     let _ = frames_until(&mut app, quiet, |_| false);
     let later = ObjectId(0x7000_0051);
+    // Its first step is as long as the frame before it, so the time runs from there.
+    let start = Instant::now();
+    assert!(app.frame());
     create(&mut app, later, DOOR, None, 0, 6.0);
     assert!(app.frame());
     let first = showing(&app, later);
@@ -176,7 +179,6 @@ fn what_comes_with_the_land_shows_at_once_and_what_comes_later_eases_in() {
         "a create while playing eases in: {first:?}"
     );
     assert!(first.is_some_and(|s| s.left_out() > 0.3), "{first:?}");
-    let start = Instant::now();
     assert!(
         frames_until(&mut app, Duration::from_secs(3), |a| {
             showing(a, later) == Some(Show::Whole)
