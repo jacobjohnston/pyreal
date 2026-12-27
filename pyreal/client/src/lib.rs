@@ -48,6 +48,8 @@ pub mod several;
 pub mod world_directory;
 // Whether a newer Pyreal is out, read off the frame thread once a day.
 pub mod update_check;
+// The Release Notes window's text, read off the frame thread when it opens.
+pub mod release_notes;
 // Report a Bug: the report made, scrubbed, sent or saved.
 pub mod bug_report;
 // The log's header, minute line and last events, for reading a crash afterwards.

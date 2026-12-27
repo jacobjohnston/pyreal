@@ -27,6 +27,7 @@
 //! | [`plugins`] | the plugins it installs for the client: the sources it reads them from, installing and updating them |
 //! | [`several`] | Play Several: the characters kept, which of those ticked play, their order a few seconds apart, and each one's window place |
 //! | [`join`] | a join link (`pyreal://join?...`): a world to add |
+//! | [`reconnect`] | reconnecting after a lost connection: which endings are tried again, the waits and the box's words |
 //! | [`update`] | whether a newer Pyreal is out: the latest release's index, compared and kept a day |
 
 #![forbid(unsafe_code)]
@@ -39,7 +40,9 @@ pub mod eras;
 pub mod join;
 pub mod known;
 pub mod launch;
+pub mod patch_notes;
 pub mod plugins;
+pub mod reconnect;
 pub mod serverlist;
 pub mod several;
 pub mod state;

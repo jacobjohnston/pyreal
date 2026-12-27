@@ -77,6 +77,26 @@ pub struct UpdateNotice {
     pub version: String,
 }
 
+/// A release and what it changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReleaseRow {
+    pub version: String,
+    /// The day it came out, `2026-12-24`.
+    pub date: String,
+    pub notes: Vec<String>,
+}
+
+/// The releases' notes, as the host last read them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReleaseNotesView {
+    /// Newest first.
+    pub releases: std::sync::Arc<[ReleaseRow]>,
+    /// The newest release's version, when it is newer than this Pyreal's.
+    pub newer: Option<String>,
+    /// Whether the last read failed.
+    pub failed: bool,
+}
+
 /// A character Play Several offers: one named in an account's character list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CharacterRow {
@@ -145,11 +165,15 @@ pub struct FrontDoorView {
     pub directory: DirectoryView,
     /// A newer release to tell the player about.
     pub update: Option<UpdateNotice>,
+    /// What the releases changed, once the player has asked.
+    pub release_notes: ReleaseNotesView,
     /// The characters Play Several offers, and how it goes.
     pub characters: Vec<CharacterRow>,
     pub several: SeveralView,
     /// Every Pyreal running on this machine.
     pub clients: crate::clients::ClientsView,
+    /// Reconnecting after a lost connection, while it is tried or has just given up.
+    pub reconnect: Option<ReconnectBox>,
 }
 
 /// What the player asked of the screens before any world.
@@ -215,14 +239,41 @@ pub enum FrontDoorRequest {
     },
     /// End explore mode and go back to the world list.
     EndExplore,
-    /// Open the newer release's page in the browser.
+    /// Open the website's download page in the browser.
     OpenUpdate,
+    /// Read the releases' notes for the Release Notes window.
+    ReadReleaseNotes,
+    /// Open Pyreal's website in the browser.
+    OpenWebsite,
     /// Start a client for each of these characters, a few seconds apart.
     PlaySeveral {
         characters: Vec<CharacterRow>,
     },
     /// What the player asked of the Clients list.
     Clients(crate::clients::ClientsRequest),
+    /// What the player pressed in the reconnect box.
+    Reconnect(ReconnectAsk),
+}
+
+/// A button of the reconnect box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconnectAsk {
+    /// Sign in now, ahead of the wait.
+    TryNow,
+    /// Stop trying and go back to the world list.
+    Cancel,
+    /// Close the box it gave up with.
+    Close,
+}
+
+/// The reconnect box: what it says, whether it is still trying (a Cancel) or has given up (an
+/// OK), and whether a wait can be cut short.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReconnectBox {
+    pub title: String,
+    pub text: String,
+    pub trying: bool,
+    pub try_now: bool,
 }
 
 /// One of the data files' folders.
