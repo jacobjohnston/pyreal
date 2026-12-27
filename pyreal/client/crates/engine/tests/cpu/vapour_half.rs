@@ -7,7 +7,7 @@ use pyreal_engine::puffs::{
     half_bodies, half_size, half_slot, screen_share, ACID, DUST, GAS, HALF_BODIES, HALF_COLUMNS,
     HALF_FROM, HALF_PIXELS, HALF_SHIFT, OUTLINE_WIDEN, SMOKE, SNOW, STEAM, VORTEX, WISP,
 };
-use pyreal_engine::puffs::{marched_alone, KIND_NAMES, MARCHED_ALONE};
+use pyreal_engine::puffs::{kinds, KIND_NAMES};
 use pyreal_engine::renderer::source;
 use pyreal_engine::Camera;
 use pyreal_primitives::num::math;
@@ -174,10 +174,10 @@ fn the_vapour_shader_knows_the_quarters_mark_and_the_outlines_octagon() {
     assert!((OUTLINE_WIDEN - 1.0 / math::cosf(std::f32::consts::PI / 8.0)).abs() < 1e-6);
 }
 
-/// Each kind marched by a pipeline of its own is one the shader's `PUFF_ONLY` names (its default
+/// Every kind is marched by a pipeline of its own, and is one the shader's `PUFF_ONLY` names (its default
 /// marches every kind), and the forward module holds together with each.
 #[test]
-fn each_kind_marched_alone_has_a_shader_of_its_own() {
+fn every_kind_has_a_shader_of_its_own() {
     let wgsl = source::forward();
     assert!(wgsl.contains("const PUFF_KINDS: u32 = 31u;"));
     assert!(wgsl.contains("override PUFF_ONLY: u32 = 31u;"));
@@ -188,8 +188,8 @@ fn each_kind_marched_alone_has_a_shader_of_its_own() {
     )
     .validate(&module)
     .expect("valid");
-    for (k, &kind) in MARCHED_ALONE.iter().enumerate() {
-        assert_eq!(marched_alone(kind), Some(k));
+    assert_eq!(kinds().count(), KIND_NAMES.len());
+    for kind in kinds() {
         assert!(u32::from(kind) < 31, "{kind}");
         let only: naga::back::PipelineConstants = [("PUFF_ONLY".to_owned(), f64::from(kind))]
             .into_iter()
@@ -204,15 +204,4 @@ fn each_kind_marched_alone_has_a_shader_of_its_own() {
             .unwrap_or_else(|e| panic!("{entry} for kind {kind}: {e:?}"));
         }
     }
-}
-
-/// No kind is left to a shader that holds them all, which hung Radeon cards: every kind has its
-/// own, at its own number.
-#[test]
-fn every_kind_is_marched_alone() {
-    for (k, name) in KIND_NAMES.iter().enumerate() {
-        let kind = u8::try_from(k).expect("a few kinds");
-        assert_eq!(marched_alone(kind), Some(k), "{name}");
-    }
-    assert_eq!(MARCHED_ALONE.len(), KIND_NAMES.len());
 }

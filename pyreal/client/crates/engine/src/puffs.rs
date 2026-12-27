@@ -52,26 +52,23 @@ pub const WISP: u8 = 11;
 /// A Shadow heritage's crown smoke ([`crown_of`]): thin dark threads rising from the head, curling
 /// and thinning as they go, laid over what is behind them. `shaders/smoke.wgsl` marches it.
 pub const CROWN: u8 = 12;
-/// Every kind, each marched by a pipeline of its own (`puffs.wgsl`'s `PUFF_ONLY`), the others' code
-/// left out of it, each at its own number. A new kind goes here too: the shader that holds every
-/// kind's code hangs Radeon cards. A room's haze and a frost elemental's snow in it reset an
-/// integrated Radeon (Vega), and a grate's fume an RX 6800 the moment it came into view (the Castle
-/// of Baron Nuvillus's grates). A portal marched by it took an Intel Arc 140V 15 ms at 1920x1080,
-/// and under 1 ms alone.
-pub const MARCHED_ALONE: [u8; KIND_NAMES.len()] = [
-    ACID, STEAM, FROST, SMOKE, DUST, VORTEX, SNOW, GATE, HAZE, GAS, FUME, WISP, CROWN,
-];
-
-/// Which of [`MARCHED_ALONE`]'s pipelines marches `kind`, if it is a kind.
-#[must_use]
-pub fn marched_alone(kind: u8) -> Option<usize> {
-    MARCHED_ALONE.iter().position(|&k| k == kind)
-}
 /// Each kind's name, by its number.
+///
+/// Each kind is marched by a pipeline of its own (`puffs.wgsl`'s `PUFF_ONLY`), the others' code left
+/// out of it: the shader that holds every kind's code hangs Radeon cards. A room's haze and a frost
+/// elemental's snow in it reset an integrated Radeon (Vega), and a grate's fume an RX 6800 the moment
+/// it came into view (the Castle of Baron Nuvillus's grates). A portal marched by it took an Intel
+/// Arc 140V 15 ms at 1920x1080, and under 1 ms alone.
 pub const KIND_NAMES: [&str; 13] = [
     "acid", "steam", "frost", "smoke", "dust", "vortex", "snow", "portal", "haze", "gas", "fume",
     "wisp", "crown",
 ];
+
+/// Every kind, by its number.
+pub fn kinds() -> impl Iterator<Item = u8> {
+    (0u8..).take(KIND_NAMES.len())
+}
+
 /// A ball's reach over its transform's scale (`puffs.wgsl`'s `PUFF_SIZE`).
 pub const PUFF_SIZE: f32 = 0.85;
 /// How much wider a snow ball is than its particle: the few small puffs of a frost elemental's

@@ -26,7 +26,7 @@ const PUFF_DEATH: f32 = 0.88;
 // The kind's bits in a run's material word (above its first and count), and the first kind
 // `smoke.wgsl` marches (`puffs::SMOKE`).
 const PUFF_KINDS: u32 = 31u;
-// The one kind a pipeline marches (`puffs::MARCHED_ALONE`: every kind has one), so the others' code
+// The one kind a pipeline marches (`puffs::KIND_NAMES`: every kind has one), so the others' code
 // drops out of it; all of them at its default, which only order-independent translucency draws.
 override PUFF_ONLY: u32 = 31u;
 const PUFF_SMOKE: u32 = 3u;
