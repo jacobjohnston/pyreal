@@ -69,6 +69,9 @@ pub enum Repeat {
     None,
     /// This many seconds after it was last done.
     After(u32),
+    /// Its trophy can be looted again this many seconds after the last one, and turned in at any
+    /// time.
+    Looted(u32),
     /// When the server's day turns over, at midnight US Eastern.
     Day,
 }
@@ -128,6 +131,7 @@ fn activity(line: &'static str) -> Option<Activity> {
     let (group, name, level) = (next()?, next()?, next()?);
     let repeat = match next()? {
         "eastern" => Repeat::Day,
+        looted if looted.starts_with("loot ") => Repeat::Looted(looted[5..].parse().ok()?),
         seconds => match seconds.parse::<u32>().ok()? {
             0 => Repeat::None,
             n => Repeat::After(n),
@@ -384,16 +388,26 @@ pub fn repeat_words(repeat: Repeat) -> Option<String> {
     match repeat {
         Repeat::None => None,
         Repeat::Day => Some("Starts over at midnight US Eastern.".to_owned()),
-        Repeat::After(seconds) => {
-            let (n, unit) = if seconds % 86_400 == 0 {
-                (seconds / 86_400, "day")
-            } else {
-                (seconds / 3_600, "hour")
-            };
-            let s = if n == 1 { "" } else { "s" };
-            Some(format!("Ready again {n} {unit}{s} after you finish it."))
-        }
+        Repeat::After(seconds) => Some(format!(
+            "Ready again {} after you finish it.",
+            days_or_hours(seconds)
+        )),
+        Repeat::Looted(seconds) => Some(format!(
+            "You can loot its trophy again {} after the last one. You can turn in a trophy at any time.",
+            days_or_hours(seconds)
+        )),
     }
+}
+
+/// "20 hours", "1 day".
+fn days_or_hours(seconds: u32) -> String {
+    let (n, unit) = if seconds.is_multiple_of(86_400) {
+        (seconds / 86_400, "day")
+    } else {
+        (seconds / 3_600, "hour")
+    };
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} {unit}{s}")
 }
 
 /// What a row's Ready in column says, and its colour where it has one of its own.

@@ -8,13 +8,15 @@ use pyreal_client_model::cmd::waypoint::find_places;
 const WORLD_EVENT: &str = "[World Event] ";
 const ALLEGIANCE_EVENT: &str = "[Allegiance Event] ";
 
-/// A town a World Event names, with where it is on the map.
+/// Where a World Event is, by the town it names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
     /// The town's name; empty when the line gave only the coordinates.
     pub town: String,
-    pub ns: f64,
-    pub ew: f64,
+    /// How many clicks from the town the event is, when the line says.
+    pub clicks: Option<u32>,
+    /// The event's coordinates, when the line gives them.
+    pub at: Option<(f64, f64)>,
 }
 
 /// One of a World Event's lines.
@@ -184,10 +186,30 @@ fn number_at_end(text: &str) -> Option<(&str, u32)> {
     Some((&text[..start], text[start..].parse().ok()?))
 }
 
-/// The town and coordinates in `text` (`Shoushi (33.4S, 72.6E)`), with the bytes before the town
-/// and after the closing bracket. The town is the capitalized words that end at the bracket.
+/// How far from its town an event is, where `before` ends "a spot 18 clicks from": what stands
+/// before that, and the clicks.
+fn distance(before: &str) -> (&str, Option<u32>) {
+    let head = before.trim_end();
+    let far = head
+        .strip_suffix(" clicks from")
+        .or_else(|| head.strip_suffix(" click from"))
+        .and_then(number_at_end);
+    match far {
+        Some((head, n)) => {
+            let head = head.trim_end();
+            (head.strip_suffix("a spot").unwrap_or(head), Some(n))
+        }
+        None => (before, None),
+    }
+}
+
+/// The place in `text`, `Shoushi (33.4S, 72.6E)` or `a spot 18 clicks from Shoushi (33.9S, 74.1E)`,
+/// with what stands before it and after the closing bracket. The town is the capitalized words
+/// that end at the bracket.
 fn place(text: &str) -> Option<(&str, Place, &str)> {
-    let (span, (ns, ew)) = find_places(text).into_iter().next()?;
+    let Some((span, at)) = find_places(text).into_iter().next() else {
+        return far_place(text);
+    };
     let byte = |chars: usize| {
         text.char_indices()
             .nth(chars)
@@ -210,12 +232,41 @@ fn place(text: &str) -> Option<(&str, Place, &str)> {
         start -= 1;
     }
     let town = named[start..].trim();
+    let (before, clicks) = distance(&named[..start]);
     let place = Place {
         town: town.to_owned(),
-        ns,
-        ew,
+        clicks,
+        at: Some(at),
     };
-    Some((&named[..start], place, after))
+    Some((before, place, after))
+}
+
+/// A place told by its distance alone, `a spot 18 clicks from Shoushi`: as [`place`], the town
+/// being the capitalized words that follow.
+fn far_place(text: &str) -> Option<(&str, Place, &str)> {
+    const FROM: [&str; 2] = [" clicks from ", " click from "];
+    let from = FROM.iter().find_map(|f| Some(text.find(f)? + f.len()))?;
+    let (before, clicks) = distance(&text[..from]);
+    let rest = &text[from..];
+    let (mut end, mut next) = (0, 0);
+    for word in rest.split_inclusive(' ') {
+        if !word.chars().next().is_some_and(char::is_uppercase) {
+            break;
+        }
+        let bare = word.trim_end_matches(|c: char| !c.is_alphanumeric());
+        end = next + bare.len();
+        next += word.len();
+        // A comma or a full stop ends the town.
+        if bare.len() < word.trim_end().len() {
+            break;
+        }
+    }
+    let place = Place {
+        town: rest[..end].to_owned(),
+        clicks: Some(clicks?),
+        at: None,
+    };
+    (end > 0).then_some((before, place, &rest[end..]))
 }
 
 /// "`goal` at `town` (coordinates)" at the head of a line: the goal, the place when the line
@@ -540,8 +591,61 @@ mod tests {
     fn at(town: &str, ns: f64, ew: f64) -> Place {
         Place {
             town: town.to_owned(),
-            ns,
-            ew,
+            clicks: None,
+            at: Some((ns, ew)),
+        }
+    }
+
+    #[test]
+    fn an_event_told_by_its_distance_names_one_town_in_all_its_lines() {
+        let coordinates = Some((-60.1, 88.0));
+        for (words, at) in [
+            ("Ayan Baqur (60.1S, 88.0E)", coordinates),
+            ("Ayan Baqur", None),
+        ] {
+            let place = |clicks| {
+                Some(Place {
+                    town: "Ayan Baqur".into(),
+                    clicks: Some(clicks),
+                    at,
+                })
+            };
+            let far = format!("a spot 18 clicks from {words}");
+            for warning in [
+                format!("[World Event] A low rumble can be felt coming from {far}. Roughly a minute out."),
+                format!("[World Event] Something is stirring at {far}, and it is not the wind. Roughly a minute out."),
+                format!("[World Event] Birds have scattered from {far} and will not return. Roughly a minute out."),
+            ] {
+                assert_eq!(
+                    event(&warning),
+                    Some(EventLine::Warning {
+                        place: place(18),
+                        lead: 60.0
+                    }),
+                    "{warning}"
+                );
+            }
+            assert_eq!(
+                event(&format!("[World Event] The weave knots itself into a spiral near {far}. (the Bonehides and the Ghosts)")),
+                place(18).map(|place| EventLine::Opening { place })
+            );
+            assert_eq!(
+                event(&format!("[World Event] Slay the Champion at {far} - the Bonehides and the Ghosts pour in!")),
+                Some(EventLine::Started {
+                    goal: "Slay the Champion".into(),
+                    place: place(18)
+                })
+            );
+            assert_eq!(
+                event(&format!("[World Event] The Battle at a spot 1 click from {words}: The wards hold. Wave 9. 9m57s remain.")),
+                Some(EventLine::Progress {
+                    goal: "The Battle".into(),
+                    place: place(1),
+                    said: "The wards hold.".into(),
+                    wave: Some(9),
+                    left: Some(597.0)
+                })
+            );
         }
     }
 

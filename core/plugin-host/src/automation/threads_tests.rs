@@ -151,3 +151,29 @@ fn hunting_an_area_in_a_thread_is_switched_off() {
     assert!(!n.engine.is_on(BotFeature::CombatRoam));
     assert!(n.world.told.iter().any(|l| l == PATROL_OFF_MESSAGE));
 }
+
+/// `/ra dunnav-to` is refused with its line in a Thread, and not outside one.
+#[test]
+fn dunnav_to_is_refused_in_a_thread_alone() {
+    let refused = |cell| {
+        let mut n = super::super::Native::open(None, "DreamWeave", "Mira");
+        hear(&mut n, "DreamWeave", THREAD, &[REALM_THREAD]);
+        hear(&mut n, "DreamWeave", cell, &[]);
+        let words = [String::from("cell"), format!("{:08X}", cell + 1)];
+        n.dun_nav_to_word(false, &words).expect("a cell");
+        let (model, table) = (
+            pyreal_client_model::World::new(),
+            pyreal_client_model::cmd::CommandInterp::new(),
+        );
+        let frame = HookFrame::new(&NoView, &model, &table, 1.0, 1.0, &[], &[])
+            .with_session(Some("DreamWeave"), None);
+        n.dun_patrol_step(
+            &frame,
+            &mut crate::nav::Nav::default(),
+            &mut crate::actions::ActionQueue::default(),
+        );
+        n.world.told.iter().any(|l| l == DUN_NAV_TO_OFF_MESSAGE)
+    };
+    assert!(refused(THREAD));
+    assert!(!refused(ELSEWHERE));
+}

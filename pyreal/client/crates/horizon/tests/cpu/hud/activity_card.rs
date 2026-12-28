@@ -227,6 +227,35 @@ fn a_world_event_warning_gives_a_notice_a_chime_and_a_town_that_sets_the_waypoin
 }
 
 #[test]
+fn an_event_some_clicks_from_its_town_keeps_its_place_and_way() {
+    let far = |words: &str| {
+        let mut state = on_dreamweave();
+        let mut h = started(&state);
+        let line = format!(
+            "[World Event] The stones underfoot are humming near a spot 18 clicks from {words}. Roughly a minute out."
+        );
+        hear(&mut h, &mut state, &[&line]);
+        h.frame(&state);
+        (h, state)
+    };
+    let (mut h, state) = far("Shoushi (33.4S, 72.6E)");
+    assert_eq!(texts(&h)[..2], ["World Event", "Shoushi, 33.4S 72.6E"]);
+    let link = h.ui.hud.activity_drawn.link.expect("the place's link");
+    h.move_to(link.x + link.w / 2.0, link.y + link.h / 2.0);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    let w = h.ui.windows.waypoints.active.clone().expect("a waypoint");
+    assert_eq!(w.name.as_deref(), Some("World Event near Shoushi"));
+    // With no coordinates the card says how far, and has no link and no Navigate.
+    let (h, _) = far("Shoushi");
+    let seen = texts(&h);
+    assert_eq!(seen[..2], ["World Event", "18 clicks from Shoushi"]);
+    assert!(!seen.contains(&"Navigate"), "{seen:?}");
+    assert_eq!(h.ui.hud.activity_drawn.link, None);
+}
+
+#[test]
 fn the_notice_and_the_chime_follow_their_own_options() {
     let told = |set: &dyn Fn(&mut Harness)| {
         let mut state = on_dreamweave();

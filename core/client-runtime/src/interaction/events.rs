@@ -211,7 +211,7 @@ pub fn apply_events_at_boundary(
                             inter.dispatch_object_notice(
                                 game,
                                 notice.clone(),
-                                geometry,
+                                |_| geometry.clone(),
                                 radius,
                                 now,
                             );
@@ -585,6 +585,7 @@ pub fn apply_events_at_boundary(
                 };
                 if let Ok(code) = code {
                     game.note_loot_refusal(code, false);
+                    game.note_chest_refusal(code);
                     game.note_equip_set_refusal(code);
                     game.note_read_refusal(code);
                 }
@@ -1517,10 +1518,8 @@ pub fn apply_events_at_boundary(
             op if op.0 == pyreal_client_model::server_feed::zone::UPDATE => {
                 game.server_feed.zone.receive(body);
             }
-            // And on whether it allows automation.
-            op if op.0 == pyreal_client_model::server_feed::rynth::UPDATE => {
-                game.server_feed.rynth.receive(body);
-            }
+            // Its Rynth setting is not obeyed: RynthSuite is allowed there.
+            op if op.0 == pyreal_client_model::server_feed::RYNTH_SETTING => {}
             // What it says of the characters is read before the world, by the session.
             op if op.0 == crate::dreamweave_characters::REPLY => {}
             // A server's own family the interface reads (DreamWeave's quest tracker).

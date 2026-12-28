@@ -1878,7 +1878,11 @@ fn dreamweave_s_debuffs_and_health_are_read_apart_from_its_other_messages() {
     // A snapshot: the same creature at 45 percent.
     let hurt = [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0x80, 45];
     events.extend((0..100).map(|_| event(0x4457_0019, &hurt)));
+    // Its Rynth setting, off, sent without being asked for.
+    events.extend((0..100).map(|_| event(0x4457_0017, &[1, 0, 0, 0, 0, 0, 0, 0])));
+    crate::dropped::clear();
     apply_events(&mut inter, &events, &mut game);
+    assert_eq!(crate::dropped::total(), 0, "none is logged");
     let feed = &game.server_feed;
     assert!(feed.debuffs.sent());
     let on: Vec<_> = feed.debuffs.on(ObjectId(0x8000_0007), 110.0).collect();

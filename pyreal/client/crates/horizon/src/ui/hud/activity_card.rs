@@ -142,7 +142,7 @@ impl Hud {
                     lines
                 });
                 // Navigate while the character is not at the place already.
-                let away = s.place.as_ref().is_some_and(|place| {
+                let away = s.place.as_ref().and_then(|p| p.at).is_some_and(|place| {
                     state
                         .here
                         .filter(|_| !state.in_dungeon)
@@ -196,30 +196,34 @@ impl Hud {
                 let words = p.fit(&text, &words, inner);
                 let w = p.measure(&text, &words);
                 let at = Rect::new(r.x + 12.0 * k, y, w, PLACE * k);
-                let over = ctx.over(&at);
-                let lit = if over { LINK_LIT } else { LINK };
-                p.text_in(&text.colour(lit), at, Align::Left, &words);
-                p.fill(Rect::new(at.x, at.bottom() - 3.0 * k, w, k.max(1.0)), lit);
-                if over {
-                    tip = Some((
-                        SET_WAYPOINT.to_owned(),
-                        vec![format!("Click to set the waypoint at {words}.")],
-                    ));
-                    if ctx.input.clicked(&at) {
-                        let answer = windows.waypoints.command(WaypointCommand::Set {
-                            ns: place.ns,
-                            ew: place.ew,
-                            name: Some(waypoint_name(section)),
-                        });
-                        out.requests.push(UiRequest::DisplayChatText {
-                            feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
-                            channel: pyreal_client_model::chat::text_type::DEFAULT,
-                            text: answer,
-                        });
+                if let Some((ns, ew)) = place.at {
+                    let over = ctx.over(&at);
+                    let lit = if over { LINK_LIT } else { LINK };
+                    p.text_in(&text.colour(lit), at, Align::Left, &words);
+                    p.fill(Rect::new(at.x, at.bottom() - 3.0 * k, w, k.max(1.0)), lit);
+                    if over {
+                        tip = Some((
+                            SET_WAYPOINT.to_owned(),
+                            vec![format!("Click to set the waypoint at {words}.")],
+                        ));
+                        if ctx.input.clicked(&at) {
+                            let answer = windows.waypoints.command(WaypointCommand::Set {
+                                ns,
+                                ew,
+                                name: Some(waypoint_name(section)),
+                            });
+                            out.requests.push(UiRequest::DisplayChatText {
+                                feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                                channel: pyreal_client_model::chat::text_type::DEFAULT,
+                                text: answer,
+                            });
+                        }
                     }
+                    self.activity_drawn.link = Some(at);
+                } else {
+                    p.text_in(&text, at, Align::Left, &words);
                 }
                 self.activity_drawn.texts.push((words, at));
-                self.activity_drawn.link = Some(at);
                 y += PLACE * k;
             }
             if let (true, Some(to)) = (navigate, destination(section)) {
@@ -323,29 +327,37 @@ fn section_height(section: &Section, said: usize, navigate: bool) -> f32 {
         + bars
 }
 
-/// A town as the card writes it: "Shoushi, 33.4S 72.6E".
+/// A place as the card writes it: "Shoushi, 33.4S 72.6E", or "18 clicks from Shoushi" with no
+/// coordinates.
 fn place_words(place: &crate::ui::activity::Place) -> String {
-    let at = place_text(place.ns, place.ew);
-    if place.town.is_empty() {
-        at
-    } else {
-        format!("{}, {at}", place.town)
+    let town = &place.town;
+    match (place.at.map(|(ns, ew)| place_text(ns, ew)), place.clicks) {
+        (Some(at), _) if town.is_empty() => at,
+        (Some(at), _) => format!("{town}, {at}"),
+        (None, Some(1)) => format!("1 click from {town}"),
+        (None, Some(n)) => format!("{n} clicks from {town}"),
+        (None, None) => town.clone(),
     }
 }
 
-/// What the waypoint set from a section is called: "World Event at Shoushi".
+/// What the waypoint set from a section is called: "World Event at Shoushi", or "near Shoushi"
+/// some way from it.
 fn waypoint_name(section: &Section) -> String {
     match section.place.as_ref().filter(|p| !p.town.is_empty()) {
-        Some(place) => format!("{} at {}", section.title, place.town),
+        Some(place) => {
+            let by = if place.clicks.is_some() { "near" } else { "at" };
+            format!("{} {by} {}", section.title, place.town)
+        }
         None => section.title.clone(),
     }
 }
 
 /// Where Navigate goes for a section with a place.
 fn destination(section: &Section) -> Option<Destination> {
-    section.place.as_ref().map(|place| Destination {
+    let (ns, ew) = section.place.as_ref()?.at?;
+    Some(Destination {
         name: waypoint_name(section),
-        ns: place.ns,
-        ew: place.ew,
+        ns,
+        ew,
     })
 }

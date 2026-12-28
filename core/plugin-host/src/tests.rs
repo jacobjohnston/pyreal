@@ -19,8 +19,6 @@ use pyreal_primitives::ObjectId;
 mod importing;
 /// What plugins got with API 0.17, and RynthSuite's own paths beside it.
 mod rynthsuite;
-/// DreamWeave's own switch for automation.
-mod server_switch;
 /// RynthSuite as the player changes character or world.
 mod switching;
 
@@ -5527,6 +5525,31 @@ fn a_new_session_forgets_the_last_worlds_policy_and_its_welcome_rules_still_on_t
     h.frame_with(0.05, &[], &[]);
     assert_eq!(h.host.policy_origin().source, PolicySource::WelcomeMessage);
     assert!(h.host.gate(BotFeature::Combat, None, &ctx).is_refused());
+}
+
+/// DreamWeave publishes no policy: RynthSuite runs there, and the host asks the server nothing.
+#[test]
+fn automation_is_allowed_on_dreamweave_without_asking_the_server() {
+    use pyreal_client_contract::UiRequest;
+    use pyreal_plugin_api::{BotFeature, GateContext, PolicyOrigin};
+    let mut h = Harness::new(Vec::new());
+    h.world.server_feed.dreamweave = true;
+    h.world.player = Some(ObjectId(0x5000_0001));
+    h.view.player = Some(0x5000_0001);
+    h.view.name = Some("Mira".into());
+    h.view.health = (50, 100);
+    for _ in 0..3 {
+        h.frame();
+        assert!(!h
+            .requests
+            .iter()
+            .any(|(r, _)| matches!(r, UiRequest::DreamWeaveMessage(_))));
+    }
+    assert_eq!(h.host.policy_origin(), &PolicyOrigin::unpublished());
+    let ctx = GateContext::default();
+    for f in [BotFeature::Combat, BotFeature::Loot, BotFeature::SelfBuff] {
+        assert!(h.host.gate(f, None, &ctx).is_allowed(), "{f:?}");
+    }
 }
 
 /// A network whose answers wait until the test lets each go.

@@ -325,10 +325,10 @@ pub fn span(seconds: f64) -> String {
     }
 }
 
-/// How far `here`, in the game's coordinates, is from `place`, in metres.
+/// How far `here` is from `place`, both in the game's coordinates, in metres.
 #[must_use]
-pub fn metres(place: &Place, here: (f64, f64)) -> f64 {
-    pyreal_primitives::num::math::hypot(place.ns - here.0, place.ew - here.1)
+pub fn metres(place: (f64, f64), here: (f64, f64)) -> f64 {
+    pyreal_primitives::num::math::hypot(place.0 - here.0, place.1 - here.1)
         * crate::ui::waypoint::METRES_PER_UNIT
 }
 
@@ -488,12 +488,21 @@ impl Activity {
             e.place
                 .as_ref()
                 .filter(|p| !p.town.is_empty())
-                .map_or_else(String::new, |p| format!(" near {}", p.town))
+                .map_or_else(String::new, |p| match p.clicks {
+                    Some(1) => format!(" 1 click from {}", p.town),
+                    Some(n) => format!(" {n} clicks from {}", p.town),
+                    None => format!(" near {}", p.town),
+                })
+        };
+        // A line that gives no coordinates leaves those already told.
+        let known = |place: Option<Place>, was: Option<Place>| match (place, was) {
+            (Some(new), Some(was)) if new.at.is_none() && was.at.is_some() => Some(was),
+            (new, was) => new.or(was),
         };
         let article = if private { "An" } else { "A" };
         match line {
             EventLine::Warning { place, lead } => {
-                e.place = place.or(e.place.take());
+                e.place = known(place, e.place.take());
                 e.stage = Stage::Warned {
                     starts_at: now + lead,
                 };
@@ -509,7 +518,7 @@ impl Activity {
                 told.chime = true;
             }
             EventLine::Opening { place } => {
-                e.place = Some(place);
+                e.place = known(Some(place), e.place.take());
                 e.stage = Stage::Starting;
                 if fresh {
                     told.notices
@@ -519,7 +528,7 @@ impl Activity {
             }
             EventLine::Started { goal, place } => {
                 e.goal = Some(goal);
-                e.place = place.or(e.place.take());
+                e.place = known(place, e.place.take());
                 e.stage = Stage::Running;
                 if fresh {
                     told.notices
@@ -535,7 +544,7 @@ impl Activity {
                 left,
             } => {
                 e.goal = Some(goal);
-                e.place = place.or(e.place.take());
+                e.place = known(place, e.place.take());
                 e.said = Some((said, now));
                 e.wave = wave.or(e.wave);
                 e.ends_at = left.map(|l| now + l).or(e.ends_at);
@@ -696,7 +705,8 @@ impl Activity {
         }
         let Some(e) = &mut self.event else { return };
         let outside = !state.in_dungeon && state.in_thread != Some(true);
-        let (Some(place), Some(here)) = (&e.place, state.here.filter(|_| outside)) else {
+        let place = e.place.as_ref().and_then(|p| p.at);
+        let (Some(place), Some(here)) = (place, state.here.filter(|_| outside)) else {
             if e.died_at.is_some() {
                 e.away = true;
             }

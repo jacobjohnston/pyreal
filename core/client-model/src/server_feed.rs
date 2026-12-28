@@ -2,13 +2,11 @@
 //! DreamWeave's (`0x4457xxxx`), which carry its quest tracker. Each is kept with a number that
 //! only grows, so a reader takes the ones after the last it read; the oldest go past `KEEP`.
 //! Its debuffs on creatures (`0x44570013`) are read here instead, into `Debuffs`, and its marks
-//! for quest givers (`0x44570004`), its word on Threads (`0x44570006`), its word on automation
-//! (`0x44570017`) and the health of creatures (`0x44570019`) in `quest_givers`, `zone`, `rynth`
-//! and `healths`.
+//! for quest givers (`0x44570004`), its word on Threads (`0x44570006`) and the health of creatures
+//! (`0x44570019`) in `quest_givers`, `zone` and `healths`.
 
 pub mod healths;
 pub mod quest_givers;
-pub mod rynth;
 pub mod zone;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -29,6 +27,9 @@ pub const DEBUFFS_SUBSCRIBE: u32 = 0x4457_0012;
 pub const DEBUFFS_UPDATE: u32 = 0x4457_0013;
 /// The version of the debuff messages read here.
 pub const DEBUFFS_VERSION: u32 = 1;
+
+/// The server's Rynth setting: never asked for, and not kept when sent.
+pub const RYNTH_SETTING: u32 = 0x4457_0017;
 
 /// Numbers across every world of the process, so a new session never repeats one.
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -56,8 +57,6 @@ pub struct ServerFeed {
     pub quest_givers: quest_givers::QuestGivers,
     /// Whether the character is in a Thread, once asked.
     pub zone: zone::Zone,
-    /// Whether the server allows automation, once asked.
-    pub rynth: rynth::Rynth,
 }
 
 /// A debuff on a creature: its spell and when it ends, `None` for one with no end.

@@ -377,6 +377,12 @@ fn a_row_s_tooltip_names_its_contact_its_repeat_and_what_to_mind() {
     );
     let dravann = row_tip(row(&rows, "Dravann"));
     assert_eq!(
+        dravann[1],
+        "You can loot its trophy again 20 hours after the last one. You can turn in a trophy at any time."
+    );
+    assert!(row_tip(row(&rows, "Drift Summoning"))
+        .contains(&"Ready again 20 hours after you finish it.".to_owned()));
+    assert_eq!(
         dravann.last().map(String::as_str),
         Some("Pyreal has not read a timer for this yet.")
     );

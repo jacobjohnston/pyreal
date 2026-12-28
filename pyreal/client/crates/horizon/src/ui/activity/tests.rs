@@ -98,8 +98,8 @@ fn a_world_event_is_followed_from_its_warning_to_the_claim() {
     assert_eq!(sections[0].title, "World Event");
     let place = sections[0].place.as_ref().expect("the town is a link");
     assert_eq!(
-        (place.town.as_str(), place.ns, place.ew),
-        ("Shoushi", -33.4, 72.6)
+        (place.town.as_str(), place.at),
+        ("Shoushi", Some((-33.4, 72.6)))
     );
     assert_eq!(
         value(&a, 18.0, Kind::Event, "Starts in").as_deref(),
@@ -219,6 +219,44 @@ fn a_world_event_is_followed_from_its_warning_to_the_claim() {
     // A minute after the claim the card is put away.
     hear(&mut a, &mut s, 551.0, &[]);
     assert!(a.sections(551.0, MORNING, ALL).is_empty());
+}
+
+#[test]
+fn an_event_some_clicks_from_its_town_is_one_event_with_one_notice() {
+    for (words, at) in [
+        ("Qalaba'r (74.6S, 19.4E)", Some((-74.6, 19.4))),
+        ("Qalaba'r", None),
+    ] {
+        let mut a = Activity::default();
+        let mut s = state();
+        let far = format!("a spot 18 clicks from {words}");
+        let warning = format!(
+            "[World Event] The stones underfoot are humming near {far}. Roughly a minute out."
+        );
+        let told = hear(&mut a, &mut s, 0.0, &[&warning]);
+        assert_eq!(
+            told.notices,
+            ["A World Event starts 18 clicks from Qalaba'r in about a minute."]
+        );
+        let opening = format!("[World Event] The weave knots itself into a spiral near {far}. (the Bonehides and the Ghosts)");
+        let start = format!(
+            "[World Event] Slay the Champion at {far} - the Bonehides and the Ghosts pour in!"
+        );
+        let progress = format!("[World Event] Slay the Champion at {far}: Marrow the Tall still stands. Wave 9. 9m57s remain.");
+        for (now, line) in [(61.0, &opening), (91.0, &start), (151.0, &progress)] {
+            assert_eq!(
+                hear(&mut a, &mut s, now, &[line]),
+                Told::default(),
+                "{line}"
+            );
+        }
+        let place = a.sections(151.0, MORNING, ALL)[0].place.clone();
+        let place = place.expect("its place");
+        assert_eq!((place.town.as_str(), place.at), ("Qalaba'r", at));
+        // Another town's line is another event.
+        let other = "[World Event] Slay the Champion at Shoushi (33.4S, 72.6E) - the Bonehides and the Ghosts pour in!";
+        assert_eq!(hear(&mut a, &mut s, 200.0, &[other]).notices.len(), 1);
+    }
 }
 
 #[test]

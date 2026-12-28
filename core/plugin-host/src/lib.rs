@@ -121,7 +121,6 @@ pub mod quest_flags;
 pub mod quests;
 pub mod reads;
 pub mod search;
-mod server_switch;
 pub mod services;
 pub mod session;
 pub mod shown;
@@ -715,8 +714,6 @@ pub struct PluginHost {
     automations_allowed: bool,
     /// The next login's engine waits for Start, with this line in the log (a reconnect's).
     automation_login_hold: Option<String>,
-    /// DreamWeave's own switch for automation ([`server_switch`]).
-    server_switch: server_switch::ServerSwitch,
     /// Leases the automation engine ended, for their plugins at the next frame.
     lease_events: Vec<(String, Event)>,
     /// The address of the world's own weakness table, from its list entry.
@@ -877,7 +874,6 @@ impl PluginHost {
             automation_marks: std::collections::BTreeMap::new(),
             automations_allowed: true,
             automation_login_hold: None,
-            server_switch: server_switch::ServerSwitch::default(),
             lease_events: Vec::new(),
             weakness_url: None,
             weakness_request: WEAKNESS_REQUESTS,
@@ -1647,6 +1643,12 @@ impl PluginHost {
         self
     }
 
+    /// Read the game's data files through `data` from now on: the same files, laid again with a
+    /// world's records over them. Nothing else of the host changes.
+    pub fn set_game_data(&mut self, data: Box<dyn gamedata::PluginGameData>) {
+        self.game_data = data;
+    }
+
     /// The game object the player carries on the pointer (in the host's windows or from a plugin's
     /// `ui.drag`), or none: the frame fact `drag`, on a host with `ui.drag`. Told each frame.
     pub fn set_dragging(&mut self, object: Option<u32>) {
@@ -1768,11 +1770,6 @@ impl PluginHost {
     /// The world's policy, as its world entry published it (or the policy of a world that
     /// publishes none, which allows everything).
     pub fn set_world_policy(&mut self, policy: WorldPolicy) {
-        // Kept for when the server's own switch lets automation go on.
-        if let Some(sourced) = &mut self.server_switch.sourced {
-            sourced.0 = policy;
-            return;
-        }
         if policy != self.config.policy {
             self.config.policy = policy;
             self.policy_changed = true;
@@ -1784,10 +1781,7 @@ impl PluginHost {
         if let Some(why) = &origin.refused {
             tracing::warn!("the world's policy was refused: {why}; everything is allowed");
         }
-        match &mut self.server_switch.sourced {
-            Some(sourced) => sourced.1 = origin,
-            None => self.config.policy_origin = origin,
-        }
+        self.config.policy_origin = origin;
         self.set_world_policy(policy);
     }
 
@@ -1795,7 +1789,6 @@ impl PluginHost {
     /// its welcome message's rules are forgotten, and the defaults apply until the new world's
     /// policy is set.
     pub fn forget_world_policy(&mut self) {
-        self.forget_server_switch();
         self.policy_coming = None;
         self.welcome_lines = 0;
         self.welcome_fetch = None;
@@ -1844,7 +1837,7 @@ impl PluginHost {
             return;
         }
         self.welcome_lines += 1;
-        if !PolicySource::WelcomeMessage.outranks(&self.sourced_origin().source) {
+        if !PolicySource::WelcomeMessage.outranks(&self.config.policy_origin.source) {
             return;
         }
         if let Some(url) = policy_source::welcome_rules_url(line.ty, &line.body) {
@@ -1893,7 +1886,7 @@ impl PluginHost {
             return;
         }
         // A stronger source may have come while it was fetched.
-        if origin.source.outranks(&self.sourced_origin().source) {
+        if origin.source.outranks(&self.config.policy_origin.source) {
             self.set_world_policy_from(policy, origin);
         }
     }
@@ -3588,7 +3581,6 @@ impl PluginHost {
             }
             self.policy_coming = None;
         }
-        self.server_switch_step(frame);
         self.frame_spent = std::time::Duration::ZERO;
         // The places a plugin searches, kept up with the client's stores here, outside every
         // plugin's share of the frame: from the first frame a plugin that plans journeys is
