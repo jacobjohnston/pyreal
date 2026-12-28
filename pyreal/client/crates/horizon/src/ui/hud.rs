@@ -22,6 +22,7 @@ use crate::ui::colours;
 use crate::ui::game::{BlipKind, GameState, Item, Relation};
 use crate::ui::kit::{self, Ctx};
 use crate::ui::layout;
+use crate::ui::on_top::POPPED_LIST;
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::panels::{WindowId, Windows};
 use crate::ui::Outcome;
@@ -150,6 +151,15 @@ pub const ACTION_ROWS: (usize, usize) = (1, 3);
 /// What the HUD Layout window's action bar row count does.
 const ACTION_ROWS_NOTE: &str = "Set how many rows appear on the shortcut bar. Each row holds 12 \
      shortcuts, and the first row stays at the bottom.";
+
+/// The tooltip of the mark on an element's box in HUD Layout.
+const ALWAYS_ON_TOP: &str = "Always on Top";
+const ON_TOP_OFF_NOTE: &str = "Click to show this element over your windows. Clicks where it \
+     covers a window will go to the element.";
+const ON_TOP_ON_NOTE: &str = "This element shows over your windows. Clicks where it covers a \
+     window go to the element. Click to let windows cover it again.";
+const ON_TOP_EDITING_NOTE: &str = "While HUD Layout is open, windows show over it so you can move \
+     them.";
 
 /// A bar row's slots, and how far one row stands above the next.
 const ROW_SLOTS: usize = 12;
@@ -1433,7 +1443,12 @@ impl Hud {
         self.drop_slots.clear();
         // In gamepad mode the cross hotbars stand where the shortcut bar would.
         if ctx.input.pad.mode.is_some() {
+            let on_top = self.layout.on_top("hotbars");
+            let raised = on_top.then(|| self.layout.top.open("hotbars", p, ctx));
             self.cross_bars(p, ctx, state, out);
+            if let Some(raised) = raised {
+                self.layout.top.close(raised, p, ctx);
+            }
         } else {
             element!("hotbars", self.hotbars(p, ctx, state, windows, out));
             if let Some(item) = self.shortcut_item.take() {
@@ -1478,7 +1493,71 @@ impl Hud {
         }
         self.level_banner(p, ctx, state);
         // Over every element, as it hangs from its icon wherever the layout put that.
+        let on_top = self.layout.on_top("popouts");
+        let raised = on_top.then(|| self.layout.top.open(POPPED_LIST, p, ctx));
         self.popped_out_list(p, ctx, windows);
+        if let Some(raised) = raised {
+            self.layout.top.close(raised, p, ctx);
+        }
+    }
+
+    /// Before the HUD draws: which parts kept always on top have the pointer this frame.
+    pub fn begin_on_top(&mut self, windows: &mut Windows, p: &Painter<'_>, ctx: &Ctx<'_>) {
+        self.layout.top.held =
+            windows.is_open(WindowId::Layout) || windows.plugins.frame.huds_unlocked;
+        self.layout.marks.clear();
+        self.layout.mark_over = None;
+        let mut popups = ctx.input.popups_last.clone();
+        popups.extend(
+            self.log_menus_under()
+                .into_iter()
+                .map(|rect| crate::ui::input::Popup {
+                    rect,
+                    by: crate::ui::surface::OVERLAYS,
+                    modal: false,
+                }),
+        );
+        let fixed = windows
+            .pad_box
+            .into_iter()
+            .chain(self.pad_menu_rect)
+            .chain(windows.plugins.ui.choice_rect(p));
+        let open = windows.surfaces(p.scale);
+        self.layout
+            .top
+            .begin_frame(&open, &popups, fixed, ctx.input.mouse);
+        windows.on_top = self.layout.top.cover().to_vec();
+    }
+
+    /// Before the windows: a list, a menu or a popped-out log window under the pointer takes the
+    /// drop from the HUD's slots under it.
+    pub fn cover_drops(&self, ctx: &mut Ctx<'_>) {
+        let (x, y) = ctx.input.mouse;
+        let popups = ctx.input.popups_last.iter().map(|p| p.rect);
+        let over = popups
+            .chain(self.log.popped_rects())
+            .chain(self.log.menu_rect())
+            .chain(self.log.suggested_rect())
+            .find(|r| r.contains(x, y));
+        ctx.drops.extend(over.map(|r| (r, None)));
+    }
+
+    /// After the windows: the parts kept always on top, over them.
+    pub fn lay_on_top(&mut self, windows: &mut Windows, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
+        windows.on_top.clear();
+        let menus = self.log_menus_under();
+        let open = windows.surfaces(p.scale);
+        self.layout.top.lay(&open, &menus, p, ctx);
+    }
+
+    /// The log's open menu and suggestions that go under the windows, as the log window they are
+    /// of does.
+    fn log_menus_under(&self) -> Vec<Rect> {
+        let under = |w: Option<u32>| w.is_none_or(|w| !self.layout.on_top(&layout::log_window(w)));
+        let menu = self.log.menu_rect();
+        let menu = menu.filter(|_| under(self.log.front_window()));
+        let suggested = self.log.suggested_rect().filter(|_| under(Some(0)));
+        menu.into_iter().chain(suggested).collect()
     }
 
     /// The warnings and notices at the top of the screen: over every window, under the menus and
@@ -1517,6 +1596,14 @@ impl Hud {
             ctx.input.occluders.push(window);
             self.layout.edit(p, ctx);
             ctx.input.occluders.truncate(over);
+            if let Some(name) = self.layout.mark_over.clone() {
+                let lines = if self.layout.on_top.contains(&name) {
+                    vec![ON_TOP_ON_NOTE.into(), ON_TOP_EDITING_NOTE.into()]
+                } else {
+                    vec![ON_TOP_OFF_NOTE.into()]
+                };
+                self.tip(ALWAYS_ON_TOP, lines);
+            }
             self.layout_panel(p, ctx, windows);
         }
     }

@@ -1168,6 +1168,111 @@ fn draw_the_hud_with_vitals_and_a_fellowship_for_a_person_to_look_at() {
     write(&dir.join(format!("{name}.png")), &h, &art);
 }
 
+/// The Character window over the shortcut bar as it is, the same with the bar kept always on top,
+/// and HUD Layout with a mark on each element, to `on-top-*.png` in `PYREAL_UI_SHOTS`.
+/// `PYREAL_UI_HUD_DATS` (a data folder) fills the bar with components' icons.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_a_window_over_a_bar_and_the_bar_kept_on_top_for_a_person_to_look_at() {
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::game::{Skill, Vital};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let vital = |current, max| Vital { current, max };
+    let names = [
+        "Arcane Lore",
+        "Assess Creature",
+        "Creature Enchantment",
+        "Healing",
+        "Item Enchantment",
+        "Jump",
+        "Life Magic",
+        "Loyalty",
+        "Magic Defense",
+        "Mana Conversion",
+        "Melee Defense",
+        "Run",
+        "War Magic",
+    ];
+    let mut state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        level: 60,
+        total_xp: 1_234_567,
+        unassigned_xp: 250_000,
+        xp_this: Some(40_000),
+        xp_next: Some(100_000),
+        health: vital(287, 350),
+        stamina: vital(410, 410),
+        mana: vital(125, 300),
+        skills: (6u32..)
+            .zip(names)
+            .map(|(id, name)| Skill {
+                name: name.into(),
+                value: 150 + id * 7,
+                training: 2,
+                id,
+                cost: 100 * id,
+                cost_10: 1000 * id,
+                ..Default::default()
+            })
+            .collect(),
+        ..GameState::default()
+    };
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    if let Ok(dats) = std::env::var("PYREAL_UI_HUD_DATS") {
+        let store = pyreal_dat::RetailDatStore::open_dir(std::path::Path::new(&dats))
+            .expect("the data files open");
+        state.shortcuts = component_shortcuts(&store, 12);
+        art.set_ac_store(Arc::new(store));
+    }
+    let mut h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    h.frame(&state);
+    let bar =
+        h.ui.hud
+            .drop_slots
+            .iter()
+            .map(|(r, _)| *r)
+            .reduce(|a, b| {
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                let (x1, y1) = (a.right().max(b.right()), a.bottom().max(b.bottom()));
+                pyreal_horizon::draw::Rect::new(x, y, x1 - x, y1 - y)
+            })
+            .expect("the shortcut bar");
+    h.ui.windows.open(WindowId::Character, 0.0);
+    settle(&mut h, &state);
+    let rects = h.ui.windows.rects(1.0);
+    let window = rects.last().expect("the window").1;
+    let mut st = h.ui.windows.state(WindowId::Character);
+    st.pos = Some((bar.x + bar.w * 0.4, bar.y + 70.0 - window.h));
+    h.ui.windows.set_state(WindowId::Character, st);
+    h.move_to(-100.0, -100.0);
+    settle(&mut h, &state);
+    write(&dir.join("on-top-off.png"), &h, &art);
+    h.ui.hud.layout.set_on_top("hotbars", true);
+    settle(&mut h, &state);
+    write(&dir.join("on-top-on.png"), &h, &art);
+    h.ui.windows.close(WindowId::Character);
+    h.ui.windows.open(WindowId::Layout, 0.0);
+    settle(&mut h, &state);
+    let mut marks = h.ui.hud.layout.marks.iter();
+    let mark = marks.find(|(n, _)| n == "hotbars").expect("its mark").1;
+    h.move_to(mark.x + mark.w / 2.0, mark.y + mark.h / 2.0);
+    settle(&mut h, &state);
+    write(&dir.join("on-top-marks.png"), &h, &art);
+}
+
 /// The first `count` slots of the shortcut bar filled with spell components, for their icons.
 fn component_shortcuts(
     store: &pyreal_dat::RetailDatStore,
@@ -15844,5 +15949,227 @@ fn draw_part_of_a_stack_to_sell_for_a_person_to_look_at() {
                 .find(|(w, _)| *w == WindowId::Vendor)
                 .map(|(_, r)| r);
         write_part(&dir.join(name), &h, &art, r);
+    }
+}
+
+/// A house's chest holding a Pack and a Sack, with the player's inventory beside it: the chest's
+/// own slots, the Sack, the chest's and the Sack's menus, and a Deposit and a tidy part way.
+/// Writes `house-chest*.png`. With `PYREAL_MAP_DATS` the items carry icons from the data files.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_a_house_chest_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::{DropTarget, ItemRunKind, ItemRunProgress, SlotDecoration};
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::game::Item;
+    use pyreal_horizon::ui::kit::Drop;
+    use pyreal_primitives::ObjectId;
+    use pyreal_rules::weenie::item_type as t;
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let Some(dir) = env("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    if let Some(dats) = env("PYREAL_MAP_DATS").map(std::path::PathBuf::from) {
+        let store = pyreal_dat::RetailDatStore::open_dir(&dats).expect("the data files open");
+        art.set_ac_store(Arc::new(store));
+    }
+    let thing = |id: u32, name: &str, kind: u32, icon: u32, wcid: u32, stack: u32| Item {
+        id: ObjectId(0x8000_0000 + id),
+        name: name.into(),
+        wcid,
+        ac_icon: Some(icon),
+        stack: Some(stack),
+        decoration: Some(SlotDecoration {
+            obj_type: kind,
+            icon_id: icon,
+            stack_size: stack,
+            ..SlotDecoration::default()
+        }),
+        ..Item::default()
+    };
+    let holder = |id: u32, name: &str, icon: u32, items: i32, packs: i32| {
+        let mut it = thing(id, name, t::CONTAINER, icon, 0, 1);
+        it.container = true;
+        if let Some(d) = &mut it.decoration {
+            d.is_container = true;
+            d.items_capacity = items;
+            d.containers_capacity = packs;
+        }
+        it
+    };
+    let taper = |id, n| {
+        thing(
+            id,
+            "Prismatic Taper",
+            t::SPELL_COMPONENTS,
+            0x0600_262A,
+            20631,
+            n,
+        )
+    };
+    let scarab = |id, n| thing(id, "Lead Scarab", t::SPELL_COMPONENTS, 0x0600_13E7, 691, n);
+    let bread = |id, n| thing(id, "Bread", t::FOOD, 0x0600_103F, 259, n);
+    let potion = |id, n| thing(id, "Mana Potion", t::MISC, 0x0600_32E2, 379, n);
+    let ruby = |id, n| thing(id, "Ruby", t::GEM, 0x0600_2C9A, 2411, n);
+    let me = ObjectId(0x5000_0001);
+    let chest = holder(0x701, "Storage", 0x0600_1022, 120, 10);
+    let sack = holder(0x720, "Sack", 0x0600_102C, 24, 0);
+    let state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        address: "127.0.0.1:9000".into(),
+        player_id: Some(me),
+        main_pack: Some(Item {
+            id: me,
+            name: "Tester".into(),
+            container: true,
+            ..Item::default()
+        }),
+        pack: vec![
+            thing(1, "Long Sword", t::MELEE_WEAPON, 0x0600_1661, 351, 1),
+            taper(2, 65),
+            bread(3, 4),
+            scarab(4, 12),
+            thing(5, "Helmet", t::ARMOR, 0x0600_0FCF, 75, 1),
+            potion(6, 3),
+        ],
+        pack_capacity: Some(102),
+        side_packs: vec![(
+            holder(0x730, "Pouch", 0x0600_1BAF, 24, 0),
+            vec![taper(7, 100), ruby(8, 2)],
+        )],
+        loot: Some((
+            chest.id,
+            "Storage".into(),
+            vec![
+                bread(0x301, 3),
+                thing(0x302, "Ring", t::JEWELRY, 0x0600_14F6, 297, 1),
+                taper(0x303, 40),
+                thing(0x304, "Mace", t::MELEE_WEAPON, 0x0600_1624, 331, 1),
+                bread(0x305, 6),
+                thing(0x306, "Leather Boots", t::ARMOR, 0x0600_0FAE, 115, 1),
+                taper(0x307, 30),
+                thing(0x308, "Mana Stone", t::MANASTONE, 0x0600_32D0, 2435, 1),
+                thing(0x309, "Yumi", t::MISSILE_WEAPON, 0x0600_158F, 363, 1),
+            ],
+        )),
+        loot_look: Some(chest.clone()),
+        loot_capacity: Some(120),
+        loot_stores: true,
+        deposits: [2, 3, 4, 6, 7, 8]
+            .map(|i| ObjectId(0x8000_0000 + i))
+            .to_vec(),
+        loot_packs: vec![
+            (
+                holder(0x710, "Pack", 0x0600_1BAF, 24, 0),
+                vec![ruby(0x311, 5), potion(0x312, 8)],
+            ),
+            (
+                sack.clone(),
+                vec![
+                    scarab(0x321, 9),
+                    thing(0x322, "Black Opal", t::GEM, 0x0600_2CB3, 2402, 1),
+                    scarab(0x323, 21),
+                    ruby(0x324, 1),
+                    thing(0x325, "Necklace", t::JEWELRY, 0x0600_1550, 622, 1),
+                ],
+            ),
+        ],
+        ..GameState::default()
+    };
+    let mut h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    h.ui.windows.open(WindowId::Inventory, 0.0);
+    settle(&mut h, &state);
+    let window = |h: &Harness| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Loot)
+            .map(|(_, r)| r)
+    };
+    let tile = |h: &Harness, id: ObjectId| {
+        h.ui.drops
+            .iter()
+            .find(|(r, d)| {
+                r.w < 60.0 && matches!(d, Some(Drop::Target(DropTarget::Container(c))) if *c == id)
+            })
+            .map(|(r, _)| (r.x + r.w / 2.0, r.y + r.h / 2.0))
+            .expect("the pack column's tile")
+    };
+    let click = |h: &mut Harness, at: (f32, f32), button: usize| {
+        h.move_to(at.0, at.1);
+        h.input.down[button] = true;
+        h.input.pressed[button] = true;
+        h.frame(&state);
+        h.input.down[button] = false;
+        h.input.released[button] = true;
+        h.frame(&state);
+    };
+    write_part(&dir.join("house-chest-screen.png"), &h, &art, None);
+    write_part(&dir.join("house-chest.png"), &h, &art, window(&h));
+    // The pointer on Deposit, the leftmost of the foot's buttons, and on the broom.
+    let r = window(&h).expect("the loot window is open");
+    let targets = h.input.nav.last.targets.iter().map(|t| t.rect);
+    let inside: Vec<_> = targets.filter(|t| r.contains(t.x, t.y)).collect();
+    for (name, w, tall) in [("deposit", 88.0, 22.0), ("broom", 34.0, 26.0)] {
+        let b = inside
+            .iter()
+            .filter(|t| (t.w - w).abs() < 0.5 && (t.h - tall).abs() < 0.5)
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("the button");
+        h.move_to(b.x + b.w / 2.0, b.y + b.h / 2.0);
+        settle(&mut h, &state);
+        write_part(
+            &dir.join(format!("house-chest-tip-{name}.png")),
+            &h,
+            &art,
+            None,
+        );
+    }
+    let at = tile(&h, sack.id);
+    click(&mut h, at, 0);
+    h.move_to(0.0, 0.0);
+    settle(&mut h, &state);
+    write_part(&dir.join("house-chest-sack.png"), &h, &art, window(&h));
+    for (id, name) in [(chest.id, "chest"), (sack.id, "sack")] {
+        let at = tile(&h, id);
+        click(&mut h, at, 1);
+        settle(&mut h, &state);
+        write_part(
+            &dir.join(format!("house-chest-menu-{name}.png")),
+            &h,
+            &art,
+            window(&h),
+        );
+        h.ui.windows.close_menus();
+        h.move_to(0.0, 0.0);
+        settle(&mut h, &state);
+    }
+    h.move_to(0.0, 0.0);
+    for (kind, done, total, name) in [
+        (ItemRunKind::Deposit, 2, 4, "depositing"),
+        (ItemRunKind::TidyChest, 7, 18, "tidying"),
+    ] {
+        let going = GameState {
+            item_run: Some(ItemRunProgress { kind, done, total }),
+            ..state.clone()
+        };
+        settle(&mut h, &going);
+        write_part(
+            &dir.join(format!("house-chest-{name}.png")),
+            &h,
+            &art,
+            window(&h),
+        );
     }
 }

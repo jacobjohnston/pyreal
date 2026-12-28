@@ -10,7 +10,7 @@ use pyreal_primitives::TextureData;
 
 pub use pyreal_ui_kit::draw::{
     current_clip, on_pixels, quad_vertices, whole, with_alpha, Anchor, Anchored, Argb, DrawList,
-    Quad, Rect, Spot, TextureSink, MADE_KEPT, MADE_PER_FRAME, WHITE,
+    Lifted, Quad, Rect, Spot, TextureSink, MADE_KEPT, MADE_PER_FRAME, WHITE,
 };
 
 use crate::art::Art;

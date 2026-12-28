@@ -81,6 +81,35 @@ impl Rect {
         let y1 = self.bottom().min(o.bottom());
         (x1 > x0 && y1 > y0).then(|| Self::new(x0, y0, x1 - x0, y1 - y0))
     }
+
+    /// What is left of it with every one of `holes` cut out, in pieces that share no pixel.
+    #[must_use]
+    pub fn less(&self, holes: &[Self]) -> Vec<Self> {
+        let mut left = vec![*self];
+        for hole in holes {
+            if self.intersect(hole).is_none() {
+                continue;
+            }
+            left = left.iter().flat_map(|r| r.less_one(hole)).collect();
+        }
+        left
+    }
+
+    /// The strips of it over, under and either side of `hole`.
+    fn less_one(&self, hole: &Self) -> Vec<Self> {
+        let Some(h) = self.intersect(hole) else {
+            return vec![*self];
+        };
+        [
+            Self::new(self.x, self.y, self.w, h.y - self.y),
+            Self::new(self.x, h.bottom(), self.w, self.bottom() - h.bottom()),
+            Self::new(self.x, h.y, h.x - self.x, h.h),
+            Self::new(h.right(), h.y, self.right() - h.right(), h.h),
+        ]
+        .into_iter()
+        .filter(|r| r.w > 0.0 && r.h > 0.0)
+        .collect()
+    }
 }
 
 std::thread_local! {
@@ -122,7 +151,8 @@ pub struct Quad {
     pub colour: Argb,
     /// The part of the screen the quad may touch.
     pub clip: Option<Rect>,
-    /// Turned this many radians clockwise about its centre (a turned quad is not clipped).
+    /// Turned this many radians clockwise about its centre (a turned quad is drawn unclipped, but
+    /// for the holes [`DrawList::lay`] cuts).
     pub turn: f32,
     /// How deep in the world it stands, as the world's projection gives it (0 at the near plane,
     /// 1 at the far): it is hidden wherever the world drawn this frame is nearer. `None`: drawn
@@ -153,6 +183,21 @@ pub struct DrawList {
     surface_ground: Option<Rect>,
     /// The next ground begins a surface of its own ([`Self::begin_surface`]).
     fresh_surface: bool,
+}
+
+/// Quads taken out of a list by [`DrawList::lift`], to be laid back over what is drawn meanwhile.
+#[derive(Debug, Default, Clone)]
+pub struct Lifted {
+    quads: Vec<Quad>,
+    /// Its see-through grounds: each one's place, strength, the quads before it and its surface.
+    backdrops: Vec<(Rect, f32, usize, u32)>,
+}
+
+impl Lifted {
+    #[must_use]
+    pub fn quads(&self) -> &[Quad] {
+        &self.quads
+    }
 }
 
 /// Which point of an object in the world some quads stand on.
@@ -260,6 +305,83 @@ impl DrawList {
     pub fn truncate_backdrops(&mut self, n: usize) {
         self.backdrops.truncate(n);
         self.backdrop_at.truncate(n);
+    }
+
+    /// Take the quads from the `quads`th on and the grounds from the `backdrops`th on out of the
+    /// list. None of them may stand over something in the world ([`Self::anchor`]).
+    pub fn lift(&mut self, quads: usize, backdrops: usize) -> Lifted {
+        let grounds = backdrops.min(self.backdrops.len())..;
+        let lifted = Lifted {
+            backdrops: self
+                .backdrops
+                .drain(grounds.clone())
+                .zip(self.backdrop_at.drain(grounds))
+                .map(|((r, s), (at, on))| (r, s, at.saturating_sub(quads), on))
+                .collect(),
+            quads: self.quads.drain(quads.min(self.quads.len())..).collect(),
+        };
+        // What is drawn next is on none of the surfaces taken out.
+        self.surface_ground = None;
+        self.fresh_surface = true;
+        lifted
+    }
+
+    /// Lay `part` over everything drawn so far, its grounds on surfaces of their own, with
+    /// `holes` cut out of it: what stands over it there shows whole.
+    pub fn lay(&mut self, part: Lifted, holes: &[Rect]) {
+        let mut grounds = part.backdrops.into_iter().peekable();
+        let mut on = None;
+        for (i, q) in part.quads.into_iter().enumerate() {
+            while let Some(g) = grounds.next_if(|g| g.2 <= i) {
+                self.lay_ground(g, holes, &mut on);
+            }
+            self.lay_quad(q, holes);
+        }
+        for g in grounds {
+            self.lay_ground(g, holes, &mut on);
+        }
+        self.surface_ground = None;
+        self.fresh_surface = true;
+    }
+
+    fn lay_ground(
+        &mut self,
+        (r, strength, _, surface): (Rect, f32, usize, u32),
+        holes: &[Rect],
+        on: &mut Option<u32>,
+    ) {
+        if *on != Some(surface) {
+            *on = Some(surface);
+            self.surface += 1;
+        }
+        for piece in r.less(holes) {
+            self.backdrops.push((piece, strength));
+            self.backdrop_at.push((self.quads.len(), self.surface));
+        }
+    }
+
+    fn lay_quad(&mut self, q: Quad, holes: &[Rect]) {
+        // A turned quad lies within half its width and height together of its centre.
+        let reach = if q.turn == 0.0 {
+            q.dst
+        } else {
+            let half = (q.dst.w + q.dst.h) / 2.0;
+            let (cx, cy) = (q.dst.x + q.dst.w / 2.0, q.dst.y + q.dst.h / 2.0);
+            Rect::new(cx - half, cy - half, 2.0 * half, 2.0 * half)
+        };
+        let Some(shown) = q.clip.map_or(Some(reach), |c| c.intersect(&reach)) else {
+            return;
+        };
+        if holes.iter().all(|h| h.intersect(&shown).is_none()) {
+            self.quads.push(q);
+            return;
+        }
+        for piece in shown.less(holes) {
+            self.quads.push(Quad {
+                clip: Some(piece),
+                ..q
+            });
+        }
     }
 
     /// Note that the quads from `from` to the end of the list stand on `anchor` of `id`, which
@@ -762,6 +884,10 @@ impl Overlay {
             } else {
                 OverlayDepth::Over
             };
+            let clip = q
+                .clip
+                .filter(|_| q.turn != 0.0)
+                .map(|c| on_screen(snapped(c)));
             if let Some(OverlayItem::Triangles {
                 texture: last,
                 sampler: last_sampler,
@@ -774,7 +900,7 @@ impl Overlay {
                 if *last == texture
                     && *last_sampler == sampler
                     && *last_depth == depth
-                    && last_clip.is_none()
+                    && *last_clip == clip
                 {
                     batch.extend_from_slice(&vertices);
                     continue;
@@ -786,7 +912,7 @@ impl Overlay {
                 sampler,
                 depth,
                 vertices: vertices.to_vec(),
-                clip: None,
+                clip,
             });
         }
         for (space, r, _) in spaces {
@@ -944,19 +1070,29 @@ impl Overlay {
 /// Preview space `space`, drawn into `r` on screen.
 /// A ground's item: where it is, how strongly, its place in the order and its surface.
 fn ground((r, strength, _, surface): (Rect, f32, usize, u32)) -> OverlayItem {
-    let r = snapped(r);
+    OverlayItem::Backdrop {
+        rect: viewport(snapped(r)),
+        strength,
+        surface,
+    }
+}
+
+/// The part of `r` right of and below the screen's corner.
+fn on_screen(r: Rect) -> Viewport {
+    let (x, y) = (r.x.max(0.0), r.y.max(0.0));
+    viewport(Rect::new(x, y, r.right() - x, r.bottom() - y))
+}
+
+/// `r`, on whole pixels, as a viewport.
+fn viewport(r: Rect) -> Viewport {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     // LINT-OK: a rectangle on screen, clamped to it, a few thousand pixels at most.
     let px = |v: f32| v.max(0.0) as u32;
-    OverlayItem::Backdrop {
-        rect: Viewport {
-            x: px(r.x),
-            y: px(r.y),
-            width: px(r.w),
-            height: px(r.h),
-        },
-        strength,
-        surface,
+    Viewport {
+        x: px(r.x),
+        y: px(r.y),
+        width: px(r.w),
+        height: px(r.h),
     }
 }
 
@@ -1253,6 +1389,52 @@ mod tests {
 
     /// The grounds come among the triangles where they were drawn, each with its surface: what was
     /// drawn before one is behind it.
+    #[test]
+    fn a_rectangle_less_its_holes_covers_the_rest_once() {
+        let r = Rect::new(0.0, 0.0, 10.0, 10.0);
+        assert_eq!(r.less(&[]), [r]);
+        assert_eq!(r.less(&[Rect::new(20.0, 0.0, 5.0, 5.0)]), [r]);
+        assert!(r.less(&[Rect::new(-1.0, -1.0, 12.0, 12.0)]).is_empty());
+        let holes = [Rect::new(2.0, 2.0, 4.0, 4.0), Rect::new(5.0, 5.0, 9.0, 2.0)];
+        let left = r.less(&holes);
+        for (x, y) in (0..10u8).flat_map(|x| (0..10u8).map(move |y| (x, y))) {
+            let at = (f32::from(x) + 0.5, f32::from(y) + 0.5);
+            let n = left.iter().filter(|p| p.contains(at.0, at.1)).count();
+            let cut = holes.iter().any(|h| h.contains(at.0, at.1));
+            assert_eq!(n, usize::from(!cut), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn a_part_lifted_is_laid_over_what_was_drawn_meanwhile_with_its_holes_cut() {
+        let mut list = DrawList::default();
+        list.fill(Rect::new(0.0, 0.0, 4.0, 4.0), 0xFF11_1111);
+        let from = (list.quads.len(), list.backdrops.len());
+        let part = Rect::new(10.0, 10.0, 20.0, 10.0);
+        list.backdrop(part, 1.0);
+        list.fill(part, 0xFF22_2222);
+        list.fill_turned(part, 0xFF33_3333, 0.5);
+        let lifted = list.lift(from.0, from.1);
+        assert_eq!((list.quads.len(), list.backdrops.len()), (1, 0));
+        list.backdrop(Rect::new(0.0, 0.0, 50.0, 50.0), 1.0);
+        list.fill(Rect::new(0.0, 0.0, 50.0, 50.0), 0xFF44_4444);
+        let mut whole = list.clone();
+        whole.lay(lifted.clone(), &[]);
+        assert_eq!(whole.quads[2..], lifted.quads[..], "over what came between");
+        assert_eq!(whole.backdrop_at[1].0, 2);
+        assert_ne!(whole.backdrop_at[1].1, whole.backdrop_at[0].1);
+        let hole = Rect::new(20.0, 0.0, 30.0, 40.0);
+        list.lay(lifted, &[hole]);
+        assert!(list.quads.len() > 2);
+        for q in &list.quads[2..] {
+            let clip = q.clip.expect("cut");
+            assert!(clip.intersect(&hole).is_none(), "{clip:?}");
+        }
+        assert!(list.backdrops[1..]
+            .iter()
+            .all(|(r, _)| r.intersect(&hole).is_none()));
+    }
+
     #[test]
     fn grounds_come_in_the_order_they_were_drawn_with_their_surface() {
         let art = Art::empty();

@@ -24,6 +24,7 @@ mod menu_icons;
 mod menu_tips;
 mod nameplates;
 mod navigate;
+mod on_top;
 mod pad_mode;
 mod party_modes;
 mod party_size;

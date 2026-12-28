@@ -28,6 +28,7 @@ mod augments;
 pub mod automation;
 pub mod away_report;
 pub mod bug_report;
+pub mod chest;
 pub mod command_buttons;
 pub(crate) mod commerce;
 pub mod component_watch;
@@ -680,6 +681,8 @@ pub struct Windows {
     pub split_box: Option<(Item, u32)>,
     /// Where the item options or the split box stood last frame: over every window.
     pub pad_box: Option<Rect>,
+    /// Where the parts of the HUD kept always on top have the pointer from the windows.
+    pub on_top: Vec<Rect>,
     /// A spell was chosen with the pad: the focus goes on to what acts on it.
     pub focus_spell_details: bool,
     /// A thing to salvage, waiting for the salvage window the Ust was used to open.
@@ -1228,6 +1231,15 @@ impl Windows {
             .collect()
     }
 
+    /// [`Self::rects`] by each window's surface.
+    #[must_use]
+    pub fn surfaces(&self, scale: f32) -> Vec<(u64, Rect)> {
+        let rects = self.rects(scale).into_iter();
+        rects
+            .map(|(id, r)| (surface::window(id, 0).key, r))
+            .collect()
+    }
+
     /// Window `id`'s size in layout units and where it opens: a plugin window's as its nodes
     /// need it this frame.
     fn geometry_of(&self, id: WindowId) -> ((f32, f32), (f32, f32)) {
@@ -1319,7 +1331,7 @@ impl Windows {
 
     /// A press on a window, or on a list or menu it opened, brings it to the top, before anything
     /// sees the press, so the press lands on it and on nothing under it. A press on what stands
-    /// over every window raises none.
+    /// over every window, or on a part of the HUD kept on top of them, raises none.
     fn raise_pressed(&mut self, input: &crate::ui::input::InputFrame, scale: f32) {
         if !(input.pressed[0] || input.pressed[1]) {
             return;
@@ -1335,7 +1347,7 @@ impl Windows {
             .popups_last
             .iter()
             .any(|p| p.by.z >= surface::OVER_WINDOWS.z && p.rect.contains(mx, my));
-        if over_windows {
+        if over_windows || self.on_top.iter().any(|r| r.contains(mx, my)) {
             return;
         }
         if let Some((top, _)) = self
@@ -1799,6 +1811,8 @@ impl Windows {
                 .unwrap_or(rects.len());
             ctx.input.occluders = rects.iter().skip(at + 1).map(|(_, r)| *r).collect();
             ctx.input.surface = surface::window(id, at);
+            // So do the parts of the HUD kept always on top.
+            ctx.input.occluders.extend_from_slice(&self.on_top);
             // The pad's item options and split box are over every window.
             ctx.input.occluders.extend(self.pad_box);
             ctx.input.occluders.extend(self.pad_menu);

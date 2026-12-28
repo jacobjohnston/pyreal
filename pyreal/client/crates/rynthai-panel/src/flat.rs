@@ -1285,6 +1285,9 @@ pub fn dropdown_set(
 
 /// A popup's ground over `r`, as the dashboard's menus: solid, with the line colour's edge.
 pub fn popup(ui: &mut Ui<'_, '_, '_>, r: Rect) {
+    if let Some(seen) = pyreal_ui_kit::draw::current_clip().map_or(Some(r), |c| c.intersect(&r)) {
+        ui.ctx.input.popup(seen);
+    }
     let t = ui.t;
     fill(ui, r, RADIUS, t.bg | 0xFF00_0000);
     edge(ui, r, RADIUS, t.line);

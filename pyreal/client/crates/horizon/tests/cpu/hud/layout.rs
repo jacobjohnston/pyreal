@@ -405,7 +405,7 @@ fn a_layout_kept_by_the_name_alone_is_carried_over_to_each_world_and_left_in_pla
 }
 
 /// A plugin's HUD with one button, at the middle of the screen.
-fn plugin_hud(window: &str) -> pyreal_horizon::ui::plugins::PluginFrame {
+pub(super) fn plugin_hud(window: &str) -> pyreal_horizon::ui::plugins::PluginFrame {
     use pyreal_plugin_api::{UiNode, Value};
     let node = |kind: &str| Value::map().with("kind", kind);
     let tree = UiNode::window_from_value(

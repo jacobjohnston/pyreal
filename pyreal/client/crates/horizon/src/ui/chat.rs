@@ -29,6 +29,8 @@ use crate::ui::game::{BlipKind, ChatLine, ChatWindow, GameState, Relation};
 use crate::ui::hud::{chat_links, Link, LinkTarget};
 use crate::ui::input::vk;
 use crate::ui::kit::{self, Ctx};
+use crate::ui::layout::HudLayout;
+use crate::ui::on_top::{LOG_MENUS, LOG_SUGGESTIONS};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
 
@@ -2251,13 +2253,31 @@ impl ChatLog {
         }
     }
 
+    /// The window the open menu was opened in, or a tab is being dragged from.
+    #[must_use]
+    pub fn front_window(&self) -> Option<u32> {
+        let popped = |(x, y): (f32, f32)| {
+            let mut all = self.windows().into_iter().rev();
+            all.find(|w| self.popped_rects.get(w).is_some_and(|r| r.contains(x, y)))
+        };
+        match &self.menu {
+            Some(Menu::Focus) => Some(0),
+            Some(Menu::Line { docked: true, .. }) => Some(0),
+            Some(Menu::Line { at, .. }) => popped(*at),
+            Some(Menu::Tab { tab, .. }) => self.window_of(*tab),
+            Some(Menu::More { window, .. }) => Some(*window),
+            None => self.drag.map(|d| d.from),
+        }
+    }
+
     /// The other windows, a tab being dragged, and the menus, over the HUD, with [`Self::dock`]
-    /// placed.
+    /// placed; over the windows too with a log window `layout` keeps always on top.
     pub fn overlays(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
+        layout: &mut HudLayout,
         out: &mut Outcome,
     ) {
         let body = self.body();
@@ -2268,12 +2288,29 @@ impl ChatLog {
             ctx.input.occluders.push(r);
         }
         for w in self.windows().into_iter().filter(|w| *w != 0) {
-            self.popped(p, ctx, state, w, &body, out);
+            let name = crate::ui::layout::log_window(w);
+            let on_top = layout.on_top(&name);
+            let raised = on_top.then(|| layout.top.open(&name, p, ctx));
+            self.popped(p, ctx, state, w, &body, layout, out);
+            if let Some(raised) = raised {
+                layout.top.close(raised, p, ctx);
+            }
         }
         ctx.input.occluders.truncate(occluders);
-        self.drag_tab(p, ctx, out);
+        let on_top = layout.on_top("chat");
+        let raised = on_top.then(|| layout.top.open(LOG_SUGGESTIONS, p, ctx));
         self.suggestions(p, ctx);
+        if let Some(raised) = raised {
+            layout.top.close(raised, p, ctx);
+        }
+        let front = self.front_window().map(crate::ui::layout::log_window);
+        let on_top = front.is_some_and(|name| layout.on_top(&name));
+        let raised = on_top.then(|| layout.top.open(LOG_MENUS, p, ctx));
+        self.drag_tab(p, ctx, out);
         self.menus(p, ctx, state, r, out);
+        if let Some(raised) = raised {
+            layout.top.close(raised, p, ctx);
+        }
         // Control-C (or Control-Insert) copies what is selected in the lines, when no text being
         // edited took the key for its own selection.
         if let Some(sel) = self.selection.filter(|s| s.anchor != s.end) {
@@ -2371,7 +2408,7 @@ impl ChatLog {
 
     /// Window `window`, a window of its own: as the docked one looks without its input line, its
     /// tabs over its lines, moved by the empty part of its tab row or by its only tab.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn popped(
         &mut self,
         p: &mut Painter<'_>,
@@ -2379,6 +2416,7 @@ impl ChatLog {
         state: &GameState,
         window: u32,
         body: &TextStyle,
+        layout: &mut HudLayout,
         out: &mut Outcome,
     ) {
         let k = p.scale;
@@ -2426,6 +2464,11 @@ impl ChatLog {
             tab_bar
         };
         let float = self.floating.entry(window).or_default();
+        let element = crate::ui::layout::log_window(window);
+        if editing && float.grab.is_none() {
+            let mark = crate::ui::layout::mark_rect(handle, p);
+            layout.press_mark(ctx, &element, mark);
+        }
         let only_tab = ids.len() == 1;
         if ctx.input.pressed[0] && ctx.input.hover(&handle) && (editing || only_tab || !on_tab) {
             float.grab = Some((mx - x, my - y));
@@ -2514,6 +2557,8 @@ impl ChatLog {
             let over = ctx.input.hover(&whole);
             let title = format!("Log Window: {name}");
             crate::ui::layout::edit_box(p, whole, &title, dragging, over);
+            let mark = crate::ui::layout::mark_rect(whole, p);
+            layout.draw_mark(p, &element, mark);
         }
         if !editing {
             self.grip_mark(p, ctx, window, whole);

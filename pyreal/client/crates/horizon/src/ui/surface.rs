@@ -16,6 +16,8 @@ pub const OVERLAYS: Surface = Surface {
 };
 /// The bottom window; each window over it one higher.
 const WINDOWS_Z: u32 = 3;
+/// The parts of the HUD the player keeps always on top ([`on_top`]).
+pub const ON_TOP_Z: u32 = u32::MAX - 2;
 /// What stands over every window: the item menu and its boxes, the questions, the game's boxes.
 pub const OVER_WINDOWS: Surface = Surface {
     key: key("over windows"),
@@ -47,6 +49,15 @@ pub const fn hud(name: &str) -> Surface {
     Surface {
         key: key(name) ^ 0x4855_4400,
         z: HUD_Z,
+    }
+}
+
+/// HUD element `name`, kept always on top: over every window, the same surface otherwise.
+#[must_use]
+pub const fn on_top(name: &str) -> Surface {
+    Surface {
+        key: hud(name).key,
+        z: ON_TOP_Z,
     }
 }
 

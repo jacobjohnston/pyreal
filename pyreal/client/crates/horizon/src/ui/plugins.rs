@@ -55,6 +55,9 @@ pub struct PluginSeat {
     /// The HUD the player is moving while the HUDs are unlocked, by its name in the layout, and
     /// where on it the press took hold.
     moving: Option<(String, (f32, f32))>,
+    /// The HUD a control of which took the left press, by its name in the layout: it keeps the
+    /// pointer while the button stays down.
+    pressed: Option<String>,
     /// Where the plugin windows over the screens before the world were last frame: over the
     /// screen's own controls.
     pregame_over: Vec<Rect>,
@@ -198,7 +201,9 @@ impl PluginSeat {
     /// HUD is an element of the HUD's `layout`: moved and scaled where the player put it, and
     /// outlined for the layout's editor (while `editing`, it takes no pointer). Where the pointer
     /// is over a window or over one of the HUD's own `game` elements and controls, no HUD takes
-    /// it: a click there is the window's or the game's, a plugin's HUD drawn over it or not.
+    /// it: a click there is the window's or the game's, a plugin's HUD drawn over it or not. One
+    /// kept always on top has the pointer wherever it is seen. A drag begun on a HUD's control
+    /// stays with it wherever the pointer goes.
     /// While the player has the HUDs unlocked, a press on one moves it (its place kept in the
     /// layout, at once), it is outlined, and its controls take no pointer.
     pub fn huds(
@@ -232,14 +237,35 @@ impl PluginSeat {
             .cloned()
             .collect();
         self.ui.retain(p.art, &self.frame.views);
+        if !ctx.input.down[0] {
+            self.pressed = None;
+        }
         for v in &views {
             let name = crate::ui::layout::plugin_hud(&v.plugin, &v.window);
             let first = ctx.input.nav.targets.len();
-            let open = layout.begin(&name, p, ctx, editing || covered || unlocked);
+            let covered = if layout.on_top(&name) {
+                layout.top.owner() != Some(name.as_str())
+            } else {
+                covered
+            };
+            let dragged = self.pressed.as_ref() == Some(&name);
+            let pressed = ctx.input.pressed[0];
+            let over = ctx.input.occluders.len();
+            if dragged && covered {
+                // The drag goes on, and nothing under what covers the HUD is hovered.
+                let here = game.iter().filter(|r| r.contains(mx, my));
+                ctx.input.occluders.extend(here);
+            }
+            let parked = editing || unlocked || (covered && !dragged);
+            let open = layout.begin(&name, p, ctx, parked);
             let r = self
                 .ui
                 .hud(p, &mut ctx.kit, v, pyreal_plugin_ui::HudMode::Anchored);
             layout.end(open, p, ctx);
+            ctx.input.occluders.truncate(over);
+            if pressed && !ctx.input.pressed[0] {
+                self.pressed = Some(name.clone());
+            }
             // Its controls are where the layout put them, for the pad's focus and the pointer.
             let k = p.scale;
             for t in ctx.input.nav.targets.iter_mut().skip(first) {

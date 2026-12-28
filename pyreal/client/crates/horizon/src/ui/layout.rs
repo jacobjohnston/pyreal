@@ -13,8 +13,12 @@
 //! ([`file_name`]): a `version` line, then one line per element, `name dx dy scale`. What the
 //! editor changes shows at once and is kept only when the player saves it; closing the editor with
 //! changes unsaved puts back the layout last kept.
+//!
+//! An element the player keeps always on top has a line of its own, `on-top name`, which a client
+//! from before passes over. It is drawn over the windows and has the pointer there
+//! ([`crate::ui::on_top`]), but not while the editor is open.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::art::Family;
@@ -119,12 +123,17 @@ pub struct Open {
     surface: crate::ui::input::Surface,
     popups_last: Option<Vec<crate::ui::input::Popup>>,
     first_popup: usize,
+    first_drop: usize,
+    /// Kept always on top: what is lifted out once it is drawn.
+    raised: Option<crate::ui::on_top::Open>,
 }
 
 /// The layout and its editor.
 #[derive(Debug, Default)]
 pub struct HudLayout {
     pub placements: BTreeMap<String, Placement>,
+    /// The elements the player keeps always on top.
+    pub on_top: BTreeSet<String>,
     /// Each element's outline this frame, after its placement.
     pub outlines: Vec<(String, Rect)>,
     /// The element the editor has selected, and where in it the drag took hold.
@@ -140,12 +149,19 @@ pub struct HudLayout {
     pub file: Option<PathBuf>,
     /// The placements as last loaded or saved.
     saved: BTreeMap<String, Placement>,
+    saved_on_top: BTreeSet<String>,
     /// Elements a plugin has put at a place of its own: their top-left corner on the screen, at
     /// their own size, whatever the player's placement says (which is kept for when the plugin
     /// lets go).
     pub pinned: std::collections::HashMap<String, (f32, f32)>,
     /// The editor is open: what the elements draw is hidden behind their boxes.
     pub editing: bool,
+    /// The elements kept always on top, as drawn.
+    pub top: crate::ui::on_top::OnTop,
+    /// The editor's marks this frame, each on its element's box, and the element whose
+    /// mark the pointer is over.
+    pub marks: Vec<(String, Rect)>,
+    pub mark_over: Option<String>,
 }
 
 /// Marks out where an element with nothing to show would stand, while the editor is open, so its
@@ -156,7 +172,7 @@ pub fn stand_in(p: &mut Painter<'_>, r: Rect) {
 
 /// An element's box in the editor: blank, see-through, edged, with its name in the middle; gold
 /// while it is selected. A name wider than its box is wrapped or made smaller to fit, and one that
-/// cannot fit is kept on the screen.
+/// cannot fit is kept on the screen. In a low box it stands left of the mark ([`mark_rect`]).
 pub fn edit_box(p: &mut Painter<'_>, r: Rect, title: &str, selected: bool, over: bool) {
     let fill = if selected {
         0xB040_3418
@@ -168,16 +184,78 @@ pub fn edit_box(p: &mut Painter<'_>, r: Rect, title: &str, selected: bool, over:
     p.fill_as_is(r, fill);
     let edge = if selected { 0xFFFF_C040 } else { 0xC0FF_FFFF };
     p.outline(r, 1.5, edge);
+    let mark = mark_rect(r, p);
+    let low = r.h < 56.0 * p.scale && !too_small(r, p.scale);
+    let r = if low {
+        Rect::new(r.x, r.y, mark.x - r.x, r.h)
+    } else {
+        r
+    };
     let (label, lines) = fitted_label(p, r, title);
     let lh = line_pitch(p, &label);
     #[allow(clippy::cast_precision_loss)] // LINT-OK: a few lines.
     let top = r.y + (r.h - lh * lines.len() as f32) / 2.0;
     for (i, line) in lines.iter().enumerate() {
         let w = p.measure(&label, line);
-        let x = (r.x + (r.w - w) / 2.0).clamp(2.0, (p.screen.0 - w - 2.0).max(2.0));
+        let mut x = r.x + (r.w - w) / 2.0;
+        if low {
+            x = x.min(mark.x - 2.0 - w);
+        }
+        let x = x.clamp(2.0, (p.screen.0 - w - 2.0).max(2.0));
         #[allow(clippy::cast_precision_loss)] // LINT-OK: a few lines.
         let y = p.text_top(&label, top + lh * i as f32, lh);
         p.text(&label, x.round(), y, line);
+    }
+}
+
+/// Where the mark that keeps an element always on top stands for its box `r` in the editor:
+/// in the upper right corner, clear of the middle, or outside a box too small to hold it.
+#[must_use]
+pub fn mark_rect(r: Rect, p: &Painter<'_>) -> Rect {
+    let k = p.scale;
+    let least = 11.0 * k;
+    if too_small(r, k) {
+        let side = 12.0 * k;
+        let below = r.bottom() + 2.0 * k;
+        let y = if below + side <= p.screen.1 {
+            below
+        } else {
+            r.y - 2.0 * k - side
+        };
+        let x = r.x + (r.w - side) / 2.0;
+        return Rect::new(x.clamp(0.0, (p.screen.0 - side).max(0.0)), y, side, side);
+    }
+    let inset = (3.0 * k).min(r.h * 0.1).min(r.w * 0.04);
+    let side = (20.0 * k)
+        .min(r.h - 2.0 * inset)
+        .min(r.w * 0.5 - inset - 1.0)
+        .max(least);
+    Rect::new(r.right() - inset - side, r.y + inset, side, side)
+}
+
+/// Whether box `r` has no room for a mark beside its name and a place to take hold of it.
+fn too_small(r: Rect, k: f32) -> bool {
+    r.w < 25.0 * k || r.h < 11.0 * k || (r.w < 70.0 * k && r.h < 20.0 * k)
+}
+
+/// Draw the mark over `r`: a square over the outline of another, gold while its element is kept
+/// always on top, else empty.
+fn on_top_mark(p: &mut Painter<'_>, r: Rect, on: bool, over: bool) {
+    if over {
+        p.fill_as_is(r, 0xE050_5A64);
+        p.outline(r, 1.0, 0xFFFF_FFFF);
+    }
+    let side = (r.w * 0.42).round();
+    let step = (r.w * 0.21).round();
+    let x = (r.x + (r.w - side - step) / 2.0).round();
+    let y = (r.y + (r.h - side - step) / 2.0).round();
+    let front = Rect::new(x, y, side, side);
+    p.outline(front.offset(step, step), 1.0, 0xC0FF_FFFF);
+    if on {
+        p.fill(front, 0xFFFF_C040);
+    } else {
+        p.fill_as_is(front, 0xFF18_1C22);
+        p.outline(front, 1.0, 0xC0FF_FFFF);
     }
 }
 
@@ -241,8 +319,10 @@ impl HudLayout {
         };
         if let Ok(text) = std::fs::read_to_string(&file) {
             layout.placements = parse(&text);
+            layout.on_top = parse_on_top(&text);
         }
         layout.saved = layout.placements.clone();
+        layout.saved_on_top = layout.on_top.clone();
         layout
     }
 
@@ -260,12 +340,14 @@ impl HudLayout {
         let mut layout = Self {
             file: Some(file),
             placements: parse(&text),
+            on_top: parse_on_top(&text),
             ..Self::default()
         };
         if let Err(e) = layout.save() {
             tracing::warn!("the HUD layout carried over was not kept: {e}");
         }
         layout.saved = layout.placements.clone();
+        layout.saved_on_top = layout.on_top.clone();
         layout
     }
 
@@ -279,12 +361,13 @@ impl HudLayout {
                 .map(|(n, p)| (n.clone(), *p))
                 .collect::<Vec<_>>()
         };
-        moved(&self.placements) != moved(&self.saved)
+        moved(&self.placements) != moved(&self.saved) || self.on_top != self.saved_on_top
     }
 
     /// Put back the placements last loaded or saved.
     pub fn revert(&mut self) {
         self.placements = self.saved.clone();
+        self.on_top = self.saved_on_top.clone();
     }
 
     /// Write the layout to its file.
@@ -296,15 +379,21 @@ impl HudLayout {
             if let Some(dir) = file.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            std::fs::write(file, render(&self.placements))?;
+            let mut text = render(&self.placements);
+            for name in &self.on_top {
+                text.push_str(&format!("{ON_TOP} {name}\n"));
+            }
+            std::fs::write(file, text)?;
         }
         self.saved = self.placements.clone();
+        self.saved_on_top = self.on_top.clone();
         Ok(())
     }
 
-    /// Put every element back where it started.
+    /// Put every element back where it started, under the windows.
     pub fn reset(&mut self) {
         self.placements.clear();
+        self.on_top.clear();
     }
 
     fn placement(&self, name: &str) -> Placement {
@@ -316,6 +405,21 @@ impl HudLayout {
     #[must_use]
     pub fn moved(&self, name: &str) -> bool {
         self.placements.get(name).is_some_and(|p| !p.is_default()) || self.pinned.contains_key(name)
+    }
+
+    /// Whether element `name` is drawn over the windows now.
+    #[must_use]
+    pub fn on_top(&self, name: &str) -> bool {
+        !self.top.held && self.on_top.contains(name)
+    }
+
+    /// Keep element `name` always on top, or let it go back under the windows.
+    pub fn set_on_top(&mut self, name: &str, on: bool) {
+        if on {
+            self.on_top.insert(name.to_owned());
+        } else {
+            self.on_top.remove(name);
+        }
     }
 
     /// Where element `name`, drawn over `drawn`, goes at `k` screen pixels a layout unit: where a
@@ -334,6 +438,7 @@ impl HudLayout {
     /// Start drawing element `name`: lend it the pointer and the windows over the HUD in its own
     /// frame. While `editing`, the element sees no pointer at all.
     pub fn begin(&self, name: &str, p: &Painter<'_>, ctx: &mut Ctx<'_>, editing: bool) -> Open {
+        let raised = self.on_top(name).then(|| self.top.open(name, p, ctx));
         let mut open = Open {
             name: name.to_owned(),
             first_quad: p.list.quads.len(),
@@ -343,8 +448,12 @@ impl HudLayout {
             surface: ctx.input.surface,
             popups_last: None,
             first_popup: ctx.input.popups.len(),
+            first_drop: ctx.drops.len(),
+            raised,
         };
-        ctx.input.surface = crate::ui::surface::hud(name);
+        if open.raised.is_none() {
+            ctx.input.surface = crate::ui::surface::hud(name);
+        }
         if editing {
             ctx.input.mouse = (-10_000.0, -10_000.0);
         } else if let Some(drawn) = self.drawn.get(name).copied() {
@@ -388,7 +497,16 @@ impl HudLayout {
 
     /// Finish drawing an element: move and scale what it drew, note its outline, and give the
     /// pointer back.
-    pub fn end(&mut self, open: Open, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
+    pub fn end(&mut self, mut open: Open, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
+        let raised = open.raised.take();
+        self.settle(open, p, ctx);
+        if let Some(raised) = raised {
+            self.top.close(raised, p, ctx);
+        }
+    }
+
+    /// [`Self::end`], short of lifting out one kept always on top.
+    fn settle(&mut self, open: Open, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
         ctx.input.mouse = open.mouse;
         if let Some(over) = open.occluders {
             ctx.input.occluders = over;
@@ -441,6 +559,9 @@ impl HudLayout {
             for popup in ctx.input.popups.iter_mut().skip(open.first_popup) {
                 popup.rect = moved(popup.rect);
             }
+            for (r, _) in ctx.drops.iter_mut().skip(open.first_drop) {
+                *r = moved(*r);
+            }
         }
         if hidden {
             p.list.quads.truncate(open.first_quad);
@@ -474,8 +595,33 @@ impl HudLayout {
         )
     }
 
+    /// A press on the mark `mark` of `name`'s box keeps that element always on top, or lets it
+    /// go. Whether the pointer is over it.
+    pub fn press_mark(&mut self, ctx: &mut Ctx<'_>, name: &str, mark: Rect) -> bool {
+        let input = &mut *ctx.input;
+        let plain = crate::ui::nav::Kind::Plain;
+        input.nav.note(mark, plain, &input.occluders);
+        if self.grab.is_some() || self.mark_over.is_some() || !input.hover(&mark) {
+            return false;
+        }
+        self.mark_over = Some(name.to_owned());
+        if input.pressed[0] && !input.captured {
+            self.set_on_top(name, !self.on_top.contains(name));
+            input.pressed[0] = false;
+            input.captured = true;
+        }
+        true
+    }
+
+    /// Draw the mark `mark` on `name`'s box.
+    pub fn draw_mark(&mut self, p: &mut Painter<'_>, name: &str, at: Rect) {
+        let over = self.mark_over.as_deref() == Some(name);
+        on_top_mark(p, at, self.on_top.contains(name), over);
+        self.marks.push((name.to_owned(), at));
+    }
+
     /// The editor, over the HUD: every element a blank box with its name, the selected one gold;
-    /// drag to move, the wheel to resize.
+    /// drag to move, the wheel to resize, the mark to keep it always on top.
     pub fn edit(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
         let k = p.scale;
         let outlines = std::mem::take(&mut self.outlines);
@@ -492,9 +638,15 @@ impl HudLayout {
                 self.grab = None;
             }
         }
+        // The marks are over every box, the last on top.
+        self.mark_over = self.mark_over.take().filter(|_| self.grab.is_none());
+        for (name, r) in outlines.iter().rev() {
+            self.press_mark(ctx, name, mark_rect(*r, p));
+        }
+        let on_mark = self.mark_over.is_some();
         for (name, r) in &outlines {
             let selected = self.selected.as_deref() == Some(name.as_str());
-            let over = ctx.input.hover(r);
+            let over = ctx.input.hover(r) && !on_mark;
             edit_box(p, *r, &element_title(name), selected, over);
             if over && ctx.input.pressed[0] && !ctx.input.captured {
                 self.selected = Some(name.clone());
@@ -508,6 +660,9 @@ impl HudLayout {
                 pl.scale = (pl.scale + step).clamp(SCALE_RANGE.0, SCALE_RANGE.1);
                 ctx.input.wheel = 0.0;
             }
+        }
+        for (name, r) in &outlines {
+            self.draw_mark(p, name, mark_rect(*r, p));
         }
         self.outlines = outlines;
     }
@@ -538,6 +693,16 @@ pub fn plugin_hud(plugin: &str, window: &str) -> String {
 
 /// What a plugin HUD's layout name starts with.
 const PLUGIN_HUD: &str = "plugin:";
+
+/// The name chat window `window` is kept on top by: the docked one's is the log's element.
+#[must_use]
+pub fn log_window(window: u32) -> String {
+    if window == 0 {
+        "chat".to_owned()
+    } else {
+        format!("chat-{window}")
+    }
+}
 
 /// Whether layout name `name` is a plugin's HUD's.
 #[must_use]
@@ -586,7 +751,10 @@ pub fn element_title(name: &str) -> String {
     .to_owned()
 }
 
-/// A layout file's text.
+/// What the line naming an element kept always on top starts with.
+const ON_TOP: &str = "on-top";
+
+/// A layout file's text, short of the elements kept always on top.
 #[must_use]
 pub fn render(placements: &BTreeMap<String, Placement>) -> String {
     let mut out = format!("version {VERSION}\n");
@@ -631,6 +799,17 @@ pub fn parse(text: &str) -> BTreeMap<String, Placement> {
     out
 }
 
+/// The elements a layout file's text keeps always on top.
+#[must_use]
+pub fn parse_on_top(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix(ON_TOP)?.strip_prefix(' '))
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !RETIRED.contains(name))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,6 +831,16 @@ mod tests {
         let back = parse(&text);
         assert_eq!(back.len(), 1);
         assert_eq!(back["minimap"].scale, 1.2);
+    }
+
+    #[test]
+    fn the_elements_on_top_have_lines_of_their_own_and_none_is_in_a_file_from_before() {
+        assert!(parse_on_top("version 2\nminimap 5.0 0.0 1.20\n").is_empty());
+        let text = "version 2\nminimap 5.0 0.0 1.20\non-top minimap\non-top hotbars\n\
+                    on-top automation\non-top\n";
+        let on_top: Vec<String> = parse_on_top(text).into_iter().collect();
+        assert_eq!(on_top, ["hotbars", "minimap"], "the retired one is dropped");
+        assert_eq!(parse(text).len(), 1, "passed over as places are read");
     }
 
     #[test]

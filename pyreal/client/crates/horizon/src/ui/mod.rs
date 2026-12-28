@@ -37,6 +37,7 @@ pub mod low_health;
 pub mod low_power;
 pub mod monsters;
 pub mod nav;
+pub mod on_top;
 pub mod paint;
 pub mod panels;
 pub mod paste_item;
@@ -1106,7 +1107,9 @@ impl HorizonUi {
                     self.hud.log.tabs.clone_from(&self.options.chat);
                     self.chat_seen.clone_from(&self.options.chat);
                 }
-                // The HUD is under every window: the pointer over a window is not over it.
+                // The HUD is under every window: the pointer over a window is not over it, but for
+                // the parts kept always on top.
+                self.hud.begin_on_top(&mut self.windows, &p, &ctx);
                 ctx.input.surface = surface::hud("hud");
                 ctx.input.occluders = self
                     .windows
@@ -1120,6 +1123,7 @@ impl HorizonUi {
                 ctx.input.occluders.extend(self.hud.log.popped_rects());
                 ctx.input.occluders.extend(self.hud.log.menu_rect());
                 ctx.input.occluders.extend(self.hud.log.suggested_rect());
+                ctx.input.occluders.extend(self.hud.layout.top.cover());
                 // An open plugin choice's list is over it too. A plugin's HUD is not: the HUD's
                 // own elements and controls take the pointer under one.
                 ctx.input
@@ -1150,6 +1154,7 @@ impl HorizonUi {
                     .chain(self.windows.pad_box)
                     .chain(self.hud.pad_menu_rect)
                     .chain(self.windows.plugins.ui.choice_rect(&p))
+                    .chain(self.hud.layout.top.cover().iter().copied())
                     .collect();
                 let editing = self.windows.is_open(panels::WindowId::Layout);
                 // The HUD's own elements as drawn this frame, and its controls.
@@ -1276,12 +1281,16 @@ impl HorizonUi {
                     .map(|(_, r)| r)
                     .chain(self.windows.pad_box)
                     .chain(self.hud.pad_menu_rect)
+                    .chain(self.hud.layout.top.cover().iter().copied())
                     .collect();
                 // The HUD Layout window and the outlines it moves are over them too.
                 let layout = self.hud.layout_rects(&self.windows, scale, p.screen);
                 let windows_only = ctx.input.occluders.len();
                 ctx.input.occluders.extend(layout);
-                self.hud.log.overlays(&mut p, &mut ctx, state, &mut out);
+                let layout = &mut self.hud.layout;
+                self.hud
+                    .log
+                    .overlays(&mut p, &mut ctx, state, layout, &mut out);
                 // A tab menu's Rules opens Settings on the Chat page's rules.
                 if std::mem::take(&mut out.open_chat_rules) {
                     self.windows.open(panels::WindowId::Options, self.time);
@@ -1291,6 +1300,7 @@ impl HorizonUi {
                     page.chat_rules_open = true;
                 }
                 ctx.input.occluders.truncate(windows_only);
+                self.hud.cover_drops(&mut ctx);
                 self.hud.layout_overlay(&mut p, &mut ctx, &mut self.windows);
                 if let Some(n) = self.hud.rows_saved.take() {
                     out.settings.push(("spell-rows".into(), n.to_string()));
@@ -1301,6 +1311,7 @@ impl HorizonUi {
                 self.windows.party_bars = !self.hud.retail_hidden.contains("party");
                 self.windows
                     .frame_windows(&mut p, &mut ctx, state, &mut out);
+                self.hud.lay_on_top(&mut self.windows, &mut p, &mut ctx);
                 // The warnings over every window, under the menus and tooltips over them.
                 ctx.input.surface = surface::OVER_WINDOWS;
                 self.hud.warnings(&mut p, &ctx, &self.windows);
@@ -1463,6 +1474,7 @@ impl HorizonUi {
                     &mut p,
                     &mut ctx,
                     (&self.hud.drop_slots, &self.hud.named),
+                    self.hud.layout.top.owner(),
                     part,
                     &group,
                     &mut out,
@@ -1804,6 +1816,7 @@ fn drag_step(
     p: &mut paint::Painter<'_>,
     ctx: &mut kit::Ctx<'_>,
     (drop_slots, named): (Places<'_, u32>, Places<'_, pyreal_primitives::ObjectId>),
+    on_top: Option<&str>,
     part: Option<(pyreal_primitives::ObjectId, u32, u32)>,
     group: &[&game::Item],
     out: &mut Outcome,
@@ -1859,16 +1872,21 @@ fn drag_step(
         }
         return;
     }
-    // A shortcut slot under a window, a box or a menu is not where the drop lands.
-    let covered = ctx
-        .drops
-        .iter()
-        .any(|(r, t)| t.is_none() && r.contains(mx, my))
-        || ctx
-            .input
-            .popups_last
-            .iter()
-            .any(|p| p.rect.contains(mx, my));
+    // A shortcut slot under a window, a box, a menu or another part of the HUD kept on top is not
+    // where the drop lands.
+    let covered = match on_top {
+        Some(part) => part != "hotbars",
+        None => {
+            ctx.drops
+                .iter()
+                .any(|(r, t)| t.is_none() && r.contains(mx, my))
+                || ctx
+                    .input
+                    .popups_last
+                    .iter()
+                    .any(|p| p.rect.contains(mx, my))
+        }
+    };
     let slot = drop_slots
         .iter()
         .filter(|_| !covered)
