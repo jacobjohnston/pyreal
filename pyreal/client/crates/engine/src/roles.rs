@@ -46,15 +46,19 @@ pub enum Role {
 /// The role of an emitter `e` drawing picture `id` (`sprite`).
 #[must_use]
 pub fn role_of(id: u32, sprite: &Sprite, e: &ParticleEmitterInfo) -> Role {
-    if let Some(b) = blob_of(id) {
+    if crate::surge::is_picture(id) {
+        // A font of energy's bursts are grey and added as steam is ([`crate::surge`]).
+        Role::Picture
+    } else if let Some(b) = blob_of(id) {
         Role::Blob(b)
     } else if crate::spell_acid::liquid(id, e) {
         Role::Blob(crate::spell_acid::KIND)
     } else if let Some(k) =
         crate::puffs::smoke_of(sprite, e).or_else(|| crate::puffs::kind_of(sprite, e))
     {
-        // A bolt's stream of smoke stays retail's puffs, tapering behind it.
-        if crate::spell_fire::stream(e) {
+        // A bolt's stream of smoke stays retail's puffs, tapering behind it; a crystal's cold
+        // stars are retail's too.
+        if crate::spell_fire::stream(e) || crate::lobes::pictured(k) {
             Role::Picture
         } else {
             Role::Volume(k)
@@ -223,6 +227,17 @@ impl Particles {
             for l in &mut lamps {
                 l.colour = crate::spell_fire::light(fire);
                 l.flicker = crate::lamps::Flicker::Lively;
+            }
+        }
+        // A Frost Bolt's light is soft ([`crate::spell_frost::LIGHT`]).
+        let frost_bolt = self.spells
+            && driver
+                .particles
+                .iter()
+                .any(|e| crate::spell_frost::stream(sprite_of(&e.info).0, &e.info));
+        if frost_bolt {
+            for l in &mut lamps {
+                crate::appear::dim(l, crate::spell_frost::LIGHT);
             }
         }
         // A Force Bolt lights in its white gold ([`crate::spell_force`]).

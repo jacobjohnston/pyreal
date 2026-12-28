@@ -164,6 +164,18 @@ const ACID_DRIP_FALL: f32 = 1.1;
 const ACID_DROP: f32 = 0.034;
 const ACID_DROP_THICKNESS: f32 = 0.4;
 const ACID_DROP_GLOW: f32 = 6.0;
+// An acid spell's wake drawn light (`puffs::WAKE`, `spell_acid.rs`): each ball a card of its own,
+// the cloud summed along the view through it in closed form and churned once, where the view
+// passes nearest its heart.
+const PUFF_WAKE: u32 = 13u;
+// How much of the sun's light it takes with no shade found for it, and of the sky's.
+const WAKE_SHADE: vec2<f32> = vec2<f32>(0.7, 0.8);
+// How much of its heart's strength its churn is cut by out at its rim, where a marched cloud has
+// its neighbours' too; how much of its ball's reach its card covers (two spreads: past them it
+// adds little); and how much of the shimmer of its thin edge it keeps.
+const WAKE_FILL: f32 = 0.5;
+const WAKE_REACH: f32 = 0.8;
+const WAKE_SHIMMER: f32 = 0.4;
 
 // Steam and frost mist (kinds 1 and 2): how thick a ball is through its heart at full strength,
 // how wide (metres) it grows before it is as thick as its strength, and the light it scatters.
@@ -229,7 +241,8 @@ fn puff_ball(i: u32) -> vec4<f32> {
     let p = particles[i];
     var b = vec4<f32>(p.m0.w, p.m1.w, p.m2.w, p.m0.x * PUFF_SIZE);
     // Acid sinks and spreads as it ages, falling faster as it goes.
-    if (select((p.material >> 23u) & PUFF_KINDS, PUFF_ONLY, PUFF_ONLY != PUFF_KINDS) == 0u) {
+    let kind = select((p.material >> 23u) & PUFF_KINDS, PUFF_ONLY, PUFF_ONLY != PUFF_KINDS);
+    if (kind == 0u || kind == PUFF_WAKE) {
         let age = puff_age(i);
         b.z -= ACID_SINK * age * (0.4 + 0.6 * age);
         b.w *= mix(1.0, ACID_SPREAD, age);
@@ -273,7 +286,7 @@ fn puff_weight(i: u32) -> f32 {
     if (kind == PUFF_WISP) {
         return clamp(particles[i].alpha, 0.0, 1.0) * mix(1.0, 0.4, age);
     }
-    if (kind != 0u) {
+    if (kind != 0u && kind != PUFF_WAKE) {
         return sqrt(clamp(particles[i].alpha, 0.0, 1.0)) * smoothstep(0.0, STEAM_SWELL, puff_ball(i).w);
     }
     return pow(clamp(particles[i].alpha * 2.0, 0.0, 1.0), 0.75) * smoothstep(0.0, PUFF_BIRTH, age)
@@ -660,7 +673,10 @@ fn vs_puff(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> P
     var b = vec4<f32>(0.0);
     var body = vec4<f32>(0.0);
     var lamps = array<vec4<f32>, STEAM_LAMP_POINTS>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
-    if ((particles[i].material & 0x7FFFu) == i) {
+    if (select((particles[i].material >> 23u) & PUFF_KINDS, PUFF_ONLY, PUFF_ONLY != PUFF_KINDS) == PUFF_WAKE) {
+        // A wake's ball has a card of its own.
+        b = wake_bounds(i);
+    } else if ((particles[i].material & 0x7FFFu) == i) {
         b = puff_bounds(i);
         body = puff_body_of(i);
         // Its lamps once a body (a corner of its card each), not each pixel.
@@ -953,6 +969,9 @@ fn puff_seen(in: PuffOut) -> vec4<f32> {
     if (kind == GATE_KIND) {
         return gate_volume(in);
     }
+    if (kind == PUFF_WAKE) {
+        return wake_seen(in);
+    }
     // Smoke and dust march their own way (`smoke.wgsl`).
     if (kind >= PUFF_SMOKE && kind != PUFF_SNOW && kind != PUFF_HAZE && kind != PUFF_GAS && kind != PUFF_FUME
         && kind != PUFF_WISP) {
@@ -1112,7 +1131,8 @@ fn puff_seen(in: PuffOut) -> vec4<f32> {
     }
     var lamps = vec3<f32>(0.0);
     let steam = kind != 0u;
-    if (has(F_LAMPS) && !has(F_VAPOUR_DARK) && !steam) {
+    // A spell's wake (it carries no largest puff) takes none: a crowd of bolts' lamps a pixel.
+    if (has(F_LAMPS) && !has(F_VAPOUR_DARK) && !steam && in.body.y > 0.0) {
         let bits = select(0u, G_INDOOR, indoor);
         lamps = lamps_held_open(lamp_light(mid, -dir, -dir, 1.0, vec3<f32>(0.0), bits, depth, px, false).diffuse
             * ACID_LAMPS, indoor);
@@ -1313,5 +1333,96 @@ fn puff_copies(c: vec4<f32>, n: f32) -> vec4<f32> {
     }
     let through = pow(c.a, n);
     let light = c.rgb * select((1.0 - through) / (1.0 - c.a), n, c.a > 0.9999);
+    return vec4<f32>(min(light, vec3<f32>(HDR_MOST)), through);
+}
+
+// Where wake ball `i`'s card lies on screen (as `puff_bounds`): none where it shows nothing.
+fn wake_bounds(i: u32) -> vec4<f32> {
+    var b = puff_ball(i);
+    if (b.w <= 0.0 || puff_weight(i) <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    b.w *= WAKE_REACH;
+    var lo = vec2<f32>(1e9);
+    var hi = vec2<f32>(-1e9);
+    if (!puff_outline(b, &lo, &hi)) {
+        return vec4<f32>(-1.0, -1.0, 1.0, 1.0);
+    }
+    return vec4<f32>(max(lo, vec2<f32>(-1.0)), min(hi, vec2<f32>(1.0)));
+}
+
+// A wake's ball on its card: its light and its share of what is behind, as `puff_seen` gives a
+// marched body's. The ball's thickness along the view is a Gaussian's integral, cut where the
+// world stands in it; its churn, bubbles and shimmer are acid's, taken once, where the view
+// passes nearest its heart.
+fn wake_seen(in: PuffOut) -> vec4<f32> {
+    let p = particles[in.index];
+    let b = puff_ball(in.index);
+    let w = puff_weight(in.index);
+    let eye = frame.camera.xyz;
+    let dir = normalize(in.world - eye);
+    let to = b.xyz - eye;
+    let along = dot(to, dir);
+    let off2 = max(dot(to, to) - along * along, 0.0);
+    let r2 = b.w * b.w * WAKE_REACH * WAKE_REACH;
+    if (w <= 0.0 || off2 >= r2) {
+        discard;
+    }
+    let px = in.clip.xy;
+    let behind = ice_room(px, 0.0);
+    let s = b.w * PUFF_SPREAD;
+    let k = 1.0 / (s * 1.4142136);
+    let share = 0.5 * (puff_erf((behind - along) * k) + puff_erf(along * k));
+    // Its Gaussian is cut at its card's edge: eased to nothing there.
+    let heart = exp(-off2 / (2.0 * s * s)) * (1.0 - smoothstep(0.5, 1.0, off2 / r2));
+    if (share * heart <= 1e-4) {
+        discard;
+    }
+    let x = eye + dir * clamp(along, 0.0, behind);
+    puff_scale = 1.0;
+    puff_from = puff_body(in.index);
+    let strength = w * ACID_STRENGTH * heart;
+    let shape = acid_shape(x, w * ACID_STRENGTH * mix(heart, 1.0, WAKE_FILL));
+    // How long the view runs through it, as its heart's metres.
+    let run = s * 2.5066283 * heart * share;
+    let thick = min(w * ACID_THICKNESS / (s * 2.5066283), ACID_DENSEST);
+    let through = exp(-thick * run * shape.x);
+
+    let indoor = p.cell != 0u;
+    let pre = pre_exposure();
+    var sun = frame.sun_light.rgb;
+    var sky = frame.sky_light.rgb;
+    if (!has(F_PHYSICAL)) {
+        sun = pow(frame.sun.rgb, vec3<f32>(2.2));
+        sky = pow(min(frame.ambient.rgb, vec3<f32>(1.0)), vec3<f32>(2.2));
+    }
+    if (indoor) {
+        sun = vec3<f32>(0.0);
+        sky = frame.indoor_light.rgb;
+    }
+    let cos_s = dot(dir, frame.sun_dir.xyz);
+    let g = 0.35;
+    let phase = mix(1.0, (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cos_s, 1.5), 0.5);
+    let sun_in = sun * phase * smoothstep(-0.1, 0.1, frame.sun_dir.z);
+    let fold = mix(0.45, 1.25, clamp((shape.w - 0.3) / 0.6, 0.0, 1.0));
+    let lit = ACID_ALBEDO * fold * (sun_in * WAKE_SHADE.x + sky * WAKE_SHADE.y);
+    let heat = clamp(smoothstep(0.1, 1.1, strength) * shape.w, 0.0, 1.0);
+    let glow = glow_of(mix(ACID_EDGE, ACID_HEART, heat), mix(ACID_GLOW.x, ACID_GLOW.y, heat)) * fold;
+    let own = glow_of(ACID_HEART, ACID_BUBBLE_GLOW) * shape.y * shape.x
+        + glow_of(mix(ACID_EDGE, ACID_HEART, 0.5), ACID_SHIMMER * WAKE_SHIMMER) * shape.z;
+    var light = ((1.0 - through) * (lit + glow) + run * own * w * ACID_STRENGTH) * pre;
+    if (frame.umbrae[0].w > 0.0) {
+        light *= umbra(x);
+    }
+    if (!indoor) {
+        if (has(F_ATMOSPHERE)) {
+            let air_light = aerial(vec3<f32>(0.0), x, dir);
+            let air_through = aerial(vec3<f32>(1.0), x, dir) - air_light;
+            light = light * air_through + air_light * pre * (1.0 - through);
+        } else {
+            let fog = fog_amount(distance(x.xy, eye.xy));
+            light = light * (1.0 - fog) + sky_colour(dir) * pre * fog * (1.0 - through);
+        }
+    }
     return vec4<f32>(min(light, vec3<f32>(HDR_MOST)), through);
 }

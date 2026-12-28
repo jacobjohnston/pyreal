@@ -169,3 +169,44 @@ fn a_runs_strike_lines_are_numbered_so_its_last_entry_says_how_many_are_balls() 
         assert!(flags[..2].iter().all(|f| f & 1 == 0));
     }
 }
+
+#[test]
+fn an_acid_stream_is_retails_on_original_or_with_the_spell_looks_off() {
+    use pyreal_engine::effects::Method;
+    let liquid = |method, spells, smoke| {
+        Particles {
+            method,
+            spells,
+            smoke,
+            ..Particles::default()
+        }
+        .acid_bolts()
+    };
+    assert!(liquid(Method::Enhanced, true, true));
+    assert!(liquid(Method::Volumetric, true, true));
+    assert!(!liquid(Method::Original, true, true));
+    assert!(!liquid(Method::Enhanced, false, true));
+    assert!(!liquid(Method::Enhanced, true, false));
+}
+
+#[test]
+fn an_acid_streams_wake_is_marched_on_volumetric_alone() {
+    use pyreal_engine::effects::Method;
+    for (method, kind) in [(Method::Enhanced, "wake"), (Method::Volumetric, "acid")] {
+        let mut p = Particles {
+            method,
+            ..Particles::default()
+        };
+        // A bolt flying across 20 m off, seen each sixtieth of a second.
+        for frame in 0..30_u8 {
+            let seconds = f32::from(frame) / 60.0;
+            let at = Vec3::new(14.0 * seconds, 20.0, 0.0);
+            p.wakes.shed(1, at, f64::from(seconds), 0, 0.7, 200.0);
+        }
+        p.clock = 0.5;
+        p.collect(Vec3::ZERO, &[], |_| true);
+        let bodies = p.vapour_bodies();
+        assert!(!bodies.is_empty(), "{method:?}");
+        assert!(bodies.iter().all(|b| b.0 == kind), "{method:?}: {bodies:?}");
+    }
+}

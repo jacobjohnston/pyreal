@@ -386,8 +386,10 @@ impl Body {
             .unwrap_or_default();
         // A Syrup Elemental's boulders give way to its liquid ([`crate::syrup`]).
         let syrup = engine.particles.smoke && crate::syrup::is_syrup(&self.driver);
+        // An Acid Stream's glob gives way to its head of liquid ([`crate::spell_acid`]).
+        let glob = engine.particles.acid_bolts() && crate::spell_acid::is_glob(&self.driver);
         self.skin_parts = (0..self.driver.part_array.parts.len())
-            .map(|k| syrup || u16::try_from(k).is_ok_and(|k| parts.contains(&k)))
+            .map(|k| syrup || glob || u16::try_from(k).is_ok_and(|k| parts.contains(&k)))
             .collect();
     }
 

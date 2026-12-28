@@ -29,9 +29,16 @@ const BLOB_SYRUP_STEPS: i32 = 48;
 // Water's reflectance head on, and how rough its face is.
 const BLOB_F0: f32 = 0.02;
 const BLOB_ROUGH: f32 = 0.05;
+// The most a far ball's glint is spread, GGX's width squared.
+const BLOB_GLINT_MOST: f32 = 0.18;
 // The colour and strength of a water golem's glow from within.
 const BLOB_WATER_GLOW: vec3<f32> = vec3<f32>(0.02, 0.12, 1.0);
-const BLOB_WATER_LUMINOSITY: f32 = 0.1;
+const BLOB_WATER_LUMINOSITY: f32 = 0.04;
+// How fast that glow fills with the water's depth, a metre.
+const BLOB_WATER_FILL: f32 = 2.5;
+// The share of the sun's light its face takes in turned from the sun, and of the sky's or a
+// room's turned down; turned to them as much more.
+const BLOB_WATER_SHADE: vec2<f32> = vec2<f32>(0.25, 0.5);
 // An acid spell's acid: its glow from within, and how strong.
 const BLOB_ACID_GLOW: vec3<f32> = vec3<f32>(0.15, 1.0, 0.03);
 const BLOB_ACID_LUMINOSITY: f32 = 0.16;
@@ -262,6 +269,15 @@ fn fs_blob(in: BlobOut) -> BlobLit {
         }
         g += taps[a] * f;
     }
+    return blob_lit(kind, p.cell, x, normalize(g), dir, t, radius, in.clip.xy);
+}
+
+// The liquid's light at `x` on its face (normal `face`), `t` along the view `dir` at pixel `px`,
+// on a ball of `radius`.
+fn blob_lit(kind: u32, cell: u32, x: vec3<f32>, face: vec3<f32>, dir: vec3<f32>, t: f32, radius: f32,
+            px: vec2<f32>) -> BlobLit {
+    let syrup = kind == 3u;
+    let eye = frame.camera.xyz;
     // Ripples running over it.
     let thickness = select(vec2<f32>(1.0), BLOB_SYRUP_RIPPLE, syrup);
     let w = x * BLOB_RIPPLE_SCALE + vec3<f32>(0.0, 0.0, frame.wind.w * BLOB_RIPPLE_SPEED * thickness.x);
@@ -269,12 +285,11 @@ fn fs_blob(in: BlobOut) -> BlobLit {
     let ripple = vec3<f32>(smoke_value(w + vec3<f32>(0.3, 0.0, 0.0)) - h0,
                            smoke_value(w + vec3<f32>(0.0, 0.3, 0.0)) - h0,
                            smoke_value(w + vec3<f32>(0.0, 0.0, 0.3)) - h0);
-    let n = normalize(normalize(g) - ripple * BLOB_RIPPLE * thickness.y);
+    let n = normalize(face - ripple * BLOB_RIPPLE * thickness.y);
     let v = -dir;
     let cos_v = saturate(dot(n, v));
     let dist = t;
-    let px = in.clip.xy;
-    let indoor = p.cell != 0u;
+    let indoor = cell != 0u;
     let pre = pre_exposure();
 
     // Through it: as deep as the ball, bent by its face.
@@ -310,18 +325,30 @@ fn fs_blob(in: BlobOut) -> BlobLit {
     if (indoor) {
         sky = frame.indoor_light.rgb;
     }
-    var light_in = sun * max(frame.sun_dir.z, 0.0) * sun_vis + sky;
+    // Water takes in more where its face turns to the sun and the sky, so a ball shows round.
+    var shade = vec2<f32>(1.0);
+    if (kind == 0u) {
+        shade = mix(BLOB_WATER_SHADE, 2.0 - BLOB_WATER_SHADE,
+                    vec2<f32>(dot(n, frame.sun_dir.xyz), n.z) * 0.5 + 0.5);
+    }
+    var light_in = sun * max(frame.sun_dir.z, 0.0) * sun_vis * shade.x + sky * shade.y;
+    // Its glint spread over the turn of its face under a pixel, so a far ball keeps it.
+    let zoom = length(vec3<f32>(frame.view_proj[0][1], frame.view_proj[1][1], frame.view_proj[2][1]));
+    let turn = 2.0 * dist / (zoom * frame.params.w * max(radius, 0.01) * max(cos_v, 0.25));
+    let rough = sqrt(sqrt(pow(BLOB_ROUGH, 4.0) + min(0.5 * turn * turn, BLOB_GLINT_MOST)));
     var lamp_spec = vec3<f32>(0.0);
     if (has(F_LAMPS)) {
-        let lamp = lamp_light(x, n, v, BLOB_ROUGH, vec3<f32>(BLOB_F0), select(0u, G_INDOOR, indoor),
+        let lamp = lamp_light(x, n, v, rough, vec3<f32>(BLOB_F0), select(0u, G_INDOOR, indoor),
                               depth, px, false);
         light_in += select(lamps_held(lamp.diffuse, light_in), lamp.diffuse, indoor);
         lamp_spec = lamp.specular;
     }
     var body = seen * through + blob_scatter(kind) * light_in * (1.0 - exp(-4.0 * thick)) * pre;
-    // A water golem's water glows a little from within, as its sprites did.
+    // A water golem's water glows a little from within, as its sprites did: by the depth the
+    // view passes through, a ball's, so none at its rim.
     if (kind == 0u) {
-        body += glow_of(BLOB_WATER_GLOW, BLOB_WATER_LUMINOSITY) * (1.0 - exp(-3.0 * thick)) * pre;
+        let deep = min(2.0 * radius * cos_v, thick);
+        body += glow_of(BLOB_WATER_GLOW, BLOB_WATER_LUMINOSITY) * (1.0 - exp(-BLOB_WATER_FILL * deep)) * pre;
     }
     // An acid spell's acid glows green from within, as its pictures did (`spell_acid.rs`).
     if (kind == 2u) {
@@ -343,7 +370,7 @@ fn fs_blob(in: BlobOut) -> BlobLit {
     var c = mix(body, mirrored * pre, fresnel);
     let ndl = dot(n, frame.sun_dir.xyz);
     if (ndl > 0.0) {
-        c += ggx(n, v, frame.sun_dir.xyz, BLOB_ROUGH, vec3<f32>(BLOB_F0)) * ndl * sun * sun_vis * pre;
+        c += ggx(n, v, frame.sun_dir.xyz, rough, vec3<f32>(BLOB_F0)) * ndl * sun * sun_vis * pre;
     }
     c += lamp_spec * pre;
     // The world behind came through the air already; the liquid's own light is seen through it.

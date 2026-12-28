@@ -569,6 +569,8 @@ pub struct Particles {
     /// ([`Look`]); off, every particle is its picture, as retail draws it. And the wind that drifts
     /// smoke (as [`crate::wind::wind`] gives it).
     pub smoke: bool,
+    /// How vapour and liquid are drawn while `smoke` is on (Effects Method).
+    pub method: crate::effects::Method,
     pub wind: Vec3,
     /// Whether portals are drawn as a tunnel's mouth with dust drawn into them ([`crate::gates`]); off,
     /// as retail draws their swirl. And the air the dust is in.
@@ -661,12 +663,17 @@ pub struct Particles {
     pub records: Vec<([f32; 12], f32, u32, u32)>,
     pub bolts: (u32, u32),
     pub flashes: Vec<crate::lamps::Lamp>,
+    /// The fonts of energy's bursts gathered this frame, and their records ([`crate::surge`]).
+    pub surges: crate::surge::Surges,
     /// Each body's volume run's material word this frame.
     // ORDER-OK: looked up by body, never iterated.
     pub run_words: HashMap<u32, u32>,
     /// Whether bodies of fire are drawn as fire, and those gathered for the next frame
     /// ([`crate::body_fire`]).
     pub fire_bodies: bool,
+    /// Whether the lamps are lit (the renderer's): a Frost Bolt's clear star then glows with its
+    /// own light from inside, and has no ball of light ([`crate::spell_frost`]).
+    pub lamps_lit: bool,
     pub fires: Vec<crate::body_fire::BodyFire>,
     /// Spells' embers ([`crate::spell_fire::Ember`]), each with the picture whose card it is drawn
     /// on; the puffs that shed one (by seed) and when; and when they were last stepped.
@@ -687,11 +694,13 @@ pub struct Particles {
     /// Each ring spell's wave as it last flew (by body), to fade its dressing out once it ends.
     pub waves: HashMap<u32, crate::spell_ring::Wave>,
     /// Whether spells are dressed with the enhanced looks: bolts' fire, frost, lightning, force and
-    /// haze, ring spells' fronts and an Acid Stream's liquid ([`crate::spell_fire`] and the rest);
-    /// off, they are retail's pictures.
+    /// haze, ring spells' fronts and an Acid Stream's liquid and cloud ([`crate::spell_fire`] and the
+    /// rest, [`Self::acid_bolts`]); off, they are retail's pictures.
     pub spells: bool,
     /// The Rolling Death balls seen lately and what they shed ([`crate::rolling_death`]).
     pub rolling: crate::rolling_death::Trails,
+    /// The acid bolts' wakes ([`crate::spell_acid::Wakes`]).
+    pub wakes: crate::spell_acid::Wakes,
     /// Whether a ring spell's waves are drawn as one spinning ring ([`crate::spell_ring::hoop`])
     /// in place of their bands; this frame's waves, and each wave's ring (by body) as last drawn.
     pub hoops: bool,
@@ -769,6 +778,7 @@ impl Default for Particles {
             instances: Vec::new(),
             cpu_ms: 0.0,
             smoke: true,
+            method: crate::effects::Method::default(),
             wind: Vec3::ZERO,
             portals: true,
             show: crate::appear::Show::Whole,
@@ -805,9 +815,11 @@ impl Default for Particles {
             struck: Vec::new(),
             records: Vec::new(),
             bolts: (0, 0),
+            surges: crate::surge::Surges::default(),
             flashes: Vec::new(),
             run_words: HashMap::new(),
             fire_bodies: true,
+            lamps_lit: true,
             fires: Vec::new(),
             embers: Vec::new(),
             shed: HashMap::new(),
@@ -821,6 +833,7 @@ impl Default for Particles {
             waves: HashMap::new(),
             spells: true,
             rolling: crate::rolling_death::Trails::default(),
+            wakes: crate::spell_acid::Wakes::default(),
             hoops: true,
             pieces: Vec::new(),
             rounds: HashMap::new(),
@@ -1007,7 +1020,12 @@ pub fn look_of(
     if !shaped {
         Look::Picture
     } else if let Some(k) = crate::puffs::kind_of(sprite, e) {
-        Look::Puff(k)
+        // A crystal's cold stars stay retail's pictures ([`crate::lobes::pictured`]).
+        if crate::lobes::pictured(k) {
+            Look::Picture
+        } else {
+            Look::Puff(k)
+        }
     } else if (t.grey || t.cool) && t.flat && sprite.mode < 2 && is_mist(e) {
         Look::Mist
     } else if t.grey && !sprite.additive() && is_smoke(e) {
@@ -1177,7 +1195,7 @@ impl Particles {
     /// loss in the translucent pass was drawing (`acid`, `steam`, `smoke` and the rest).
     #[must_use]
     pub fn vapour_bodies(&self) -> Vec<(&'static str, u32, usize)> {
-        const KINDS: [&str; 13] = crate::puffs::KIND_NAMES;
+        const KINDS: [&str; 14] = crate::puffs::KIND_NAMES;
         let mut seen: Vec<(&'static str, u32, usize)> = Vec::new();
         for d in self.drawn.get(self.vapour.clone()).unwrap_or_default() {
             let Look::Puff(k) = d.look else { continue };
@@ -1685,6 +1703,8 @@ impl Particles {
                     || crate::eye_glow::stands_for(driver, e)
                     || dressed.get(k).copied().unwrap_or(false)
                     || syrup && sprite_of(&e.info).0 == crate::syrup::DROP
+                    // A Frost Bolt's snowflakes are drawn as ice ([`Self::spell_frost`]).
+                    || self.spells && crate::spell_frost::flakes(sprite_of(&e.info).0, &e.info)
                 {
                     None
                 } else if self.smoke
@@ -1780,9 +1800,28 @@ impl Particles {
                 Role::Fire(_) => crate::roles::lone(sprite, &e.info),
                 Role::Bolt if !clouded => crate::roles::lone(sprite, &e.info),
                 Role::Volume(_) if !shaped => Role::Picture,
-                Role::Blob(crate::spell_acid::KIND) if !self.spells => Role::Picture,
+                Role::Blob(crate::spell_acid::KIND) if !self.acid_bolts() => Role::Picture,
                 r => r,
             };
+            // An acid spell's stream is its wake: puffs of its cloud it sheds along its path
+            // ([`crate::spell_acid::Wakes`]), drawn once a frame ([`Self::acid_wakes`]).
+            if role == Role::Blob(crate::spell_acid::KIND)
+                && !portal
+                && crate::spell_acid::stream(id, &e.info)
+            {
+                if !e.stopped {
+                    let o = e.object_origin;
+                    self.wakes.shed(
+                        seed,
+                        Vec3::new(o.x, o.y, o.z) + offset,
+                        self.clock,
+                        cell,
+                        crate::spell_acid::reach(e.info.start_scale),
+                        e.info.start_scale * sprite.reach,
+                    );
+                }
+                continue;
+            }
             if role == Role::Bolt {
                 let now = self.clock;
                 for p in e.live() {
@@ -1813,6 +1852,18 @@ impl Particles {
                 }
                 continue;
             }
+            // A font of energy lights round it, and its bursts are drawn as arcs of light
+            // ([`crate::surge`]).
+            if crate::surge::is_picture(id) && crate::surge::is_surge(&e.info) {
+                let size = (sprite.reach * self.detail, sprite.half, sprite.bound);
+                let body = (driver, cell, offset);
+                let arcs = self.smoke && self.surges.picture.is_some();
+                let seen = arcs && !self.unseen;
+                crate::surge::gather(body, e, size, (eye, &[]), seen, &mut self.surges);
+                if arcs {
+                    continue;
+                }
+            }
             let spark = crate::roles::spark(sprite, &e.info).filter(|_| solid && self.smoke);
             if let Some(c) = flame.or(spark).filter(|_| !e.stopped) {
                 let o = e.object_origin;
@@ -1835,7 +1886,7 @@ impl Particles {
                 continue;
             }
             // A vital or weapon aura spell's spark is a sigil of light ([`crate::spell_sigil`]).
-            let sigil = (self.spells && self.smoke && !portal)
+            let sigil = (self.spells && !portal)
                 .then(|| crate::spell_sigil::sigil(id, &e.info))
                 .flatten();
             // An aura's sign, where the client knows which spell played its script: newest first.
@@ -1858,11 +1909,11 @@ impl Particles {
                 }
             });
             // A Dirty Fighting mark is its picture lit as a sigil ([`crate::spell_marks`]).
-            let dirty = (self.spells && self.smoke && !portal)
+            let dirty = (self.spells && !portal)
                 .then(|| crate::spell_marks::mark(id))
                 .flatten();
             let look = match role {
-                _ if !self.smoke || portal => Look::Picture,
+                _ if portal || !self.smoke && dirty.is_none() && sigil.is_none() => Look::Picture,
                 _ if dirty.is_some() => Look::Sigil {
                     tint: crate::sparks::pack(crate::spell_marks::LIGHT),
                     shape: crate::spell_marks::SHAPE as u8,
@@ -1877,7 +1928,7 @@ impl Particles {
                 Role::Volume(k) => Look::Puff(k),
                 Role::Glow(g) if !eyes => Look::Glow(g),
                 Role::Beam if self.beams => Look::Beam,
-                _ => look_of(sprite, &e.info, shaped),
+                _ => look_of(sprite, &e.info, shaped && !crate::surge::is_picture(id)),
             };
             let look = match (tint, crate::sparks::mote(id)) {
                 (Some(tint), Some(mote)) => Look::Spark { tint, mote },
@@ -2089,6 +2140,9 @@ impl Particles {
         if syrup {
             self.syrup(driver, cell, offset, eye);
         }
+        if self.acid_bolts() && !portal {
+            self.acid_head(driver, cell, offset, eye);
+        }
         let arcing =
             !worn.is_empty() && stands.distance(eye) < crate::spell_lightning::WORN_DISTANCE;
         if arcing {
@@ -2207,6 +2261,148 @@ impl Particles {
         }
     }
 
+    /// Whether an Acid Stream is a head of liquid trailing its cloud ([`crate::spell_acid`]): with
+    /// the enhanced spell looks on every Effects Method but Original.
+    #[must_use]
+    pub fn acid_bolts(&self) -> bool {
+        self.spells && self.smoke && self.method.enhanced()
+    }
+
+    /// An Acid Stream's head of liquid where its glob flies ([`crate::spell_acid::head`]),
+    /// shrinking away as the glob fades.
+    fn acid_head(&mut self, driver: &MotionDriver, cell: u32, offset: Vec3, eye: Vec3) {
+        let Some(glob) = driver
+            .part_array
+            .parts
+            .first()
+            .filter(|p| crate::spell_acid::is_glob(driver) && !crate::body::part_hidden(p))
+        else {
+            return;
+        };
+        let frame = crate::body::part_affine(&glob.pos, glob.gfxobj_scale);
+        let scale = frame.matrix3.y_axis.length();
+        #[allow(clippy::cast_possible_truncation)] // a body's seed
+        let seed = std::ptr::from_ref(driver) as usize as u32;
+        let shows =
+            (1.0 - self.show.left_out()) * (1.0 - glob.material.map_or(0.0, |m| m.translucency));
+        let balls = crate::spell_acid::head(1.0, seed, self.clock);
+        for (k, (local, radius)) in (0u32..).zip(balls) {
+            let at = Vec3::from(frame.transform_point3a(local.into())) + offset;
+            self.external.push(Drawn {
+                sprite: crate::spell_acid::ACID[0],
+                transform: Affine3A::from_translation(at)
+                    * Affine3A::from_scale(Vec3::splat(radius * scale / ACID_SIZE)),
+                alpha: shows.clamp(0.0, 1.0),
+                cell,
+                distance: at.distance(eye),
+                light: false,
+                look: Look::Blob(crate::spell_acid::KIND),
+                age: 0.0,
+                seed: seed.wrapping_mul(31).wrapping_add(k),
+                group: self.gathered,
+            });
+        }
+    }
+
+    /// Steps the acid bolts' wakes to this frame and draws their puffs as acid cloud
+    /// ([`crate::spell_acid::puff`]); [`Self::wakes`] says which are marched.
+    fn acid_wakes(&mut self, eye: Vec3) {
+        use crate::spell_acid as sa;
+        let now = self.clock;
+        self.wakes.step(now);
+        for p in &self.wakes.puffs {
+            let age = p.age(now);
+            let (reach, alpha, drawn, lift) = sa::puff(p.reach, age);
+            let at = p.place(now) + Vec3::Z * lift;
+            let distance = at.distance(eye);
+            // Thinned as the eye comes into it, so a puff about the eye does not veil the view.
+            let alpha = alpha * crate::spell_fire::near(distance, reach);
+            if alpha <= 0.0 || distance > p.seen * self.detail {
+                continue;
+            }
+            let mut transform = Affine3A::from_scale_rotation_translation(
+                Vec3::splat(reach / crate::puffs::PUFF_SIZE),
+                glam::Quat::IDENTITY,
+                at,
+            );
+            // Its churn hangs in the air where the bolt left it. It carries no largest puff,
+            // which marks a wake for `puffs.wgsl`: it takes no lamps.
+            anchor(&mut transform, Vec3::ZERO);
+            self.external.push(Drawn {
+                sprite: sa::ACID[0],
+                transform,
+                alpha,
+                cell: p.cell,
+                distance,
+                light: false,
+                look: Look::Puff(crate::puffs::ACID),
+                age: drawn,
+                seed: p.seed,
+                group: sa::group(p.bolt, p.born),
+            });
+        }
+    }
+
+    /// Holds the acid spells' marched wakes among `puffs` to the nearest bolts
+    /// ([`crate::spell_acid::marched`]): the rest's puffs, and every bolt's off Volumetric,
+    /// are a card each ([`crate::puffs::WAKE`]), one run a bolt, thinned in a crowd
+    /// ([`crate::spell_acid::thinned`]).
+    fn wakes(&self, puffs: &mut Vec<Drawn>, eye: Vec3) {
+        use crate::spell_acid as sa;
+        let wake = |d: &Drawn| d.look == Look::Puff(crate::puffs::ACID) && d.sprite == sa::ACID[0];
+        // Each bolt's nearest puff, and its volumes' balls.
+        type Volumes = std::collections::BTreeMap<u32, Vec<(Vec3, f32)>>;
+        let mut bolts: std::collections::BTreeMap<u32, (f32, Volumes)> = Default::default();
+        for d in puffs.iter().filter(|d| wake(d)) {
+            let b = bolts
+                .entry(sa::bolt(d.group))
+                .or_insert((f32::MAX, Volumes::new()));
+            b.0 = b.0.min(d.distance);
+            let reach = d.transform.matrix3.x_axis.x * crate::puffs::PUFF_SIZE;
+            b.1.entry(d.group)
+                .or_default()
+                .push((d.transform.translation.into(), reach));
+        }
+        if bolts.is_empty() {
+            return;
+        }
+        let measured: Vec<(f32, f32)> = bolts
+            .values()
+            .map(|(near, volumes)| {
+                let share = self.crowd_view.map_or(0.0, |view| {
+                    volumes
+                        .values()
+                        .map(|balls| crate::puffs::screen_share(balls, eye, view))
+                        .sum()
+                });
+                (*near, share)
+            })
+            .collect();
+        let kept = sa::marched(&measured);
+        // ORDER-OK: only looked up.
+        let kept: HashMap<u32, bool> = bolts.into_keys().zip(kept).collect();
+        let mut cards = 0;
+        for d in puffs.iter_mut().filter(|d| wake(d)) {
+            let bolt = sa::bolt(d.group);
+            if !self.method.marched() || !kept.get(&bolt).copied().unwrap_or(false) {
+                d.look = Look::Puff(crate::puffs::WAKE);
+                d.group = bolt;
+                cards += 1;
+            }
+        }
+        let (keep, wider) = sa::thinned(cards);
+        if keep > 1 {
+            puffs.retain_mut(|d| {
+                if d.look != Look::Puff(crate::puffs::WAKE) {
+                    return true;
+                }
+                // Its reach alone: the rest of its transform carries where its churn is laid from.
+                d.transform.matrix3.x_axis.x *= wider;
+                d.seed.is_multiple_of(keep)
+            });
+        }
+    }
+
     /// The particles seen from `eye` inside `planes` (their cells' rectangles not empty, as
     /// `seen` says), far to near, at most [`MAX_PARTICLES`]; and the batches drawing them.
     pub fn collect(&mut self, eye: Vec3, planes: &[Vec4], seen: impl Fn(u32) -> bool) {
@@ -2315,6 +2511,17 @@ impl Particles {
                 {
                     continue;
                 }
+                // A font of energy lights round it, and its bursts are drawn as arcs of light
+                // ([`crate::surge`]).
+                if crate::surge::is_picture(id) && crate::surge::is_surge(&e.info) {
+                    let size = (sprite.reach * self.detail, sprite.half, sprite.bound);
+                    let body = (&h.driver, h.cell, Vec3::ZERO);
+                    let arcs = self.smoke && self.surges.picture.is_some();
+                    crate::surge::gather(body, e, size, (eye, planes), arcs, &mut self.surges);
+                    if arcs {
+                        continue;
+                    }
+                }
                 let eyes = h.shadow && is_eye(e, sprite.additive());
                 let light = sprite.additive() && is_light_sprite(&e.info) && !eyes;
                 let glow = if eyes { EYE_GLOW } else { 1.0 };
@@ -2350,12 +2557,14 @@ impl Particles {
                     Look::Beam
                 } else if h.beacon.is_some() && self.beacons {
                     Look::Beacon(crate::beacons::WISP)
-                } else if h.beacon.is_some() {
+                } else if h.beacon.is_some() || h.fall {
+                    // A waterfall's sheet and mist are never a volume.
                     Look::Picture
                 } else {
-                    blob_of(id)
-                        .filter(|_| self.smoke)
-                        .map_or_else(|| look_of(sprite, &e.info, self.smoke), Look::Blob)
+                    blob_of(id).filter(|_| self.smoke).map_or_else(
+                        || look_of(sprite, &e.info, self.smoke && !crate::surge::is_picture(id)),
+                        Look::Blob,
+                    )
                 };
                 let spray = jet
                     && matches!(look, Look::Picture | Look::Veil)
@@ -2541,6 +2750,7 @@ impl Particles {
         self.embers(eye);
         self.lava_sparks(eye);
         self.rolling_trails(eye);
+        self.acid_wakes(eye);
         for d in std::mem::take(&mut self.external) {
             self.live += 1;
             let at = Vec3::from(d.transform.translation);
@@ -2580,6 +2790,7 @@ impl Particles {
         }
         self.snow = (0, crate::rime::shed(self.snow.0, self.snow.1));
         self.ease(&mut puffs, eye);
+        self.wakes(&mut puffs, eye);
         // The nearest body first, whose balls hide the rest's.
         // ORDER-OK: looked up by group, never iterated.
         let mut near: HashMap<u32, f32> = HashMap::new();
@@ -2661,8 +2872,10 @@ impl Particles {
         while k < liquid {
             let id = self.drawn[k].sprite;
             let mist = laid(self.drawn[k].look);
-            // A spell's heat is light, added whatever its card's picture draws as.
-            let heat = matches!(self.drawn[k].look, Look::Heat { .. } | Look::Beam);
+            // A spell's heat is light, added whatever its card's picture draws as; so is a glint
+            // of ice.
+            let lit = |l: Look| matches!(l, Look::Heat { .. } | Look::Beam | Look::Flake(_));
+            let heat = lit(self.drawn[k].look);
             // An armour spell's panel lies as it is placed, never turned to the eye.
             let shard = matches!(self.drawn[k].look, Look::Shard { .. });
             let sigil = matches!(self.drawn[k].look, Look::Sigil { .. });
@@ -2672,7 +2885,7 @@ impl Particles {
             while end < liquid
                 && (self.drawn[end].sprite == id || dust && self.drawn[end].look == Look::Mote)
                 && laid(self.drawn[end].look) == mist
-                && matches!(self.drawn[end].look, Look::Heat { .. } | Look::Beam) == heat
+                && lit(self.drawn[end].look) == heat
                 && matches!(self.drawn[end].look, Look::Shard { .. }) == shard
                 && matches!(self.drawn[end].look, Look::Sigil { .. }) == sigil
             {
@@ -2748,6 +2961,7 @@ impl Particles {
             u32::try_from(self.instances.len()).unwrap_or(0) - first,
         );
         self.strike_segments();
+        crate::surge::records(self);
         self.rolling_lamps();
         self.cpu_ms += started.elapsed().as_secs_f64() * 1e3;
     }
@@ -2760,8 +2974,21 @@ impl Particles {
         let Some(view_proj) = self.crowd_view else {
             return;
         };
+        // Dust and whirls are summed whole on every method ([`crate::light_vapour`]), outside the
+        // budget; `diagnose.txt`'s `dustcards` draws them as cards.
+        let whole = |k: u8| crate::light_vapour::KINDS.contains(&k);
+        if !crate::diagnose::get().dust_cards {
+            self.eased.extend(puffs.iter().filter_map(|d| match d.look {
+                Look::Puff(k) if whole(k) => Some((d.group, k)),
+                _ => None,
+            }));
+        }
         let kind = |d: &Drawn| match d.look {
-            Look::Puff(k) if crate::crowding::weight(k).is_some() => Some((d.group, k)),
+            // Snow is drawn light whatever the crowd ([`crate::lobes`]).
+            Look::Puff(k) if crate::lobes::light(k) => None,
+            Look::Puff(k) if crate::crowding::weight(k).is_some() && !whole(k) => {
+                Some((d.group, k))
+            }
             _ => None,
         };
         let mut of: std::collections::BTreeMap<(u32, u8), Vec<(Vec3, f32)>> = Default::default();
@@ -3642,6 +3869,33 @@ impl Particles {
                     group,
                 });
             };
+            // Its snowflakes, as a frost elemental's snow: each a point of ice, as faint as its
+            // picture is, that now and then catches the light.
+            for p in e.live() {
+                let s = seed_of(p);
+                let q = p.frame.origin;
+                let flake = Vec3::new(q.x, q.y, q.z) + offset;
+                let far = flake.distance(eye);
+                let shown = (1.0 - p.translucency).clamp(0.0, 1.0);
+                if shown <= 0.01 || far / p.scale > sprite.reach * self.detail {
+                    continue;
+                }
+                let group = self.gathered;
+                let point = sf::point(s, scale, far);
+                glow(
+                    Look::Flake(0),
+                    point,
+                    shown,
+                    flake,
+                    &mut self.external,
+                    group,
+                );
+                let flare = sf::sparkle(s, self.clock) * shown;
+                if flare > 0.02 && far < sf::SPARKLE_FAR {
+                    let r = (sf::SPARKLE_SIZE * scale).max(far * sf::SPARKLE_LEAST);
+                    glow(Look::Flake(1), r, flare, flake, &mut self.external, group);
+                }
+            }
             let mut speed = Vec3::ZERO;
             // One star a body: its first stream lights it.
             if stream && !lit {
@@ -3654,28 +3908,32 @@ impl Particles {
                     }
                 }
                 self.heads.insert(seed, (at, self.clock));
-                let (r, strength) = sf::core(scale, seed, self.clock);
                 let group = self.gathered;
-                // Its light shines out through the ice: drawn at the star's face toward the eye.
-                let face = at
-                    + (eye - at).normalize_or(Vec3::Z)
-                        * (sf::FACE * scale).min(at.distance(eye) / 3.0);
-                glow(
-                    heat(sf::WHITE, sf::HALO_STRENGTH * strength),
-                    sf::HALO_SIZE * scale,
-                    1.0,
-                    face,
-                    &mut self.external,
-                    group,
-                );
-                glow(
-                    heat(sf::WHITE, strength),
-                    r,
-                    1.0,
-                    face,
-                    &mut self.external,
-                    group,
-                );
+                // With the lamps lit its clear star glows with its own light from inside
+                // (`fs_ice`). Without them a ball of light shines out through the ice, drawn at the
+                // star's face toward the eye.
+                if !self.lamps_lit {
+                    let (r, strength) = sf::core(scale, seed, self.clock);
+                    let face = at
+                        + (eye - at).normalize_or(Vec3::Z)
+                            * (sf::FACE * scale).min(at.distance(eye) / 3.0);
+                    glow(
+                        heat(sf::WHITE, sf::HALO_STRENGTH * strength),
+                        sf::HALO_SIZE * scale,
+                        1.0,
+                        face,
+                        &mut self.external,
+                        group,
+                    );
+                    glow(
+                        heat(sf::WHITE, strength),
+                        r,
+                        1.0,
+                        face,
+                        &mut self.external,
+                        group,
+                    );
+                }
                 for (g, shows) in sf::glints(scale, seed, self.clock) {
                     if shows > 0.02 {
                         let p =
@@ -5081,6 +5339,9 @@ pub fn prepare_sprite(
 ) {
     if engine.particles.sprites.contains_key(&gfx.0) {
         return;
+    }
+    if crate::surge::is_picture(gfx.0) {
+        crate::surge::prepare(engine);
     }
     // A ring's hoop is drawn as its band is.
     if let Some((band, step)) = crate::spell_ring::hoop_of(gfx.0) {

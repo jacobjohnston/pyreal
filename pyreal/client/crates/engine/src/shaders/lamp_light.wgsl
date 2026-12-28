@@ -104,6 +104,27 @@ var<private> lamp_wet: f32 = 0.0;
 var<private> lamp_film_n: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
 const LAMP_WET_LEAST: f32 = 0.01;
 
+// The lamps object `own` carries itself, as its clear body shows them from inside: each one's
+// colour, its brightest channel one, by how much of its light it has left.
+fn lamp_within(own: u32, depth: f32, px: vec2<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let cluster = cluster_of(px, depth);
+    if (cluster == 0xFFFFFFFFu) {
+        return sum;
+    }
+    let count = cluster_counts[cluster];
+    for (var k = 0u; k < count; k++) {
+        let l = lamps[cluster_lamps[cluster * CLUSTER_MOST + k]];
+        if ((l.object & 0xFFFFFFu) != own) {
+            continue;
+        }
+        let retail = lamp_retail(l);
+        let top = max(retail.r, max(retail.g, retail.b));
+        sum += retail / max(top, 1e-4) * saturate(top);
+    }
+    return sum;
+}
+
 fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3<f32>,
               bits: u32, depth: f32, px: vec2<f32>, traced: bool) -> LampLight {
     var out: LampLight;

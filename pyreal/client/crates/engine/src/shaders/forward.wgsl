@@ -467,6 +467,12 @@ const ICE_F0: f32 = 0.018;
 const ICE_F90: f32 = 0.25;
 // The night ice: its body glowing at this many times the world's light by night.
 const ICE_NIGHT_GLOW: f32 = 40.0;
+// How brightly a moving clear body glows with the light it carries inside (a Frost Bolt's star),
+// on screen by day and by night alike, and how far that light is paled toward white.
+const ICE_WITHIN: f32 = 0.45;
+const ICE_WITHIN_PALE: f32 = 0.6;
+// How much of that glow a face turned edge-on to the eye keeps, so its facets still read.
+const ICE_WITHIN_EDGE: f32 = 0.55;
 // That glow's colour, deep where thick and paler where thin (render-hifi's, linear).
 const ICE_GLOW_DEEP: vec3<f32> = vec3<f32>(0.00004, 0.0154, 0.105);
 const ICE_GLOW_PALE: vec3<f32> = vec3<f32>(0.0014, 0.237, 0.547);
@@ -637,6 +643,14 @@ fn fs_ice(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
         let own = pic_rgb * light_in * 0.31831
             + glow_of(pic_rgb, select(m.emissive.x, 0.0, (m.flags & M_NIGHT_GLOW) != 0u));
         body = mix(body, own * pre, milk);
+        // One that moves with a light of its own (a Frost Bolt's star) glows with it from inside,
+        // evenly under its faces.
+        if (has(F_LAMPS) && in.object != 0u && (in.fade >> 31u) != 0u) {
+            let within = lamp_within(in.object - 1u, depth, px);
+            let lit = max(within.r, max(within.g, within.b));
+            body += mix(within, vec3<f32>(lit), ICE_WITHIN_PALE) * ICE_WITHIN
+                * mix(ICE_WITHIN_EDGE, 1.0, cos_v);
+        }
     }
     // What of the world behind comes through, which came through the air already.
     let behind = seen * through * (1.0 - milk);

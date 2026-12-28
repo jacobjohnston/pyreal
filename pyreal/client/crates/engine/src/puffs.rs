@@ -52,6 +52,9 @@ pub const WISP: u8 = 11;
 /// A Shadow heritage's crown smoke ([`crown_of`]): thin dark threads rising from the head, curling
 /// and thinning as they go, laid over what is behind them. `shaders/smoke.wgsl` marches it.
 pub const CROWN: u8 = 12;
+/// An acid spell's wake drawn light ([`crate::spell_acid`]): each puff a soft card of the acid
+/// cloud's glowing green, summed along the view in closed form, not marched.
+pub const WAKE: u8 = 13;
 /// Each kind's name, by its number.
 ///
 /// Each kind is marched by a pipeline of its own (`puffs.wgsl`'s `PUFF_ONLY`), the others' code left
@@ -59,9 +62,9 @@ pub const CROWN: u8 = 12;
 /// elemental's snow in it reset an integrated Radeon (Vega), and a grate's fume an RX 6800 the moment
 /// it came into view (the Castle of Baron Nuvillus's grates). A portal marched by it took an Intel
 /// Arc 140V 15 ms at 1920x1080, and under 1 ms alone.
-pub const KIND_NAMES: [&str; 13] = [
+pub const KIND_NAMES: [&str; 14] = [
     "acid", "steam", "frost", "smoke", "dust", "vortex", "snow", "portal", "haze", "gas", "fume",
-    "wisp", "crown",
+    "wisp", "crown", "wake",
 ];
 
 /// Every kind, by its number.
@@ -303,6 +306,9 @@ pub fn placed_kind(
     gfx: DataId,
     e: &pyreal_animation::data::ParticleEmitterInfo,
 ) -> Option<u8> {
+    if crate::surge::is_picture(gfx.0) {
+        return None;
+    }
     let g = decode::<pyreal_assets::GfxObj>(store, DbType::GfxObj, gfx)?;
     let additive = g.surfaces.iter().any(|s| {
         decode::<pyreal_assets::Surface>(store, DbType::Surface, *s)

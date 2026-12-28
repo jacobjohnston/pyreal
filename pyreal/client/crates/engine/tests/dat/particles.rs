@@ -2821,3 +2821,35 @@ fn a_festival_stones_blue_lights_are_soft_balls() {
         assert_eq!(kind(0x0100_10ED), Some(GlowKind::Star));
     }
 }
+
+/// An Acid Stream (setup 0x020003F6) flies as retail's glob and streams its bubbles by the metre
+/// (0x3200018D to 0x3200018F, by its level): its cloud. Its impact (0x32000162 to 0x32000164)
+/// bursts in liquid. Torrential Acid's strike (0x320004C0) streams another picture and stays
+/// retail's. In each era.
+#[test]
+fn an_acid_stream_is_a_glob_streaming_bubbles() {
+    use pyreal_engine::particles::sprite_of;
+    use pyreal_engine::spell_acid::{liquid, stream, GLOB};
+    for store in [
+        pyreal_dat::testing::open_store_or_fail(),
+        pyreal_dat::testing::open_classic_store_or_fail(),
+        pyreal_dat::testing::open_launch_store_or_fail(),
+    ] {
+        let assets = DatAnimAssets::new(Arc::new(store));
+        let glob = assets.setup(DataId(0x0200_03F6)).expect("the glob");
+        assert_eq!(glob.parts, [DataId(GLOB)]);
+        let emitter = |id: u32| assets.emitter_info(DataId(id)).expect("the emitter");
+        for id in 0x3200_018D..=0x3200_018F {
+            let e = emitter(id);
+            assert!(stream(sprite_of(&e).0, &e), "{id:#010X}");
+        }
+        for id in 0x3200_0162..=0x3200_0164 {
+            let e = emitter(id);
+            let picture = sprite_of(&e).0;
+            assert!(liquid(picture, &e) && !stream(picture, &e), "{id:#010X}");
+        }
+        if let Some(e) = assets.emitter_info(DataId(0x3200_04C0)) {
+            assert!(!liquid(sprite_of(&e).0, &e));
+        }
+    }
+}

@@ -787,10 +787,12 @@ impl Bridge {
             drawn.creature = o.is_creature;
             let block = o.sim.position.as_ref().map(|p| p.cell.landblock().0);
             drawn.block = block.filter(|_| !o.is_player && o.sim.parent.is_none());
-            // Hidden as its parts are: a spell piece's model goes at its impact.
+            // Hidden as its parts are: a spell piece's model goes at its impact, and an Acid
+            // Stream's glob gives way to its head of liquid.
+            let glob = engine.particles.acid_bolts() && pyreal_engine::spell_acid::is_glob(&driver);
             let whole = setup
                 .filter(|_| drawn.skinned.is_none() && !o.is_player && o.sim.parent.is_none())
-                .filter(|_| !pyreal_engine::body::whole_hidden(&driver))
+                .filter(|_| !glob && !pyreal_engine::body::whole_hidden(&driver))
                 .and_then(|s| {
                     let mesh = loader.pack_object_for(
                         engine,
@@ -1290,8 +1292,10 @@ impl Bridge {
             .unwrap_or_default();
         // A Syrup Elemental's boulders give way to its liquid ([`pyreal_engine::syrup`]).
         let syrup = engine.particles.smoke && pyreal_engine::syrup::is_syrup(driver);
+        // An Acid Stream's glob gives way to its head of liquid ([`pyreal_engine::spell_acid`]).
+        let glob = engine.particles.acid_bolts() && pyreal_engine::spell_acid::is_glob(driver);
         (0..driver.part_array.parts.len())
-            .map(|k| syrup || u16::try_from(k).is_ok_and(|k| named.contains(&k)))
+            .map(|k| syrup || glob || u16::try_from(k).is_ok_and(|k| named.contains(&k)))
             .collect()
     }
 

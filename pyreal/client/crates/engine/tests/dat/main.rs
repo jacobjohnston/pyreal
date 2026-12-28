@@ -23,6 +23,7 @@ mod rolling_death;
 mod scroll;
 mod snowed;
 mod sun_steps;
+mod surge;
 mod variants;
 mod waypoint_beacon;
 mod wet;
