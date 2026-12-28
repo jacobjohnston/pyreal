@@ -610,6 +610,7 @@ mod kept_appraisals;
 mod patch_1999;
 mod patch_before_entry;
 mod patch_rebuild;
+mod published_rebuild;
 mod recall_places;
 mod teleport_arrival;
 mod travel_rounds;
@@ -815,6 +816,31 @@ fn the_wide_screen_view_reaches_the_next_world_and_a_script_sets_it() {
         Some((WIDE_SCREEN_VIEW, PrefValue::Bool(true)))
     );
     assert!(next().render.wide_view);
+    store::clear();
+}
+
+/// A script sets Effects Method by name or by number, and setting another option afterwards
+/// leaves it: the carry-over of an old profile is the profile load's alone.
+#[test]
+fn a_script_sets_effects_method_and_a_later_setting_leaves_it() {
+    use pyreal_client_contract::options::{effects_method as m, names, store};
+    use pyreal_client_contract::PrefValue;
+    store::init();
+    assert_eq!(
+        scripted_preference("Display.EffectsMethod=Volumetric"),
+        Some((names::EFFECTS_METHOD, PrefValue::Int(m::VOLUMETRIC)))
+    );
+    assert_eq!(m::method(), m::VOLUMETRIC);
+    assert_eq!(
+        scripted_preference("Render.WideScreenView=True").map(|p| p.0),
+        Some(crate::render_prefs::WIDE_SCREEN_VIEW)
+    );
+    assert_eq!(m::method(), m::VOLUMETRIC);
+    assert_eq!(
+        scripted_preference("Display.EffectsMethod=0"),
+        Some((names::EFFECTS_METHOD, PrefValue::Int(m::ORIGINAL)))
+    );
+    assert_eq!(scripted_preference("Display.EffectsMethod=7"), None);
     store::clear();
 }
 

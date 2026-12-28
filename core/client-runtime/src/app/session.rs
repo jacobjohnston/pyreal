@@ -1,6 +1,7 @@
 //! Login queues, character sessions, and host state.
 
 use super::*;
+use crate::selection_geometry::SceneSelectionPhysics;
 
 impl<S: Shell> App<S> {
     /// Apply the environment-control message's local visual and sound effects.
@@ -992,7 +993,11 @@ impl<S: Shell> App<S> {
                                                 ddd: &mut self.ddd,
                                                 generation: &mut self.store_generation,
                                             },
-                                            std::sync::Arc::new(fresh),
+                                            // The world's published records stay over it.
+                                            std::sync::Arc::new(match &self.published {
+                                                Some(p) => p.lay(fresh),
+                                                None => fresh.without_published(),
+                                            }),
                                         );
                                         tables_stale = true;
                                     }
@@ -1474,11 +1479,12 @@ impl<S: Shell> App<S> {
         } else {
             self.ddd.target().map(|t| t.dir().clone())
         };
-        crate::world_overlay::lay_folder(
+        let (store, refused) = crate::world_overlay::lay_folder(
             base,
             dir.as_ref(),
             &crate::world_overlay::blocklist(&self.cfg),
-        )
+        );
+        (self.with_published(store), refused)
     }
 
     /// Make `fresh`, the data files reopened after a patch, the store every reader of this
@@ -1816,17 +1822,22 @@ impl<S: Shell> App<S> {
                 &mut self.objects.world,
                 self.present.size(),
             );
-            let (geometry, radius) = self.current_selection_geometry();
+            let (origin, radius) = self.selection_origin();
             self.interaction.last_use_time = now;
             let inter = &mut self.interaction;
             let hud = &mut self.hud;
             let positions_accepted = self.objects.stats.player_positions_accepted;
-            let arrived =
-                self.objects
-                    .apply_event_with_dispatch(&event, now, &mut |world, notice| {
-                        inter.dispatch_object_notice(world, notice.clone(), &geometry, radius, now);
-                        object_panel_notice(shell, hud, inter, world, &notice);
-                    });
+            let arrived = self.objects.apply_event_with_dispatch(
+                &event,
+                now,
+                &mut |world, presences, notice| {
+                    let geometry = |world: &pyreal_client_model::World| {
+                        SceneSelectionPhysics::of(origin.as_ref(), presences, world)
+                    };
+                    inter.dispatch_object_notice(world, notice.clone(), geometry, radius, now);
+                    object_panel_notice(shell, hud, inter, world, &notice);
+                },
+            );
             // A public description update forces a synchronous object-description Control enqueue. Preserve that
             // boundary: it reaches Session before queued notice delivery, released arrivals, or
             // the next admitted object message. Packet serialization retains the packet controller's
@@ -1904,10 +1915,10 @@ impl<S: Shell> App<S> {
             }
             self.answer_plugin_audit(&event);
             self.interaction.last_use_time = now;
-            // Only an interface message reads it.
+            // Only an item's removal reads it.
             let geometry = event
                 .ui_body()
-                .is_some()
+                .is_some_and(|(op, _)| op == pyreal_protocol::Opcode::ITEM_SERVER_SAYS_REMOVE)
                 .then(|| self.current_selection_geometry());
             let hud = &mut self.hud;
             crate::interaction::apply_events_at_boundary(

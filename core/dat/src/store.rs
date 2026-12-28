@@ -60,6 +60,10 @@ pub struct RetailDatStore {
     /// The world's overlay folder, once [`Self::with_overlay`] has laid it over the world files:
     /// the high-resolution file takes its overlay from here when it is granted.
     overlay: Option<(crate::overlay::OverlayDir, Option<String>)>,
+    /// The folder of the records the world publishes apart from its data patch, once
+    /// [`Self::with_published`] has laid it: the high-resolution file takes its layer from here
+    /// when it is granted.
+    published: Option<(crate::overlay::OverlayDir, Option<String>)>,
 }
 
 /// Presentation records kept beside the world's files. Portal slots are independent; attaching
@@ -128,6 +132,7 @@ impl RetailDatStore {
             companions: DatCompanions::default(),
             client_dir: Some(client_dir.to_path_buf()),
             overlay: None,
+            published: None,
         })
     }
 
@@ -168,6 +173,7 @@ impl RetailDatStore {
             companions: DatCompanions::default(),
             client_dir: None,
             overlay: None,
+            published: None,
         })
     }
 
@@ -274,6 +280,7 @@ impl RetailDatStore {
             companions: DatCompanions::default(),
             client_dir: None,
             overlay: None,
+            published: None,
         })
     }
 
@@ -354,6 +361,7 @@ impl RetailDatStore {
             companions: DatCompanions::default(),
             client_dir: None,
             overlay: None,
+            published: None,
         })
     }
 
@@ -427,6 +435,7 @@ impl RetailDatStore {
             companions: DatCompanions::default(),
             client_dir: None,
             overlay: None,
+            published: None,
         })
     }
 
@@ -482,6 +491,7 @@ impl RetailDatStore {
             companions: DatCompanions::default(),
             client_dir: None,
             overlay: None,
+            published: None,
         })
     }
 
@@ -521,6 +531,7 @@ impl RetailDatStore {
             companions: DatCompanions::default(),
             client_dir: None,
             overlay: None,
+            published: None,
         }
     }
 
@@ -552,6 +563,14 @@ impl RetailDatStore {
                 Err(crate::overlay::OverlayError::Dat(e)) => return Err(e),
                 // A refused overlay leaves the file as it is; the world's other files have
                 // already been checked against the same folder.
+                Err(_) => {}
+            }
+        }
+        if let Some((dir, key)) = &self.published {
+            match dir.layer_over(ModernDat::HighRes, &file, key.as_deref()) {
+                Ok(Some(l)) => file = Arc::new(file.with_published(Arc::new(l))),
+                Ok(None) => {}
+                Err(crate::overlay::OverlayError::Dat(e)) => return Err(e),
                 Err(_) => {}
             }
         }
@@ -669,6 +688,104 @@ impl RetailDatStore {
         }
         self.overlay = None;
         self
+    }
+
+    /// This store with the records in `dir`, which a world publishes apart from its data patch,
+    /// laid over the world's own files above their overlay: each file reads a record the folder's
+    /// container for it holds before anything beneath. The containers are overlay containers
+    /// ([`crate::overlay`]) made against these files, and `world_key`, when given, is the name
+    /// they must carry. The other era's files beside the world never carry them.
+    ///
+    /// # Errors
+    /// The first container that is refused or will not open; the store is then unchanged.
+    pub fn with_published(
+        mut self,
+        dir: &crate::overlay::OverlayDir,
+        world_key: Option<&str>,
+    ) -> Result<Self, crate::overlay::OverlayError> {
+        let alias = Arc::ptr_eq(&self.local, &self.portal);
+        let lay = |slot: &Arc<DatFile>,
+                   target: ModernDat|
+         -> Result<Option<Arc<DatFile>>, crate::overlay::OverlayError> {
+            Ok(dir
+                .layer_over(target, slot, world_key)?
+                .map(|l| Arc::new(slot.with_published(Arc::new(l)))))
+        };
+        let portal = lay(&self.portal, ModernDat::Portal)?;
+        let cell = lay(&self.cell, ModernDat::Cell)?;
+        let local = if alias {
+            None
+        } else {
+            lay(&self.local, ModernDat::Local)?
+        };
+        let highres = match self.highres.get() {
+            Some(h) => lay(h, ModernDat::HighRes)?,
+            None => None,
+        };
+        // A file the folder holds no container for carries none from an earlier folder either.
+        let bare = |f: &Arc<DatFile>| {
+            if f.published().is_some() {
+                Arc::new(f.without_published())
+            } else {
+                Arc::clone(f)
+            }
+        };
+        self.portal = portal.unwrap_or_else(|| bare(&self.portal));
+        self.cell = cell.unwrap_or_else(|| bare(&self.cell));
+        self.local = if alias {
+            Arc::clone(&self.portal)
+        } else {
+            local.unwrap_or_else(|| bare(&self.local))
+        };
+        if let Some(h) = self.highres.get() {
+            let lock = OnceLock::new();
+            let _ = lock.set(highres.unwrap_or_else(|| bare(h)));
+            self.highres = lock;
+        }
+        self.published = Some((dir.clone(), world_key.map(str::to_owned)));
+        Ok(self)
+    }
+
+    /// This store with no published records over its files.
+    #[must_use]
+    pub fn without_published(mut self) -> Self {
+        let alias = Arc::ptr_eq(&self.local, &self.portal);
+        let bare = |f: &Arc<DatFile>| {
+            if f.published().is_some() {
+                Arc::new(f.without_published())
+            } else {
+                Arc::clone(f)
+            }
+        };
+        self.portal = bare(&self.portal);
+        self.cell = bare(&self.cell);
+        self.local = if alias {
+            Arc::clone(&self.portal)
+        } else {
+            bare(&self.local)
+        };
+        if let Some(h) = self.highres.get() {
+            let lock = OnceLock::new();
+            let _ = lock.set(bare(h));
+            self.highres = lock;
+        }
+        self.published = None;
+        self
+    }
+
+    /// The folder of the world's published records, when one is laid over this store.
+    #[must_use]
+    pub fn published_dir(&self) -> Option<&crate::overlay::OverlayDir> {
+        self.published.as_ref().map(|(d, _)| d)
+    }
+
+    /// Whether any of the world's files reads published records.
+    #[must_use]
+    pub fn has_published(&self) -> bool {
+        self.portal.published().is_some()
+            || self.cell.published().is_some()
+            || self.local.published().is_some()
+            || self.highres.get().is_some_and(|h| h.published().is_some())
     }
 
     /// The world's overlay folder, when one is laid over this store.
@@ -958,6 +1075,14 @@ fn reload_one(slot: &mut Arc<DatFile>) -> Result<(), DatError> {
     let fresh = match slot.layer() {
         Some(layer) => match layer.reopen_over(&fresh) {
             Ok(l) => Arc::new(fresh.layered(Arc::new(l))),
+            Err(crate::overlay::OverlayError::Dat(e)) => return Err(e),
+            Err(_) => fresh,
+        },
+        None => fresh,
+    };
+    let fresh = match slot.published_arc() {
+        Some(published) => match published.reopen_over(&fresh) {
+            Ok(l) => Arc::new(fresh.with_published(Arc::new(l))),
             Err(crate::overlay::OverlayError::Dat(e)) => return Err(e),
             Err(_) => fresh,
         },

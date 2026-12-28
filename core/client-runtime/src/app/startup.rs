@@ -120,6 +120,13 @@ impl<S: Shell> App<S> {
             }
         };
 
+        // What is kept of the records the world publishes over HTTP goes over the files too.
+        let published = super::published_records::PublishedRecords::for_run(&cfg);
+        let store = match &published {
+            Some(p) if p.keeps_any() => std::sync::Arc::new(p.lay((*store).clone())),
+            _ => store,
+        };
+
         // Step 9's connection, once the world's overlay is known to be one the client takes: a
         // world whose overlay it refuses at the start is never connected to, and the reason is
         // the session's end (client divergence CD-031).
@@ -348,6 +355,9 @@ impl<S: Shell> App<S> {
             weenie_lists: crate::weenie_list::WeenieLists::default(),
             served_pack: std::sync::Arc::default(),
             fetch_bytes: None,
+            fetch_body: None,
+            published,
+            published_lays: 0,
             art_pack_asked: None,
             art_pack_accepted: false,
             art_packs_declined: std::collections::BTreeSet::new(),
@@ -393,6 +403,7 @@ impl<S: Shell> App<S> {
             monitor: crate::monitor::Monitor::default(),
             kept_awake: crate::platform::keep_awake::KeptAwake::default(),
             perf_capture: None,
+            frame_cost: None,
             hitches: crate::hitch::HitchLog::new(hitch_ms),
             hitch_epoch: std::time::Instant::now(),
             hitch_world: false,
@@ -690,6 +701,8 @@ impl<S: Shell> App<S> {
             Ok(Some(ini)) => {
                 let (applied, ignored) = store::load(&ini);
                 tracing::debug!("user preferences: {applied} applied, {ignored} for other owners");
+                // A profile from before Effects Method takes its method, or today's preset.
+                pyreal_client_contract::options::effects_method::carry_over(&ini);
                 pyreal_client_contract::options::auto_quality::names_a_preset_option(
                     ini.entries.iter().map(|(k, _)| k.as_str()),
                 )

@@ -699,6 +699,56 @@ pub fn fetch_bytes(url: &str, most: u64, out: &mut dyn std::io::Write) -> Result
         .map_err(|e| format!("{url}: {e}"))
 }
 
+/// One of a world's published records, or their manifest, at `url`: at most `most` bytes, from an
+/// answer of `200` alone, with no redirect followed and no proxy asked. The client has already
+/// held the address to its rules (`pyreal_client_runtime::ac_overlay::address`): `https://`
+/// reaches the public internet or this machine, and plain `http://` is the game's own host.
+/// The connections are kept between calls, since a world's records are thousands of small files.
+///
+/// # Errors
+/// The address is no web address, the fetch failed, the server answered other than 200 or sent
+/// more than `most` bytes.
+pub fn fetch_published(url: &str, most: u64) -> Result<Vec<u8>, String> {
+    static PUBLIC: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    static DIRECT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    let public = match public_only(url) {
+        Ok(public) => public,
+        Err(_) if url.starts_with("http://") => false,
+        Err(e) => return Err(e),
+    };
+    let config = || {
+        ureq::Agent::config_builder()
+            .user_agent(concat!("Pyreal/", env!("CARGO_PKG_VERSION")))
+            .timeout_global(Some(std::time::Duration::from_secs(60)))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            // One connection kept for each record fetched at once.
+            .max_idle_connections_per_host(8)
+    };
+    let agent = if public {
+        PUBLIC.get_or_init(|| agent(config(), true))
+    } else {
+        DIRECT.get_or_init(|| config().proxy(None).build().into())
+    };
+    let mut resp = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    if resp.status() != 200 {
+        return Err(format!("{url} answered HTTP {}", resp.status()));
+    }
+    // ureq's limit refuses a body of exactly the limit.
+    resp.body_mut()
+        .with_config()
+        .limit(most.saturating_add(1))
+        .read_to_vec()
+        .map_err(|e| format!("{url}: {e}"))
+        .and_then(|body| {
+            if body.len() as u64 > most {
+                Err(format!("{url} sent more than {most} bytes"))
+            } else {
+                Ok(body)
+            }
+        })
+}
+
 /// What the desktop's plugin host is, and where it looks.
 #[derive(Debug, Clone, Default)]
 pub struct DesktopPlugins {
@@ -925,6 +975,16 @@ pub fn host_mut(app: &mut crate::app::CoreApp) -> Option<&mut PluginHost> {
         .map(|hook| &mut hook.host)
 }
 
+/// Have the installed host read the game's data through the application's files as they are now:
+/// the same files, with more of the world's published records over them. The plugins go on as
+/// they were.
+pub fn reread_game_data(app: &mut crate::app::CoreApp) {
+    let store = app.store.clone();
+    if let Some(host) = host_mut(app) {
+        host.set_game_data(Box::new(StoreData(store)));
+    }
+}
+
 /// Write every plugin store out, at shutdown.
 pub fn flush(app: &mut crate::app::CoreApp) {
     if let Some(hook) = app
@@ -1128,6 +1188,22 @@ mod tests {
         let to = "302 Found\r\nLocation: http://127.0.0.1:1/";
         let r = super::fetch_bytes(&serve(to, Vec::new()), 4, &mut Vec::new());
         assert!(r.as_ref().is_err_and(|e| e.contains("302")), "{r:?}");
+    }
+
+    #[test]
+    fn a_published_record_is_read_whole_from_a_200_and_never_past_its_size() {
+        let r = super::fetch_published(&serve("200 OK", b"record".to_vec()), 6);
+        assert_eq!(r.as_deref(), Ok(b"record".as_slice()));
+        let r = super::fetch_published(&serve("200 OK", vec![7; 50_000]), 6);
+        assert!(r.is_err(), "more than named");
+        let to = "302 Found\r\nLocation: http://127.0.0.1:1/";
+        let r = super::fetch_published(&serve(to, Vec::new()), 6);
+        assert!(r.as_ref().is_err_and(|e| e.contains("302")), "{r:?}");
+        let r = super::fetch_published(&serve("404 Not Found", Vec::new()), 6);
+        assert!(r.as_ref().is_err_and(|e| e.contains("404")), "{r:?}");
+        let private = super::fetch_published("https://10.0.0.1/overlay/manifest", 9);
+        assert!(private.is_err_and(|e| e.contains("private network")));
+        assert!(super::fetch_published("file:///etc/hosts", 9).is_err());
     }
 
     #[test]

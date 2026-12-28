@@ -233,6 +233,7 @@ impl<S: Shell> App<S> {
             self.cfg = cfg;
             self.apply_world_facts();
         }
+        self.begin_published_records();
         self.ddd = crate::world_overlay::patcher(&self.store, &self.cfg);
         // The screens before any world had no data check; this session waits for the server's.
         self.host_state.patch_finished = false;
@@ -445,6 +446,9 @@ impl<S: Shell> App<S> {
             tracing::info!("session ended: 0x8000 Disconnect to {sent} of {queued} connection(s)");
         }
         self.link = None;
+        if let Some(p) = self.published.as_mut() {
+            p.stop();
+        }
         // The password is not kept past its session.
         self.cfg.vg_password.clear();
         crate::net::link_status_holder::disconnected();

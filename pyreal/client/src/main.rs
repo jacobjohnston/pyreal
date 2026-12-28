@@ -291,6 +291,10 @@ fn run_with(
             pyreal_client::plugins::fetch_bytes(url, most, out)
         },
     ));
+    // The records a world publishes over HTTP, fetched while the session runs.
+    app.fetch_body = Some(std::sync::Arc::new(|url: &str, most: u64| {
+        pyreal_client::plugins::fetch_published(url, most)
+    }));
     if cfg_connect {
         app.fetch_world_published();
     }
@@ -427,6 +431,7 @@ fn run_with(
     } else if let Some(door) = door.as_mut() {
         app.state = pyreal_client_runtime::app::AppState::Running;
         let mut files = app.store_generation();
+        let mut lays = app.published_lays();
         let mut sessions = app.sessions_begun();
         loop {
             door.step(&mut app);
@@ -439,6 +444,15 @@ fn run_with(
             pyreal_client::translate::step(&mut app);
             pyreal_client::dreamweave_market::step(&mut app);
             reports.step(&mut app, Some(&*door));
+            // The same files with more of the world's published records over them: the plugins
+            // read through them and go on as they were.
+            let reopened = app.store_generation().wrapping_sub(files);
+            let laid = app.published_lays().wrapping_sub(lays);
+            lays = app.published_lays();
+            if reopened != 0 && reopened == laid {
+                files = app.store_generation();
+                pyreal_client::plugins::reread_game_data(&mut app);
+            }
             // A session on other data files gives the plugins those files and its world's policy.
             if app.store_generation() != files {
                 files = app.store_generation();

@@ -9,4 +9,5 @@ mod overlay_layers;
 mod overlay_revisions;
 mod overlay_storage;
 mod pre_tod_layout;
+mod published_layer;
 mod writer_limits;

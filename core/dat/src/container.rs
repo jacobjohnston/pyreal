@@ -375,6 +375,11 @@ pub struct FileIterations {
 /// world's overlay and above the file: a record the overlay neither holds nor deletes is the
 /// client's when the client layer holds it. The client's records are never in the file's
 /// iterations, and [`DatFile::base`] leaves them out.
+///
+/// And it may carry the records a world publishes apart from its data patch
+/// ([`DatFile::with_published`]), above the world's overlay: a record that layer holds is read
+/// before anything beneath it. It deletes nothing, is in none of the file's iterations, and
+/// [`DatFile::base`] leaves it out.
 #[derive(Debug, Clone)]
 pub struct DatFile {
     path: PathBuf,
@@ -390,6 +395,9 @@ pub struct DatFile {
     layer: Option<Arc<crate::overlay::Layer>>,
     /// The client's own records beneath the overlay, when it has them.
     client: Option<Arc<crate::overlay::Layer>>,
+    /// The records the world publishes apart from its data patch, above the overlay, when it has
+    /// them.
+    published: Option<Arc<crate::overlay::Layer>>,
     /// The file's identity as an overlay names its base, worked out once for this open of the
     /// file and shared by every view of it.
     identity: Arc<FileIdentity>,
@@ -485,6 +493,7 @@ impl DatFile {
             header_iteration: None,
             layer: None,
             client: None,
+            published: None,
             identity: Arc::default(),
         };
         if let Some(layout) = layout {
@@ -633,6 +642,7 @@ impl DatFile {
         Self {
             layer: Some(layer),
             client: self.client.clone(),
+            published: self.published.clone(),
             ..self.base()
         }
     }
@@ -656,6 +666,33 @@ impl DatFile {
         }
     }
 
+    /// This file with the records a world publishes apart from its data patch (`published`, a
+    /// layer built over this file, [`crate::overlay::Layer::over`]) above everything else it
+    /// carries, in place of any it had. Only a record the layer holds is its: its deletions and
+    /// iterations, if its container has any, are not read.
+    #[must_use]
+    pub fn with_published(&self, published: Arc<crate::overlay::Layer>) -> Self {
+        Self {
+            published: Some(published),
+            ..self.clone()
+        }
+    }
+
+    /// This file with no published records over it.
+    #[must_use]
+    pub fn without_published(&self) -> Self {
+        Self {
+            published: None,
+            ..self.clone()
+        }
+    }
+
+    /// The published records over this file, if any.
+    #[must_use]
+    pub fn published(&self) -> Option<&crate::overlay::Layer> {
+        self.published.as_deref()
+    }
+
     /// The client's records beneath this file's overlay, if any.
     #[must_use]
     pub fn client_layer(&self) -> Option<&crate::overlay::Layer> {
@@ -666,10 +703,21 @@ impl DatFile {
         self.client.clone()
     }
 
+    pub(crate) fn published_arc(&self) -> Option<Arc<crate::overlay::Layer>> {
+        self.published.clone()
+    }
+
     /// Whether the file holds `id` as the world reads it, leaving the client's own records out:
-    /// the overlay's records and deletions over the file's own.
+    /// the published records, then the overlay's records and deletions, over the file's own.
     #[must_use]
     pub fn world_contains(&self, id: DataId) -> bool {
+        if self
+            .published
+            .as_ref()
+            .is_some_and(|p| p.record(id).is_some())
+        {
+            return true;
+        }
         if let Some(layer) = &self.layer {
             if layer.record(id).is_some() {
                 return true;
@@ -694,6 +742,7 @@ impl DatFile {
             header_iteration: self.header_iteration,
             layer: None,
             client: None,
+            published: None,
             identity: Arc::clone(&self.identity),
         }
     }
@@ -785,10 +834,19 @@ impl DatFile {
         Ok(b)
     }
 
-    /// The directory entry for an id, if present: the overlay's when it holds the id, none when its
-    /// tombstones cover it, else the client's when it holds it, else the file's own.
+    /// The directory entry for an id, if present: the published one when that layer holds the id,
+    /// else the overlay's when it holds the id, none when its tombstones cover it, else the
+    /// client's when it holds it, else the file's own.
     #[must_use]
     pub fn entry(&self, id: DataId) -> Option<&BtEntry> {
+        if let Some(e) = self.published.as_ref().and_then(|p| p.record(id)) {
+            return Some(e);
+        }
+        self.entry_beneath(id)
+    }
+
+    /// [`Self::entry`], the published records left out.
+    fn entry_beneath(&self, id: DataId) -> Option<&BtEntry> {
         if let Some(layer) = &self.layer {
             if let Some(e) = layer.record(id) {
                 return Some(e);
@@ -819,7 +877,13 @@ impl DatFile {
                 })
                 .count()
         });
-        world + client
+        // The published records nothing beneath holds.
+        let published = self.published.as_ref().map_or(0, |p| {
+            p.records()
+                .filter(|(id, _)| self.entry_beneath(*id).is_none())
+                .count()
+        });
+        world + client + published
     }
 
     #[must_use]
@@ -832,8 +896,8 @@ impl DatFile {
         self.iter_entries().map(|(id, _)| id)
     }
 
-    /// Every entry, ascending by id: the overlay's merged over the client's, merged over the
-    /// file's own.
+    /// Every entry, ascending by id: the published records merged over the overlay's, merged over
+    /// the client's, merged over the file's own.
     pub fn iter_entries(&self) -> impl Iterator<Item = (DataId, &BtEntry)> + Send + '_ {
         type Entries<'a> = Box<dyn Iterator<Item = (DataId, &'a BtEntry)> + Send + 'a>;
         let own = self.dir.iter().map(|(k, v)| (DataId(*k), v));
@@ -844,23 +908,36 @@ impl DatFile {
                 client.records(),
             )),
         };
-        match &self.layer {
+        let world: Entries<'_> = match &self.layer {
             None => below,
             Some(layer) => Box::new(crate::overlay::merge(
                 below.filter(move |(id, _)| !layer.hides(*id) && layer.record(*id).is_none()),
                 layer.records(),
             )),
+        };
+        match &self.published {
+            None => world,
+            Some(published) => Box::new(crate::overlay::merge(
+                world.filter(move |(id, _)| published.record(*id).is_none()),
+                published.records(),
+            )),
         }
     }
 
-    /// The payload of one file, with the container's framing removed: the overlay's record when it
-    /// holds the id, not found when its tombstones cover it. With an overlay the `0xFFFF0001`
-    /// iteration list is the file's iterations and the overlay's together.
+    /// The payload of one file, with the container's framing removed: the published record when
+    /// that layer holds the id, else the overlay's record when it holds the id, not found when
+    /// its tombstones cover it. With an overlay the `0xFFFF0001` iteration list is the file's
+    /// iterations and the overlay's together; published records are in neither.
     ///
     /// A compressed entry would be inflated here; no retail file
     /// is stored compressed, so this reader parses the flag and refuses rather than carrying an
     /// inflate path that nothing can test.
     pub fn read(&self, id: DataId) -> Result<Vec<u8>, DatError> {
+        if let Some(published) = &self.published {
+            if published.record(id).is_some() {
+                return published.read(id);
+            }
+        }
         if let Some(layer) = &self.layer {
             if id == crate::divine::ITERATION_LIST {
                 return Ok(crate::iteration::encode(layer.iterations()));
