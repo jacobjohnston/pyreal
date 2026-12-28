@@ -229,7 +229,7 @@ pub const OPTIONS: [FidelityOption; 22] = [
         caption: "Enhanced Lighting",
         note: "Use realistic brightness for sunlight, skylight and lamps. Required for Shadows, \
                Shadow Distance, Global Illumination, Ambient Occlusion, Depth Mapping, God Rays, \
-               Bloom, Cloud Detail, Water Detail, Flowing Fountains, Animated Magma & Acid, HDR \
+               Bloom, enhanced clouds, Water Detail, Flowing Fountains, Animated Magma & Acid, HDR \
                Output and Ray-Traced Reflections. Disable this option to restore the original lighting.",
         needs: Needs::Nothing,
         inverted: true,
@@ -341,9 +341,155 @@ const ON: PrefValue = PrefValue::Bool(true);
 const OFF: PrefValue = PrefValue::Bool(false);
 
 /// What the quality presets set: each row a preference and its value in each preset, in
-/// [`PRESET_NAMES`] order. A box that names what stays on is off to keep it. God Rays stays at Low
-/// at most: the look it gives is the game's own. Landscape Smoothing is High wherever it is on.
+/// [`PRESET_NAMES`] order. A box that names what stays on is off to keep it. God Rays stays at
+/// Medium at most: the look it gives is the game's own. Landscape Smoothing is High wherever it is on.
 pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
+    (fidelity::SHADOWS, [OFF, OFF, OFF, ON, ON, ON]),
+    (
+        super::names::LANDSCAPE_DRAW_DISTANCE,
+        [
+            Int(3),
+            Int(3),
+            Int(11),
+            Int(TERRAIN_DEFAULT),
+            Int(48),
+            Int(127),
+        ],
+    ),
+    (fidelity::GLOBAL_ILLUMINATION, [OFF, OFF, ON, ON, ON, ON]),
+    (fidelity::AMBIENT_OCCLUSION, [OFF, OFF, ON, ON, ON, ON]),
+    (fidelity::NO_ANTI_ALIASING, [ON, ON, ON, OFF, OFF, OFF]),
+    (
+        fidelity::DEPTH_MAPPING,
+        [
+            Int(super::depth_mapping::OFF),
+            Int(super::depth_mapping::OFF),
+            Int(super::depth_mapping::LOW),
+            Int(super::depth_mapping::MEDIUM),
+            Int(super::depth_mapping::MEDIUM),
+            Int(super::depth_mapping::MEDIUM),
+        ],
+    ),
+    (
+        fidelity::GOD_RAYS,
+        [
+            Int(super::god_rays::OFF),
+            Int(super::god_rays::OFF),
+            Int(super::god_rays::MEDIUM),
+            Int(super::god_rays::MEDIUM),
+            Int(super::god_rays::MEDIUM),
+            Int(super::god_rays::MEDIUM),
+        ],
+    ),
+    (
+        fidelity::WATER_DETAIL,
+        [
+            Int(super::water_detail::OFF),
+            Int(super::water_detail::OFF),
+            Int(super::water_detail::HIGH),
+            Int(super::water_detail::HIGH),
+            Int(super::water_detail::HIGH),
+            Int(super::water_detail::HIGH),
+        ],
+    ),
+    (fidelity::NO_WIND, [ON, ON, ON, OFF, OFF, OFF]),
+    (fidelity::NO_SILK_COBWEBS, [ON, ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_WEAR_PATTERNS, [ON, ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_HIGH_RES_TEXTURES, [ON, ON, OFF, OFF, OFF, OFF]),
+    (
+        super::names::EFFECTS_METHOD,
+        [
+            Int(super::effects_method::ORIGINAL),
+            Int(super::effects_method::ORIGINAL),
+            Int(super::effects_method::ENHANCED),
+            Int(super::effects_method::ENHANCED),
+            Int(super::effects_method::ENHANCED),
+            Int(super::effects_method::VOLUMETRIC),
+        ],
+    ),
+    (
+        fidelity::NO_FLOWING_WATERFALLS,
+        [ON, ON, OFF, OFF, OFF, OFF],
+    ),
+    (fidelity::NO_FLOWING_FOUNTAINS, [ON, ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_ANIMATED_MAGMA, [ON, ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_LIGHT_BEAMS, [ON, ON, OFF, OFF, OFF, OFF]),
+    (
+        fidelity::NO_ENHANCED_SPELL_EFFECTS,
+        [ON, ON, OFF, OFF, OFF, OFF],
+    ),
+    (
+        fidelity::NO_ENHANCED_LIGHTING,
+        [ON, OFF, OFF, OFF, OFF, OFF],
+    ),
+    (fidelity::NO_ENHANCED_ASSETS, [ON, OFF, OFF, OFF, OFF, OFF]),
+    (
+        fidelity::LANDSCAPE_SMOOTHING,
+        [
+            Int(super::landscape_smoothing::OFF),
+            Int(super::landscape_smoothing::OFF),
+            Int(super::landscape_smoothing::HIGH),
+            Int(super::landscape_smoothing::HIGH),
+            Int(super::landscape_smoothing::HIGH),
+            Int(super::landscape_smoothing::HIGH),
+        ],
+    ),
+    (
+        super::names::PORTAL_STYLE,
+        [
+            Int(super::portal_style::ORIGINAL),
+            Int(super::portal_style::ORIGINAL),
+            Int(super::portal_style::ENHANCED),
+            Int(super::portal_style::ENHANCED),
+            Int(super::portal_style::ENHANCED),
+            Int(super::portal_style::ENHANCED),
+        ],
+    ),
+    (super::names::DETAILED_FACES, [OFF, OFF, OFF, ON, ON, ON]),
+    (
+        fidelity::GROUND_COVER_DRAW_DISTANCE,
+        [
+            Int(super::draw_distance::OFF),
+            Int(super::draw_distance::OFF),
+            Int(50),
+            Int(100),
+            Int(300),
+            Int(500),
+        ],
+    ),
+    (
+        fidelity::LIGHT_DRAW_DISTANCE,
+        [Int(50), Int(50), Int(150), Int(300), Int(500), Int(500)],
+    ),
+    (
+        fidelity::SHADOW_DISTANCE,
+        [Int(120), Int(120), Int(120), Int(200), Int(320), Int(500)],
+    ),
+    (
+        fidelity::OBJECT_DETAIL,
+        [Int(50), Int(50), Int(75), Int(150), Int(200), Int(300)],
+    ),
+    (
+        fidelity::RENDER_SCALE,
+        [
+            Int(100),
+            Int(50),
+            Int(DYNAMIC),
+            Int(DYNAMIC),
+            Int(DYNAMIC),
+            Int(100),
+        ],
+    ),
+    (
+        fidelity::DYNAMIC_RESOLUTION,
+        [Int(60), Int(60), Int(60), Int(60), Int(60), Int(60)],
+    ),
+];
+
+/// What the quality presets set in 0.6.1, the last release before Effects Method, row for row as
+/// [`PRESET_VALUES`] was then: a profile from that release that holds one of these is carried
+/// over to today's preset ([`super::effects_method::carry_over`]).
+pub const PRESET_VALUES_0_6_1: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
     (fidelity::SHADOWS, [OFF, OFF, OFF, ON, ON, ON]),
     (
         super::names::LANDSCAPE_DRAW_DISTANCE,
@@ -509,6 +655,14 @@ pub const LEFT_TO_THE_PLAYER: &[&str] = &[
     super::names::DISPLAY_KEEP_POINTER_ON_SCREEN,
 ];
 
+/// The boxes and the menu Effects Method stands in for ([`super::effects_method`]): on no page and
+/// in no preset, and registered still so a profile from before it reads.
+pub const RETIRED: &[&str] = &[
+    fidelity::NO_VOLUMETRIC_SMOKE,
+    fidelity::NO_LIVING_FLAMES,
+    fidelity::CLOUD_DETAIL,
+];
+
 /// One quality preset, by its place in [`PRESET_NAMES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Preset(pub usize);
@@ -543,6 +697,14 @@ impl Preset {
     #[must_use]
     pub fn in_use(self, read: impl Fn(&str) -> Option<PrefValue>) -> bool {
         PRESET_VALUES
+            .iter()
+            .all(|(name, values)| read(name).as_ref() == Some(&values[self.0]))
+    }
+
+    /// Whether `read` holds every value the preset set in 0.6.1 ([`PRESET_VALUES_0_6_1`]).
+    #[must_use]
+    pub fn in_use_0_6_1(self, read: impl Fn(&str) -> Option<PrefValue>) -> bool {
+        PRESET_VALUES_0_6_1
             .iter()
             .all(|(name, values)| read(name).as_ref() == Some(&values[self.0]))
     }
@@ -957,6 +1119,7 @@ mod tests {
                 fidelity::NAMES.contains(name)
                     || *name == super::super::names::LANDSCAPE_DRAW_DISTANCE
                     || *name == super::super::names::PORTAL_STYLE
+                    || *name == super::super::names::EFFECTS_METHOD
                     || *name == super::super::names::DETAILED_FACES,
                 "{name}"
             );
@@ -969,7 +1132,10 @@ mod tests {
             (fidelity::NO_ENHANCED_LIGHTING, PrefValue::Bool(true)),
             (fidelity::NO_ENHANCED_ASSETS, PrefValue::Bool(true)),
             (fidelity::NO_ENHANCED_SPELL_EFFECTS, PrefValue::Bool(true)),
-            (fidelity::NO_VOLUMETRIC_SMOKE, PrefValue::Bool(true)),
+            (
+                super::super::names::EFFECTS_METHOD,
+                Int(super::super::effects_method::ORIGINAL),
+            ),
             (fidelity::RENDER_SCALE, Int(100)),
         ] {
             assert!(
@@ -986,7 +1152,10 @@ mod tests {
             (fidelity::SHADOWS, PrefValue::Bool(false)),
             (fidelity::GLOBAL_ILLUMINATION, PrefValue::Bool(false)),
             (fidelity::NO_WIND, PrefValue::Bool(true)),
-            (fidelity::CLOUD_DETAIL, Int(super::super::cloud_detail::OFF)),
+            (
+                super::super::names::EFFECTS_METHOD,
+                Int(super::super::effects_method::ORIGINAL),
+            ),
             (fidelity::OBJECT_DETAIL, Int(50)),
             (fidelity::RENDER_SCALE, Int(50)),
             (fidelity::LIGHT_DRAW_DISTANCE, Int(50)),
@@ -1022,12 +1191,12 @@ mod tests {
         ] {
             assert!(low.contains(&(name, value.clone())), "{name} {value:?}");
         }
-        // No preset lights the air past Low: that is the look.
+        // No preset lights the air past Medium: that is the look.
         for p in PRESETS {
             for (name, v) in p.values() {
                 if name == fidelity::GOD_RAYS {
                     assert!(
-                        matches!(v, Int(i) if i <= super::super::god_rays::LOW),
+                        matches!(v, Int(i) if i <= super::super::god_rays::MEDIUM),
                         "{}",
                         p.name()
                     );
@@ -1037,7 +1206,7 @@ mod tests {
         let ultra = PRESETS[5].values();
         assert!(ultra.iter().all(|(name, v)| match find(name) {
             Some(o) => *v == PrefValue::Bool(!o.inverted),
-            None if *name == fidelity::GOD_RAYS => *v == Int(super::super::god_rays::LOW),
+            None if *name == fidelity::GOD_RAYS => *v == Int(super::super::god_rays::MEDIUM),
             None if *name == fidelity::CLOUD_DETAIL => *v == Int(super::super::cloud_detail::HIGH),
             None if *name == fidelity::WATER_DETAIL => *v == Int(super::super::water_detail::HIGH),
             None if *name == fidelity::RENDER_SCALE => *v == Int(100),
@@ -1048,6 +1217,9 @@ mod tests {
             None if *name == super::super::names::LANDSCAPE_DRAW_DISTANCE => *v == Int(127),
             None if *name == super::super::names::PORTAL_STYLE => {
                 *v == Int(super::super::portal_style::ENHANCED)
+            }
+            None if *name == super::super::names::EFFECTS_METHOD => {
+                *v == Int(super::super::effects_method::VOLUMETRIC)
             }
             None if *name == super::super::names::DETAILED_FACES => *v == PrefValue::Bool(true),
             None if *name == fidelity::LANDSCAPE_SMOOTHING => {
@@ -1064,6 +1236,9 @@ mod tests {
             }
             None if name == super::super::names::PORTAL_STYLE => {
                 Some(Int(super::super::portal_style::DEFAULT))
+            }
+            None if name == super::super::names::EFFECTS_METHOD => {
+                Some(Int(super::super::effects_method::DEFAULT))
             }
             None if name == super::super::names::DETAILED_FACES => Some(PrefValue::Bool(true)),
             None if name == fidelity::LANDSCAPE_SMOOTHING => {
@@ -1147,8 +1322,8 @@ mod tests {
                 [t.clone(), f.clone(), f.clone(), f.clone()],
             ),
             (fidelity::DEPTH_MAPPING, n([0, 2, 2, 2])),
-            (fidelity::GOD_RAYS, n([0, 1, 1, 1])),
-            (fidelity::CLOUD_DETAIL, n([0, 1, 2, 2])),
+            // Their Low was the default, left out of the profile, so it reads as today's Medium.
+            (fidelity::GOD_RAYS, n([0, 2, 2, 2])),
             (fidelity::WATER_DETAIL, n([0, 1, 2, 2])),
             (
                 fidelity::NO_WIND,
@@ -1162,11 +1337,9 @@ mod tests {
                 fidelity::NO_HIGH_RES_TEXTURES,
                 [t.clone(), f.clone(), f.clone(), f.clone()],
             ),
-            // Before Very Low, no preset set the enhanced effects: they stayed on.
-            (
-                fidelity::NO_VOLUMETRIC_SMOKE,
-                [f.clone(), f.clone(), f.clone(), f.clone()],
-            ),
+            // Before Very Low, no preset set the enhanced effects: they stayed on. The method is
+            // what such a profile is carried over to.
+            (super::super::names::EFFECTS_METHOD, n([1, 1, 1, 2])),
             (
                 fidelity::NO_FLOWING_WATERFALLS,
                 [f.clone(), f.clone(), f.clone(), f.clone()],
@@ -1177,10 +1350,6 @@ mod tests {
             ),
             (
                 fidelity::NO_ANIMATED_MAGMA,
-                [f.clone(), f.clone(), f.clone(), f.clone()],
-            ),
-            (
-                fidelity::NO_LIVING_FLAMES,
                 [f.clone(), f.clone(), f.clone(), f.clone()],
             ),
             (
@@ -1413,23 +1582,25 @@ mod tests {
         }
     }
 
-    /// The God Rays menu starts at Low, as the Medium preset has it, and the save leaves it out
-    /// until it is changed.
+    /// The God Rays menu starts at Medium, as the presets from Low up have it, and the save leaves
+    /// it out until it is changed.
     #[test]
-    fn the_god_rays_menu_starts_low_and_is_left_out_of_the_profile_until_chosen() {
-        use super::super::god_rays::{DEFAULT, LOW, OFF};
+    fn the_god_rays_menu_starts_at_medium_and_is_left_out_of_the_profile_until_chosen() {
+        use super::super::god_rays::{DEFAULT, LOW, MEDIUM, OFF};
         use crate::persist::preferences::UserPreferences;
         let empty = UserPreferences::parse("").expect("an empty profile");
-        assert_eq!(DEFAULT, LOW);
-        let low = PrefValue::Int(LOW);
-        assert!(left_out_of_save(fidelity::GOD_RAYS, &low, &empty));
-        assert!(!left_out_of_save(
-            fidelity::GOD_RAYS,
-            &PrefValue::Int(OFF),
-            &empty
-        ));
-        let named = UserPreferences::parse("[Fidelity]\r\nGodRays=Low\r\n").expect("reads");
-        assert!(!left_out_of_save(fidelity::GOD_RAYS, &low, &named));
+        assert_eq!(DEFAULT, MEDIUM);
+        let medium = PrefValue::Int(MEDIUM);
+        assert!(left_out_of_save(fidelity::GOD_RAYS, &medium, &empty));
+        for other in [OFF, LOW] {
+            assert!(!left_out_of_save(
+                fidelity::GOD_RAYS,
+                &PrefValue::Int(other),
+                &empty
+            ));
+        }
+        let named = UserPreferences::parse("[Fidelity]\r\nGodRays=Medium\r\n").expect("reads");
+        assert!(!left_out_of_save(fidelity::GOD_RAYS, &medium, &named));
     }
 
     /// Bloom starts at Medium, which the save leaves out until it is changed, and no quality preset

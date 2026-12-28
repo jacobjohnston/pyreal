@@ -22,6 +22,17 @@ fn every_module_validates() {
     let early = source::forward_early();
     assert!(early.contains("@early_depth_test(less_equal)\nfn fs_blob("));
     validate("forward with early depth", &early);
+    validate(
+        "forward with the acid cards",
+        &pyreal_engine::acid_cards::with(&source::forward()),
+    );
+    for early in [false, true] {
+        let light = pyreal_engine::blobs_light::with(&source::forward(), early);
+        validate("forward with the light liquid", &light);
+        // As the renderer builds it.
+        let both = pyreal_engine::acid_cards::with(&light);
+        validate("forward with the light liquid and the acid cards", &both);
+    }
     validate("lighting", &source::lighting());
     validate("dry lighting", &source::lighting_dry());
     validate("roofs", &source::roofs());
@@ -35,6 +46,7 @@ fn every_module_validates() {
     validate("lamp_rays", &source::lamp_rays());
     validate("gtao", &source::gtao());
     validate("clouds", &source::clouds());
+    validate("cloud dome", &pyreal_engine::cloud_dome::source());
     validate("probes", &source::probes());
     validate("far", &source::far());
     validate("hiz_first", &source::hiz_first());
@@ -56,6 +68,8 @@ fn every_module_validates() {
     validate("preview crown", &pyreal_engine::preview::crown_source());
     validate("air froxels", &source::air_froxels());
     validate("air apply", &source::air_apply());
+    validate("light air gather", &source::air_light_gather());
+    validate("light air apply", &source::air_light_apply());
     validate("precipitation", &source::precipitation());
     validate("sky bolts", &source::sky_bolts());
     validate("bulk check", pyreal_engine::bulk::check_source());
@@ -429,4 +443,25 @@ fn the_shade_kinds_are_told_apart_mid_gap() {
     ] {
         assert!(!g.contains(edge), "{edge}");
     }
+}
+
+/// A Water Golem's glow stays under white where a glow is drawn brightest (a dark room), and
+/// thins to a ball's rim, so its water still shows its shading there.
+#[test]
+fn the_waters_glow_leaves_room_for_its_shading() {
+    let f = source::forward();
+    let after = |key: &str| {
+        let at = f.find(key).unwrap_or_else(|| panic!("{key}")) + key.len();
+        let end = f[at..].find([',', ')', ';']).unwrap();
+        f[at..at + end].trim().parse::<f32>().unwrap()
+    };
+    let most = after("const GLOW_SCREEN: vec2<f32> = vec2<f32>(1.6,");
+    let glow = after("const BLOB_WATER_LUMINOSITY: f32 =");
+    assert!(
+        glow * most < 0.6,
+        "the glow at its brightest: {}",
+        glow * most
+    );
+    assert!(f.contains("let deep = min(2.0 * radius * cos_v, thick);"));
+    assert!(f.contains("(1.0 - exp(-BLOB_WATER_FILL * deep))"));
 }

@@ -809,7 +809,7 @@ pub(crate) fn packed(c: Vec3) -> u32 {
 
 /// The bodies of fire seen inside `planes` (their cells seen, as `seen` says) within
 /// [`DISTANCE`] of `eye`, nearest first, as flame records taking at most `room` slots (each body
-/// followed by its points); and the lamps of the [`MAX_LAMPS`] nearest.
+/// followed by its points); and the lamps of the [`MAX_LAMPS`] nearest. Every body is marched.
 #[must_use]
 pub fn frame(
     fires: &[BodyFire],
@@ -817,6 +817,21 @@ pub fn frame(
     eye: Vec3,
     seen: impl Fn(u32) -> bool,
     room: usize,
+) -> (Vec<Flame>, Vec<Lamp>) {
+    frame_by(fires, planes, eye, seen, room, None)
+}
+
+/// As [`frame`], marching at most `march` bodies when it says how many: the nearest figures
+/// ([`crate::fire_cards::figure`]) within [`crate::fire_cards::MARCH_WITHIN`] of the eye, their
+/// records first. The others are marked for cards ([`crate::fire_cards::CARDS`]).
+#[must_use]
+pub fn frame_by(
+    fires: &[BodyFire],
+    planes: &[Vec4],
+    eye: Vec3,
+    seen: impl Fn(u32) -> bool,
+    room: usize,
+    march: Option<usize>,
 ) -> (Vec<Flame>, Vec<Lamp>) {
     let mut near: Vec<(f32, &BodyFire, Vec3, f32)> = fires
         .iter()
@@ -830,11 +845,17 @@ pub fn frame(
         })
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (mut flames, mut lamps) = (Vec::new(), Vec::new());
-    for &(_, f, centre, r) in near.iter().take(MAX_BODIES) {
-        if flames.len() + 1 + f.points.len() > room {
+    let (mut marched, mut cards, mut lamps) = (Vec::new(), Vec::new(), Vec::new());
+    let mut marching = 0;
+    for &(d, f, centre, r) in near.iter().take(MAX_BODIES) {
+        if marched.len() + cards.len() + 1 + f.points.len() > room {
             break;
         }
+        let marches = march.is_none_or(|most| {
+            marching < most && d < crate::fire_cards::MARCH_WITHIN && crate::fire_cards::figure(f)
+        });
+        marching += usize::from(marches);
+        let flames = if marches { &mut marched } else { &mut cards };
         let record = |base: Vec3, height: f32, kind: FlameKind, reach: f32| Flame {
             base,
             kind,
@@ -861,31 +882,46 @@ pub fn frame(
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let spin = (f.hearth.unwrap_or(f.spin * 4.0)).round().clamp(0.0, 63.0) as u32;
         body.spin = spin;
+        if !marches {
+            body.object = crate::fire_cards::CARDS;
+        }
         flames.push(body);
-        flames.extend(f.points.iter().map(|p| {
-            if p.part == TRAIL {
-                // A trail's run in its height, colour and seed, from its wider end, its other
-                // end's width a share of that end's in its count.
-                let (at, run, wide, thin) = if p.tip > p.radius {
-                    (p.at + p.run, -p.run, p.tip, p.radius)
-                } else {
-                    (p.at, p.run, p.radius, p.tip)
-                };
-                let mut length = record(at, run.x, FlameKind::Trail, wide);
-                length.colour = run.y.to_bits();
-                length.seed = run.z.to_bits();
-                let share = (thin / wide.max(1e-6)).clamp(0.0, 1.0) * 65535.0;
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 65535
-                {
-                    length.count = share.round() as u32;
-                }
-                return length;
-            }
-            let mut point = record(p.at, p.height, FlameKind::Point, p.radius);
-            point.colour = p.tip.to_bits();
-            point.seed = p.swirl.to_bits();
-            point
-        }));
+        // For the cards ([`crate::fire_cards`]): how far back a point's body is, and its share.
+        let shares = crate::fire_cards::shares(&f.points);
+        flames.extend(
+            f.points
+                .iter()
+                .zip(1u32..)
+                .zip(shares)
+                .map(|((p, back), light)| {
+                    if p.part == TRAIL {
+                        // A trail's run in its height, colour and seed, from its wider end, its other
+                        // end's width a share of that end's in its count.
+                        let (at, run, wide, thin) = if p.tip > p.radius {
+                            (p.at + p.run, -p.run, p.tip, p.radius)
+                        } else {
+                            (p.at, p.run, p.radius, p.tip)
+                        };
+                        let mut length = record(at, run.x, FlameKind::Trail, wide);
+                        length.colour = run.y.to_bits();
+                        length.seed = run.z.to_bits();
+                        let share = (thin / wide.max(1e-6)).clamp(0.0, 1.0) * 65535.0;
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        // 0 to 65535
+                        {
+                            length.count = share.round() as u32;
+                        }
+                        length.spin = back;
+                        return length;
+                    }
+                    let mut point = record(p.at, p.height, FlameKind::Point, p.radius);
+                    point.colour = p.tip.to_bits();
+                    point.seed = p.swirl.to_bits();
+                    point.spin = back;
+                    point.count = crate::fire_cards::share_bits(light);
+                    point
+                }),
+        );
         if lamps.len() < MAX_LAMPS && f.hearth.is_none() && !f.unlit {
             // A blue fire lights deeper blue than it burns, so its light on grass is not green.
             let colour = if f.colour.z > f.colour.x {
@@ -909,5 +945,6 @@ pub fn frame(
             lamps.push(lamp);
         }
     }
-    (flames, lamps)
+    marched.extend(cards);
+    (marched, lamps)
 }

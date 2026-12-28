@@ -231,39 +231,129 @@ fn god_rays_and_cloud_detail_change_the_frame() {
 }
 
 #[test]
-fn each_cloud_detail_draws_its_own_volumetric_clouds() {
+fn cloud_detail_on_draws_the_dome_whatever_its_level() {
     let (mut engine, region, z) = holtburg();
     let mut cam = camera(z);
     cam.yaw = -std::f32::consts::FRAC_PI_2;
     cam.pitch = 0.7;
-    let at = |engine: &mut Engine, detail: u32| {
+    let at = |engine: &mut Engine, detail: u32, count: u32| {
         engine.renderer.atmosphere.cloud_detail = detail;
-        frames(engine, &region, &cam, 0.5, 6)
+        frames(engine, &region, &cam, 0.5, count)
     };
-    // A fuller sky than the day's own (`@clouds cover 2`), so most of the view is cloud.
-    engine.renderer.atmosphere.cloud_knobs.cover = 2.0;
-    let shots: Vec<Vec<u8>> = (0..4).map(|d| at(&mut engine, d)).collect();
-    // Medium with no cover: the sky alone, so the march is seen to draw.
+    // With no cover: the sky alone, so the dome is seen to draw.
     engine.renderer.atmosphere.cloud_knobs.cover = 0.0;
-    let clear = at(&mut engine, 2);
-    engine.renderer.atmosphere.cloud_knobs.cover = 1.0;
+    let clear = at(&mut engine, 2, 30);
+    // A fuller sky than the day's own (`@clouds cover 2`), so most of the view is cloud. The dome
+    // takes a few seconds to follow so sudden a change.
+    engine.renderer.atmosphere.cloud_knobs.cover = 2.0;
+    at(&mut engine, 1, 240);
+    let mut shots: Vec<Vec<u8>> = (1..4).map(|d| at(&mut engine, d, 30)).collect();
+    shots.insert(0, at(&mut engine, 0, 30));
+    // Original draws the flat deck whatever Cloud Detail is.
+    engine.set_effects(pyreal_engine::effects::Method::Original);
+    let original = at(&mut engine, 3, 30);
+    engine.set_effects(pyreal_engine::effects::Method::Enhanced);
+    let enhanced = at(&mut engine, 3, 30);
     for (d, shot) in shots.iter().enumerate() {
         keep(&format!("cloud-detail-{d}"), shot);
     }
     keep("cloud-detail-clear", &clear);
+    keep("cloud-original", &original);
     let drawn = mean_difference(&shots[2], &clear);
-    eprintln!("the volumetric clouds against a clear sky {drawn:.2}");
-    assert!(drawn > 2.0, "the march draws clouds: {drawn}");
+    eprintln!("the dome's clouds against a clear sky {drawn:.2}");
+    assert!(drawn > 2.0, "the dome draws clouds: {drawn}");
     for d in 1..4 {
         let off = mean_difference(&shots[0], &shots[d]);
-        eprintln!("cloud detail {d} against the flat deck {off:.2}");
+        let level = mean_difference(&shots[3], &shots[d]);
+        eprintln!(
+            "cloud detail {d} against the flat deck {off:.2}, against the highest {level:.2}"
+        );
         assert!(off > 3.0, "detail {d} is not the flat deck: {off}");
+        assert!(level < off * 0.25, "detail {d} is the one dome: {level}");
     }
-    for (a, b) in [(1, 2), (2, 3), (1, 3)] {
-        let between = mean_difference(&shots[a], &shots[b]);
-        eprintln!("cloud detail {a} against {b} {between:.2}");
-        assert!(between > 0.15, "detail {a} and {b} differ: {between}");
+    let flat = mean_difference(&shots[0], &original);
+    let same = mean_difference(&shots[3], &enhanced);
+    eprintln!("Original against the flat deck {flat:.2}, Enhanced against Volumetric {same:.2}");
+    // Each a second or two after the other, the clouds having drifted.
+    assert!(flat < 3.0, "Original draws the flat deck: {flat}");
+    assert!(
+        same < 3.0,
+        "Enhanced and Volumetric draw the one dome: {same}"
+    );
+}
+
+#[test]
+fn a_pause_keeps_the_clouds_and_a_long_one_lays_them_afresh() {
+    let (mut engine, region, z) = holtburg();
+    let mut cam = camera(z);
+    cam.yaw = -std::f32::consts::FRAC_PI_2;
+    cam.pitch = 0.7;
+    engine.renderer.atmosphere.cloud_knobs.cover = 0.0;
+    let clear = frames(&mut engine, &region, &cam, 0.5, 30);
+    // The dome takes a few seconds to follow so sudden a change of cover.
+    engine.renderer.atmosphere.cloud_knobs.cover = 2.0;
+    let settled = frames(&mut engine, &region, &cam, 0.5, 240);
+    let drawn = mean_difference(&settled, &clear);
+    // A few seconds on: laid afresh over some frames, the clouds held shown meanwhile.
+    engine.renderer.clock += 5.0;
+    let resumed = frames(&mut engine, &region, &cam, 0.5, 1);
+    let kept = mean_difference(&resumed, &clear);
+    frames(&mut engine, &region, &cam, 0.5, 30);
+    // Minutes on: what is held is too old to show, so the sky is clear until the dome is laid.
+    engine.renderer.clock += 300.0;
+    let emptied = frames(&mut engine, &region, &cam, 0.5, 2);
+    // Against the clouds before and after: a full sky's own tone is not the clear sky's.
+    let none = mean_difference(&emptied, &resumed);
+    let back = frames(&mut engine, &region, &cam, 0.5, 40);
+    let filled = mean_difference(&back, &emptied);
+    keep("dome-settled", &settled);
+    keep("dome-resumed", &resumed);
+    keep("dome-emptied", &emptied);
+    keep("dome-back", &back);
+    eprintln!(
+        "clouds {drawn:.2}, after a pause {kept:.2}, after a long one {none:.2}, then {filled:.2}"
+    );
+    assert!(drawn > 2.0, "the dome draws clouds: {drawn}");
+    assert!(
+        kept > drawn * 0.7,
+        "a short pause keeps the clouds: {kept} of {drawn}"
+    );
+    assert!(
+        none > 2.0,
+        "a long pause shows none until they are laid: {none}"
+    );
+    assert!(filled > 2.0, "and they come back: {filled}");
+}
+
+#[test]
+fn a_windows_clouds_fade_in_and_a_stills_are_whole_at_once() {
+    let (mut still, region, z) = holtburg();
+    let (mut window, _, _) = holtburg();
+    let mut cam = camera(z);
+    cam.yaw = -std::f32::consts::FRAC_PI_2;
+    cam.pitch = 0.7;
+    window.renderer.clouds_over_frames = true;
+    for e in [&mut still, &mut window] {
+        e.renderer.atmosphere.cloud_knobs.cover = 2.0;
     }
+    let whole = frames(&mut still, &region, &cam, 0.5, 1);
+    let first = frames(&mut window, &region, &cam, 0.5, 1);
+    let held = frames(&mut still, &region, &cam, 0.5, 40);
+    let later = frames(&mut window, &region, &cam, 0.5, 40);
+    keep("dome-still-first", &whole);
+    keep("dome-window-first", &first);
+    keep("dome-window-later", &later);
+    let absent = mean_difference(&first, &whole);
+    let alike = mean_difference(&later, &held);
+    eprintln!("a window's first frame against a still's {absent:.2}, forty frames on {alike:.2}");
+    assert!(
+        absent > 2.0,
+        "a window's first frame has no clouds yet: {absent}"
+    );
+    assert!(
+        alike < absent * 0.4,
+        "and then the same clouds as a still: {alike} of {absent}"
+    );
 }
 
 #[test]

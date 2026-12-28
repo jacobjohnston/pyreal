@@ -1000,6 +1000,15 @@ const CLIENT: [Heading; 10] = [
                     Int(super::upscaler::DEFAULT),
                 ),
             ),
+            tip(
+                super::effects_method::NOTE,
+                Impact::High,
+                pref(
+                    super::effects_method::CAPTION,
+                    Value::Menu(crate::options::names::EFFECTS_METHOD),
+                    Int(super::effects_method::DEFAULT),
+                ),
+            ),
         ],
     },
     Heading {
@@ -1045,15 +1054,6 @@ const CLIENT: [Heading; 10] = [
         title: SKY_HEADING,
         text: Text::literal(SKY_HEADING),
         rows: &[
-            tip(
-                super::cloud_detail::NOTE,
-                Impact::Medium,
-                pref(
-                    super::cloud_detail::CAPTION,
-                    Value::Menu(crate::options::names::fidelity::CLOUD_DETAIL),
-                    Int(super::cloud_detail::DEFAULT),
-                ),
-            ),
             tip(
                 super::god_rays::NOTE,
                 Impact::Low,
@@ -1174,11 +1174,9 @@ const CLIENT: [Heading; 10] = [
             fidelity_box(7, Impact::Low),
             fidelity_box(9, Impact::Low),
             fidelity_box(19, Impact::Low),
-            fidelity_box(11, Impact::Low),
             fidelity_box(12, Impact::Low),
             fidelity_box(13, Impact::Low),
             fidelity_box(21, Impact::Low),
-            fidelity_box(14, Impact::Low),
             fidelity_box(15, Impact::Low),
             fidelity_box(16, Impact::Low),
             tip(
@@ -1467,6 +1465,10 @@ mod tests {
                 .iter()
                 .filter(|r| r.value == Value::Check(o.name))
                 .collect();
+            if fidelity::RETIRED.contains(&o.name) {
+                assert!(rows.is_empty(), "{}", o.name);
+                continue;
+            }
             assert_eq!(rows.len(), 1, "{}", o.name);
             assert_eq!(rows[0].caption, o.caption);
             assert_eq!(rows[0].default, Some(Bool(o.on_by_default)), "{}", o.name);
@@ -1476,7 +1478,7 @@ mod tests {
                 .iter()
                 .filter(|r| r.value == Value::Menu(name))
                 .count();
-            assert_eq!(n, 1, "{name}");
+            assert_eq!(n, usize::from(!fidelity::RETIRED.contains(name)), "{name}");
         }
         let default_of = |name: &'static str| {
             display
@@ -1510,8 +1512,8 @@ mod tests {
             Some(Int(crate::options::shadow_distance::DEFAULT))
         );
         assert_eq!(
-            default_of(n::CLOUD_DETAIL),
-            Some(Int(crate::options::cloud_detail::DEFAULT))
+            default_of(crate::options::names::EFFECTS_METHOD),
+            Some(Int(crate::options::effects_method::DEFAULT))
         );
         assert_eq!(
             default_of(n::WATER_DETAIL),
@@ -1594,7 +1596,7 @@ mod tests {
             (n::LANDSCAPE_SMOOTHING, Impact::Medium),
             (n::GLOBAL_ILLUMINATION, Impact::Medium),
             (n::AMBIENT_OCCLUSION, Impact::Medium),
-            (n::CLOUD_DETAIL, Impact::Medium),
+            (names::EFFECTS_METHOD, Impact::High),
             (n::SHADOW_DISTANCE, Impact::Low),
             (n::NO_WIND, Impact::Low),
             (names::GROUND_COLORING, Impact::Low),
@@ -1609,11 +1611,9 @@ mod tests {
             (n::UPSCALER, Impact::Low),
             (n::NO_SILK_COBWEBS, Impact::Low),
             (n::NO_WEAR_PATTERNS, Impact::Low),
-            (n::NO_VOLUMETRIC_SMOKE, Impact::Low),
             (n::NO_FLOWING_WATERFALLS, Impact::Low),
             (n::NO_FLOWING_FOUNTAINS, Impact::Low),
             (n::NO_ANIMATED_MAGMA, Impact::Low),
-            (n::NO_LIVING_FLAMES, Impact::Low),
             (n::NO_LIGHT_BEAMS, Impact::Low),
             (n::NO_ENHANCED_SPELL_EFFECTS, Impact::Low),
             (n::NO_ENHANCED_LIGHTING, Impact::High),

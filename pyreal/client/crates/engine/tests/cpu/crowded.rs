@@ -8,7 +8,7 @@ use pyreal_engine::particles::{
     joined, mark_cards, move_joined, Batch, Drawn, Look, Particles, CARD_CORNERS, CARD_INDICES,
     CARD_PIECES, CARD_SIZE, MAX_CARDS, MAX_PARTICLES, PARTICLE_SIZE,
 };
-use pyreal_engine::puffs::{DUST, STEAM};
+use pyreal_engine::puffs::{DUST, SNOW, STEAM};
 use pyreal_engine::scene::{Draw, PipelineKind};
 
 fn batch(card: u32, pipeline: PipelineKind, first: u32, count: u32, distance: f32) -> Batch {
@@ -254,13 +254,13 @@ fn past_the_most_particles_the_farthest_go() {
     assert!(p.drawn.iter().all(|d| d.distance < most));
 }
 
-/// A frame of `bodies` of dust, 8 m off and 2 m apart, seen along them; each run's distance and
+/// A frame of `bodies` of `kind`, 8 m off and 2 m apart, seen along them; each run's distance and
 /// whether it is summed, and every ball drawn.
-fn dust(view: bool, bodies: u32) -> (Vec<(f32, bool)>, u32) {
+fn crowd(kind: u8, view: bool, bodies: u32) -> (Vec<(f32, bool)>, u32) {
     #[allow(clippy::cast_precision_loss)] // a few
     let mut p = Particles {
         external: (0..bodies)
-            .flat_map(|g| (0..6).map(move |_| ball(DUST, g, 8.0 + 2.0 * g as f32)))
+            .flat_map(|g| (0..6).map(move |_| ball(kind, g, 8.0 + 2.0 * g as f32)))
             .collect(),
         crowd_view: view.then(|| {
             glam::Mat4::perspective_infinite_reverse_rh(1.0, 1.6, 0.1)
@@ -276,13 +276,23 @@ fn dust(view: bool, bodies: u32) -> (Vec<(f32, bool)>, u32) {
     )
 }
 
+/// Snow is drawn by its light look whatever the crowd ([`pyreal_engine::lobes`]): the budget
+/// sums none of it.
 #[test]
-fn a_crowds_farther_dust_is_summed_and_a_few_bodies_never_are() {
-    assert!(dust(true, 2).0.iter().all(|r| !r.1));
-    assert!(dust(false, 30).0.iter().all(|r| !r.1));
-    let (runs, balls) = dust(true, 30);
+fn snow_is_never_summed_whatever_the_crowd() {
+    assert!(crowd(SNOW, true, 2).0.iter().all(|r| !r.1));
+    assert!(crowd(SNOW, false, 30).0.iter().all(|r| !r.1));
+    let (runs, balls) = crowd(SNOW, true, 30);
     assert_eq!((runs.len(), balls), (30, 180), "every body is still drawn");
-    let summed = runs.iter().filter(|r| r.1).count();
-    assert!(summed > 0 && summed < 30, "{runs:?}");
-    assert!(!runs[29].1, "the nearest is drawn whole");
+    assert!(runs.iter().all(|r| !r.1), "{runs:?}");
+}
+
+/// Dust is summed whole wherever vapour is summed, one body or a crowd.
+#[test]
+fn dust_is_summed_whole_whatever_the_crowd() {
+    assert!(crowd(DUST, true, 1).0.iter().all(|r| r.1));
+    assert!(crowd(DUST, false, 30).0.iter().all(|r| !r.1));
+    let (runs, balls) = crowd(DUST, true, 30);
+    assert_eq!((runs.len(), balls), (30, 180), "every body is still drawn");
+    assert!(runs.iter().all(|r| r.1), "{runs:?}");
 }

@@ -85,7 +85,7 @@ pub fn groups(bodies: &[f32], others: &[f32], most: usize) -> Vec<usize> {
 }
 
 /// A half float's bits of `v`.
-fn half(v: f32) -> u16 {
+pub(crate) fn half(v: f32) -> u16 {
     let b = v.to_bits();
     let sign = ((b >> 16) & 0x8000) as u16;
     let e = i32::try_from((b >> 23) & 0xFF).unwrap_or(0) - 112;

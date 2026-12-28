@@ -29,7 +29,7 @@
 //!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
 //!             [--nav AHEAD,RIGHT;...] [--beacon AHEAD,RIGHT] [--beacon-spiral] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--nav-sink METRES]
-//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--retail-distances] [--retail-sky] [--retail-rain] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-magma] [--retail-armor] [--retail-spells] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--effects original|enhanced|volumetric] [--diagnose DIR] [--retail-portals] [--retail-distances] [--retail-sky] [--retail-rain] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-magma] [--retail-armor] [--retail-spells] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
 //!             [--turn DEG] [--advance M] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--whole-shader] [--set-time FRAME:TIME] [--change SECONDS:WEATHER:GROUP] [--day-speed RATE] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
@@ -204,6 +204,8 @@ struct Args {
     warm: f64,
     out: Option<PathBuf>,
     window: bool,
+    /// Whether the clouds' first dome is laid over frames, as a window's is.
+    clouds_over_frames: bool,
     /// A report line's yaw, in the client's radians, which wins over the heading.
     yaw: Option<f32>,
     /// A report's horizontal field of view, which wins over the vertical one unless `--fov` names it.
@@ -275,6 +277,8 @@ struct Args {
     /// Smoke, mist and creatures' liquid, vapour, glow, frost and lightning drawn as their
     /// particles' cards, as retail draws them.
     no_volumes: bool,
+    /// How vapour, fire, liquid and clouds are drawn (Effects Method); the engine's own when unset.
+    effects: Option<pyreal_engine::effects::Method>,
     /// Portals drawn as retail draws their swirl, not as a vortex drawing in dust.
     retail_portals: bool,
     /// Armour spells as retail's shields and glints.
@@ -461,6 +465,7 @@ impl Default for Args {
             dried: 0.0,
             out: None,
             window: false,
+            clouds_over_frames: false,
             yaw: None,
             hfov_deg: None,
             clock: None,
@@ -501,6 +506,7 @@ impl Default for Args {
             no_wear: false,
             ambience: None,
             no_volumes: false,
+            effects: None,
             retail_portals: false,
             retail_armor: false,
             retail_spells: false,
@@ -683,12 +689,13 @@ const USAGE: &str =
             [--flurries] [--day-name NAME] [--day-fog NEAR,FAR,RRGGBB]
             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
             [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--nav AHEAD,RIGHT;...] [--beacon AHEAD,RIGHT] [--beacon-spiral] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--nav-sink METRES] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
-            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--retail-distances] [--retail-sky] [--retail-rain] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--retail-spells] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--effects original|enhanced|volumetric] [--diagnose DIR] [--retail-portals] [--retail-distances] [--retail-sky] [--retail-rain] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--retail-spells] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
             [--turn DEG] [--advance M] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--whole-shader] [--set-time FRAME:TIME] [--change SECONDS:WEATHER:GROUP] [--day-speed RATE] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
-            [--faces-async] [--evict-at FRAME]
+            [--faces-async] [--evict-at FRAME] [--clouds-over-frames]
   --diagnose DIR                  reads the switches in DIR/diagnose.txt, for finding what hangs a card
   PYREAL_DX12_REMOVAL_RECORD=1    has Direct3D 12 say where a lost device stopped
-  ENGINE_VIEW_TRACE=1             prints how long each headless frame took to finish";
+  ENGINE_VIEW_TRACE=1             prints how long each headless frame took to finish, and its clouds
+  --clouds-over-frames            lays the clouds' first dome over frames, as a window does";
 
 fn parse() -> Result<Args, String> {
     let mut a = Args::default();
@@ -809,6 +816,7 @@ fn parse() -> Result<Args, String> {
             "--warm" => a.warm = val()?.parse().map_err(|_| "--warm")?,
             "--out" => a.out = Some(PathBuf::from(val()?)),
             "--window" => a.window = true,
+            "--clouds-over-frames" => a.clouds_over_frames = true,
             "--walk" => a.walk = true,
             "--no-cut" => a.no_cut = true,
             "--no-hiz" => a.no_hiz = true,
@@ -875,6 +883,12 @@ fn parse() -> Result<Args, String> {
             "--no-wear" => a.no_wear = true,
             "--ambience" => a.ambience = Some(PathBuf::from(val()?)),
             "--no-volumes" => a.no_volumes = true,
+            "--effects" => {
+                a.effects = Some(
+                    pyreal_engine::effects::Method::parse(&val()?)
+                        .ok_or("--effects original|enhanced|volumetric")?,
+                );
+            }
             "--diagnose" => {
                 // A folder holding a `diagnose.txt` (`pyreal_engine::diagnose`), read before the device.
                 let dir = PathBuf::from(val()?);
@@ -1893,15 +1907,24 @@ fn report(engine: &mut Engine, timings: &[(String, Vec<f64>)], spans: &[f64]) {
         s.sort_by(f64::total_cmp);
         let m = s.get(s.len() / 2).copied().unwrap_or(0.0);
         total += m;
-        println!("  {name:<12} {m:>7.3}");
+        // The fastest frame beside the median: the steadier figure when the machine is shared.
+        let least = s.first().copied().unwrap_or(0.0);
+        println!("  {name:<12} {m:>7.3}  least {least:>7.3}");
     }
     println!("  {:<12} {total:>7.3}", "total");
     let mut s = spans.to_vec();
     s.sort_by(f64::total_cmp);
+    // The quickest frame: what the frame costs when nothing else has the device.
     println!(
-        "  {:<12} {:>7.3}  (first pass's start to last pass's end; the passes overlap)",
+        "  {:<12} {:>7.3}",
+        "least",
+        s.first().copied().unwrap_or(0.0)
+    );
+    println!(
+        "  {:<12} {:>7.3}  least {:>7.3}  (first pass's start to last pass's end; the passes overlap)",
         "frame",
-        s.get(s.len() / 2).copied().unwrap_or(0.0)
+        s.get(s.len() / 2).copied().unwrap_or(0.0),
+        s.first().copied().unwrap_or(0.0)
     );
     let e = engine.renderer.post.read_state(&engine.gpu);
     println!(
@@ -2080,12 +2103,17 @@ fn headless(a: &Args) -> Result<(), String> {
     {
         engine.renderer.frame_seconds = Some(a.step as f32);
     }
+    engine.renderer.clouds_over_frames = a.clouds_over_frames || a.window;
     engine.renderer.cut_ground = !a.no_cut;
     engine.renderer.only_object_shader = a
         .whole_shader
         .then_some(pyreal_engine::object_shaders::ObjectShader::Whole);
     engine.renderer.webs.on = !a.no_webs;
     engine.particles.smoke &= !a.no_volumes;
+    if let Some(method) = a.effects {
+        engine.set_effects(method);
+        engine.particles.smoke &= method.enhanced();
+    }
     engine.particles.portals &= !a.retail_portals;
     engine.particles.armour &= !a.retail_armor;
     engine.particles.spells &= !a.retail_spells;
@@ -2422,7 +2450,8 @@ fn headless(a: &Args) -> Result<(), String> {
                 lost_report(&engine.gpu, &why)
             ));
         }
-        if std::env::var_os("ENGINE_VIEW_TRACE").is_some() {
+        let trace = std::env::var_os("ENGINE_VIEW_TRACE").is_some();
+        if trace {
             println!(
                 "frame {step}: {:.1} ms to finish",
                 started.elapsed().as_secs_f64() * 1e3
@@ -2449,6 +2478,9 @@ fn headless(a: &Args) -> Result<(), String> {
             )?;
         }
         for t in engine.renderer.collect_timings(&engine.gpu, true) {
+            if trace && t.name == "clouds" {
+                println!("frame {step}: clouds {:.3} ms", t.ms);
+            }
             match timings.iter_mut().find(|(n, _)| n == t.name) {
                 Some((_, list)) => list.push(t.ms),
                 None => timings.push((t.name.to_owned(), vec![t.ms])),
@@ -2506,6 +2538,15 @@ fn headless(a: &Args) -> Result<(), String> {
         })
         .collect();
     println!("vapour bodies: {} [{}]", vapour.len(), vapour.join(", "));
+    // Each ball as a card of its own (`pyreal_engine::light_vapour`): the screens they fill.
+    let cards: f32 = engine
+        .particles
+        .puff_runs
+        .iter()
+        .flat_map(|&run| engine.particles.run_balls(run))
+        .map(|b| pyreal_engine::puffs::screen_share(&[b], camera.position, view_proj))
+        .sum();
+    println!("vapour cards: {cards:.2} screens");
     if let Some(land) = engine.land.as_ref() {
         let (sin, cos) = pyreal_primitives::num::math::sin_cosf(camera.yaw);
         let h = pyreal_engine::falls::heard(
@@ -2903,7 +2944,8 @@ fn preview(
     pyreal_engine::read_texture(&engine.gpu, &target, 4)
 }
 
-/// Portal space `seconds` in, in the colour of the first placed portal as the engine drew it.
+/// Portal space `seconds` in, in the colour of the first placed portal as the engine drew it, by
+/// the style `--diagnose` asks for.
 fn tunnel(engine: &Engine, a: &Args, seconds: f32) -> Vec<u8> {
     use pyreal_engine::portal::{Leg, Palette, PortalFrame, PortalSpace};
     let colour = a.bodies.iter().find_map(|b| match b.kind {
@@ -2928,25 +2970,41 @@ fn tunnel(engine: &Engine, a: &Args, seconds: f32) -> Vec<u8> {
     });
     let view = target.create_view(&Default::default());
     let mut space = PortalSpace::new(&engine.gpu);
-    let f = PortalFrame {
-        leg: Leg::Tunnel,
-        phase: seconds,
-        travelled: seconds,
-        seed: 7,
-        trip: 0,
-        palette: colour.map_or(Palette::PORTAL, |c| Palette::PORTAL.toward(c)),
-        from_world: false,
-    };
-    space.render(
-        &engine.gpu,
-        &f,
-        None,
-        None,
-        &view,
-        engine.renderer.output_format,
-        a.size,
-    );
-    pyreal_engine::read_texture(&engine.gpu, &target, 4)
+    // With `--save-every`, a clip: `--frames` moments from there on, the flight carried between them.
+    let moments = if a.save_every > 0 { a.frames.max(1) } else { 1 };
+    let mut pixels = Vec::new();
+    for i in 0..moments {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)] // a clip's seconds
+        let t = seconds + (i as f64 * a.step) as f32;
+        let f = PortalFrame {
+            leg: Leg::Tunnel,
+            phase: t,
+            travelled: t,
+            seed: 7,
+            trip: 0,
+            palette: colour.map_or(Palette::PORTAL, |c| Palette::PORTAL.toward(c)),
+            from_world: false,
+        };
+        space.render(
+            &engine.gpu,
+            &f,
+            None,
+            None,
+            &view,
+            engine.renderer.output_format,
+            a.size,
+        );
+        let saved = a.save_every > 0 && i % a.save_every.max(1) == 0;
+        if saved || i + 1 == moments {
+            pixels = pyreal_engine::read_texture(&engine.gpu, &target, 4);
+        }
+        if let (Some(out), true) = (&a.out, saved) {
+            if let Err(e) = write_png(&out.with_extension(format!("{i:03}.png")), a.size, &pixels) {
+                eprintln!("{e}");
+            }
+        }
+    }
+    pixels
 }
 
 /// The light's options: its calibration, exposure, bloom and tone curve.
@@ -3251,7 +3309,9 @@ fn load_ui(
 }
 
 fn apply_light(engine: &mut Engine, a: &Args) {
-    engine.flames.on = !a.no_flames;
+    engine.flames.on = !a.no_flames
+        && a.effects
+            .is_none_or(pyreal_engine::effects::Method::enhanced);
     let r = &mut engine.renderer;
     r.calibration = if a.retail {
         Calibration::Retail

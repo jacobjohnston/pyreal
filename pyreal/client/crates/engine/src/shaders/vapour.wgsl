@@ -55,6 +55,8 @@ const VAPOUR_SWING: vec2<f32> = vec2<f32>(1.7, 1.4);
 const VAPOUR_GAS: vec2<f32> = vec2<f32>(0.25, 0.65);
 // The small picture's lines, about.
 const VAPOUR_LINES: i32 = 540;
+// One where dust is summed as its main look (`light_vapour.wgsl`): evener, less in its own shade.
+override VAPOUR_DUST_MAIN: f32 = 0.0;
 
 struct VapourOut {
     @builtin(position) clip: vec4<f32>,
@@ -366,16 +368,17 @@ fn vapour_worn(x: vec3<f32>, most: f32, kind: u32, first: u32, body: vec4<f32>, 
         let q = (spun - vec3<f32>(frame.wind.xy * time * 0.25, time * fk.rise / cells)) * cells;
         let warp = vapour_noise_at(q * 0.6 + 3.1) - 0.5;
         let w = vec3<f32>(warp, 0.0) * 1.4;
-        let n = smoothstep(0.25, 0.75, vapour_noise_at(q + w).x);
+        // Dust's streaks and grains fill it more evenly than one look does.
+        let dust = kind == PUFF_DUST;
+        let main = select(0.0, VAPOUR_DUST_MAIN, dust);
+        let n = mix(0.5, smoothstep(0.25, 0.75, vapour_noise_at(q + w).x), mix(1.0, LIGHT_DUST_EVEN, main));
         let toward = select(frame.sun_dir.xyz, vec3<f32>(0.0, 0.0, 1.0), indoor);
         let ahead = smoothstep(0.25, 0.75, vapour_noise_at(q + w + toward * size * SMOKES_LUMP * 0.5 * cells).x);
         let base = 1.0 - exp(-most * 2.0);
         let erode = fk.erode * clamp(size / SMOKES_WISP, 0.35, 1.0);
-        // Dust's streaks and grains fill it more evenly than one look does.
-        let dust = kind == PUFF_DUST;
-        let dense = smoothstep(0.0, VAPOUR_SMOKE_EDGE * select(1.0, 1.6, dust),
-                               base - erode * select(1.0, 0.75, dust) * (1.0 - n));
-        let lump = smoothstep(0.0, SMOKES_EDGE, base - erode * (1.0 - ahead));
+        let dense = smoothstep(0.0, VAPOUR_SMOKE_EDGE * select(1.0, mix(1.6, 2.6, main), dust),
+                               base - erode * select(1.0, 0.75, dust) * (1.0 - n)) * mix(1.0, LIGHT_DUST_SUMMED, main);
+        let lump = smoothstep(0.0, SMOKES_EDGE, base - erode * (1.0 - ahead)) * mix(1.0, LIGHT_LUMP, main);
         return vec4<f32>(dense, lump, lump * select(0.5, 1.0, indoor), n);
     }
     let rho = most * select(1.0, VAPOUR_MEAN, kind == PUFF_GAS);
@@ -500,6 +503,11 @@ fn vapour_frays(kind: u32) -> bool {
     return kind == PUFF_GAS || kind == PUFF_HAZE || vapour_smokes(kind);
 }
 
+// Where a kind's balls start to fade toward their rims: dust as its main look holds further out.
+fn vapour_rim(kind: u32) -> f32 {
+    return select(0.55, mix(VAPOUR_RIM, 0.55, select(0.0, VAPOUR_DUST_MAIN, kind == PUFF_DUST)), vapour_frays(kind));
+}
+
 // The balls `from`..`to` along pixel `px`'s view: their light, pre-exposed and premultiplied, and how
 // much of what is behind them shows.
 fn vapour_seen(px: vec2<f32>, start_at: u32, end_at: u32) -> vec4<f32> {
@@ -526,7 +534,7 @@ fn vapour_seen(px: vec2<f32>, start_at: u32, end_at: u32) -> vec4<f32> {
             || dot(round.xyz, round.xyz) - along * along > round.w * round.w) {
             continue;
         }
-        let from_rim = select(0.55, VAPOUR_RIM, vapour_frays(u32(vapour_row(start, 7).z)));
+        let from_rim = vapour_rim(u32(vapour_row(start, 7).z));
         for (var k = 0u; k < ball_of.z; k++) {
             let col = start + k;
             let s = vapour_row(col, 4);
@@ -598,7 +606,7 @@ fn vapour_seen(px: vec2<f32>, start_at: u32, end_at: u32) -> vec4<f32> {
         worn[i] = vapour_worn(eye + dir * s.x, rho, kind, vapour_of(ball[i].y).x, body, dir);
         if (vapour_frays(kind)) {
             // Its rim is ragged, further out where the noise is thick.
-            tau[i] *= 1.0 - smoothstep(VAPOUR_RIM, 1.0, s.w + (0.5 - worn[i].w) * VAPOUR_RAGGED);
+            tau[i] *= 1.0 - smoothstep(vapour_rim(kind), 1.0, s.w + (0.5 - worn[i].w) * VAPOUR_RAGGED);
         }
         // Smoke is as thick whatever share of it each ball holds, but for its thin edge.
         tau[i] *= worn[i].x * select(1.0, smokes_kind(kind).thick / max(rho, VAPOUR_SMOKE_THIN), vapour_smokes(kind));

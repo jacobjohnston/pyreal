@@ -244,6 +244,7 @@ pub fn init() -> usize {
     }
     super::performance::register();
     super::portal_style::register();
+    super::effects_method::register();
     super::face_detail::register();
     super::ui_effects::register();
     super::ground_coloring::register();
@@ -353,6 +354,12 @@ const CUSTOM_ENUMS: &[CustomEnum] = &[
         parse: super::portal_style::parse_value,
         format: super::portal_style::convert_to_string,
         choices: super::portal_style::choice_rows,
+    },
+    CustomEnum {
+        recognizes: super::effects_method::is_effects_method,
+        parse: super::effects_method::parse_value,
+        format: super::effects_method::convert_to_string,
+        choices: super::effects_method::choice_rows,
     },
     CustomEnum {
         recognizes: super::ground_coloring::is_ground_coloring,
@@ -1160,13 +1167,14 @@ mod tests {
     #[test]
     fn loading_a_preferences_file_overwrites_only_the_registered_names() {
         assert_eq!(init(), 27, "the 27 attached preferences all register");
-        // ...beside this client's performance panel and its detail, portal style, detailed faces, UI Blur,
+        // ...beside this client's performance panel and its detail, portal style, effects method, detailed faces, UI Blur,
         // ground coloring and sound style, the quality chosen for this machine's two, the
         // background frame rate, Keep Pointer on Game Screen, the wider view on ultrawide
         // screens, the high-fidelity presentation's boxes and menus, the weather sound's two and the chat alert's two.
         assert_eq!(
             len(),
             33 + 2
+                + 1
                 + 1
                 + 1
                 + 1

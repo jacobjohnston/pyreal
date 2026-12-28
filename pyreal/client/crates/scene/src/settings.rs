@@ -20,15 +20,13 @@
 //! | Weather Effects | rain and snow on the rainy days, wet ground and puddles, lightning ([`pyreal_engine::weather`]) |
 //! | God Rays | the air's froxels: volumetric fog and the sun's shafts, at the level asked ([`pyreal_engine::air`]) |
 //! | Bloom | the glow round what is past white, at the level asked ([`pyreal_engine::post::BLOOM_SHARES`]) |
-//! | Cloud Detail | the cloud deck's detail: Off the retail deck, Low to High more octaves of it |
+//! | Effects Method | how smoke, steam, fire, liquid and clouds are drawn ([`pyreal_engine::effects::Method`]): Original turns the vapour, the flames and the clouds off as the three settings it replaced did, Enhanced and Volumetric turn them on and say which looks are drawn ([`crate::settings::Settings::with_effects`]) |
 //! | Flame Flicker (off) | the lamps' light held steady |
 //! | Silk Cobwebs (off) | the cobwebs drawn as the dats' cards, not silk ([`pyreal_engine::webs`]) |
 //! | Wear Patterns (off) | dungeons and buildings drawn clean, without the worn stains ([`pyreal_engine::wear_patterns`]) |
-//! | Volumetric Smoke (off) | smoke, steam, mist and creatures' vapour drawn as their pictures ([`pyreal_engine::particles::Particles::smoke`]) |
 //! | Flowing Waterfalls (off) | waterfalls drawn as their emitters' cards ([`pyreal_engine::falls`]) |
 //! | Flowing Fountains (off) | fountains' jets drawn as their bubbles ([`pyreal_engine::fountains`]) |
 //! | Animated Magma & Acid (off) | the acid's and lava's pools drawn as their pictures, and the lava's extras left out ([`pyreal_engine::lava`]) |
-//! | Living Flames (off) | fires drawn as their emitters' pictures ([`pyreal_engine::flames`]) |
 //! | Light Beams (off) | beacons, rods of light and Candeth Keep's pillars drawn as their pictures ([`pyreal_engine::beams`], [`pyreal_engine::beacons`], [`pyreal_engine::pillar_glow`]) |
 //! | Enhanced Spell Effects (off) | spells drawn as their pictures, without dressing, rings, armour suits or fading |
 //! | Enhanced Lighting (off) | the client's own light ([`pyreal_engine::renderer::Calibration::Retail`]): none of the effects drawn inside the better lighting |
@@ -86,6 +84,8 @@ pub struct Settings {
     pub bloom: u32,
     /// The cloud deck's detail, 0 (the retail deck) to 3.
     pub cloud_detail: u32,
+    /// Effects Method: how smoke, steam, fire, liquid and clouds are drawn.
+    pub effects: pyreal_engine::effects::Method,
     pub flicker: bool,
     /// Ray-Traced Reflections: mirrors show what stands off screen.
     pub mirror_rays: bool,
@@ -93,7 +93,7 @@ pub struct Settings {
     pub webs: bool,
     /// Wear Patterns: dungeons and buildings stained with faint wear.
     pub wear_patterns: bool,
-    /// Volumetric Smoke: smoke, steam and mist drawn as marched clouds.
+    /// Smoke, steam, mist and liquid drawn as such, not as retail's pictures: off on Original.
     pub smoke: bool,
     /// Flowing Waterfalls: waterfalls drawn as sheets of water.
     pub falls: bool,
@@ -101,7 +101,7 @@ pub struct Settings {
     pub fountains: bool,
     /// Animated Magma & Acid: the acid and lava drawn live.
     pub magma: bool,
-    /// Living Flames: fires drawn as flames.
+    /// Fires drawn as flames, not as retail's pictures: off on Original.
     pub flames: bool,
     /// Light Beams: beacons and rods of light drawn as beams, Candeth Keep's pillars glowing and pulsing.
     pub beams: bool,
@@ -204,6 +204,7 @@ impl Settings {
             god_rays: f.effective(F::GodRays).min(3),
             bloom: f.effective(F::Bloom).min(3),
             cloud_detail,
+            effects: pyreal_engine::effects::Method::Enhanced,
             flicker: !on(F::NoFlameFlicker),
             mirror_rays: !on(F::NoRayTracedReflections),
             wind: !on(F::NoWind),
@@ -243,8 +244,23 @@ impl Settings {
         }
     }
 
+    /// The switches with Effects Method `index` (0 Original, 1 Enhanced, 2 Volumetric) in place
+    /// of the settings it replaced: Original turns the vapour, the flames and the clouds off,
+    /// and the others turn them on, the clouds at their finest.
+    #[must_use]
+    pub fn with_effects(mut self, index: i32) -> Self {
+        let method = pyreal_engine::effects::Method::from_index(index)
+            .unwrap_or(pyreal_engine::effects::Method::Enhanced);
+        self.effects = method;
+        self.smoke = method.enhanced();
+        self.flames = method.enhanced();
+        self.cloud_detail = if method.enhanced() { 3 } else { 0 };
+        self
+    }
+
     /// Sets the engine's switches.
     pub fn apply(&self, engine: &mut Engine) {
+        engine.set_effects(self.effects);
         let r = &mut engine.renderer;
         r.shadows = self.shadows;
         r.shadow_distance = self.shadow_distance;
@@ -321,17 +337,21 @@ pub fn upscaler(stored: u32) -> pyreal_engine::temporal::Upscaler {
     }
 }
 
-/// The boxes in effect as a report writes them, `Name=value` a comma between.
+/// The boxes in effect as a report writes them, `Name=value` a comma between, and Effects
+/// Method `method` (0 Original, 1 Enhanced, 2 Volumetric) after them, always named so a line from
+/// before it can be told apart. The three settings it replaced are left out: they draw nothing.
 #[must_use]
-pub fn effects_text(f: &FidelityPreferences) -> String {
+pub fn effects_text(f: &FidelityPreferences, method: i32) -> String {
+    let retired = pyreal_client_contract::options::fidelity::RETIRED;
     F::ALL
         .into_iter()
-        .filter(|x| f.effective(*x) != 0)
+        .filter(|x| f.effective(*x) != 0 && !retired.contains(&x.name()))
         .map(|x| {
             let name = x.name();
             let name = name.strip_prefix("Fidelity.").unwrap_or(name);
             format!("{name}={}", f.effective(x))
         })
+        .chain([format!("EffectsMethod={method}")])
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -340,6 +360,27 @@ pub fn effects_text(f: &FidelityPreferences) -> String {
 mod tests {
     use super::*;
     use pyreal_client_contract::PrefValue;
+
+    /// A report names Effects Method whatever it is, and none of the three settings it replaced.
+    #[test]
+    fn a_report_names_effects_method_and_not_what_it_replaced() {
+        let mut prefs = RenderPreferences::default();
+        for name in pyreal_client_contract::options::fidelity::RETIRED {
+            let v = if name.ends_with("CloudDetail") {
+                PrefValue::Int(3)
+            } else {
+                PrefValue::Bool(true)
+            };
+            assert!(prefs.set_named(name, &v), "{name}");
+        }
+        for method in 0..3 {
+            let text = effects_text(&prefs.fidelity, method);
+            assert!(text.ends_with(&format!("EffectsMethod={method}")), "{text}");
+            for gone in ["NoVolumetricSmoke", "NoLivingFlames", "CloudDetail"] {
+                assert!(!text.contains(gone), "{text}");
+            }
+        }
+    }
 
     /// Every option the graphics page sets reaches the engine's switches through the live
     /// preference road (a page's write is `RenderPreferences::set_named`, polled each frame): each

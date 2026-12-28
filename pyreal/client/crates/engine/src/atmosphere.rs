@@ -148,8 +148,12 @@ pub struct Atmosphere {
     /// How finely the clouds are drawn (Cloud Detail): 0 the dats' flat deck as it is, 1 to 3
     /// volumetric clouds, marched in more steps with finer detail at each.
     pub cloud_detail: u32,
+    /// How the clouds are drawn while `cloud_detail` is on (Effects Method).
+    pub method: crate::effects::Method,
     /// How the volumetric clouds are drawn, as `@clouds` asks.
     pub cloud_knobs: crate::clouds::CloudKnobs,
+    /// The clouds' rows as last written ([`crate::clouds::rows`]).
+    pub cloud_rows: [glam::Vec4; crate::clouds::ROWS],
     /// How far a storm has come in for the clouds, 0 to 1, over what the weather gives.
     pub storm: f32,
     /// How much of each moon's face is lit, by its graphics id; a moon not named is full.
@@ -311,11 +315,24 @@ impl Atmosphere {
             stale: true,
             _textures: [t, m, v],
             cloud_detail: 2,
+            method: crate::effects::Method::default(),
             cloud_knobs: crate::clouds::CloudKnobs::default(),
+            cloud_rows: [glam::Vec4::ZERO; crate::clouds::ROWS],
             storm: 0.0,
             moon_phases: [(0, 1.0); 2],
             fog_density: DEFAULT_FOG,
             snowfall: 0.0,
+        }
+    }
+
+    /// The level the clouds are marched at, 0 when the flat deck is drawn in their place: none on
+    /// Original or with Cloud Detail off, and the highest for any other, the dome's one step count.
+    #[must_use]
+    pub fn clouds(&self) -> u32 {
+        if self.method.original() || self.cloud_detail == 0 {
+            0
+        } else {
+            3
         }
     }
 
@@ -455,7 +472,7 @@ impl Atmosphere {
                     d.deck.height.max(200.0),
                     d.opacity,
                     d.brightness,
-                    self.cloud_detail as f32,
+                    self.clouds() as f32,
                 ]
             }),
         );
@@ -483,16 +500,17 @@ impl Atmosphere {
         let solid = std::f32::consts::TAU * (1.0 - cos_r);
         let disc = (sun_top / solid).min(SUN_DISC_MOST) * crate::sky::sun_share(day);
         f32s(&mut c, &[disc, disc * 0.98, disc * 0.94, cos_r]);
-        for row in crate::clouds::rows(
+        self.cloud_rows = crate::clouds::rows(
             deck.as_ref(),
             leaving.as_ref(),
             &self.cloud_knobs,
-            self.cloud_detail,
+            self.clouds(),
             light,
             camera,
             clouds,
             clock,
-        ) {
+        );
+        for row in self.cloud_rows {
             f32s(&mut c, &row.to_array());
         }
         f32s(&mut c, &night_glow(light).to_array());

@@ -622,6 +622,8 @@ pub struct Flames {
     pub hearths: Vec<crate::body_fire::BodyFire>,
     /// Whether flames are drawn (and the emitters they stand for left out).
     pub on: bool,
+    /// How bodies of fire are drawn while `on` (Effects Method).
+    pub method: crate::effects::Method,
     // ORDER-OK: looked up by object id, never iterated.
     sources: HashMap<u32, Vec<FlameSource>>,
 }
@@ -632,6 +634,7 @@ impl Default for Flames {
             placed: Vec::new(),
             hearths: Vec::new(),
             on: true,
+            method: crate::effects::Method::default(),
             sources: HashMap::new(),
         }
     }

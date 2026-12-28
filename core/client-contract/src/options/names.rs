@@ -18,6 +18,8 @@ pub const DISPLAY_FULL_SCREEN: &str = "Display.FullScreen";
 pub const GROUND_COLORING: &str = "Display.GroundColoring";
 /// `Display.KeepPointerOnScreen`.
 pub const DISPLAY_KEEP_POINTER_ON_SCREEN: &str = "Display.KeepPointerOnScreen";
+/// `Display.EffectsMethod`.
+pub const EFFECTS_METHOD: &str = "Display.EffectsMethod";
 /// `Display.PortalStyle`.
 pub const PORTAL_STYLE: &str = "Display.PortalStyle";
 /// `Display.RefreshRate`.

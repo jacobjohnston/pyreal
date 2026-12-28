@@ -93,10 +93,17 @@ fn clouds(@builtin(global_invocation_id) id: vec3<u32>) {
     let ndc = vec2<f32>(px.x / frame.params.z * 2.0 - 1.0, 1.0 - px.y / frame.params.w * 2.0);
     // Without the jitter, as their history is followed without it.
     let d = view_line(ndc + frame.jitter.xy);
+    textureStore(cloud_out, id.xy, marched(d, id.xy, air.cloud_march.x, air.cloud_storm.w, 1.0, 1.0));
+}
+
+// The clouds along the line `d` from the eye, for texel `id` of a picture whose texels span `pixel`
+// radians: premultiplied light and cover. `turn` turns its steps' offset over, `more` multiplies its
+// steps, and `flash` is how much of the lightning's light it takes.
+fn marched(d: vec3<f32>, id: vec2<u32>, pixel: f32, turn: f32, more: f32, flash: f32) -> vec4<f32> {
+    let up = air.cloud.x;
     // Rays that never climb into the layer see none; the land covers them.
     if (d.z < -0.01) {
-        textureStore(cloud_out, id.xy, vec4<f32>(0.0));
-        return;
+        return vec4<f32>(0.0);
     }
     let mu = max(d.z, 0.0);
     let depth = air.cloud.w;
@@ -108,12 +115,12 @@ fn clouds(@builtin(global_invocation_id) id: vec3<u32>) {
     // Two decks at once, or the sheet closing under one, take fewer steps: their history smooths
     // them.
     let decks = 1.0 - max(air.cloud_old.z * air.cloud_old.w, shut() * (1.0 - shut()) * 1.2);
-    let steps = max(round(up * clamp(sqrt(span / depth) / 3.0, 0.6, 1.0) * decks), 4.0);
+    let steps = max(round(up * clamp(sqrt(span / depth) / 3.0, 0.6, 1.0) * decks * more), 4.0);
     let dt = span / steps;
     // Each pixel's own offset into its first step, so the steps do not band, turning over frame
     // by frame (a golden-ratio walk) so their history smooths the grain.
     let ign = fract(52.9829189 * fract(dot(vec2<f32>(id.xy), vec2<f32>(0.06711056, 5.83715e-3))));
-    let jitter = fract(ign + 0.618034 * air.cloud_storm.w);
+    let jitter = fract(ign + 0.618034 * turn);
     let sun = frame.sun_dir.xyz;
     let cos_sun = dot(d, sun);
     // An ambience's own sheet is lit alike all over, wherever the sun stands behind it.
@@ -141,7 +148,7 @@ fn clouds(@builtin(global_invocation_id) id: vec3<u32>) {
     // The sheet's cloud is slate grey, a storm's dark too, the darker toward its base.
     let slate = vec3<f32>(luma(albedo)) * mix(vec3<f32>(0.9, 0.96, 1.06), vec3<f32>(1.0), air.cloud_sheet.z);
     // Lightning lights the cloud from within, most round where it starts.
-    let struck = luma(ambient) * FLASH_HUE * air.cloud_storm.y * mix(1.0, STRUCK_NIGHT, air.cloud_glow.w);
+    let struck = luma(ambient) * FLASH_HUE * air.cloud_storm.y * flash * mix(1.0, STRUCK_NIGHT, air.cloud_glow.w);
     var transmittance = 1.0;
     var light = vec3<f32>(0.0);
     for (var k = 0.0; k < steps; k += 1.0) {
@@ -149,7 +156,7 @@ fn clouds(@builtin(global_invocation_id) id: vec3<u32>) {
         let p = frame.camera.xyz + d * t;
         let z = height_along(mu, t);
         // How wide the pixel's cone is there, and how long the step.
-        let footprint = max(t * air.cloud_march.x, dt * 0.25 * (1.0 - mu));
+        let footprint = max(t * pixel, dt * 0.25 * (1.0 - mu));
         let solid = sheet(p.xy, z, footprint, octaves);
         let sigma = solid + broken_cloud(p.xy, z, footprint, octaves);
         if (sigma <= 0.0) {
@@ -198,5 +205,5 @@ fn clouds(@builtin(global_invocation_id) id: vec3<u32>) {
     transmittance = max(transmittance - 0.02 * air.cloud_sheet.z, 0.0);
     // They reach down to the horizon, and show as much as the dats' hours show their deck.
     let low = smoothstep(-0.01, 0.0, d.z) * clamp(air.deck.y, 0.0, 1.0);
-    textureStore(cloud_out, id.xy, vec4<f32>(light * low, (1.0 - transmittance) * low));
+    return vec4<f32>(light * low, (1.0 - transmittance) * low);
 }

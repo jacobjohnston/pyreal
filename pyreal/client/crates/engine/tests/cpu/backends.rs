@@ -12,10 +12,26 @@ mod non_uniform;
 fn modules() -> Vec<(&'static str, String)> {
     let [overlay, whole] = pyreal_engine::overlay::sources();
     let [tunnel, tunnel_post] = pyreal_engine::portal::sources();
+    let [tunnel_light, tunnel_rings] = pyreal_engine::portal_light::sources();
     vec![
         ("cull", source::cull()),
         ("gbuffer", source::gbuffer()),
         ("forward", source::forward()),
+        (
+            "forward with the light liquid",
+            pyreal_engine::blobs_light::with(&source::forward(), false),
+        ),
+        (
+            "forward with the acid cards",
+            pyreal_engine::acid_cards::with(&source::forward()),
+        ),
+        (
+            "forward with the light liquid and the acid cards",
+            pyreal_engine::acid_cards::with(&pyreal_engine::blobs_light::with(
+                &source::forward(),
+                false,
+            )),
+        ),
         ("lighting", source::lighting()),
         ("dry lighting", source::lighting_dry()),
         ("roofs", source::roofs()),
@@ -33,6 +49,7 @@ fn modules() -> Vec<(&'static str, String)> {
         ("ao_blur", source::ao_blur()),
         ("clouds", source::clouds()),
         ("cloud_resolve", source::cloud_resolve()),
+        ("cloud dome", pyreal_engine::cloud_dome::source()),
         ("probes", source::probes()),
         ("far", source::far()),
         ("hiz_first", source::hiz_first()),
@@ -53,10 +70,14 @@ fn modules() -> Vec<(&'static str, String)> {
         ("preview crown", pyreal_engine::preview::crown_source()),
         ("air froxels", source::air_froxels()),
         ("air apply", source::air_apply()),
+        ("light air gather", source::air_light_gather()),
+        ("light air apply", source::air_light_apply()),
         ("precipitation", source::precipitation()),
         ("sky bolts", source::sky_bolts()),
         ("portal space", tunnel.to_owned()),
         ("portal space post", tunnel_post.to_owned()),
+        ("portal space light", tunnel_light),
+        ("portal space rings", tunnel_rings),
         ("portal lights", pyreal_engine::drift::source().to_owned()),
         (
             "trail map",

@@ -76,7 +76,7 @@ BASE = {
     "Fidelity.AmbientOcclusion": 1,
     "Fidelity.LightDrawDistance": 500,
     "Fidelity.NoFlameFlicker": 0,
-    "Fidelity.CloudDetail": 2,          # High (Low 0, Medium 1, High 2, Off 3)
+    "Display.EffectsMethod": 2,         # Volumetric (Original 0, Enhanced 1, Volumetric 2)
     "Fidelity.GodRays": 3,              # High (Off 0, Low 1, Medium 2, High 3)
     "Fidelity.Bloom": 3,                # High (Off 0, Low 1, Medium 2, High 3)
     "Fidelity.Weather": 1,
@@ -110,7 +110,7 @@ LIVE = [
     ("Light Draw Distance", "Fidelity.LightDrawDistance",
      [("Long", 300), ("Medium", 150), ("Short", 100), ("Very Short", 50)]),
     ("Flame Flicker", "Fidelity.NoFlameFlicker", [("Off", 1)]),
-    ("Cloud Detail", "Fidelity.CloudDetail", [("Medium", 1), ("Low", 0), ("Off", 3)]),
+    ("Effects Method", "Display.EffectsMethod", [("Enhanced", 1), ("Original", 0)]),
     ("God Rays", "Fidelity.GodRays", [("Medium", 2), ("Low", 1), ("Off", 0)]),
     ("Bloom", "Fidelity.Bloom", [("Medium", 2), ("Low", 1), ("Off", 0)]),
     ("Weather Effects", "Fidelity.Weather", [("Off", 0)]),
@@ -236,19 +236,19 @@ def run_start(out, spot, rep):
 # Each preset as `PRESET_VALUES` in options/fidelity.rs sets it; options no preset sets at their defaults.
 _PRESET_KEYS = ["Fidelity.Shadows", "Fidelity.GlobalIllumination", "Fidelity.AmbientOcclusion",
                 "Fidelity.Weather", "Fidelity.NoAntiAliasing", "Fidelity.DepthMapping", "Fidelity.GodRays",
-                "Fidelity.CloudDetail", "Fidelity.WaterDetail", "Fidelity.NoWind", "Fidelity.NoSilkCobwebs",
+                "Display.EffectsMethod", "Fidelity.WaterDetail", "Fidelity.NoWind", "Fidelity.NoSilkCobwebs",
                 "Fidelity.LandscapeSmoothing", "Fidelity.GroundCoverDrawDistance",
                 "Fidelity.LightDrawDistance", "Fidelity.ShadowDistance", "Fidelity.ObjectDetail",
                 "Fidelity.RenderScale"]
 PRESETS = {
-    "Low": ([0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1, 100, 120, 75, 1],
+    "Low": ([0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 100, 120, 75, 1],
             {"Render.LandscapeDrawDistance": "High", "Fidelity.NoHighResTextures": 1,
-             "Display.DetailedFaces": "False", "Display.PortalStyle": "Original"}),
-    "Medium": ([1, 1, 1, 1, 0, 2, 1, 1, 1, 0, 0, 3, 100, 150, 200, 150, 1],
+             "Display.DetailedFaces": "False"}),
+    "Medium": ([1, 1, 1, 1, 0, 2, 2, 1, 1, 0, 0, 3, 100, 150, 200, 150, 1],
                {"Render.LandscapeDrawDistance": "VeryHigh"}),
-    "High": ([1, 1, 1, 1, 0, 2, 1, 2, 2, 0, 0, 3, 300, 300, 320, 200, 1],
+    "High": ([1, 1, 1, 1, 0, 2, 2, 1, 2, 0, 0, 3, 300, 300, 320, 200, 1],
              {"Render.LandscapeDrawDistance": "Distant"}),
-    "Ultra": ([1, 1, 1, 1, 0, 2, 1, 2, 2, 0, 0, 3, 500, 500, 500, 300, 100],
+    "Ultra": ([1, 1, 1, 1, 0, 2, 2, 2, 2, 0, 0, 3, 500, 500, 500, 300, 100],
               {"Render.LandscapeDrawDistance": "Horizon"}),
 }
 PLAYER_DEFAULTS = {"Fidelity.GrassHeight": 100, "Fidelity.DynamicResolution": 60}

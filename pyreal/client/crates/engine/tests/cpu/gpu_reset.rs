@@ -62,6 +62,11 @@ fn diagnose_txt_names_vapour_kinds_and_switches_and_skips_other_words() {
     assert!(!d.left_out(SMOKE));
     assert!(d.no_half && d.no_lamps && d.labels);
     assert_eq!(d.words(), ["steam", "gas", "half", "lamps", "labels"]);
+    let d = Diagnose::parse("dustsummed dustcards");
+    assert!(d.dust_summed && d.dust_cards);
+    assert_eq!(d.words(), ["dustsummed", "dustcards"]);
     assert_eq!(Diagnose::parse(""), Diagnose::default());
     assert!(!Diagnose::default().left_out(u8::MAX));
+    let cards = Diagnose::parse("acidcards acid");
+    assert!(cards.acid_cards && cards.words() == ["acid", "acidcards"]);
 }

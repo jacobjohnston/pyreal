@@ -1604,7 +1604,8 @@ impl SceneRenderer {
             }
             self.generation += 1;
         }
-        let settings = crate::settings::Settings::from_preferences(&prefs);
+        let settings = crate::settings::Settings::from_preferences(&prefs)
+            .with_effects(pyreal_client_contract::options::effects_method::method());
         // Enhanced Assets: the packs drawn or not, the engine made again and the world reloaded.
         if settings.assets != self.assets {
             self.assets = settings.assets;
@@ -1618,6 +1619,8 @@ impl SceneRenderer {
         }
         self.choose_output(settings.hdr);
         settings.apply(&mut self.engine);
+        // A window's clouds fade in over their first frames; a headless frame's are whole.
+        self.engine.renderer.clouds_over_frames = self.surface.is_some();
         if let Some(b) = self.bridge.as_mut() {
             if b.reach != settings.reach || b.smoothing != settings.smoothing {
                 b.reach = settings.reach;
@@ -2789,14 +2792,17 @@ impl SceneRenderer {
                 self.step_above();
                 self.work.render_ms += pyreal_engine::frame_work::ms_since(t);
                 // With no window nothing paces the frames: each waits for the device, so a
-                // headless run's frames, and their times, are the device's own one by one.
-                let headless = self.surface.is_none();
-                if headless {
-                    let t = std::time::Instant::now();
+                // headless run's frames, and their times, are the device's own one by one. So
+                // are those whose passes are timed apart.
+                let alone = self.surface.is_none() || self.engine.renderer.passes_apart;
+                let t = std::time::Instant::now();
+                if alone {
                     self.gpu.wait();
+                }
+                let timings = self.engine.renderer.collect_timings(&self.gpu, alone);
+                if alone {
                     self.work.gpu_wait_ms += pyreal_engine::frame_work::ms_since(t);
                 }
-                let timings = self.engine.renderer.collect_timings(&self.gpu, headless);
                 // UI Blur's passes and the composite, for the frame log.
                 let sum = |f: &dyn Fn(&str) -> bool| {
                     timings
@@ -3500,6 +3506,19 @@ impl SceneRenderer {
         let Some(b) = self.bridge.as_mut() else {
             return;
         };
+        if let Some(ids) = stream.touched_since_sync() {
+            for &id in ids {
+                match stream.presence(id) {
+                    Some(p) => {
+                        if let Some(setup) = p.setup_id {
+                            b.setups.entry(id).or_insert(setup);
+                        }
+                    }
+                    None => drop(b.setups.remove(&id)),
+                }
+            }
+            return;
+        }
         let mut held = 0;
         for (id, p) in stream.presences() {
             held += 1;
@@ -3989,7 +4008,10 @@ impl SceneRenderer {
                 .as_ref()
                 .map_or_else(|| "offscreen".into(), |c| format!("{:?}", c.present_mode)),
             better_lighting: true,
-            effects: crate::settings::effects_text(&prefs.fidelity),
+            effects: crate::settings::effects_text(
+                &prefs.fidelity,
+                pyreal_client_contract::options::effects_method::method(),
+            ),
             art_pack: self.art_pack(),
             render_scale: u32::try_from(pyreal_primitives::num::to_i32(
                 self.engine.renderer.render_scale * 100.0,
@@ -4004,9 +4026,25 @@ impl SceneRenderer {
     /// What the last frame's passes took on the GPU.
     #[must_use]
     pub fn present_costs(&self) -> Option<pyreal_client_runtime::report::PresentCosts> {
+        let w = &self.work;
+        let ran = || self.engine.renderer.timings().iter().filter(|t| t.ms > 0.0);
         #[allow(clippy::cast_possible_truncation)]
         Some(pyreal_client_runtime::report::PresentCosts {
             better_lighting: self.times.cpu_ms as f32,
+            steps: vec![
+                ("stream", w.stream_ms),
+                ("sync", w.sync_ms),
+                ("render", w.render_ms),
+                ("upload", w.upload_ms),
+                ("rays", w.rays_ms),
+                ("pipelines", w.pipeline_ms),
+                ("gpu_wait", w.gpu_wait_ms),
+                ("present", w.present_ms),
+            ],
+            gpu: ran().map(|t| (t.name, t.ms as f32)).collect(),
+            gpu_starts: ran().map(|t| (t.name, t.start_ms as f32)).collect(),
+            gpu_span: ran().map(|t| t.start_ms + t.ms).fold(0.0, f64::max) as f32,
+            render_scale: self.render_scale_in_use(),
             work: Some(self.work),
             ..pyreal_client_runtime::report::PresentCosts::default()
         })
@@ -4298,6 +4336,15 @@ mod tests {
         SurfaceCapabilities, SurfaceColorSpaces as Cs, SurfaceFormatCapabilities,
         TextureFormat as F,
     };
+
+    /// `@report`'s frame cost names a part of the picture for every pass, so none goes uncounted.
+    #[test]
+    fn every_pass_is_a_part_of_the_frame_cost() {
+        for p in pyreal_engine::renderer::graph_decl().passes {
+            let part = pyreal_client_runtime::frame_cost::part_of(p.name);
+            assert!(part.is_some(), "{}", p.name);
+        }
+    }
 
     /// wgpu-core's unwrap of a lost device is known as the loss; no other panic is.
     #[test]

@@ -128,8 +128,25 @@ fn a_new_player_starts_with_the_effects_on() {
 fn every_box_is_on_the_page_and_ticks() {
     let (mut h, state) = client_page(READY);
     for o in &fidelity::OPTIONS {
-        assert!(on_the_page(&mut h, &state, o.caption), "{}", o.caption);
+        // Effects Method stands where Volumetric Smoke and Living Flames stood.
+        let shown = !fidelity::RETIRED.contains(&o.name);
+        assert_eq!(
+            on_the_page(&mut h, &state, o.caption),
+            shown,
+            "{}",
+            o.caption
+        );
     }
+    assert!(!on_the_page(
+        &mut h,
+        &state,
+        pyreal_client_contract::options::cloud_detail::CAPTION
+    ));
+    assert!(on_the_page(
+        &mut h,
+        &state,
+        pyreal_client_contract::options::effects_method::CAPTION
+    ));
     // What is always drawn has no box.
     for gone in [
         "Dynamic Lights",
@@ -161,12 +178,17 @@ fn every_box_is_on_the_page_and_ticks() {
     );
 }
 
-/// God Rays starts at Low, and is on the page.
+/// God Rays starts at Medium, and is on the page.
 #[test]
-fn god_rays_start_low_and_are_on_the_page() {
+fn god_rays_start_at_medium_and_are_on_the_page() {
     let rays = pyreal_client_contract::options::god_rays::CAPTION;
     let (mut h, state) = client_page(READY);
-    assert_eq!(store::inq_value(names::GOD_RAYS), Some(PrefValue::Int(1)));
+    assert_eq!(
+        store::inq_value(names::GOD_RAYS),
+        Some(PrefValue::Int(
+            pyreal_client_contract::options::god_rays::MEDIUM
+        ))
+    );
     assert!(on_the_page(&mut h, &state, rays));
 }
 

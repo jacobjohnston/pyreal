@@ -7,7 +7,16 @@
 //! record without a reset this week, and `mirrors` draws metal and mirrors without mirroring
 //! what stands round them (metal as before mirrors). `marched` draws soft vapour the old way, marched a
 //! body at a time, in place of [`crate::vapour`]'s sum. `draws` sends each object draw on its own,
-//! without [`crate::bulk`].
+//! without [`crate::bulk`]. `dome=1536/32` sets the texels a side of the clouds' dome
+//! ([`crate::cloud_dome`]) and the frames it is laid over.
+//! `tunnellight` draws portal space's tunnel with baked patterns
+//! ([`crate::portal_light`]).
+//! `firecards` draws every body of fire as cards ([`crate::fire_cards`]).
+//! `acidcards` draws an acid cloud as cards on every Effects Method
+//! ([`crate::acid_cards`]).
+//! `fogs` draws gas and wisps as fogs on every Effects Method ([`crate::fogs`]).
+//! `dustsummed` sums dust as it was in a crowd's stead, without its grains,
+//! and `dustcards` draws dust and whirls as a card a ball ([`crate::light_vapour`]).
 
 use std::sync::OnceLock;
 
@@ -31,6 +40,23 @@ pub struct Diagnose {
     pub marched: bool,
     /// Object draws sent one at a time ([`crate::bulk`]).
     pub no_bulk: bool,
+    /// Whether the file sizes the clouds' dome ([`crate::cloud_dome`]), and its texels a side and
+    /// the frames it is laid over (0: the dome's own).
+    pub dome: bool,
+    pub dome_size: u16,
+    pub dome_slices: u16,
+    /// Portal space's tunnel with baked patterns ([`crate::portal_light`]).
+    pub tunnel_light: bool,
+    /// Every body of fire drawn as cards, none marched ([`crate::fire_cards`]).
+    pub fire_cards: bool,
+    /// An acid cloud drawn as cards on every method ([`crate::acid_cards`]).
+    pub acid_cards: bool,
+    /// Gas and wisps drawn as fogs on every method, as haze and fume are ([`crate::fogs`]).
+    pub fogs: bool,
+    /// Dust summed as in a crowd's stead, without its grains ([`crate::light_vapour`]).
+    pub dust_summed: bool,
+    /// Dust and whirls drawn as a card a ball ([`crate::light_vapour`]).
+    pub dust_cards: bool,
 }
 
 impl Diagnose {
@@ -46,6 +72,18 @@ impl Diagnose {
                 "mirrors" => d.no_mirrors = true,
                 "marched" => d.marched = true,
                 "draws" => d.no_bulk = true,
+                w if w.starts_with("dome=") => {
+                    let mut n = w[5..].split('/').map(|v| v.parse().unwrap_or(0));
+                    d.dome = true;
+                    d.dome_size = n.next().unwrap_or(0);
+                    d.dome_slices = n.next().unwrap_or(0);
+                }
+                "tunnellight" => d.tunnel_light = true,
+                "firecards" => d.fire_cards = true,
+                "acidcards" => d.acid_cards = true,
+                "fogs" => d.fogs = true,
+                "dustsummed" => d.dust_summed = true,
+                "dustcards" => d.dust_cards = true,
                 w => {
                     if let Some(k) = crate::puffs::KIND_NAMES.iter().position(|n| *n == w) {
                         d.kinds |= 1 << k;
@@ -78,6 +116,13 @@ impl Diagnose {
             (self.no_mirrors, "mirrors"),
             (self.marched, "marched"),
             (self.no_bulk, "draws"),
+            (self.dome, "dome"),
+            (self.tunnel_light, "tunnellight"),
+            (self.fire_cards, "firecards"),
+            (self.acid_cards, "acidcards"),
+            (self.fogs, "fogs"),
+            (self.dust_summed, "dustsummed"),
+            (self.dust_cards, "dustcards"),
         ] {
             if on {
                 out.push(w);

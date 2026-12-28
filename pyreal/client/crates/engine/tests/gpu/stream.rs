@@ -852,6 +852,26 @@ fn eviction_keeps_the_cards_particles_share() {
     assert!(cards(&engine).iter().all(|c| before.contains(c)));
 }
 
+/// The font of energy's burst picture is the engine's own: no mesh draws it, and it is made
+/// once, so a full sweep must keep it or the bursts lose their picture until the client restarts.
+#[test]
+fn eviction_keeps_the_font_of_energys_picture() {
+    let mut engine = super::engine();
+    let mut loader = AssetLoader::default();
+    pyreal_engine::surge::prepare(&mut engine);
+    let picture = engine
+        .particles
+        .surges
+        .picture
+        .expect("the bursts' picture");
+    assert!(engine.materials.texture_live(picture));
+    pyreal_engine::evict::evict(&mut engine, &mut loader, []);
+    assert!(
+        engine.materials.texture_live(picture),
+        "kept through a sweep"
+    );
+}
+
 /// Over budget, what has been unused longest goes first, and only as much as brings the pools
 /// under the target: the place left last is kept for a return.
 #[test]
@@ -886,6 +906,55 @@ fn eviction_frees_the_longest_unused_first() {
     let before = engine.scene.unused_since(new);
     engine.clear_world(&mut loader);
     assert!(engine.scene.unused_since(drawn) > before);
+}
+
+/// A pack model dressed for one monster, freed while another monster still wears it, is made again
+/// for the next one so dressed: its old number is by then some other model's, a room's wall even.
+#[test]
+fn a_dressed_pack_model_is_made_again_after_eviction() {
+    use pyreal_art_pack::gltf::{RetailSurface, SkinMatter};
+    use pyreal_engine::scene::Instance;
+    use pyreal_engine::world::Dress;
+    use pyreal_primitives::DataId;
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let stone = DataId(0x0200_FFF0);
+    let mut pack = super::cards::tree_pack(stone);
+    for p in &mut pack.models[0].lods[0].primitives {
+        p.material.retail = Some(RetailSurface {
+            part: 0,
+            surface: 0,
+            id: Some(0x0800_03F9),
+            matter: SkinMatter::default(),
+        });
+    }
+    let mut engine = super::engine();
+    let mut loader = AssetLoader::with_pack(pyreal_engine::pack::EnginePack::new(Arc::new(pack)));
+    let [copper, granite] = [1, 2].map(|n| Dress {
+        textures: vec![(DataId(0x0500_0000), DataId(0x0500_0000 + n))],
+        ..Dress::default()
+    });
+    let dressed = |engine: &mut Engine, loader: &mut AssetLoader, dress: &Dress| {
+        let base = loader
+            .pack_object(engine, &store, stone, 0, None)
+            .expect("the pack's stone");
+        (base, loader.pack_dressed(engine, &store, base, dress))
+    };
+    let (base, first) = dressed(&mut engine, &mut loader, &copper);
+    assert_ne!(first, base, "a mesh of its own");
+    let (_, worn) = dressed(&mut engine, &mut loader, &granite);
+    engine
+        .scene
+        .add_instance(Instance::at(worn, glam::Affine3A::IDENTITY, 1, 0))
+        .expect("an instance");
+    pyreal_engine::evict::evict(&mut engine, &mut loader, []);
+    let others: Vec<_> = (0..8)
+        .map(|_| own_picture(&mut engine, [10, 20, 30, 255]).0)
+        .collect();
+    assert!(others.contains(&first), "its number is another mesh's now");
+    let (base, again) = dressed(&mut engine, &mut loader, &copper);
+    assert!(!others.contains(&again), "drawn as another mesh");
+    let mesh = engine.scene.mesh(again).expect("a live mesh");
+    assert_eq!(mesh.shares, Some(base), "the stone's own shape");
 }
 
 /// Bodies dressed in place (no block crossed) let the stream free what nothing draws when over

@@ -482,6 +482,9 @@ pub struct PortalSpace {
     pub fov_y: f32,
     /// The tallest the tunnel is drawn, pixels.
     pub lines: u32,
+    /// How the tunnel is drawn: as a mesh, unless `diagnose.txt` asks for the baked trial.
+    pub style: crate::portal_light::Style,
+    tube: Option<crate::portal_light::Tube>,
 }
 
 impl std::fmt::Debug for PortalSpace {
@@ -694,6 +697,7 @@ impl PortalSpace {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let style = crate::portal_light::Style::asked();
         Self {
             tunnel,
             tunnel_layout,
@@ -713,6 +717,9 @@ impl PortalSpace {
             flight: Flight::default(),
             fov_y: FOV_Y,
             lines: MAX_LINES,
+            style,
+            tube: (style != crate::portal_light::Style::Marched)
+                .then(|| crate::portal_light::Tube::new(gpu, style)),
         }
     }
 
@@ -999,7 +1006,25 @@ impl PortalSpace {
             pass.draw(0..3, 0..1);
         };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
-        pass(&mut enc, &hdr_view, clear, &self.tunnel, &tunnel_group);
+        if self.style == crate::portal_light::Style::Marched {
+            pass(&mut enc, &hdr_view, clear, &self.tunnel, &tunnel_group);
+        } else {
+            let style = self.style;
+            let tube = match self.tube.take().filter(|t| t.style() == style) {
+                Some(t) => self.tube.insert(t),
+                None => self.tube.insert(crate::portal_light::Tube::new(gpu, style)),
+            };
+            let world = world.unwrap_or(&self.black);
+            tube.draw(
+                gpu,
+                &mut enc,
+                &hdr_view,
+                t.size,
+                &self.uniform,
+                world,
+                &self.sampler,
+            );
+        }
         for (k, group) in t.down.iter().enumerate() {
             let pipe = if k == 0 { &self.down_first } else { &self.down };
             pass(&mut enc, &level_views[k], clear, pipe, group);

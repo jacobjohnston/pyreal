@@ -38,6 +38,7 @@
 //! | [`wind`] | the breeze that bends growth and drives the water |
 //! | [`webs`] | cobweb cards traced into fine silk, stirred by the bodies moving near |
 //! | [`leaf_cards`] | the pack's leaf cards, each drawn as one triangle in place of two |
+//! | [`light_vapour`] | dust and whirls without the march: summed whole, dust's grains laid over |
 //! | [`cover`] | the pack's ground cover, placed on the GPU round the eye and drawn by a few draws |
 //! | [`particles`] | scripted objects' emitters, stepped by the client's own code, drawn as instanced cards |
 //! | [`falls`] | waterfalls: their emitters' water drawn as sheets down to the pool, with foam and mist |
@@ -47,24 +48,29 @@
 //! | [`temporal`], [`metalfx`], [`dlss`], [`fsr`], [`vendor_scale`] | the render scale (fixed or dynamic), the jitter, the temporal resolve and upscalers, the UI composite |
 //! | [`overlay`] | a client's interface drawn as textured triangles into the UI's picture |
 //! | [`portal`] | portal space: the tunnel flown through, drawn and shown on a thread of its own |
+//! | [`portal_light`] | portal space's tunnel as a mesh of rings, drawn without a march |
 //! | [`preview`] | small scenes of pool meshes with their own camera and light, for the UI |
 //! | [`waypoint_beacon`] | the waypoint's beacon: a pillar or spiral of light at the place a player set, drawn by the tone map |
 //! | [`above`] | the world from straight above with nothing that moves, for the radar |
 
 pub mod above;
+pub mod acid_cards;
 pub mod air;
+pub mod air_light;
 pub mod ambience;
 pub mod appear;
 pub mod asset;
 pub mod atmosphere;
 pub mod beacons;
 pub mod beams;
+pub mod blobs_light;
 pub mod body;
 pub mod body_fire;
 pub mod bolts;
 pub mod bulk;
 pub mod camera;
 pub mod cells;
+pub mod cloud_dome;
 pub mod clouds;
 pub mod cover;
 pub mod crowding;
@@ -72,13 +78,16 @@ pub mod diagnose;
 pub mod dlss;
 pub mod drawn;
 pub mod drift;
+pub mod effects;
 pub mod evict;
 pub mod eye_glow;
 pub mod face_detail;
 pub mod faces;
 pub mod falls;
 pub mod far;
+pub mod fire_cards;
 pub mod flames;
+pub mod fogs;
 pub mod fountains;
 pub mod frame_work;
 pub mod frost;
@@ -99,6 +108,8 @@ pub mod later_models;
 pub mod later_rooms;
 pub mod lava;
 pub mod leaf_cards;
+pub mod light_vapour;
+pub mod lobes;
 pub mod materials;
 pub mod memory;
 pub mod metalfx;
@@ -113,8 +124,10 @@ pub mod pillar_glow;
 pub mod pipeline_cache;
 pub mod pool;
 pub mod portal;
+pub mod portal_light;
 pub mod post;
 pub mod preview;
+pub mod puff_cards;
 pub mod puffs;
 pub mod renderer;
 pub mod rime;
@@ -127,6 +140,7 @@ pub mod shore;
 pub mod skin;
 pub mod sky;
 pub mod sky_bolts;
+pub mod smoke_cards;
 pub mod snow;
 pub mod snowed;
 pub mod sparks;
@@ -142,6 +156,7 @@ pub mod spell_marks;
 pub mod spell_ring;
 pub mod spell_sigil;
 pub mod stream;
+pub mod surge;
 pub mod syrup;
 pub mod temporal;
 pub mod terrain;
@@ -243,6 +258,15 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// Sets how vapour, fire, liquid and clouds are drawn, everywhere it is kept
+    /// ([`effects::Method`]).
+    pub fn set_effects(&mut self, method: effects::Method) {
+        self.renderer.effects = method;
+        self.renderer.atmosphere.method = method;
+        self.particles.method = method;
+        self.flames.method = method;
+    }
+
     /// An engine on `gpu` with pools of `sizes`, drawing to `output_format`.
     ///
     /// # Errors
@@ -523,7 +547,7 @@ impl Engine {
         // The sky turns to a new day's weather in its own time, but as retail's in its look.
         let turns = self.renderer.calibration == renderer::Calibration::Physical;
         // The flat deck has no sheet to hide it.
-        let closing = self.renderer.atmosphere.cloud_detail > 0 && self.renderer.weather.closing();
+        let closing = self.renderer.atmosphere.clouds() > 0 && self.renderer.weather.closing();
         let (turned, jumped) = self
             .turning
             .step(light, self.renderer.clock, turns, closing);
@@ -643,14 +667,16 @@ impl Engine {
         let mut fires = std::mem::take(&mut self.particles.fires);
         let fire_on = self.flames.on && self.renderer.lamps;
         self.particles.fire_bodies = fire_on;
+        self.particles.lamps_lit = self.renderer.lamps;
         fires.extend(self.flames.hearths.iter().cloned());
         let (fire_flames, fire_lamps) = if fire_on {
-            crate::body_fire::frame(
+            crate::body_fire::frame_by(
                 &fires,
                 &camera.frustum(aspect),
                 camera.position,
                 seen,
                 crate::flames::MAX_FRAME_FLAMES / 2,
+                Some(crate::fire_cards::march(self.flames.method)),
             )
         } else {
             (Vec::new(), Vec::new())
@@ -807,6 +833,10 @@ impl Engine {
             }
             // A strike of lightning lights its surroundings for a moment.
             frame_lamps.extend(self.particles.flashes.iter().copied());
+            // A font of energy's own light ([`surge::lamp`]).
+            if physical {
+                frame_lamps.extend(self.particles.surges.lamps.iter().copied());
+            }
             frame_lamps.truncate(crate::lamps::MAX_FRAME_LAMPS);
         } else {
             self.particles.drawn.clear();

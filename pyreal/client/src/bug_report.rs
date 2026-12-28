@@ -566,6 +566,7 @@ const SETTINGS: &[&str] = &[
     "Display.SyncToRefresh",
     "Display.UIBlur",
     "Display.PortalStyle",
+    "Display.EffectsMethod",
     "Display.GroundColoring",
     "Display.DetailedFaces",
     "Render.FieldOfView",

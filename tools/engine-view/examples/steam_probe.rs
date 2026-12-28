@@ -8,7 +8,9 @@
 //! `steam_probe DAT_DIR --veils` for every placed static whose mist Pyreal draws as a veil, or
 //! `steam_probe DAT_DIR --all-veils` for every emitter in the dats that `is_veil` takes, or
 //! `steam_probe DAT_DIR --all-kinds` for every emitter's volume or veil, placed or not.
-//! `steam_probe DAT_DIR --pops` for every placed stream of wide puffs born already showing.
+//! `steam_probe DAT_DIR --pops` for every placed stream of wide puffs born already showing, or
+//! `steam_probe DAT_DIR --mists` for every placed static whose flat sheets Pyreal draws as ground
+//! mist.
 
 use pyreal_assets::hook::HookData;
 use std::collections::BTreeMap;
@@ -145,8 +147,8 @@ fn main() {
         pops(&store);
         return;
     }
-    if a[2] == "--volumes" || a[2] == "--veils" {
-        volumes(&store, a[2] == "--veils");
+    if a[2] == "--volumes" || a[2] == "--veils" || a[2] == "--mists" {
+        volumes(&store, a[2] == "--veils", a[2] == "--mists");
         return;
     }
     if a[2] == "--setup" {
@@ -240,8 +242,8 @@ fn main() {
 
 /// Each placed static setup whose default script has an emitter `puffs::steam_of` makes a volume
 /// of (or, `veils`, one drawn as a veil): how often it is placed (cells, landblocks), an example
-/// place, and the emitter's opacity.
-fn volumes(store: &std::sync::Arc<RetailDatStore>, veils: bool) {
+/// place, and the emitter's opacity. `mists`: one whose flat grey or cold sheets are ground mist.
+fn volumes(store: &std::sync::Arc<RetailDatStore>, veils: bool, mists: bool) {
     use pyreal_animation::data::AnimAssets;
     let assets = pyreal_world_data::anim_assets::DatAnimAssets::new(std::sync::Arc::clone(store));
     let mut placed: BTreeMap<u32, (u32, u32, u32)> = BTreeMap::new();
@@ -292,7 +294,14 @@ fn volumes(store: &std::sync::Arc<RetailDatStore>, veils: bool) {
             let Some(info) = assets.emitter_info(cp.emitter_info_id) else {
                 continue;
             };
-            let kind = if veils {
+            let kind = if mists {
+                let t = pyreal_engine::lamps::tone(store, gid);
+                (pyreal_engine::puffs::placed_kind(store, gid, &info).is_none()
+                    && (t.grey || t.cool)
+                    && t.flat
+                    && pyreal_engine::particles::is_mist(&info))
+                .then_some(0)
+            } else if veils {
                 pyreal_engine::particles::placed_veil(store, gid, &info).then_some(0)
             } else {
                 pyreal_engine::puffs::placed_kind(store, gid, &info)

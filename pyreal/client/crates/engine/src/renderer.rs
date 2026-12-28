@@ -175,9 +175,25 @@ pub mod source {
             include_str!("shaders/bolts.wgsl"),
             include_str!("shaders/haze.wgsl")
         ) + "\n"
+            + include_str!("shaders/fire_cards.wgsl")
+            + "\n"
             + include_str!("shaders/flicker.wgsl")
             + "\n"
             + include_str!("shaders/vapour.wgsl")
+            + "\n"
+            + include_str!("shaders/smoke_cards.wgsl")
+            + "\n"
+            + include_str!("shaders/crown_cards.wgsl")
+            + "\n"
+            + include_str!("shaders/puff_cards.wgsl")
+            + "\n"
+            + include_str!("shaders/fogs.wgsl")
+            + "\n"
+            + include_str!("shaders/light_vapour.wgsl")
+            + "\n"
+            + include_str!("shaders/lobes.wgsl")
+            + "\n"
+            + include_str!("shaders/surge.wgsl")
     }
 
     /// [`forward`] where the device tests depth early: a liquid ball's surface is never nearer than
@@ -325,6 +341,17 @@ pub mod source {
     #[must_use]
     pub fn air_apply() -> String {
         format!("{COMMON}\n{FULLSCREEN}\n{}", crate::air::sources()[1])
+    }
+
+    /// The light air's gathering compute and apply pass.
+    #[must_use]
+    pub fn air_light_gather() -> String {
+        format!("{COMMON}\n{}", crate::air_light::sources()[0])
+    }
+
+    #[must_use]
+    pub fn air_light_apply() -> String {
+        format!("{COMMON}\n{}", crate::air_light::sources()[1])
     }
 
     /// A storm's bolts.
@@ -1579,6 +1606,8 @@ struct Targets {
     clouds_group: wgpu::BindGroup,
     /// Their march laid into their history, and the result kept for the next frame.
     clouds_resolve_group: wgpu::BindGroup,
+    /// The retired screen march's history group: made, never bound.
+    #[allow(dead_code)]
     clouds_keep_group: wgpu::BindGroup,
     clouds_size: (u32, u32),
     /// The lit frame before the water, which the water reads, and the water's bind group.
@@ -1667,6 +1696,8 @@ pub struct Renderer {
     pub bloom: f32,
     /// The seconds between frames the eye adapts by; measured when `None`.
     pub frame_seconds: Option<f32>,
+    /// Whether the clouds' first dome is laid over frames, as a window wants; a still's is whole.
+    pub clouds_over_frames: bool,
     last_frame: Option<std::time::Instant>,
     /// The clock last frame, for the wind's motion.
     last_clock: Option<f64>,
@@ -1729,6 +1760,8 @@ pub struct Renderer {
     last_frame_ok: bool,
     /// The volumetric clouds' pass.
     clouds: crate::clouds::Clouds,
+    /// Their dome, when diagnose.txt asks for it.
+    cloud_dome: crate::cloud_dome::CloudDome,
     probe_buffer: wgpu::Buffer,
     probe_grid: wgpu::Buffer,
     /// The lamps the probes' rays are lit by ([`crate::lamps::probe_lamps`]).
@@ -1757,6 +1790,8 @@ pub struct Renderer {
     /// This frame's flames, and how many.
     flame_buffer: wgpu::Buffer,
     flames_drawn: u32,
+    /// Where the bodies of fire drawn as cards start among them ([`crate::fire_cards::first`]).
+    fire_cards_from: u32,
     /// This frame's waterfalls' pieces, and how many.
     fall_buffer: wgpu::Buffer,
     /// The pieces `fall_buffer` holds; it grows to the frame's room ([`Self::fit_falls`]).
@@ -1818,6 +1853,8 @@ pub struct Renderer {
     /// The acid and lava drawn live, with the lava's sparks, heat and flares (Animated Magma &
     /// Acid, [`crate::lava`]).
     pub magma_on: bool,
+    /// How vapour, fire, liquid and clouds are drawn (Effects Method, [`crate::effects`]).
+    pub effects: crate::effects::Method,
     /// The ground cover, when the pack has some, and whether it is drawn.
     pub cover: Option<crate::cover::Cover>,
     /// The land field last given, whose footprints a cover made later takes.
@@ -1894,6 +1931,11 @@ pub struct Renderer {
     pub only_object_shader: Option<ObjectShader>,
     /// Object draws go out in runs ([`crate::bulk`]).
     pub bulk_draws: bool,
+    /// Each pass finishes on the GPU before the next begins, for timing them ([`FrameGraph::begin`]):
+    /// the same picture, more slowly.
+    pub passes_apart: bool,
+    /// Dynamic resolution keeps the scale it has, for timing frames that compare.
+    pub scale_held: bool,
     /// Object draws of the last frame, with shadows and shelter, and the calls they went out in.
     pub object_draws: (usize, usize),
     lighting_layout: wgpu::BindGroupLayout,
@@ -1976,10 +2018,14 @@ pub struct Renderer {
     web_pipelines: [wgpu::RenderPipeline; 2],
     /// Flames, sorted and order-independent.
     flame_pipelines: [wgpu::RenderPipeline; 2],
+    /// Bodies of fire as cards ([`crate::fire_cards`]), sorted and order-independent.
+    fire_card_pipelines: [wgpu::RenderPipeline; 2],
     /// Waterfalls ([`crate::falls`]), sorted and order-independent.
     fall_pipelines: [wgpu::RenderPipeline; 2],
     /// Lightning's channels in a creature's cloud ([`crate::bolts`]), added.
     bolt_pipelines: [wgpu::RenderPipeline; 2],
+    /// A font of energy's bursts ([`crate::surge`]), added.
+    surge_pipelines: [wgpu::RenderPipeline; 2],
     /// Liquid balls ([`crate::particles::Look::Blob`]).
     blob_pipeline: wgpu::RenderPipeline,
     haze_pipeline: wgpu::RenderPipeline,
@@ -1990,11 +2036,24 @@ pub struct Renderer {
     /// size ([`crate::puffs::half_bodies`]; none for a kind never marched so, nor any where the soft
     /// vapour is summed).
     puff_sorted_alone: Vec<wgpu::RenderPipeline>,
+    /// An acid cloud's cards, drawn in its marched pipeline's place ([`crate::acid_cards`]).
+    acid_cards: wgpu::RenderPipeline,
+    /// Dust and whirls as cards ([`crate::light_vapour`]), by kind: none without `diagnose.txt`'s
+    /// `dustcards`. Dust's grains over its summed body: none where no vapour is summed, or under
+    /// its `dustsummed`.
+    puff_light: Vec<(u8, wgpu::RenderPipeline)>,
+    dust_grains: Option<wgpu::RenderPipeline>,
     puff_half_alone: Vec<Option<wgpu::RenderPipeline>>,
+    /// The fogs' ([`crate::fogs`]), by kind: none for a kind never drawn so.
+    fog_pipelines: Vec<Option<wgpu::RenderPipeline>>,
     /// The summed vapour's ([`crate::vapour`]), none where it is all marched: the balls' light, the
     /// bodies summed small, and the small picture laid in.
     vapour_pipelines: Vec<wgpu::RenderPipeline>,
+    /// Snow's light look ([`crate::lobes`]), none where the vapour is all marched.
+    lobes_pipeline: Option<wgpu::RenderPipeline>,
     vapour_noise: wgpu::Texture,
+    /// Steam as soft cards ([`crate::puff_cards`]), none where the soft vapour is all marched.
+    puff_cards: Option<wgpu::RenderPipeline>,
     /// Glacier ice ([`PipelineKind::Ice`]).
     ice_pipeline: wgpu::RenderPipeline,
     /// Ice that leaves its depth unwritten ([`flags::SEE_THROUGH`](crate::asset::material::flags)),
@@ -2324,7 +2383,16 @@ impl Renderer {
         );
         let atmosphere = job!(jobs, [gpu], crate::atmosphere::Atmosphere::new(&gpu));
         let clouds = job!(jobs, [gpu, frame_layout, materials_layout], {
-            crate::clouds::Clouds::new(&gpu, &frame_layout, &materials_layout)
+            let clouds = crate::clouds::Clouds::new(&gpu, &frame_layout, &materials_layout);
+            let asked = crate::diagnose::get();
+            let dome = crate::cloud_dome::CloudDome::new(
+                &gpu,
+                (asked.dome_size.into(), asked.dome_slices.into()),
+                &frame_layout,
+                &clouds.layout,
+                &materials_layout,
+            );
+            (clouds, dome)
         });
         let full = scene.sizes.world_maps;
         let air = job!(jobs, [gpu, frame_layout], {
@@ -2605,14 +2673,16 @@ impl Renderer {
             jobs.run(move || g.shader(label, &src))
         };
         let gbuffer_module = module("gbuffer", source::gbuffer());
-        let forward_module = module(
-            "forward",
-            if gpu.has(wgpu::Features::SHADER_EARLY_DEPTH_TEST) {
-                source::forward_early()
-            } else {
-                source::forward()
-            },
-        );
+        let early = gpu.has(wgpu::Features::SHADER_EARLY_DEPTH_TEST);
+        let forward = if early {
+            source::forward_early()
+        } else {
+            source::forward()
+        };
+        // With the liquid's merged balls ([`crate::blobs_light`]) and the acid cloud's cards
+        // ([`crate::acid_cards`]).
+        let forward = crate::acid_cards::with(&crate::blobs_light::with(&forward, early));
+        let forward_module = module("forward", forward);
         let shadow_module = module("shadow casters", source::shadow_cast());
         let (gbuffer_module, forward_module, shadow_module) = (
             gbuffer_module.wait(),
@@ -3294,6 +3364,16 @@ impl Renderer {
             forward("flames", "vs_flame", "fs_flame", true, false),
             forward("flames oit", "vs_flame", "fs_flame_oit", true, true),
         ];
+        let fire_card_pipelines = [
+            forward("fire cards", "vs_fire_card", "fs_fire_card", true, false),
+            forward(
+                "fire cards oit",
+                "vs_fire_card",
+                "fs_fire_card_oit",
+                true,
+                true,
+            ),
+        ];
         let fall_pipelines = [
             forward("falls", "vs_fall", "fs_fall", false, false),
             forward("falls oit", "vs_fall", "fs_fall_oit", false, true),
@@ -3301,6 +3381,10 @@ impl Renderer {
         let bolt_pipelines = [
             forward("bolts", "vs_bolt", "fs_bolt", true, false),
             forward("bolts oit", "vs_bolt", "fs_bolt_oit", true, true),
+        ];
+        let surge_pipelines = [
+            forward("surges", "vs_surge", "fs_surge", true, false),
+            forward("surges oit", "vs_surge", "fs_surge_oit", true, true),
         ];
         // Faded objects: their depth, or (`seen`) the surface seen through.
         let faded = |label: &'static str, seen: bool, two_sided: bool| {
@@ -3627,7 +3711,7 @@ impl Renderer {
                 layout: Some(&forward_layout),
                 vertex: wgpu::VertexState {
                     module: &forward_module,
-                    entry_point: Some("vs_blob"),
+                    entry_point: Some(crate::blobs_light::STAGES.0),
                     compilation_options: Default::default(),
                     buffers: &[],
                 },
@@ -3642,7 +3726,7 @@ impl Renderer {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &forward_module,
-                    entry_point: Some("fs_blob"),
+                    entry_point: Some(crate::blobs_light::STAGES.1),
                     compilation_options: Default::default(),
                     targets: &[
                         Some(wgpu::ColorTargetState {
@@ -3794,6 +3878,31 @@ impl Renderer {
         let puff_sorted_alone: Vec<_> = crate::puffs::kinds()
             .map(|kind| puff("puffs sorted, one kind", true, Some(kind)))
             .collect();
+        // An acid cloud as cards, in its marched pipeline's place ([`crate::acid_cards`]).
+        let acid_cards = {
+            let (vertex, fragment) = crate::acid_cards::STAGES;
+            puff_with("acid cards", true, vertex, fragment, None)
+        };
+        let fog_pipelines: Vec<_> = crate::puffs::kinds()
+            .map(|kind| {
+                crate::fogs::light(kind)
+                    .then(|| puff_with("fogs, one kind", true, "vs_fog", "fs_fog", Some(kind)))
+            })
+            .collect();
+        let puff_light: Vec<_> = crate::light_vapour::KINDS
+            .into_iter()
+            .filter(|_| crate::diagnose::get().dust_cards)
+            .map(|kind| {
+                let p = puff_with(
+                    "vapor cards",
+                    true,
+                    "vs_light_puff",
+                    "fs_light_puff",
+                    Some(kind),
+                );
+                (kind, p)
+            })
+            .collect();
         // The big vapour bodies, each marched at half size into its quarter of their picture.
         let puff_half = |only: Option<u8>| {
             job!(
@@ -3826,7 +3935,21 @@ impl Renderer {
             )
         };
         let marched = crate::diagnose::get().marched;
-        let vapour_pass = |label: &'static str, vertex: &'static str, fragment: &'static str| {
+        // Dust is the sum's main look, its grains laid over each body ([`crate::light_vapour`]).
+        let dust_main = !crate::diagnose::get().dust_summed;
+        let dust_grains = (dust_main && !marched).then(|| {
+            puff_with(
+                "dust grains",
+                true,
+                "vs_dust_grains",
+                "fs_dust_grains",
+                None,
+            )
+        });
+        let vapour_pass = |label: &'static str,
+                           vertex: &'static str,
+                           fragment: &'static str,
+                           blend: Option<wgpu::BlendState>| {
             job!(
                 jobs,
                 [gpu, forward_layout, forward_module],
@@ -3845,24 +3968,69 @@ impl Renderer {
                     fragment: Some(wgpu::FragmentState {
                         module: &forward_module,
                         entry_point: Some(fragment),
-                        compilation_options: Default::default(),
-                        targets: &[Some(HDR.into())],
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &[("VAPOUR_DUST_MAIN", f64::from(u8::from(dust_main)))],
+                            ..Default::default()
+                        },
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HDR,
+                            blend,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
                     }),
                     multiview_mask: None,
                     cache: None,
                 })
             )
         };
-        let vapour_pipelines: Vec<_> = if marched {
+        let mut vapour_pipelines: Vec<_> = if marched {
             Vec::new()
         } else {
             vec![
-                vapour_pass("vapor balls' light", "vs_vapour_light", "fs_vapour_light"),
-                vapour_pass("vapor summed", "vs_vapour", "fs_vapour"),
+                vapour_pass(
+                    "vapor balls' light",
+                    "vs_vapour_light",
+                    "fs_vapour_light",
+                    None,
+                ),
+                vapour_pass("vapor summed", "vs_vapour", "fs_vapour", None),
                 puff_with("vapor laid", true, "vs_vapour", "fs_vapour_laid", None),
             ]
         };
-        let baked = !marched;
+        // A creature's smoke and a Shadow's crown as lit cards ([`crate::smoke_cards`]).
+        if !marched {
+            vapour_pipelines.push(vapour_pass(
+                "smoke cards",
+                "vs_smoke_card",
+                "fs_smoke_card",
+                Some(crate::smoke_cards::BLEND),
+            ));
+            vapour_pipelines.push(puff_with(
+                "smoke cards laid",
+                true,
+                "vs_vapour",
+                "fs_smoke_cards_laid",
+                None,
+            ));
+            vapour_pipelines.push(puff_with(
+                "crown cards",
+                true,
+                "vs_crown_card",
+                "fs_crown_card",
+                None,
+            ));
+        }
+        let puff_cards = (!marched).then(|| {
+            job!(
+                jobs,
+                [gpu, forward_layout, forward_module],
+                crate::puff_cards::pipeline(&gpu, &forward_layout, &forward_module, HDR)
+            )
+        });
+        let lobes_pipeline =
+            (!marched).then(|| puff_with("snow light", true, "vs_lobes", "fs_lobes", None));
+        // The fogs read it on every path.
+        let baked = true;
         let vapour_noise = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("vapor noise"),
             size: wgpu::Extent3d {
@@ -4589,8 +4757,10 @@ impl Renderer {
         let particle_oit_pipelines = particle_oit_pipelines.map(crate::jobs::Pending::wait);
         let web_pipelines = web_pipelines.map(crate::jobs::Pending::wait);
         let flame_pipelines = flame_pipelines.map(crate::jobs::Pending::wait);
+        let fire_card_pipelines = fire_card_pipelines.map(crate::jobs::Pending::wait);
         let fall_pipelines = fall_pipelines.map(crate::jobs::Pending::wait);
         let bolt_pipelines = bolt_pipelines.map(crate::jobs::Pending::wait);
+        let surge_pipelines = surge_pipelines.map(crate::jobs::Pending::wait);
         let (probe_pipeline, mirror_pipeline) = probe_pipeline
             .map(|(p, l, (f, m), ml)| ((p.wait(), l), (f.wait(), m.wait(), ml)))
             .unzip();
@@ -4618,6 +4788,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let ray_pipeline = ray_pipeline.map(|(p, l)| (p.wait(), l));
+        let (clouds, cloud_dome) = clouds.wait();
         Ok(Self {
             output_format,
             clock: 0.0,
@@ -4628,6 +4799,7 @@ impl Renderer {
             mist_floor: 0.0,
             bloom: crate::post::BLOOM_STRENGTH,
             frame_seconds: None,
+            clouds_over_frames: false,
             last_frame: None,
             last_clock: None,
             last_time: None,
@@ -4667,7 +4839,8 @@ impl Renderer {
             ao_frames: 0,
             mirror_turn: 0,
             last_frame_ok: false,
-            clouds: clouds.wait(),
+            clouds,
+            cloud_dome,
             probe_buffer,
             probe_grid,
             probe_lamps,
@@ -4684,6 +4857,7 @@ impl Renderer {
             lamp_buffer,
             flame_buffer,
             flames_drawn: 0,
+            fire_cards_from: 0,
             fall_buffer,
             fall_room,
             falls_drawn: 0,
@@ -4718,6 +4892,7 @@ impl Renderer {
             water_on: true,
             fountains_on: true,
             magma_on: true,
+            effects: crate::effects::Method::default(),
             cover: None,
             land_footprints: None,
             cover_on: true,
@@ -4768,6 +4943,8 @@ impl Renderer {
             pipelines,
             object_pipelines,
             only_object_shader: None,
+            passes_apart: false,
+            scale_held: false,
             bulk_draws: crate::bulk::wanted(
                 gpu.adapter.get_info().backend,
                 crate::diagnose::get().no_bulk,
@@ -4815,8 +4992,10 @@ impl Renderer {
             particle_oit_pipelines,
             web_pipelines,
             flame_pipelines,
+            fire_card_pipelines,
             fall_pipelines,
             bolt_pipelines,
+            surge_pipelines,
             ice_pipeline: ice_pipeline.wait(),
             see_through_pipeline: see_through_pipeline.wait(),
             pool_pipeline: pool_pipeline.wait(),
@@ -4829,8 +5008,17 @@ impl Renderer {
                 .map(|p| p.map(|p| p.wait()))
                 .collect(),
             vapour_pipelines: vapour_pipelines.into_iter().map(|p| p.wait()).collect(),
+            lobes_pipeline: lobes_pipeline.map(|p| p.wait()),
             vapour_noise,
+            puff_cards: puff_cards.map(|p| p.wait()),
             puff_sorted_alone: puff_sorted_alone.into_iter().map(|p| p.wait()).collect(),
+            acid_cards: acid_cards.wait(),
+            fog_pipelines: fog_pipelines
+                .into_iter()
+                .map(|p| p.map(|p| p.wait()))
+                .collect(),
+            puff_light: puff_light.into_iter().map(|(k, p)| (k, p.wait())).collect(),
+            dust_grains: dust_grains.map(|p| p.wait()),
             oit_pipelines,
             faded_depth_pipelines,
             faded_pipelines,
@@ -5576,7 +5764,9 @@ impl Renderer {
             self.graph.collect(gpu, false);
             if self.graph.timed() != self.timed_seen {
                 self.timed_seen = self.graph.timed();
-                d.observe(self.graph.span_ms());
+                if !self.scale_held {
+                    d.observe(self.graph.span_ms());
+                }
             }
         }
         let scale = self.dynamic.map_or(self.render_scale, |d| d.scale());
@@ -5694,10 +5884,11 @@ impl Renderer {
             f32s(&mut frame, &v);
         }
         let mut features = 0;
-        // The volumetric clouds: the physical sky seen with a deck over it, Cloud Detail on.
+        // The clouds' dome: the physical sky seen with a deck over it, Cloud Detail on and the
+        // Effects Method not Original.
         let clouds_on = physical
             && view.outside
-            && self.atmosphere.cloud_detail > 0
+            && self.atmosphere.clouds() > 0
             && view.heavens.is_some_and(|h| {
                 h.deck
                     .is_some_and(|d| d.texture != crate::asset::material::NO_TEXTURE)
@@ -5717,7 +5908,9 @@ impl Renderer {
                 own: 0.0,
                 eye: glam::Vec2::ZERO,
                 height: (height * 2).div_ceil(3).max(1),
-                history: if clouds_on { self.cloud_history } else { 0 },
+                // The dome's clouds are laid into the frame's picture as they are; the screen's
+                // march, which kept a history (`cloud_history`), is no longer drawn.
+                history: 0,
             }
             .under(
                 cover,
@@ -5862,6 +6055,8 @@ impl Renderer {
             gpu.queue.write_buffer(&self.flame_buffer, 0, &bytes);
             self.flames_drawn =
                 u32::try_from(bytes.len() as u64 / crate::flames::FLAME_SIZE).unwrap_or(0);
+            self.fire_cards_from = u32::try_from(crate::fire_cards::first(view.flames))
+                .map_or(self.flames_drawn, |f| f.min(self.flames_drawn));
         }
         self.jets_drawn = 0;
         if view.jets.len() as u64 >= crate::fountains::JET_HEAD {
@@ -6516,6 +6711,7 @@ impl Renderer {
         let puffs = view.particles.map_or((0, 0), |p| p.puffs);
         let puff_runs: &[crate::particles::PuffRun] = view.particles.map_or(&[], |p| &p.puff_runs);
         let bolts = view.particles.map_or((0, 0), |p| p.bolts);
+        let surges = view.particles.map_or((0, 0), |p| p.surges.range);
         // A basin's water is drawn as water while water is drawn as water.
         let pools_on = self.fountains_drawn();
         let pools_drawn = pools_on
@@ -6569,7 +6765,8 @@ impl Renderer {
                         .map(|&r| {
                             let balls = p.run_balls(r);
                             let struck = balls.len() < r.1 as usize;
-                            (if struck { u8::MAX } else { p.run_kind(r) }, balls)
+                            let whole = struck || crate::fogs::drawn(p.run_kind(r), self.effects);
+                            (if whole { u8::MAX } else { p.run_kind(r) }, balls)
                         })
                         .collect();
                     crate::puffs::half_bodies(&bodies, camera.position, plain, t.width * t.height)
@@ -6582,19 +6779,27 @@ impl Renderer {
         // The soft bodies summed, not marched: each run's group, and each group's columns.
         let mut soft_runs: Vec<Option<usize>> = vec![None; puff_runs.len()];
         let mut soft_draws: Vec<(u32, u32)> = Vec::new();
+        let mut soft_cards = usize::MAX;
+        // Where each group's steam cards begin, after its summed bodies ([`crate::puff_cards`]).
+        let mut steam_from: Vec<u32> = Vec::new();
         if let Some(p) = view
             .particles
             .filter(|_| !self.oit && !self.vapour_pipelines.is_empty())
         {
             let mut others: Vec<f32> = batches.iter().map(|b| b.distance).collect();
             others.extend(sorted.iter().map(|s| s.2));
-            // A body lit by a strike is marched, with the light in it.
+            // A body lit by a strike is summed as any other: its strike is a lamp to it. Its
+            // strike lines trail its balls in its run, and only the balls go in the table.
+            let counts: Vec<u32> = puff_runs
+                .iter()
+                .map(|&run| u32::try_from(p.run_balls(run).len()).unwrap_or(0))
+                .collect();
             let balls: Vec<u32> = puff_runs
                 .iter()
-                .map(|&run| {
-                    let n = u32::try_from(p.run_balls(run).len()).unwrap_or(0);
-                    let summed =
-                        n == run.1 && (crate::vapour::soft(p.run_kind(run)) || p.run_eased(run));
+                .zip(&counts)
+                .map(|(&run, &n)| {
+                    let summed = !crate::fogs::drawn(p.run_kind(run), self.effects)
+                        && (crate::vapour::soft(p.run_kind(run)) || p.run_eased(run));
                     if summed {
                         n
                     } else {
@@ -6602,31 +6807,43 @@ impl Renderer {
                     }
                 })
                 .collect();
-            let (mut mapped, mut at, mut far) = (Vec::new(), Vec::new(), Vec::new());
-            for (k, held) in crate::vapour::held(&balls).into_iter().enumerate() {
-                let run = puff_runs[k];
-                if held {
-                    mapped.push((run.0, run.1));
-                    at.push(k);
-                    far.push(run.2);
-                } else {
-                    others.push(run.2);
+            // A creature's smoke as cards, in groups after the summed ([`crate::smoke_cards`]),
+            // and steam as cards over its group's summed bodies ([`crate::puff_cards`]).
+            let carded = self.vapour_pipelines.len() > 5;
+            let cards: Vec<bool> = puff_runs
+                .iter()
+                .map(|&run| carded && crate::smoke_cards::drawn(p.run_kind(run)))
+                .collect();
+            let inner: Vec<bool> = puff_runs
+                .iter()
+                .map(|&run| self.puff_cards.is_some() && crate::puff_cards::carded(p.run_kind(run)))
+                .collect();
+            let held = crate::vapour::held(&balls);
+            // Dust with grains is a group of its own, so they lie under what is nearer.
+            if self.dust_grains.is_some() {
+                for (k, &run) in puff_runs.iter().enumerate() {
+                    if held[k] && p.run_kind(run) == crate::puffs::DUST {
+                        others.extend([run.2 + 1e-3, run.2 - 1e-3]);
+                    }
                 }
             }
-            let mut column = 0;
-            for (k, g) in crate::vapour::groups(&far, &others, crate::vapour::GROUPS)
-                .into_iter()
-                .enumerate()
-            {
-                if soft_draws.len() <= g {
-                    soft_draws.push((column, column));
+            let plan = crate::smoke_cards::plan(puff_runs, &counts, &held, &cards, &inner, &others);
+            let mapped = plan.mapped;
+            soft_runs = plan.runs;
+            soft_draws = plan.draws;
+            soft_cards = plan.cards_from;
+            steam_from = plan.inner_from;
+            if !soft_draws.is_empty() {
+                let mut map = crate::vapour::map(&mapped);
+                // A steam body's cards far to near ([`crate::puff_cards::sort`]).
+                let mut first = 0;
+                for (&k, &(_, count)) in plan.order.iter().zip(&mapped) {
+                    if inner[k] {
+                        let balls = p.run_balls(puff_runs[k]);
+                        crate::puff_cards::sort(&mut map, first, &balls, camera.position);
+                    }
+                    first += count as usize;
                 }
-                column += mapped[k].1;
-                soft_draws[g].1 = column;
-                soft_runs[at[k]] = Some(g);
-            }
-            if column > 0 {
-                let map = crate::vapour::map(&mapped);
                 let (y, width, height) = crate::vapour::map_place(&map);
                 gpu.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
@@ -6648,7 +6865,12 @@ impl Renderer {
             }
         }
         if let Some(p) = view.particles.filter(|_| {
-            !batches.is_empty() || blobs.1 > 0 || hazes.1 > 0 || puffs.1 > 0 || bolts.1 > 0
+            !batches.is_empty()
+                || blobs.1 > 0
+                || hazes.1 > 0
+                || puffs.1 > 0
+                || bolts.1 > 0
+                || surges.1 > 0
         }) {
             let mut bytes = p.bytes();
             crate::particles::mark_cards(&mut bytes, &p.batches);
@@ -6818,7 +7040,7 @@ impl Renderer {
                 );
             }
         }
-        let mut rec = self.graph.begin(&mut enc);
+        let mut rec = self.graph.begin(&mut enc, self.passes_apart.then_some(gpu));
         {
             let mut pass = rec.compute("atmosphere");
             if physical {
@@ -7341,17 +7563,21 @@ impl Renderer {
         {
             let mut pass = rec.compute("clouds");
             if clouds_on {
-                pass.set_pipeline(&self.clouds.pipeline);
                 pass.set_bind_group(0, &self.frame_group, &[]);
                 pass.set_bind_group(1, &t.clouds_group, &[]);
                 pass.set_bind_group(2, &material_group, &[]);
                 let (x, y) = (t.clouds_size.0.div_ceil(8), t.clouds_size.1.div_ceil(8));
-                pass.dispatch_workgroups(x, y, 1);
+                // The dome's slice and the frame's clouds read from it. The screen's own march
+                // (`Clouds::pipeline`, `keep_pipeline`, `clouds_keep_group`) is retired: nothing
+                // dispatches it.
+                let rows = &self.atmosphere.cloud_rows;
+                let sky = camera.pitch + 0.5 * camera.fov_y > crate::cloud_dome::NO_SKY;
+                let eye = (camera.position.truncate(), self.world_origin, sky);
+                self.cloud_dome.over_frames = self.clouds_over_frames;
+                self.cloud_dome
+                    .encode(gpu, &mut pass, rows, eye, self.clock, (x, y));
                 pass.set_pipeline(&self.clouds.resolve_pipeline);
                 pass.set_bind_group(1, &t.clouds_resolve_group, &[]);
-                pass.dispatch_workgroups(x, y, 1);
-                pass.set_pipeline(&self.clouds.keep_pipeline);
-                pass.set_bind_group(1, &t.clouds_keep_group, &[]);
                 pass.dispatch_workgroups(x, y, 1);
                 pass.set_pipeline(&self.clouds.shadow_pipeline);
                 pass.set_bind_group(1, &t.clouds_group, &[]);
@@ -7727,12 +7953,28 @@ impl Renderer {
             pass.set_bind_group(1, &self.scene_group, &[]);
             pass.set_bind_group(2, &material_group, &[]);
             pass.set_bind_group(3, &t.vapour_light_group, &[]);
-            pass.set_pipeline(&self.vapour_pipelines[1]);
-            for g in 0..soft_draws.len() {
+            for (g, &(from, to)) in soft_draws.iter().enumerate() {
                 let (x, y, w, h) = crate::vapour::slot(t.width, t.height, g);
                 pass.set_viewport(x, y, w, h, 0.0, 1.0);
                 let v = soft_word(g);
-                pass.draw(0..6, v..v + 1);
+                if g >= soft_cards {
+                    // A card a column, its slot above ([`crate::smoke_cards`]).
+                    let slot = v & 0xFF00_0000;
+                    pass.set_pipeline(&self.vapour_pipelines[3]);
+                    pass.draw(0..6, slot | from..slot | to);
+                } else {
+                    let cards = steam_from[g];
+                    if cards > from {
+                        pass.set_pipeline(&self.vapour_pipelines[1]);
+                        let v = from | cards << 12 | (v & 0xFF00_0000);
+                        pass.draw(0..6, v..v + 1);
+                    }
+                    // A card a ball, by its column, over the group's sum ([`crate::puff_cards`]).
+                    if let Some(pipeline) = self.puff_cards.as_ref().filter(|_| to > cards) {
+                        pass.set_pipeline(pipeline);
+                        pass.draw(0..6, cards..to);
+                    }
+                }
             }
         }
         if half_runs.is_empty() && soft_draws.is_empty() {
@@ -7856,9 +8098,18 @@ impl Renderer {
                 if let Some(g) = soft_runs.get(r).copied().flatten().filter(|_| vapour) {
                     // Its whole group, in the place of the farthest.
                     if r == 0 || !soft_runs[..r].contains(&Some(g)) {
-                        pass.set_pipeline(&self.vapour_pipelines[2]);
+                        let laid = if g >= soft_cards { 4 } else { 2 };
+                        pass.set_pipeline(&self.vapour_pipelines[laid]);
                         let v = soft_word(g);
                         pass.draw(0..6, v..v + 1);
+                    }
+                    // Dust's grains over its summed body, by its first ball and its group's slot.
+                    if let (Some(grains), Some(p)) = (&self.dust_grains, view.particles) {
+                        if p.run_kind(runs[r]) == crate::puffs::DUST {
+                            pass.set_pipeline(grains);
+                            let v = runs[r].0 | u32::try_from(g).unwrap_or(0) << 24;
+                            pass.draw(0..6, v..v + 1);
+                        }
                     }
                     r += 1;
                     current = None;
@@ -7870,13 +8121,48 @@ impl Renderer {
                         pass.insert_debug_marker(&p.run_label(runs[r]));
                     }
                     r += 1;
+                    // Snow's light look: one card a body, by its first ball.
+                    let light = view
+                        .particles
+                        .is_some_and(|p| crate::lobes::light(p.run_kind(runs[r - 1])));
+                    if let Some(lobes) = self.lobes_pipeline.as_ref().filter(|_| light) {
+                        pass.set_pipeline(lobes);
+                        pass.draw(0..6, first..first + 1);
+                        current = None;
+                        continue;
+                    }
                     let alone = view.particles.and_then(|p| {
-                        self.puff_sorted_alone
-                            .get(usize::from(p.run_kind(runs[r - 1])))
+                        // A crown as cards, where they are drawn ([`crate::smoke_cards`]); a fog
+                        // where its kind is one ([`crate::fogs`]); dust and whirls as cards
+                        // where `diagnose.txt` asks ([`crate::light_vapour`]).
+                        let run = runs[r - 1];
+                        let kind = p.run_kind(run);
+                        match self.vapour_pipelines.get(5) {
+                            Some(cards) if kind == crate::puffs::CROWN => Some(cards),
+                            _ => self
+                                .fog_pipelines
+                                .get(usize::from(kind))
+                                .and_then(Option::as_ref)
+                                .filter(|_| crate::fogs::drawn(kind, self.effects))
+                                .or_else(|| {
+                                    self.puff_light
+                                        .iter()
+                                        .find(|(k, _)| {
+                                            *k == kind && p.run_balls(run).len() == run.1 as usize
+                                        })
+                                        .map(|(_, light)| light)
+                                })
+                                .or_else(|| self.puff_sorted_alone.get(usize::from(kind))),
+                        }
                     });
                     if let Some(alone) = alone {
-                        pass.set_pipeline(alone);
-                        pass.draw(0..6, first..first + count);
+                        let acid = view
+                            .particles
+                            .is_some_and(|p| p.run_kind(runs[r - 1]) == crate::puffs::ACID);
+                        let cards = acid && crate::acid_cards::drawn(self.effects);
+                        let vertices = crate::acid_cards::vertices(acid, cards);
+                        pass.set_pipeline(if cards { &self.acid_cards } else { alone });
+                        pass.draw(0..vertices, first..first + count);
                     }
                     current = None;
                     continue;
@@ -7970,7 +8256,15 @@ impl Renderer {
                     pass.insert_debug_marker(&format!("flames x{}", self.flames_drawn));
                 }
                 pass.set_pipeline(&self.flame_pipelines[usize::from(oit)]);
-                pass.draw(0..6, 0..self.flames_drawn);
+                pass.draw(0..6, 0..self.fire_cards_from.min(self.flames_drawn));
+                // The bodies of fire as cards, a hearth's sparks a quad each after its own.
+                if self.fire_cards_from < self.flames_drawn {
+                    pass.set_pipeline(&self.fire_card_pipelines[usize::from(oit)]);
+                    pass.draw(
+                        0..6 * (1 + crate::fire_cards::SPARKS),
+                        self.fire_cards_from..self.flames_drawn,
+                    );
+                }
             }
             // The lightning's channels, added over it all ([`crate::bolts`]).
             if bolts.1 > 0 {
@@ -7979,6 +8273,11 @@ impl Renderer {
                 }
                 pass.set_pipeline(&self.bolt_pipelines[usize::from(oit)]);
                 pass.draw(0..6, bolts.0..bolts.0 + bolts.1);
+            }
+            // The fonts of energy's bursts, added ([`crate::surge`]).
+            if surges.1 > 0 {
+                pass.set_pipeline(&self.surge_pipelines[usize::from(oit)]);
+                pass.draw(0..6, surges.0..surges.0 + surges.1);
             }
         }
         {
@@ -8096,6 +8395,8 @@ impl Renderer {
                 self.mist_floor,
                 view.eye_room.is_some() && self.cascades.is_none(),
             );
+        } else {
+            self.air.rest();
         }
         {
             let mut pass = rec.compute("air");
@@ -8107,6 +8408,7 @@ impl Renderer {
                     &self.frame_group,
                     &atlas,
                     &self.shadow_cmp,
+                    &t.views[T_DEPTH],
                 );
             }
         }
@@ -8277,6 +8579,12 @@ impl Renderer {
     /// Reads back the last frame's pass timings; `wait` blocks until they are in.
     pub fn collect_timings(&mut self, gpu: &Gpu, wait: bool) -> &[PassTiming] {
         self.graph.collect(gpu, wait);
+        self.graph.timings()
+    }
+
+    /// The pass timings last read back ([`Self::collect_timings`]).
+    #[must_use]
+    pub fn timings(&self) -> &[PassTiming] {
         self.graph.timings()
     }
 

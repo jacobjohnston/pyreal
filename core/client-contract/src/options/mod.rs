@@ -13,6 +13,7 @@ pub mod depth_mapping;
 pub mod distant_landmarks;
 pub mod draw_distance;
 pub mod dynamic_resolution;
+pub mod effects_method;
 pub mod face_detail;
 pub mod fidelity;
 pub mod fog_density;
