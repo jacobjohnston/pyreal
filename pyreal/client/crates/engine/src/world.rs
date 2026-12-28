@@ -698,6 +698,9 @@ impl AssetLoader {
         self.web_variants.retain(|_, m| !mesh_gone(m));
         self.pack_meshes
             .retain(|_, m| !m.is_some_and(|(m, _)| meshes.contains(&m.0)));
+        self.pack_skins.retain(|m, _| !meshes.contains(m));
+        self.pack_dressed
+            .retain(|(base, _), m| !meshes.contains(base) && !mesh_gone(m));
         self.submeshes.retain(|m, _| !meshes.contains(m));
         self.linked.retain(|m| !meshes.contains(m));
         let material_gone = |m: &Option<(u32, u32)>| m.is_some_and(|(m, _)| materials.contains(&m));
@@ -7362,6 +7365,18 @@ mod tests {
         loader
             .skin_draws
             .insert(1, vec![Some((6, PipelineKind::Opaque)), None]);
+        for m in [70, 80] {
+            loader.pack_skins.insert(m, Default::default());
+        }
+        for (base, made) in [(70, 81), (80, 70), (80, 82)] {
+            let dress = Dress {
+                matter: Some(made as usize),
+                ..Dress::default()
+            };
+            loader
+                .pack_dressed
+                .insert((base, dress), Some(MeshId(made)));
+        }
         let none = std::collections::HashSet::new();
         loader.forget(
             &std::iter::once(70).collect(),
@@ -7381,6 +7396,12 @@ mod tests {
             "a body drawing it is made again"
         );
         assert!(loader.skin_draws.contains_key(&1));
+        assert_eq!(loader.pack_skins.keys().collect::<Vec<_>>(), [&80]);
+        assert_eq!(
+            loader.pack_dressed.values().collect::<Vec<_>>(),
+            [&Some(MeshId(82))],
+            "a dressed model goes with its own mesh and with the one it dresses"
+        );
     }
 
     /// A server's object is drawn as the pack's local stand-in in that stand-in's landblocks
