@@ -72,19 +72,70 @@ fn fast_weapon_swap_goes_to_peace_before_a_caster_leaves_the_hand_and_off_swaps_
     assert!(cmds.iter().any(|c| matches!(c, Command::Attack { .. })));
     let cmds = fight(false);
     assert_eq!(cmds.first(), Some(&Command::Wield(SWORD)), "{cmds:?}");
-    // A sword for an axe is no caster swap: it goes straight.
+}
+
+/// The first commands of a fight begun in `stance` with a weapon in hand and `picked` wanted.
+fn swapped_to(picked: &str, stance: Stance, fast: bool, set: impl FnOnce(&mut Fight)) -> Fight {
     let mut f = Fight::new(
         CombatSettings {
-            weapon: Some("Fire Axe".into()),
+            weapon: Some(picked.into()),
+            fast_swap: fast,
             ..crate::sample_combat::settings()
         },
         vec![monster(1, "Drudge Skulker", 3.0)],
     );
     f.tough(1, 100_000);
-    f.character.stance = Stance::Melee;
+    f.character.stance = stance;
+    set(&mut f);
     on(&mut f);
-    f.run(10);
-    assert_ne!(f.commands().first(), Some(&Command::Fight(false)));
+    f.run(40);
+    f
+}
+
+#[test]
+fn fast_weapon_swap_goes_through_peace_for_two_melee_weapons() {
+    let f = swapped_to("Fire Axe", Stance::Melee, true, |_| {});
+    let cmds = f.commands();
+    assert_eq!(
+        cmds[..3],
+        [Command::Fight(false), Command::Wield(AXE), Command::Ready],
+        "{cmds:?}"
+    );
+    assert_eq!(count(&cmds, &Command::Fight(false)), 1, "{cmds:?}");
+    assert!(cmds.iter().any(|c| matches!(c, Command::Attack { .. })));
+    let cmds = swapped_to("Fire Axe", Stance::Melee, false, |_| {}).commands();
+    assert_eq!(cmds.first(), Some(&Command::Wield(AXE)), "{cmds:?}");
+}
+
+#[test]
+fn fast_weapon_swap_goes_through_peace_for_two_launchers_only_when_the_ammunition_stays() {
+    const BOW2: u32 = 0x5000_3021;
+    let first = |kind: u32| {
+        let f = swapped_to("Yew Longbow", Stance::Missile, true, |f| {
+            let mut other = weapon(BOW2, "Yew Longbow", Arm::Missile, DamageType::Pierce, false);
+            other.ammo = kind;
+            f.field.weapons.push(other);
+            for w in &mut f.field.weapons {
+                w.held = w.id == BOW;
+                if w.id == BOW {
+                    w.ammo = 1;
+                }
+            }
+            f.field.ammo = vec![
+                ammo(0x5000_3010, "Arrows", 1, 500, true),
+                ammo(0x5000_3011, "Quarrels", 2, 500, false),
+            ];
+        });
+        f.commands()
+    };
+    let cmds = first(1);
+    assert_eq!(
+        cmds[..3],
+        [Command::Fight(false), Command::Wield(BOW2), Command::Ready],
+        "{cmds:?}"
+    );
+    let cmds = first(2);
+    assert_eq!(cmds.first(), Some(&Command::Wield(BOW2)), "{cmds:?}");
 }
 
 #[test]

@@ -896,8 +896,9 @@ pub struct CombatSettings {
     /// else the weakest a listed weapon has, unless no listed weapon has that element (RynthAi's
     /// Slayer Must Match Element).
     pub slayer_element: bool,
-    /// A swap from or to a caster goes by way of peace, where the server moves items at once
-    /// (RynthAi's Fast Weapon Swap). On by default, as RynthAi's.
+    /// A swap from or to a caster, between two melee weapons or between two launchers of the same
+    /// ammunition goes by way of peace, where the server moves items at once (RynthAi's Fast
+    /// Weapon Swap). On by default, as RynthAi's.
     pub fast_swap: bool,
     /// The most weapon swaps that land within a minute; 0 sets no limit (RynthAi's Weapon Swaps
     /// Per Minute, 4 by default). A detour's two swaps and a monster's own pick don't wait for it.
@@ -5916,9 +5917,10 @@ impl State {
         ))
     }
 
-    /// Fast Weapon Swap: before a swap from or to a caster, out of a fighting stance, the
-    /// character goes to peace, where the server moves items at once and no stance change
-    /// waits behind another. Peace not reached in [`SWAP_PEACE_WAIT`] lets the swap go on.
+    /// Fast Weapon Swap: before a swap from or to a caster, or between two weapons of
+    /// [`same_kind`], out of a fighting stance, the character goes to peace, where the server
+    /// moves items at once and no stance change waits behind another. Peace not reached in
+    /// [`SWAP_PEACE_WAIT`] lets the swap go on.
     fn swap_peace<C: From<Command>>(
         &mut self,
         to: &Weapon,
@@ -5931,7 +5933,7 @@ impl State {
         if !self.settings.fast_swap
             || c.stance == Stance::Peace
             || held.id == to.id
-            || (held.arm != Arm::Caster && to.arm != Arm::Caster)
+            || !(held.arm == Arm::Caster || to.arm == Arm::Caster || same_kind(held, to, field))
         {
             return None;
         }
@@ -6182,6 +6184,18 @@ impl State {
     }
 }
 
+/// Whether `to` takes the place of `held` with nothing else changing hands but a shield: a melee
+/// weapon for a melee weapon, or a launcher for a launcher the ammunition ready fits.
+fn same_kind(held: &Weapon, to: &Weapon, field: &Field) -> bool {
+    match (held.arm, to.arm) {
+        (Arm::Melee, Arm::Melee) => true,
+        (Arm::Missile, Arm::Missile) => {
+            to.ammo != 0 && field.ammo.iter().any(|a| a.held && a.kind == to.ammo)
+        }
+        _ => false,
+    }
+}
+
 /// Whether a walk failed for want of a way there, not for something met on it.
 fn no_way(why: &str) -> bool {
     ["door_shut", "no_path", "no_route"]
@@ -6369,15 +6383,35 @@ impl State {
         if !shot && now.saturating_sub(since) < WALLED_CANCEL {
             return None;
         }
+        Some(self.let_go_of(id, &format!("{name}, which is behind a wall")))
+    }
+
+    /// The server runs on after a monster by itself: the attack is let go of once it is past the
+    /// reach it is kept to, where RynthAi drops it and goes to peace. Pyreal's peace waits while an
+    /// attack is out. A pull keeps its own distance.
+    fn strayed_attack<C: From<Command>>(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        let id = self
+            .swung
+            .filter(|id| self.kite.is_none() && !self.dead.contains(id))?;
+        let m = view.world.field.as_ref()?.monster(id)?;
+        if m.distance <= self.settings.range + self.settings.kept_past() {
+            return None;
+        }
+        let what = format!("{}, which is {} meters away", m.name, m.distance.round());
+        Some(self.let_go_of(id, &what))
+    }
+
+    /// Ends the server's attack on `id`, beside the turn.
+    fn let_go_of<C: From<Command>>(&mut self, id: u32, what: &str) -> Action<C> {
         self.swung = None;
         self.swung_walled = None;
         self.letting_go = Some(id);
-        Some(act(
+        act(
             ActionKind::Attack,
             AutoDomain::Combat,
             Command::CancelAttack,
-            &format!("stopping the attack on {name}, which is behind a wall"),
-        ))
+            &format!("stopping the attack on {what}"),
+        )
     }
 }
 
@@ -6659,14 +6693,15 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         s.kits_see(view.world, view.now);
     }
 
-    // An attack the server repeats into a wall is let go of first, whatever has the turn. Then
-    // the Pets tab's presses, the healing pet and the cosmetic pet, then the pet summoner, go
-    // beside the turn ahead of the fight, as RynthAi's heartbeat runs them before the fight's
-    // step. They are asked every tick and never take the fight's turn.
+    // An attack the server runs on past the range or repeats into a wall is let go of first,
+    // whatever has the turn. Then the Pets tab's presses, the healing pet and the cosmetic pet,
+    // then the pet summoner, go beside the turn ahead of the fight, as RynthAi's heartbeat runs
+    // them before the fight's step. They are asked every tick and never take the fight's turn.
     fn background_now(&mut self, view: &View<'_>) -> Option<Action<C>> {
         let mut s = self.s.borrow_mut();
         s.letting_go = None;
-        if let Some(a) = s.walled_attack(view, view.now) {
+        let stray = s.strayed_attack(view);
+        if let Some(a) = stray.or_else(|| s.walled_attack(view, view.now)) {
             s.summons.sent = false;
             s.summons.care.sent = false;
             return Some(a);

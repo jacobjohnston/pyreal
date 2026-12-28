@@ -160,7 +160,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Targeting: Blacklist Timeout (sec) | Whole number 5 to 120, default 30 | yes | Auto-Combat (combat.unreached_seconds) |
 | Targeting: No Progress Timeout (sec) | Whole number 0 to 300, default 0 | yes | Auto-Combat (combat.give_up_seconds). Set to 0 to keep trying indefinitely. The minimum timeout is 10 seconds. |
 | Targeting: Cast Settle (ms) | Whole number 500 to 5000, default 1500 | yes | Auto-Combat (combat.attack_settle_ms). How long to wait before counting an attack as ineffective. |
-| Weapon Swaps: Fast Weapon Swap | On/off, default on | yes | Auto-Combat (combat.fast_swap). Applies to Auto-Combat when switching to or from a casting weapon. Each step waits for the previous server response. Auto-Buff and Auto-Heal use the standard weapon swap. |
+| Weapon Swaps: Fast Weapon Swap | On/off, default on | yes | Auto-Combat (combat.fast_swap). Applies to Auto-Combat when switching to or from a casting weapon, between two melee weapons, or between two launchers that use the same ammunition. Each step waits for the previous server response. Auto-Buff and Auto-Heal use the standard weapon swap. |
 | Weapon Swaps: Weapon Swaps Per Minute | Whole number 0 to 30, default 4 | yes | Auto-Combat (combat.swaps_per_minute) |
 | Weapon Swaps: Weakness Swap Min Gain % | Whole number 0 to 200, default 20 | yes | Auto-Combat (combat.swap_gain_percent) |
 | Weapon Swaps: Slayer Must Match Element | On/off, default off | yes | Auto-Combat (combat.slayer_element) |

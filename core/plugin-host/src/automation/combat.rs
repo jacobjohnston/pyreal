@@ -27,6 +27,9 @@ use super::inventory::place_of;
 
 /// How far monsters are looked for, in metres.
 pub const LOOK_RANGE: f32 = 60.0;
+/// Monsters this many metres past the fight's reach are still looked at every time, so the attack
+/// on one that runs off is seen to pass it and is let go of.
+const PAST_REACH: f32 = 10.0;
 
 /// How far monsters are looked for at the least while an area hunt is on, in metres: the hunt
 /// walks to them, and Auto-Combat still fights only within its own range.
@@ -1082,9 +1085,10 @@ impl Fighting {
     }
 
     /// Look for monsters out to `metres` ([`LOOK_RANGE`] at the least): farther while an area
-    /// hunt is on. Those out to `fight`, as far as the fight reaches, are looked at every time.
+    /// hunt is on. Those out to `fight`, as far as the fight reaches, and [`PAST_REACH`] past it
+    /// are looked at every time.
     pub fn set_reach(&mut self, metres: f32, fight: f32) {
-        self.near = fight.max(LOOK_RANGE);
+        self.near = (fight + PAST_REACH).max(LOOK_RANGE);
         self.reach = metres.max(self.near);
         if self.reach <= self.near {
             self.far.clear();

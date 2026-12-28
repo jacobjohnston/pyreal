@@ -12,6 +12,7 @@ pyreal_testkit::scenarios! {
     scenario_a_scripts_imgui_hud_is_a_declared_window => a_scripts_imgui_hud_is_a_declared_window ["plugins.ubscript.a-scripts-imgui-hud-is-a-declared-window"],
     scenario_a_script_reaches_utilitybelts_other_modules => a_script_reaches_utilitybelts_other_modules ["plugins.ubscript.a-script-reaches-utilitybelts-other-modules"],
     scenario_what_cannot_be_done_here_is_refused_plainly => what_cannot_be_done_here_is_refused_plainly ["plugins.ubscript.what-cannot-be-done-here-is-refused-plainly"],
+    scenario_a_wielded_wands_spell_that_takes_no_target_is_a_plain_use => a_wielded_wands_spell_that_takes_no_target_is_a_plain_use ["plugins.ubscript.a-wielded-wands-spell-that-takes-no-target-is-a-plain-use"],
     scenario_a_named_script_active_before_the_world_logs_in_and_hears_its_end => a_named_script_active_before_the_world_logs_in_and_hears_its_end ["plugins.ubscript.a-named-script-active-before-the-world-logs-in-and-hears-its-end"],
     scenario_a_scripts_character_reads_its_fellowship_vitals_and_own_properties => a_scripts_character_reads_its_fellowship_vitals_and_own_properties ["plugins.ubscript.a-scripts-character-reads-its-fellowship-vitals-and-own-properties"],
 }
@@ -44,6 +45,11 @@ fn a_script_reaches_utilitybelts_other_modules() {
 fn what_cannot_be_done_here_is_refused_plainly() {
     assert_case("ubscript", "refusals");
     note_asserted("plugins.ubscript.what-cannot-be-done-here-is-refused-plainly");
+}
+
+fn a_wielded_wands_spell_that_takes_no_target_is_a_plain_use() {
+    assert_case("ubscript", "wand-spell");
+    note_asserted("plugins.ubscript.a-wielded-wands-spell-that-takes-no-target-is-a-plain-use");
 }
 
 fn a_named_script_active_before_the_world_logs_in_and_hears_its_end() {

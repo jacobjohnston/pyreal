@@ -1,0 +1,23 @@
+says = "A script casts its wielded wand's own spell with no target: a wand whose spell takes none is used where it is, one plain use sent, and stays in hand."
+[case]
+profile = "ubscript"
+since = "0.7"
+game = "dereth"
+needs = ["world.scripted"]
+[scenario]
+world = "scripted"
+seconds = 6
+
+[[object]]
+id = 0x80000040
+name = "Wand"
+type = "caster"
+worn = true
+locations = 0x01000000
+spell_id = 1679
+useability = 0x00000004
+
+[expect]
+status = "running"
+console = ["cast true None "]
+sent = ["use 0x80000040"]

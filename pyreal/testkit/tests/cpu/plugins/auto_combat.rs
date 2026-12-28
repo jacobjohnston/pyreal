@@ -918,3 +918,49 @@ fn stop_ends_the_repeating_attack_auto_combat_started_and_no_other() {
     assert_eq!(cancels(&run), 0, "the player's attack is left alone");
     dir.cleanup().expect("cleaned up");
 }
+
+/// A monster that runs off past the range is not run after: the client's own repeat, which has no
+/// range, ends with the fight's hold on it. So with a range about as far as the client looks.
+#[test]
+fn a_monster_that_ran_past_the_range_is_attacked_no_more_by_the_clients_own_repeat() {
+    use pyreal_client_model::{player::option::AUTO_REPEAT_ATTACK, Request};
+    let drudge = 0x8000_05F3;
+    // 36 metres off, past 20 and the 3 a monster is kept past it; and 65, past 58 and the 3.
+    for (range, off) in [("range = 20", 0.15), ("range = 58", 0.27)] {
+        let (mut run, mut dir) = rig(
+            "past-range",
+            &[("auto-combat.toml", range)],
+            vec![monster(drudge, "Training Dummy", (0.005, 0.0), 1_000_000)],
+            ScriptedFights::new(1),
+        );
+        let w = run.world_mut();
+        let _ = w.player_system.options.set(AUTO_REPEAT_ATTACK, false);
+        w.always_repeat_attacks(true);
+        assert!(
+            run.world().repeats_attacks_itself(),
+            "rig: the option is off"
+        );
+        switch(&mut run, BotFeature::Combat);
+        let mut waited = 0;
+        while attacked(&run).len() < 3 {
+            run.advance(0.05);
+            waited += 1;
+            assert!(waited < 400, "{range}: it attacks: {:?}", run.sent());
+        }
+        run.move_object(drudge, HERE.0 + off, HERE.1);
+        run.advance(0.3);
+        let swings = attacked(&run).len();
+        run.advance(8.0);
+        assert_eq!(attacked(&run).len(), swings, "{range}: no attack past it");
+        let cancels = run
+            .requests()
+            .iter()
+            .filter(|r| matches!(r, Request::CancelAttack(_)))
+            .count();
+        assert_eq!(cancels, 1, "{range}: one abort");
+        run.move_object(drudge, HERE.0 + 0.005, HERE.1);
+        run.advance(5.0);
+        assert!(attacked(&run).len() > swings, "{range}: it fights on");
+        dir.cleanup().expect("cleaned up");
+    }
+}

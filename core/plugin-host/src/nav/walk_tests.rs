@@ -58,7 +58,12 @@ struct Scene {
     held: BTreeSet<NavKey>,
     turning_to: Option<f64>,
     walls: Vec<((f64, f64), (f64, f64))>,
+    /// Walls a leap carries the body over.
+    low: Vec<((f64, f64), (f64, f64))>,
     jumps: u32,
+    /// Leaps made with forward held, and the seconds left of the one under way.
+    leaps_ahead: u32,
+    leaping: f64,
     /// Where the body was each frame.
     at: Vec<(f64, f64)>,
     /// Where the world's objects stand.
@@ -82,7 +87,8 @@ impl Places for Scene {
 
     fn walkable(&self, from: &Position, to: &Position) -> Option<bool> {
         let (a, b) = (xy(from), xy(to));
-        Some(!self.walls.iter().any(|&(c, d)| crosses(a, b, c, d)))
+        let mut walls = self.walls.iter().chain(&self.low);
+        Some(!walls.any(|&(c, d)| crosses(a, b, c, d)))
     }
 
     fn sealed(&self, _cell: pyreal_primitives::CellId) -> Option<bool> {
@@ -98,7 +104,10 @@ impl Scene {
             held: BTreeSet::new(),
             turning_to: None,
             walls,
+            low: Vec::new(),
             jumps: 0,
+            leaps_ahead: 0,
+            leaping: 0.0,
             at: Vec::new(),
             objects: std::collections::BTreeMap::new(),
             indoor: false,
@@ -127,13 +136,19 @@ impl Scene {
         }
         let (x, y) = xy(&self.me);
         let (mut nx, mut ny) = (x, y);
-        if self.autorun {
+        let leaping = self.leaping > 0.0;
+        self.leaping -= dt;
+        if self.autorun || leaping {
             let r = h.to_radians();
             nx += pyreal_primitives::num::math::sin(r) * 4.0 * dt;
             ny += pyreal_primitives::num::math::cos(r) * 4.0 * dt;
         }
         // It slides along a wall it runs into at a slant.
-        let blocked = |b: (f64, f64)| self.walls.iter().any(|&(c, d)| crosses((x, y), b, c, d));
+        let low = if leaping { &[][..] } else { &self.low };
+        let blocked = |b: (f64, f64)| {
+            let mut walls = self.walls.iter().chain(low);
+            walls.any(|&(c, d)| crosses((x, y), b, c, d))
+        };
         if blocked((nx, ny)) {
             (nx, ny) = if !blocked((nx, y)) {
                 (nx, y)
@@ -163,6 +178,10 @@ impl Scene {
                         }
                         self.held.insert(key);
                     } else {
+                        if key == NavKey::Jump && self.held.contains(&NavKey::Forward) {
+                            self.leaps_ahead += 1;
+                            self.leaping = 0.8;
+                        }
                         self.held.remove(&key);
                     }
                 }
@@ -336,6 +355,53 @@ fn a_straight_walk_stuck_at_a_wall_jumps_then_plans_a_detour() {
     assert_eq!(w.journeys, 1, "a detour is asked for");
     assert_eq!(scene.jumps, 1, "one jump first");
     assert!((14.9..15.2).contains(&w.secs), "{:.1} s", w.secs);
+}
+
+/// Something low across the way: the first jump goes ahead and over it, forward is let go once it
+/// has leapt, and the walk goes on with no detour.
+#[test]
+fn a_walk_stuck_at_something_low_leaps_ahead_over_it() {
+    let mut scene = Scene::new(Vec::new());
+    scene.low = vec![((-40.0, 5.0), (40.0, 5.0))];
+    let mut nav = Nav::default();
+    let w = walk(
+        &mut scene,
+        &mut nav,
+        (0.0, 20.0),
+        Vec::new(),
+        60.0,
+        Travel::NoWay,
+        false,
+    );
+    assert_eq!(w.result, Some(Ok(())), "it arrives");
+    assert_eq!((scene.jumps, scene.leaps_ahead, w.journeys), (1, 1, 0));
+    assert!(!scene.held.contains(&NavKey::Forward), "forward is let go");
+}
+
+/// With a portal or a known trap where the jump ahead would carry it, the jump goes straight up.
+#[test]
+fn a_stuck_walk_leaps_ahead_at_no_portal_and_no_trap() {
+    for trap in [false, true] {
+        let mut scene = Scene::new(vec![((-40.0, 5.0), (40.0, 5.0))]);
+        let mut nav = Nav::default();
+        let there = place(0.0, 9.0, 0.0);
+        let mut portals = Vec::new();
+        if trap {
+            nav.walk_by = vec![(there, 1.5)];
+        } else {
+            portals.push(there);
+        }
+        walk(
+            &mut scene,
+            &mut nav,
+            (0.0, 20.0),
+            portals,
+            60.0,
+            Travel::Ask,
+            true,
+        );
+        assert_eq!((scene.jumps, scene.leaps_ahead), (1, 0), "trap: {trap}");
+    }
 }
 
 /// With no way round, the detour gives way at once to the step 75 degrees right, and from there

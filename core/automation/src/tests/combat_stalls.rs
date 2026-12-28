@@ -2489,3 +2489,93 @@ fn a_bow_waits_while_the_character_runs_and_the_monster_is_not_left_alone_for_it
     f.run(10);
     assert!(!f.struck().is_empty(), "{:?}", f.commands());
 }
+
+/// The server runs the character in at a monster until it gets there or is told to stop, and the
+/// client holds peace back meanwhile. One that ran off past the range is let go of once, at the
+/// reach it is kept to, and fought again only back inside the range.
+#[test]
+fn a_charge_at_a_monster_that_ran_past_the_range_is_cancelled() {
+    let step = |f: &mut Fight, metres: f32| {
+        let m = &mut f.field.monsters[0];
+        m.distance += metres;
+        m.place.as_mut().expect("placed").x += metres;
+        f.run(1);
+        f.field.monsters[0].distance
+    };
+    let attacks = |c: &[Command]| c.iter().any(|c| matches!(c, Command::Attack { .. }));
+    // The range, Disengage Range, whether the server answers the attack, and where it is let go.
+    for (range, disengage, answered, end) in [
+        (12.0, 0.0, false, 15.0),
+        (12.0, 0.0, true, 15.0),
+        (12.0, 20.0, false, 20.0),
+        (12.0, 5.0, false, 15.0),
+    ] {
+        let case = format!("{range} {disengage} {answered}");
+        let mut f = Fight::new(
+            CombatSettings {
+                range,
+                disengage,
+                ..rules(vec![])
+            },
+            vec![monster(1, "Drudge Skulker", 10.0)],
+        );
+        f.tough(1, 100_000);
+        if !answered {
+            f.unanswered = vec![1];
+        }
+        on(&mut f);
+        f.run(10);
+        assert!(attacks(&f.commands()), "{case}: rig: it attacks");
+        f.character.fighting = true;
+        let mut at = 10.0;
+        while at < end {
+            at = step(&mut f, 0.5);
+        }
+        assert_eq!(count(&f, &Command::CancelAttack), 0, "{case}: kept at {at}");
+        step(&mut f, 0.5);
+        f.run(1);
+        assert_eq!(count(&f, &Command::CancelAttack), 1, "{case}: let go");
+        let sent = f.commands().len();
+        for _ in 0..40 {
+            at = step(&mut f, 0.5);
+        }
+        assert_eq!(f.commands().len(), sent, "{case}: {:?}", f.commands());
+        // Back past the range it is left; inside it, fought again.
+        while at > range + 1.0 {
+            at = step(&mut f, -0.5);
+        }
+        f.run(10);
+        assert!(!attacks(&f.commands()[sent..]), "{case}: at {at}");
+        step(&mut f, -3.0);
+        f.run(70);
+        assert!(attacks(&f.commands()[sent..]), "{case}: fought again");
+    }
+}
+
+/// The attack on a monster past the range is let go of while another inside it is fought next.
+#[test]
+fn a_monster_past_the_range_gives_way_to_one_inside_it_after_a_cancel() {
+    let mut f = Fight::new(
+        CombatSettings {
+            range: 12.0,
+            ..rules(vec![])
+        },
+        vec![monster(1, "Drudge Skulker", 5.0)],
+    );
+    f.tough(1, 100_000);
+    on(&mut f);
+    f.run(10);
+    f.field.monsters[0].distance = 13.0;
+    f.field.monsters.push(monster(2, "Drudge Skulker", 11.0));
+    let sent = f.commands().len();
+    f.run(20);
+    let after = f.commands().split_off(sent);
+    let cancel = position(&after, 0, &Command::CancelAttack).expect("cancelled");
+    assert!(
+        after[cancel..]
+            .iter()
+            .all(|c| !matches!(c, Command::Attack { target, .. } if *target == 1)),
+        "{after:?}"
+    );
+    assert_eq!(f.struck().last(), Some(&2));
+}

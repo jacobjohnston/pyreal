@@ -307,7 +307,7 @@ pub static PORTS: &[Port] = &[
     port("combat/targeting/blacklist-timeout-sec", Bind::Engine("combat.unreached_seconds", Code::Num), ""),
     port("combat/targeting/no-progress-timeout-sec", Bind::Engine("combat.give_up_seconds", Code::Num), "Set to 0 to keep trying indefinitely. The minimum timeout is 10 seconds."),
     port("combat/targeting/cast-settle-ms", Bind::Engine("combat.attack_settle_ms", Code::Num), "How long to wait before counting an attack as ineffective."),
-    port("combat/weapon-swaps/fast-weapon-swap", Bind::Engine("combat.fast_swap", Code::Flag), "Applies to Auto-Combat when switching to or from a casting weapon. Each step waits for the previous server response. Auto-Buff and Auto-Heal use the standard weapon swap."),
+    port("combat/weapon-swaps/fast-weapon-swap", Bind::Engine("combat.fast_swap", Code::Flag), "Applies to Auto-Combat when switching to or from a casting weapon, between two melee weapons, or between two launchers that use the same ammunition. Each step waits for the previous server response. Auto-Buff and Auto-Heal use the standard weapon swap."),
     port("combat/weapon-swaps/weapon-swaps-per-minute", Bind::Engine("combat.swaps_per_minute", Code::Num), ""),
     port("combat/weapon-swaps/weakness-swap-min-gain", Bind::Engine("combat.swap_gain_percent", Code::Num), ""),
     port("combat/weapon-swaps/slayer-must-match-element", Bind::Engine("combat.slayer_element", Code::Flag), ""),

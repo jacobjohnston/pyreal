@@ -11,8 +11,9 @@
 //!
 //! Every [`WATCH_SECS`] the walk looks at how far the body went. Running, and less than
 //! [`STUCK_METRES`], it is stuck, and each stuck in a row takes the next rung of the ladder. The
-//! first jumps where it stands. The second plans a detour back to the route, a journey on foot
-//! that ends when it is stuck or out of time. The third runs 75 degrees to the right of where the
+//! first jumps the way the body faces, or straight up where a portal or a known trap lies that way.
+//! The second plans a detour back to the route, a journey on foot that ends when it is stuck or
+//! out of time. The third runs 75 degrees to the right of where the
 //! body faces for [`BURST_SECS`], the fourth 75 degrees to the left, and the fifth backs out at 165
 //! degrees. After that the ladder starts over at the jump, for as long as it takes. In a dungeon a
 //! step whose own heading runs straight into something is turned to the side with the most room,
@@ -36,8 +37,10 @@ use crate::places;
 pub const WATCH_SECS: f64 = pyreal_client_runtime::travel::WATCH_SECS;
 /// The least a running body must go between two looks, metres (`StuckYd`).
 pub const STUCK_METRES: f64 = 2.0;
-/// Seconds the first rung's jump is charged: half the power bar (`JumpNonAutonomous(0.5)`).
+/// Seconds the first rung's jump is charged: half the power bar (`StuckJumpMs`).
 pub const JUMP_HOLD: f64 = 0.5;
+/// How far ahead a jump may land, metres: no portal or known trap may lie that near its way.
+const JUMP_LENGTH: f64 = 14.0;
 /// Seconds after the leap before the walk goes on (`RecoveryMs`).
 pub const JUMP_SETTLE: f64 = 1.2;
 /// Seconds a step aside or a back-out runs (`RecoveryBurstMs`).
@@ -1110,6 +1113,9 @@ impl Nav {
                             });
                         }
                     }
+                    Some(l) if now > l && self.held.contains(&NavKey::Forward) => {
+                        self.set_held(frame, NavKey::Forward, false);
+                    }
                     Some(l) if now - l >= JUMP_SETTLE => {
                         if let Some(e) = r.walk.as_mut() {
                             e.doing = None;
@@ -1217,6 +1223,7 @@ impl Nav {
             frame.nav(NavRequest::CancelJump);
             self.held.retain(|k| *k != NavKey::Jump);
         }
+        self.set_held(frame, NavKey::Forward, false);
         if let Some(e) = r.walk.as_mut() {
             e.doing = None;
         }
@@ -1283,13 +1290,20 @@ impl Nav {
             self.recovery.for_good = Some(where_.clone());
         }
         if count <= 1 {
+            let far = ahead(me, places::heading(me), JUMP_LENGTH);
+            let clear = !crosses_trap(&self.walk_by, me, &far)
+                && !r
+                    .walk
+                    .as_ref()
+                    .is_some_and(|e| near_portal(&e.portals, me, &far));
             cat_log!(
                 info,
                 "nav",
                 LogCat::Navigation,
-                "stuck x{count}: jump | {where_}"
+                "stuck x{count}: jump {} | {where_}",
+                if clear { "ahead" } else { "straight up" }
             );
-            self.jump(r, frame, now);
+            self.jump(r, frame, now, clear);
             return Recovered::Busy;
         }
         let facing = places::heading(me);
@@ -1330,7 +1344,7 @@ impl Nav {
                     LogCat::Navigation,
                     "stuck x{count}: every step runs at {portal}, so it jumps instead | {where_}"
                 );
-                self.jump(r, frame, now);
+                self.jump(r, frame, now, false);
             }
             Ok((o, line)) => {
                 if let Some(line) = line {
@@ -1360,8 +1374,13 @@ impl Nav {
         Recovered::Busy
     }
 
-    fn jump(&mut self, r: &mut Running, frame: &mut HookFrame<'_>, now: f64) {
+    /// Charges the jump, `ahead` or straight up. Forward pressed after the jump is only the way it
+    /// leaps: the body stands while it charges.
+    fn jump(&mut self, r: &mut Running, frame: &mut HookFrame<'_>, now: f64, ahead: bool) {
         self.press(frame, NavKey::Jump);
+        if ahead {
+            self.press(frame, NavKey::Forward);
+        }
         if let Some(e) = r.walk.as_mut() {
             e.doing = Some(Move::Jump {
                 since: now,
