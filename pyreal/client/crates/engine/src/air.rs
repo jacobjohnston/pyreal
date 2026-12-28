@@ -1,4 +1,5 @@
-//! The air's light: volumetric fog and the sun's shafts through it (God Rays), a froxel at a time.
+//! The air's light: fog and the sun's shafts through it (God Rays). [`crate::air_light`] draws it
+//! since the froxels were retired (`RETIRED`); what follows describes them.
 //!
 //! A grid over the view, [`FROXELS`] cells across and down and [`SLICES`] deep (the slices spaced
 //! out with distance to [`REACH`] metres, as far as the sun's cascades hold its shadow), is lit in
@@ -23,19 +24,19 @@ pub const SLICES: u32 = 64;
 pub const FIRST: f32 = 1.0;
 pub const REACH: f32 = 320.0;
 /// The air's density per metre at the eye's height, at each level (Low, Medium, High).
-const DENSITY: [f32; 3] = [0.0007, 0.0013, 0.0024];
+const DENSITY: [f32; 3] = [0.0004, 0.0007, 0.0013];
 /// How much of the sun the air scatters at each level.
-const SCATTER: [f32; 3] = [0.6, 1.0, 1.6];
+const SCATTER: [f32; 3] = [0.4, 0.6, 1.0];
 /// By day, how many times more of the sun the air sends on with the sun on the horizon and with
 /// all round the eye in shade, at each level (render-hifi's God Rays).
-const LOW_SUN: [f32; 3] = [2.0, 2.5, 3.0];
-const IN_SHADE: [f32; 3] = [1.5, 2.5, 4.0];
+const LOW_SUN: [f32; 3] = [1.5, 2.0, 2.5];
+const IN_SHADE: [f32; 3] = [1.0, 1.5, 2.5];
 /// By day, how many times more of the sun the air near the eye sends on at each level.
-const DAY_SCATTER: [f32; 3] = [1.2, 1.6, 2.0];
+const DAY_SCATTER: [f32; 3] = [1.0, 1.2, 1.6];
 /// How far the day's shafts reach, metres: past it the air sends on only its own share.
 const SHAFT_REACH: f32 = 80.0;
 /// How strongly the shafts through gaps in leaves and roofs streak from the sun on screen.
-const STREAKS: [f32; 3] = [0.6, 1.2, 2.0];
+const STREAKS: [f32; 3] = [0.3, 0.6, 1.2];
 /// How much thinner the air is with the sun low by day, so its forward light does not veil the
 /// land toward it.
 const LOW_SUN_CLEAR: f32 = 0.8;
@@ -47,6 +48,10 @@ const THINS: f32 = 60.0;
 const FORWARD: f32 = 0.55;
 /// The uniform's bytes.
 const PARAMS_SIZE: u64 = 96;
+/// The froxels are retired: nothing fills or reads the volume, and [`crate::air_light`] draws.
+const RETIRED: bool = true;
+/// The share of the frame before that the light air's gathered picture keeps.
+const KEEP: f32 = 0.85;
 
 /// The WGSL of the froxels' compute and of the apply pass, after the shared files.
 #[must_use]
@@ -74,6 +79,10 @@ pub struct Air {
     compute: wgpu::ComputePipeline,
     apply: wgpu::RenderPipeline,
     frame: u32,
+    /// Whether the last frame drew no air, so there is none before to keep.
+    fresh: bool,
+    /// What draws God Rays.
+    light: crate::air_light::LightAir,
 }
 
 impl Air {
@@ -90,6 +99,8 @@ impl Air {
     ) -> Self {
         use wgpu::ShaderStages as S;
         let device = &gpu.device;
+        let light = crate::air_light::LightAir::new(gpu, frame_layout, common, hdr);
+        let full = full && !RETIRED;
         let volume = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("air"),
             size: wgpu::Extent3d {
@@ -258,6 +269,8 @@ impl Air {
             compute,
             apply,
             frame: 0,
+            fresh: true,
+            light,
         }
     }
 
@@ -283,7 +296,15 @@ impl Air {
         let k = (self.level.clamp(1, 3) - 1) as usize;
         self.frame = self.frame.wrapping_add(1);
         #[allow(clippy::cast_precision_loss)]
-        let jitter = (self.frame as f32 * 0.618_034).fract();
+        // The light air's samples keep still (moved each frame, its coarse cells flicker), and
+        // the word carries the share of the frame before it keeps.
+        let jitter = if !RETIRED {
+            (self.frame as f32 * 0.618_034).fract()
+        } else if std::mem::take(&mut self.fresh) {
+            0.0
+        } else {
+            KEEP
+        };
         let thick = 1.0 + 2.5 * self.weather.clamp(0.0, 1.0);
         let words = [
             DENSITY[k] * thick,
@@ -318,7 +339,12 @@ impl Air {
         gpu.queue.write_buffer(&self.params, 0, &bytes);
     }
 
-    /// The froxels lit and summed.
+    /// A frame with no air drawn: the next that draws it keeps nothing of the one before.
+    pub fn rest(&mut self) {
+        self.fresh = true;
+    }
+
+    /// The light air's small picture gathered, with `depth` (once the froxels lit and summed).
     pub fn encode_froxels(
         &self,
         gpu: &Gpu,
@@ -326,7 +352,21 @@ impl Air {
         frame: &wgpu::BindGroup,
         shadow_atlas: &wgpu::TextureView,
         shadow_cmp: &wgpu::Sampler,
+        depth: &wgpu::TextureView,
     ) {
+        if RETIRED {
+            self.light.encode_gather(
+                gpu,
+                pass,
+                frame,
+                shadow_atlas,
+                shadow_cmp,
+                depth,
+                &self.params,
+                self.frame,
+            );
+            return;
+        }
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("air froxels"),
             layout: &self.compute_layout,
@@ -363,6 +403,11 @@ impl Air {
         frame: &wgpu::BindGroup,
         depth: &wgpu::TextureView,
     ) {
+        if RETIRED {
+            self.light
+                .encode_apply(gpu, pass, frame, depth, &self.params, self.frame);
+            return;
+        }
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("air apply"),
             layout: &self.apply_layout,

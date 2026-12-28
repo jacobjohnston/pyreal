@@ -854,8 +854,9 @@ mod tests {
                 2
             } else if f == FidelityFeature::LandscapeSmoothing {
                 3
-            } else if f == FidelityFeature::GodRays
-                || f == FidelityFeature::CloudDetail
+            } else if f == FidelityFeature::GodRays {
+                2
+            } else if f == FidelityFeature::CloudDetail
                 || f == FidelityFeature::WaterDetail
                 || f == FidelityFeature::DistantLandmarks
             {
@@ -913,7 +914,7 @@ mod tests {
         assert_eq!(read("3").effective(FidelityFeature::GodRays), 3);
         assert_eq!(
             read("9").effective(FidelityFeature::GodRays),
-            1,
+            2,
             "a word it does not know leaves it at its default"
         );
         let switched = |s: &str| FidelityPreferences::parse_switch(s).unwrap();

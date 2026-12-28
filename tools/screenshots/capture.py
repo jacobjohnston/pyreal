@@ -66,11 +66,11 @@ RETAIL = ["--retail", "--no-surfaces", "--no-shadows", "--no-ao", "--no-bounce",
 # still would catch the screen door two levels crossfade through half done. The particles run 3 s
 # first (--warm), so a fall's cards and spray are out.
 # The Ultra preset: the client's settings, and engine-view as near them as it goes.
-ULTRA = ["Render.LandscapeDrawDistance=127", "Fidelity.CloudDetail=2", "Fidelity.WaterDetail=2",
+ULTRA = ["Render.LandscapeDrawDistance=127", "Display.EffectsMethod=2", "Fidelity.WaterDetail=2",
          "Fidelity.GroundCoverDrawDistance=500", "Fidelity.LightDrawDistance=500",
          "Fidelity.ShadowDistance=500", "Fidelity.ObjectDetail=300", "Fidelity.RenderScale=100",
          "Fidelity.LandscapeSmoothing=3"]
-PYREAL_VIEW = ["--relief", "2", "--god-rays", "1", "--clouds", "3", "--water-detail", "2",
+PYREAL_VIEW = ["--relief", "2", "--god-rays", "2", "--clouds", "3", "--water-detail", "2",
                "--smoothing", "3", "--cover-reach", "5", "--light-reach", "5",
                "--shadow-distance", "500", "--lod-bias", "0", "--far", "127"]
 WEATHER = {"clear": [], "rain": ["--rain"], "storm": ["--storm"], "snow": ["--snow"],

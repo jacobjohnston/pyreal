@@ -18,8 +18,11 @@ pub const OFF: i32 = 0;
 /// The lightest level, and the one a ticked box stands for.
 pub const LOW: i32 = 1;
 
-/// The level until the player changes it: Low, as the Medium preset has it.
-pub const DEFAULT: i32 = LOW;
+/// The middle level.
+pub const MEDIUM: i32 = 2;
+
+/// The level until the player changes it: Medium, as the presets from Low up have it.
+pub const DEFAULT: i32 = MEDIUM;
 
 /// The levels the menu offers, least first.
 pub const LEVELS: [&str; 4] = ["Off", "Low", "Medium", "High"];
