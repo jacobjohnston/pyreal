@@ -335,19 +335,25 @@ impl<S: Shell> App<S> {
     pub(super) fn current_selection_geometry(
         &self,
     ) -> (crate::selection_geometry::SceneSelectionPhysics, f32) {
+        let (origin, radius) = self.selection_origin();
+        let geometry =
+            crate::selection_geometry::SceneSelectionPhysics::new(origin.as_ref(), &self.objects);
+        (geometry, radius)
+    }
+
+    /// Where the selection measures from, and how far it reaches.
+    pub(super) fn selection_origin(&self) -> (Option<pyreal_primitives::Position>, f32) {
         let origin = self
             .world
             .as_ref()
             .and_then(|w| w.character.as_ref())
             .map(crate::character::Character::position);
-        let geometry =
-            crate::selection_geometry::SceneSelectionPhysics::new(origin.as_ref(), &self.objects);
         let radius = pyreal_client_contract::radar::radar_range(
             origin
                 .as_ref()
                 .is_some_and(|p| pyreal_physics::landdefs::is_outdoors(p.cell)),
         );
-        (geometry, radius)
+        (origin, radius)
     }
 
     pub(super) fn ui_queue_use_time(&mut self, shell: &mut S) {

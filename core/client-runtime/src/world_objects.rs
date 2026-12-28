@@ -48,9 +48,8 @@ pub struct ObjectCounters {
     pub restriction_effects_disabled: u64,
     pub restriction_effects_unplayed: u64,
     pub restriction_effects_played: u64,
-    /// How many server objects the world holds, and how many of them animate, after a sync.
+    /// How many server objects the world holds after a sync.
     pub server_objects: Option<usize>,
-    pub server_objects_animated: Option<usize>,
 }
 
 impl ObjectCounters {
@@ -591,10 +590,12 @@ pub fn sync_objects<H: ObjectAppearance>(
     ws.refresh_object_geometry(stream);
     // A new voyeur's first update for any subscription this batch created, with the world as it
     // stands when the arm is applied.
-    ws.resolve_object_targets(pyreal_primitives::LocalTime(ws.last_object_time));
+    ws.resolve_targets_of(
+        pyreal_primitives::LocalTime(ws.last_object_time),
+        stream.touched_lately().as_deref(),
+    );
 
     counters.server_objects = Some(ws.objects.len());
-    counters.server_objects_animated = Some(ws.objects.values().filter(|o| o.sim.animated).count());
     // The player's own state word reaches his body, which is the one physics body the per-object
     // loop above does not cover. Before the script drain, so a hide and its script land in wire
     // order.

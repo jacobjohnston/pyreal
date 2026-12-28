@@ -453,12 +453,16 @@ pub fn apply_object_effects<S: AsObjectSim>(
 /// `SetTarget`, and a creature whose body is not stepped this frame
 /// (`update_object`'s `HUGE_QUANTUM` exit on a replay clock jump) must still
 /// have its plan built by the time anything samples it.
+///
+/// With `only` (in id order), no other watcher is looked at. Returns the watchers looked at that
+/// are still owed that first update.
 pub fn resolve_object_targets<S: AsObjectSim>(
     objects: &mut BTreeMap<ObjectId, S>,
     character: &mut Option<Character>,
     player_object: Option<ObjectId>,
     now: LocalTime,
-) {
+    only: Option<&[ObjectId]>,
+) -> Vec<ObjectId> {
     use pyreal_animation::motion::moveto::TargetSnapshot;
     let player = character.as_ref().map(|c| (c.position(), c.velocity()));
     let snapshot = |facts: Option<(Position, Vec3)>, id: ObjectId, here: Option<Position>| {
@@ -480,12 +484,20 @@ pub fn resolve_object_targets<S: AsObjectSim>(
             }),
         }
     };
-    let targets: Vec<_> = objects
-        .iter()
-        .filter_map(|(id, o)| Some((*id, o.sim().driver.borrow().target?)))
-        .collect();
+    let target = |o: &S| Some(o.sim().driver.borrow().target?.id);
+    let targets: Vec<_> = match only {
+        Some(ids) => ids
+            .iter()
+            .filter_map(|id| Some((*id, target(objects.get(id)?)?)))
+            .collect(),
+        None => objects
+            .iter()
+            .filter_map(|(id, o)| Some((*id, target(o)?)))
+            .collect(),
+    };
+    let mut owed = Vec::new();
     for (id, t) in targets {
-        let facts = target_facts(objects, character, player_object, t.id, player);
+        let facts = target_facts(objects, character, player_object, t, player);
         // The first update runs `MoveToObject_Internal` right now, and it
         // measures the bearing from `MotionEnv::position`: refresh it, as the ladder does
         // before the per-frame update (the bearing is checked to 0.01 degrees).
@@ -493,11 +505,15 @@ pub fn resolve_object_targets<S: AsObjectSim>(
         let Some(o) = objects.get_mut(&id).map(AsObjectSim::sim_mut) else {
             continue;
         };
-        let snap = snapshot(facts, t.id, o.position);
+        let snap = snapshot(facts, t, o.position);
         let first = {
             let mut driver = o.driver.borrow_mut();
             driver.set_target_snapshot(snap);
-            driver.deliver_first_target_update(now)
+            let first = driver.deliver_first_target_update(now);
+            if driver.target.is_some_and(|t| t.last_sent.is_none()) {
+                owed.push(id);
+            }
+            first
         };
         if let Some(fx) = first {
             o.pending_physics_effects.extend(fx);
@@ -515,6 +531,7 @@ pub fn resolve_object_targets<S: AsObjectSim>(
             c.deliver_first_target_update(now);
         }
     }
+    owed
 }
 
 /// What `SendVoyeurUpdate` reads off the target: its position and its

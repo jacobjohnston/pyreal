@@ -203,11 +203,13 @@ impl Peer {
             let raw = packet
                 .serialize(Some(self.crypto.next()))
                 .expect("a datagram");
+            // Heard now: a session that has run on for a while is not taken for a dead link.
+            let now = LocalTime(app.clock().local_time);
             app.replay_network_mut()
                 .expect("the replay endpoint")
                 .session
                 .transport
-                .feed(&raw, None, LocalTime(0.0))
+                .feed(&raw, None, now)
                 .expect("fed");
         }
     }

@@ -69,6 +69,7 @@ impl WorldState {
             streamer: crate::world_stream::WorldStreamer::new(cfg.land_radius),
             released_interiors: Vec::new(),
             entering_world: Vec::new(),
+            targets_owed: Vec::new(),
             sweeps_seen: None,
             character: None,
             free_camera_cell: None,

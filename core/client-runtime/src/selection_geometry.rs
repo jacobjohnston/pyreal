@@ -113,17 +113,26 @@ impl SceneSelectionPhysics {
     /// snapshot is built to answer.
     #[must_use]
     pub fn new(origin: Option<&Position>, stream: &crate::objects::ObjectStream) -> Self {
+        Self::of(origin, stream.presence_table(), &stream.world)
+    }
+
+    /// [`Self::new`] for `presences`, whose state words `world` holds.
+    pub(crate) fn of(
+        origin: Option<&Position>,
+        presences: &BTreeMap<ObjectId, crate::objects::Presence>,
+        world: &pyreal_client_model::World,
+    ) -> Self {
         let Some(at) = origin else {
             return Self {
                 table: BTreeMap::new(),
             };
         };
         // In id order, so the table is made whole.
-        let table = stream.presences().filter_map(|(id, p)| {
+        let table = presences.iter().filter_map(|(&id, p)| {
             // The object's state word, from the one table that holds it. An object the game table does not
             // hold takes `PhysicsPresence::default()`'s zero word, which answers "not cloaked,
             // reports as an object" — the same answer a zero descriptor word gives.
-            let state = stream.physics_state(id).unwrap_or(0);
+            let state = world.physics(id).map_or(0, |p| p.state);
             // An object with no cell — the third of the player-space conversion's three zero returns.
             let pos = p.position.as_ref()?;
             let v = pyreal_physics::math::localtolocal(at, pos, Vec3::ZERO);

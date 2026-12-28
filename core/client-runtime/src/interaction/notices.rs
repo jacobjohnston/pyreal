@@ -50,18 +50,21 @@ impl Interaction {
 
     /// Complete only this lifetime notice's selection subscribers while the old Weenie is
     /// queryable. A defender event is a different producer and is not drained opportunistically.
+    /// `geometry` is asked only when the selection changed.
     pub fn dispatch_object_notice(
         &mut self,
         game: &mut pyreal_client_model::World,
         notice: Notice,
-        geometry: &crate::selection_geometry::SceneSelectionPhysics,
+        geometry: impl FnOnce(
+            &pyreal_client_model::World,
+        ) -> crate::selection_geometry::SceneSelectionPhysics,
         radius: f32,
         now: pyreal_primitives::LocalTime,
     ) {
         let preceding = std::mem::take(&mut self.pending_selection_changes);
         self.apply_object_notices(game, vec![notice]);
         if self.pending_selection_changes != 0 {
-            let geometry = geometry.for_current_objects(game);
+            let geometry = geometry(game).for_current_objects(game);
             while self.pending_selection_changes != 0 {
                 self.run_selection_change_notices(game, &geometry, radius, now);
             }

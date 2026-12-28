@@ -155,6 +155,8 @@ pub struct WorldState {
     /// `prepare_object_dispatch` on its own for the ordered player dispatch, so the ids have
     /// to survive until the loop that drains them.
     pub entering_world: Vec<ObjectId>,
+    /// The watchers whose first target update the last resolve could not deliver.
+    pub(crate) targets_owed: Vec<ObjectId>,
     /// `CameraControl::stats.sweeps` as it stood at the top of the previous
     /// `WorldScene::update`, so that "no sweep happened between the last two updates" is a
     /// number this scene reports rather than a symptom another test trips over twenty frames
@@ -771,11 +773,28 @@ impl WorldState {
     }
 
     pub fn resolve_object_targets(&mut self, now: pyreal_primitives::LocalTime) {
-        crate::object_step::resolve_object_targets(
+        self.resolve_targets_of(now, None);
+    }
+
+    /// [`Self::resolve_object_targets`] for the watchers among `only` and those still owed a first
+    /// update. Another's facts are read by the physics step alone, which resolves every one first.
+    pub(crate) fn resolve_targets_of(
+        &mut self,
+        now: pyreal_primitives::LocalTime,
+        only: Option<&[ObjectId]>,
+    ) {
+        let only = only.map(|ids| {
+            let mut ids: Vec<_> = ids.iter().chain(&self.targets_owed).copied().collect();
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        });
+        self.targets_owed = crate::object_step::resolve_object_targets(
             &mut self.objects,
             &mut self.character,
             self.player_object,
             now,
+            only.as_deref(),
         );
     }
 

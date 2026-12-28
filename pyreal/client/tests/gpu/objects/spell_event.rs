@@ -33,6 +33,7 @@ const PLAYERS: u32 = 0x5000_0100;
 const MONSTERS: u32 = 0x8000_1000;
 const BOLTS: u32 = 0x8100_0000;
 const WEAPONS: u32 = 0x8200_0000;
+const WANDS: u32 = 0x8280_0000;
 const CORPSES: u32 = 0x8300_0000;
 
 /// A kind of monster as its server describes it.
@@ -105,6 +106,8 @@ const LAUNCH: i32 = 4;
 const EXPLODE: i32 = 5;
 /// How long the server keeps a spell that has hit, seconds.
 const KEPT: f64 = 5.0;
+/// How long a corpse lies, seconds.
+const LIES: f64 = 20.0;
 
 /// Motion commands, as the wire's 16-bit indices.
 const READY: u16 = 0x0003;
@@ -147,8 +150,20 @@ struct Body {
     running: bool,
 }
 
+impl Body {
+    /// Where it walks its round at `now`, and how far round it is.
+    #[allow(clippy::cast_possible_truncation)]
+    fn stands(&self, now: f64) -> ((f32, f32), f32) {
+        let speed = if self.monster { 0.5 } else { 0.15 };
+        let angle = self.turn + (now * speed) as f32;
+        let (x, y) = self.home;
+        ((x + 2.0 * cosf(angle), y + 2.0 * sinf(angle)), angle)
+    }
+}
+
 struct Bolt {
     id: ObjectId,
+    by: Option<ObjectId>,
     hits: f64,
 }
 
@@ -162,6 +177,13 @@ struct Doomed {
 
 struct Event {
     app: App,
+    /// The crowd's middle, and how much wider it stands than the event's own.
+    middle: (f32, f32),
+    spread: f32,
+    /// Whether the crowd came by [`Self::gather`].
+    gathered: bool,
+    /// Players whose spells start inside something solid, who throw no more.
+    blocked: std::collections::BTreeSet<ObjectId>,
     peer: Peer,
     rolls: Rolls,
     now: f64,
@@ -248,6 +270,18 @@ fn dressed(
     }
 }
 
+/// The look of the `k`th player: a recorded one's, and past those one's clothes in another's colours.
+fn player_look(looks: &[ObjectCreatePayload], k: usize) -> ObjectCreatePayload {
+    let n = looks.len();
+    let mut p = looks[k % n].clone();
+    if k >= n {
+        let colours = &looks[(k + k / n) % n].objdesc;
+        p.objdesc.palette_id = colours.palette_id;
+        p.objdesc.subpalettes.clone_from(&colours.subpalettes);
+    }
+    p
+}
+
 fn facing(heading: f32) -> Quat {
     let half = (heading - std::f32::consts::FRAC_PI_2) / 2.0;
     Quat {
@@ -258,23 +292,33 @@ fn facing(heading: f32) -> Quat {
     }
 }
 
-/// The outdoor cell of the event's block that holds (`x`, `y`).
-fn cell(x: f32, y: f32) -> u32 {
-    let at = |v: f32| u32::try_from(pyreal_primitives::num::floor_to_i32(v / 24.0)).unwrap_or(0);
-    (BLOCK << 16) | (at(x).min(7) * 8 + at(y).min(7) + 1)
+/// The outdoor cell that holds (`x`, `y`), metres from the corner of the event's block, and the
+/// place in that cell's own block.
+fn cell(x: f32, y: f32) -> (u32, f32, f32) {
+    let part = |v: f32, block: u32| {
+        let of = pyreal_primitives::num::floor_to_i32(v / 192.0);
+        #[allow(clippy::cast_precision_loss)]
+        let within = v - of as f32 * 192.0;
+        let at = u32::try_from(pyreal_primitives::num::floor_to_i32(within / 24.0)).unwrap_or(0);
+        let block = block.checked_add_signed(of).expect("a block on the map");
+        (block, at.min(7), within)
+    };
+    let (bx, cx, x) = part(x, BLOCK >> 8);
+    let (by, cy, y) = part(y, BLOCK & 0xFF);
+    ((bx << 24) | (by << 16) | (cx * 8 + cy + 1), x, y)
 }
 
 fn ground(app: &App, x: f32, y: f32) -> f32 {
     let character = app.world_state().and_then(|w| w.character.as_ref());
     let world = &character.expect("a body").world;
-    let id = CellId(cell(x, y));
+    let (id, x, y) = cell(x, y);
     let land = world
         .land()
-        .landblock(LandblockId(u16::try_from(BLOCK).expect("a block")))
+        .landblock(LandblockId(u16::try_from(id >> 16).expect("a block")))
         .expect("the event's land");
     let poly = land
         .find_terrain_poly(
-            u16::try_from(id.0 & 0xFFFF).expect("a cell"),
+            u16::try_from(id & 0xFFFF).expect("a cell"),
             Vec3::new(x, y, 0.0),
         )
         .expect("land under the event");
@@ -283,20 +327,48 @@ fn ground(app: &App, x: f32, y: f32) -> f32 {
 }
 
 fn place(app: &App, x: f32, y: f32, up: f32, heading: f32) -> PositionWire {
+    let z = ground(app, x, y) + up;
+    let (objcell_id, x, y) = cell(x, y);
     PositionWire {
-        objcell_id: cell(x, y),
+        objcell_id,
         frame: Frame {
-            origin: Vec3::new(x, y, ground(app, x, y) + up).into(),
+            origin: Vec3::new(x, y, z).into(),
             orientation: facing(heading),
         },
     }
+}
+
+/// The run's preferences file: `PYREAL_EVENT_PREFS`, with the quality preset `PYREAL_EVENT_PRESET`
+/// names set in it.
+fn settings() -> Option<std::path::PathBuf> {
+    use pyreal_client_contract::options::{fidelity, store};
+    use pyreal_client_contract::persist::preferences::UserPreferences;
+    let file = std::env::var_os("PYREAL_EVENT_PREFS").map(std::path::PathBuf::from);
+    let Ok(name) = std::env::var("PYREAL_EVENT_PRESET") else {
+        return file;
+    };
+    let file = file.expect("PYREAL_EVENT_PREFS, a file to set the preset in");
+    let preset = fidelity::PRESETS
+        .into_iter()
+        .find(|p| p.name() == name)
+        .expect("a quality preset");
+    let mut ini = std::fs::read(&file).map_or_else(
+        |_| UserPreferences::default(),
+        |b| UserPreferences::from_bytes(&b).expect("preferences"),
+    );
+    for (name, value) in preset.values() {
+        let (section, key) = name.rsplit_once('.').expect("a section");
+        ini.write_profile_string(section, key, &store::convert_to_string(name, &value));
+    }
+    std::fs::write(&file, ini.to_bytes()).expect("the preferences written");
+    Some(file)
 }
 
 impl Event {
     fn new() -> Self {
         let mut args: Vec<String> = ["--headless", "--dat-dir"].map(str::to_owned).to_vec();
         args.push(pyreal_dat::testing::dat_dir().display().to_string());
-        if let Some(p) = std::env::var_os("PYREAL_EVENT_PREFS") {
+        if let Some(p) = settings() {
             args.push("--prefs".into());
             args.push(p.to_string_lossy().into_owned());
         }
@@ -333,10 +405,16 @@ impl Event {
         // Played as the windowed client plays, not as a capture that waits for everything.
         app.renderer_mut().bridge.as_mut().expect("a bridge").settle = false;
         assert!(app.frame());
-        let (peer, net) = Peer::new();
+        let (peer, mut net) = Peer::new();
+        // Logged in: the login's own tries end the link after forty seconds.
+        net.assume_connected();
         app.attach_replay_network(net).expect("a server's end");
         let mut event = Self {
             app,
+            middle: MIDDLE,
+            spread: 1.0,
+            gathered: false,
+            blocked: std::collections::BTreeSet::new(),
             peer,
             rolls: Rolls(0x9E37_79B9_7F4A_7C15),
             now: 0.0,
@@ -411,11 +489,11 @@ impl Event {
             let monster = k < monsters;
             let a = self.rolls.between(0.0, std::f32::consts::TAU);
             let d = if monster {
-                9.0 * self.rolls.unit().sqrt()
+                9.0 * self.spread * self.rolls.unit().sqrt()
             } else {
-                self.rolls.between(15.0, 21.0)
+                self.spread * self.rolls.between(15.0, 21.0)
             };
-            let home = (MIDDLE.0 + d * cosf(a), MIDDLE.1 + d * sinf(a));
+            let home = (self.middle.0 + d * cosf(a), self.middle.1 + d * sinf(a));
             let id = ObjectId(if monster {
                 MONSTERS + k
             } else {
@@ -456,7 +534,7 @@ impl Event {
                 p.wdesc.bitfield = 0x14;
                 p
             } else {
-                looks[usize::try_from(k).expect("a few") % looks.len()].clone()
+                player_look(&looks, usize::try_from(k - monsters).expect("a count"))
             };
             p.physicsdesc.position = Some(place(&self.app, home.0, home.1, 0.0, a));
             self.create(id, p);
@@ -477,6 +555,60 @@ impl Event {
         }
     }
 
+    /// `players` standing round where `monsters` will fight, as close together as at the event
+    /// however many come, the player at the crowd's edge. Each is a sight of its own, armed.
+    fn gather(&mut self, monsters: u32, players: u32) {
+        #[allow(clippy::cast_precision_loss)]
+        let times = (monsters + players) as f32 / 61.0;
+        self.spread = times.sqrt().max(1.0);
+        self.middle = (MIDDLE.0, MIDDLE.1 + 22.0 * (self.spread - 1.0));
+        self.crowd(0, players);
+        self.gathered = true;
+        for k in 0..players {
+            self.arm(ObjectId(PLAYERS + k), ObjectId(WANDS + k), "Wand");
+        }
+    }
+
+    /// `id` comes in `holder`'s right hand.
+    fn arm(&mut self, holder: ObjectId, id: ObjectId, name: &str) {
+        let mut p = ObjectCreatePayload {
+            id,
+            ..Default::default()
+        };
+        let d = &mut p.physicsdesc;
+        d.bitfield = flags::SETUP | flags::PARENT | flags::ANIMFRAME | flags::TIMESTAMPS;
+        d.timestamps.instance = 1;
+        d.setup_id = Some(WEAPON);
+        d.parent = Some((holder, RIGHT_HAND));
+        d.animframe_id = Some(1);
+        p.wdesc.name = name.into();
+        self.send(10, &ItemCreateObject(p));
+    }
+
+    /// In a gathered crowd, a spell of `speed` from in front of a player at a monster: the heading
+    /// it comes from, where it starts and how long it flies, with the player.
+    #[allow(clippy::type_complexity)]
+    fn aim(&mut self, speed: f32) -> Option<(ObjectId, (f32, f32, f32, f32))> {
+        if !self.gathered {
+            return None;
+        }
+        let one = |event: &mut Self, monster: bool| {
+            let of: Vec<_> = event
+                .bodies
+                .iter()
+                .filter(|b| b.monster == monster && !event.blocked.contains(&b.id))
+                .map(|b| (b.id, b.stands(event.now).0))
+                .collect();
+            (!of.is_empty()).then(|| of[event.rolls.below(of.len())])
+        };
+        let ((by, (x, y)), (_, (tx, ty))) = (one(self, false)?, one(self, true)?);
+        let far = ((tx - x).powi(2) + (ty - y).powi(2)).sqrt().max(2.0);
+        let (dx, dy) = ((tx - x) / far, (ty - y) / far);
+        let heading = pyreal_primitives::num::math::atan2f(-dy, -dx);
+        let from = (heading, x + 1.5 * dx, y + 1.5 * dy, (far - 1.5) / speed);
+        Some((by, from))
+    }
+
     /// One spell thrown from the players' ring across the crowd.
     fn throw(&mut self, already: f32) {
         let kind = usize::try_from(self.made).expect("a count") % SPELLS.len();
@@ -489,9 +621,12 @@ impl Event {
         let life = self.rolls.between(0.8, 1.6);
         let from = 19.0 - speed * life * already;
         let (x, y) = (
-            MIDDLE.0 + from * cosf(a) - side * sinf(a),
-            MIDDLE.1 + from * sinf(a) + side * cosf(a),
+            self.middle.0 + from * cosf(a) - side * sinf(a),
+            self.middle.1 + from * sinf(a) + side * cosf(a),
         );
+        let aimed = self.aim(speed);
+        let by = aimed.map(|(by, _)| by);
+        let (a, x, y, life) = aimed.map_or((a, x, y, life), |(_, from)| from);
         let up = self.rolls.between(1.0, 2.2);
         let mut p = ObjectCreatePayload::default();
         let d = &mut p.physicsdesc;
@@ -515,6 +650,7 @@ impl Event {
         );
         self.flying.push(Bolt {
             id,
+            by,
             hits: self.now + f64::from(life * (1.0 - already)),
         });
     }
@@ -572,6 +708,7 @@ impl Event {
             }
             self.spent.push(Bolt {
                 id: b.id,
+                by: b.by,
                 hits: now + KEPT,
             });
         }
@@ -594,15 +731,9 @@ impl Event {
     }
 
     /// The crowd's moves: places twice a second, a new motion every second or two.
-    #[allow(clippy::cast_possible_truncation)]
     fn moves(&mut self) {
         for k in 0..self.bodies.len() {
-            let speed = if self.bodies[k].monster { 0.5 } else { 0.15 };
-            let angle = self.bodies[k].turn + (self.now * speed) as f32;
-            let (x, y) = (
-                self.bodies[k].home.0 + 2.0 * cosf(angle),
-                self.bodies[k].home.1 + 2.0 * sinf(angle),
-            );
+            let ((x, y), angle) = self.bodies[k].stands(self.now);
             let heading = angle + std::f32::consts::FRAC_PI_2;
             if self.bodies[k].next_place <= self.now {
                 let b = &mut self.bodies[k];
@@ -610,7 +741,9 @@ impl Event {
                 b.stamp += 1;
                 let (id, stamp) = (b.id, b.stamp);
                 let q = facing(heading);
-                let origin = Vec3::new(x, y, ground(&self.app, x, y));
+                let z = ground(&self.app, x, y);
+                let (objcell_id, x, y) = cell(x, y);
+                let origin = Vec3::new(x, y, z);
                 self.send(
                     10,
                     &m::MovementPositionEvent {
@@ -620,7 +753,7 @@ impl Event {
                                 | m::position_flags::ORIENTATION_HAS_NO_X
                                 | m::position_flags::ORIENTATION_HAS_NO_Y,
                             origin: Origin {
-                                objcell_id: cell(x, y),
+                                objcell_id,
                                 origin: origin.into(),
                             },
                             orientation: q,
@@ -701,26 +834,18 @@ impl Event {
         for k in 0..n {
             let kind = &KINDS[(wave * 2 + usize::try_from(k % 2).expect("0 or 1")) % KINDS.len()];
             let turn = self.rolls.between(0.0, std::f32::consts::TAU);
-            let d = 11.0 * self.rolls.unit().sqrt();
-            let home = (MIDDLE.0 + d * cosf(turn), MIDDLE.1 + d * sinf(turn));
+            let d = 11.0 * self.spread * self.rolls.unit().sqrt();
+            let home = (
+                self.middle.0 + d * cosf(turn),
+                self.middle.1 + d * sinf(turn),
+            );
             self.spawned += 1;
             let id = ObjectId(MONSTERS + 0x1000 + self.spawned);
             let mut look = monster(kind);
             look.physicsdesc.position = Some(place(&self.app, home.0, home.1, 0.0, turn));
             self.create(id, look.clone());
             if kind.armed {
-                let mut p = ObjectCreatePayload {
-                    id: ObjectId(WEAPONS + self.spawned),
-                    ..Default::default()
-                };
-                let d = &mut p.physicsdesc;
-                d.bitfield = flags::SETUP | flags::PARENT | flags::ANIMFRAME | flags::TIMESTAMPS;
-                d.timestamps.instance = 1;
-                d.setup_id = Some(WEAPON);
-                d.parent = Some((id, RIGHT_HAND));
-                d.animframe_id = Some(1);
-                p.wdesc.name = "Kotiae".into();
-                self.send(10, &ItemCreateObject(p));
+                self.arm(id, ObjectId(WEAPONS + self.spawned), "Kotiae");
             }
             self.bodies.push(Body {
                 id,
@@ -761,10 +886,9 @@ impl Event {
                 self.motion(d.id, b.stamp + 1, HAND_COMBAT, dead());
                 let place = self.app.world_state().and_then(|w| w.objects.get(&d.id));
                 if let Some(o) = place.and_then(|o| o.sim.position.as_ref()) {
-                    let at = o.frame.origin;
                     let to = d.look.physicsdesc.position.as_mut().expect("a place");
-                    to.objcell_id = cell(at.x, at.y);
-                    to.frame.origin = at.into();
+                    to.objcell_id = o.cell.0;
+                    to.frame.origin = o.frame.origin.into();
                 }
                 d.at = now + FALL;
                 d.fallen = true;
@@ -782,6 +906,11 @@ impl Event {
                 );
             }
             let id = ObjectId(CORPSES + k);
+            self.spent.push(Bolt {
+                id,
+                by: None,
+                hits: now + LIES,
+            });
             d.look.wdesc.name = format!("Corpse of {}", d.look.wdesc.name);
             d.look.wdesc.obj_type = 0x200;
             d.look.physicsdesc.state = 0x414;
@@ -792,7 +921,9 @@ impl Event {
 
     /// The server says `id` stands at `x`, `y`.
     fn stand(&mut self, id: ObjectId, x: f32, y: f32, stamp: u16) {
-        let origin = Vec3::new(x, y, ground(&self.app, x, y));
+        let z = ground(&self.app, x, y);
+        let (objcell_id, x, y) = cell(x, y);
+        let origin = Vec3::new(x, y, z);
         self.send(
             10,
             &m::MovementPositionEvent {
@@ -800,7 +931,7 @@ impl Event {
                 position: m::PositionPack {
                     flags: m::position_flags::IS_GROUNDED,
                     origin: Origin {
-                        objcell_id: cell(x, y),
+                        objcell_id,
                         origin: origin.into(),
                     },
                     orientation: facing(0.0),
@@ -812,10 +943,10 @@ impl Event {
         );
     }
 
-    /// Combat lines at the event's rate, about 400 a minute, and the target's health.
+    /// Combat lines at the event's rate, about 400 a minute, and more for a bigger crowd.
     fn chat(&mut self) {
         while self.next_chat <= self.now {
-            self.next_chat += 0.15;
+            self.next_chat += 0.15 / f64::from(self.spread * self.spread);
             let n = self.rolls.below(900);
             self.send(
                 9,
@@ -840,6 +971,9 @@ impl Event {
         assert!(self.app.frame());
         #[allow(clippy::cast_possible_truncation)]
         let whole = (began.elapsed().as_secs_f64() * 1000.0) as f32;
+        let physics = &self.app.objects().physics;
+        let lost = self.flying.iter().filter(|b| physics.is_lost(b.id));
+        self.blocked.extend(lost.filter_map(|b| b.by));
         let work = self
             .app
             .renderer()
@@ -964,6 +1098,18 @@ fn worst(name: &str, rows: &[Row]) {
     }
 }
 
+/// The renderer knows the setups of the objects held, for their lamps, and of no other.
+fn setups_kept(event: &Event) {
+    let held: std::collections::HashMap<_, _> = event
+        .app
+        .objects()
+        .presences()
+        .filter_map(|(id, p)| Some((id, p.setup_id?)))
+        .collect();
+    let bridge = event.app.renderer().bridge.as_ref().expect("a bridge");
+    assert_eq!(bridge.setups, held);
+}
+
 /// The messages reach the world: the crowd stands where the server says, a spell flies, hits and
 /// goes, and as many as asked for stay in the air.
 #[test]
@@ -986,6 +1132,7 @@ fn an_events_spells_fly_hit_and_go() {
     let first = event.spent[0].id;
     for _ in 0..180 {
         event.step();
+        setups_kept(&event);
     }
     let world = event.app.world_state().expect("a world");
     assert!(!world.objects.contains_key(&first), "a spent spell goes");
@@ -1069,7 +1216,10 @@ fn a_wave_comes_fights_and_leaves_corpses() {
     };
     assert_eq!(has(world, MONSTERS + 0x1000), 4);
     assert_eq!(has(world, WEAPONS), 2, "the Tumeroks' weapons");
-    event.frames(120);
+    for _ in 0..120 {
+        event.frames(1);
+        setups_kept(&event);
+    }
     let world = event.app.world_state().expect("a world");
     assert_eq!(has(world, MONSTERS + 0x1000), 0);
     assert_eq!(has(world, WEAPONS), 0);
@@ -1151,4 +1301,52 @@ fn bench_a_hundred_spells_over_a_crowd() {
     let rows = event.frames(240);
     report("spells", &event, &rows);
     picture(&mut event, "spells");
+}
+
+/// An event of any size on a preset of the player's choosing: monsters coming, falling and leaving
+/// corpses without a pause among players under fire. `PYREAL_EVENT` is "spells monsters players",
+/// `PYREAL_EVENT_PRESET` a quality preset's name and `PYREAL_EVENT_FRAMES` how many frames to time;
+/// the rest as for the bench above.
+#[test]
+#[ignore = "a timing bench: run under the quiet machine lock"]
+fn bench_a_huge_event() {
+    let _gpu = gpu_lock();
+    let counts: Vec<u32> = std::env::var("PYREAL_EVENT")
+        .unwrap_or_else(|_| "400 160 84".into())
+        .split_whitespace()
+        .map(|v| v.parse().expect("a count"))
+        .collect();
+    let timed: usize =
+        std::env::var("PYREAL_EVENT_FRAMES").map_or(240, |v| v.parse().expect("a count of frames"));
+    let mut event = arrived();
+    let read = pyreal_client_contract::options::store::inq_value;
+    let preset = pyreal_client_contract::options::fidelity::preset_in_use(read);
+    println!("preset: {}", preset.map_or("Custom", |p| p.name()));
+    event.gather(counts[1], counts[2]);
+    // A quarter of the monsters every 75 frames, each living as long as keeps their number.
+    let mut wave = 0;
+    let mut fight = |event: &mut Event, frames: usize| {
+        let mut rows = Vec::new();
+        for _ in 0..frames {
+            if wave % 75 == 0 {
+                event.wave(wave / 75, counts[1].div_ceil(4), 15.4);
+            }
+            wave += 1;
+            rows.push(event.step());
+        }
+        rows
+    };
+    fight(&mut event, 150);
+    event.in_flight = usize::try_from(counts[0]).expect("a count");
+    fight(&mut event, 450);
+    println!("the fight begins");
+    let rows = fight(&mut event, timed);
+    report("huge", &event, &rows);
+    worst("huge", &rows);
+    println!("huge: {} players' spells blocked", event.blocked.len());
+    if let Some(dir) = std::env::var_os("PYREAL_EVENT_OUT") {
+        let path = std::path::Path::new(&dir).join("huge.png");
+        let r = event.app.renderer_mut();
+        r.capture_png(&path).expect("a picture");
+    }
 }
