@@ -1,4 +1,5 @@
 //! Loot All: every item in the open chest or corpse moved to the player's pack, one at a time.
+//! Loot Pack is the same run over what one of its packs holds; the pack itself stays.
 //!
 //! Each move waits for the inventory lock to clear, which is the server's answer to the one
 //! before. An item the server is too busy to move is tried again a few times, and one it refuses
@@ -13,7 +14,8 @@
 //!
 //! A world with the Loot All extension takes the lot in one request (`Py_LootAll`): one walk and
 //! one pickup. Its usual per-item messages move the items, and its answer (`Py_LootAllResult`)
-//! says what it left and why. A busy player is asked again a few times.
+//! says what it left and why. A busy player is asked again a few times. It has no word for one
+//! pack, whose items go one at a time there too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,6 +58,8 @@ const REFUSAL_LINES: usize = 3;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LootAll {
     pub container: ObjectId,
+    /// The one of its packs whose items are taken; `None` takes everything.
+    pub pack: Option<ObjectId>,
     /// The item whose move the server has not answered yet, and its stack size when sent.
     pub waiting_on: Option<(ObjectId, Option<u16>)>,
     /// The reason the server gave while the move was out: an attempt-failed reason, or a
@@ -147,16 +151,28 @@ fn refusal_line(error: u32, text: &str) -> Option<String> {
 }
 
 impl World {
-    /// Start a Loot All run over `container`, the open ground container. Answers whether it started.
-    pub fn start_loot_all(&mut self, container: ObjectId) -> bool {
-        if container.0 == 0 || self.ground_object != Some(container) || self.player.is_none() {
+    /// Start a Loot All run over `from`, the open ground container or one of its packs. Answers
+    /// whether it started.
+    pub fn start_loot_all(&mut self, from: ObjectId) -> bool {
+        let Some(container) = self.ground_object.filter(|c| c.0 != 0) else {
+            return false;
+        };
+        let pack = (from != container).then_some(from);
+        if self.player.is_none() || pack.is_some_and(|p| !self.holds_pack(container, p)) {
             return false;
         }
         self.loot_all = Some(LootAll {
             container,
+            pack,
             ..LootAll::default()
         });
         true
+    }
+
+    /// Whether the pack `pack` is in `container`.
+    fn holds_pack(&self, container: ObjectId, pack: ObjectId) -> bool {
+        self.inventory(container)
+            .is_some_and(|i| i.containers.contains(&pack))
     }
 
     /// Stop the run the player started.
@@ -195,18 +211,22 @@ impl World {
     ) -> Option<LootAllEnd> {
         let run = self.loot_all.as_ref()?;
         let container = run.container;
-        if self.ground_object != Some(container) {
+        // The pack taken out of the chest ends its run too.
+        if self.ground_object != Some(container)
+            || run.pack.is_some_and(|p| !self.holds_pack(container, p))
+        {
             return Some(self.end_loot_all(out, LootAllEnd::Closed));
         }
+        let from = run.pack.unwrap_or(container);
         if !self.request_lock.is_idle() {
             return None;
         }
-        if self.loot_all_batch {
+        if self.loot_all_batch && run.pack.is_none() {
             return self.loot_all_batch_step(req, out, now);
         }
         if let Some((item, stack)) = run.waiting_on {
             // A stack that shrank was merged in part, and the rest is tried again.
-            let refused = self.loot_items(container).contains(&item)
+            let refused = self.loot_items(from).contains(&item)
                 && self.weenie(item).map(|w| w.pwd.stack_size) == Some(stack);
             let why = refused
                 .then(|| self.once_only_refusal(item, run.refusal))
@@ -252,7 +272,7 @@ impl World {
         let player = self.player?;
         let item = loop {
             let run = self.loot_all.as_ref()?;
-            let Some(item) = self.loot_items(container).into_iter().find(|i| {
+            let Some(item) = self.loot_items(from).into_iter().find(|i| {
                 !run.skipped.contains(i) && !run.left.contains(i) && !run.no_room.contains(i)
             }) else {
                 let end = if run.no_room.is_empty() {
@@ -607,28 +627,26 @@ impl World {
     }
 
     fn end_loot_all(&mut self, out: &mut dyn NoticeSink, end: LootAllEnd) -> LootAllEnd {
-        let left = self
-            .loot_all
-            .take()
-            .map_or(0, |r| r.skipped.len() + r.refused);
+        let run = self.loot_all.take();
+        let left = run.as_ref().map_or(0, |r| r.skipped.len() + r.refused);
+        let name = if run.is_some_and(|r| r.pack.is_some()) {
+            "Loot Pack"
+        } else {
+            "Loot All"
+        };
+        let why = match end {
+            LootAllEnd::PackFull => Some("your pack is full"),
+            LootAllEnd::Overloaded => Some("you are carrying too much"),
+            LootAllEnd::NotOpen => Some("the container is not open to you"),
+            LootAllEnd::Busy => Some("you are busy"),
+            LootAllEnd::Cancelled => Some("you did not reach the container"),
+            LootAllEnd::NoAnswer => Some("the game did not answer"),
+            LootAllEnd::Done | LootAllEnd::Closed => None,
+        };
         let text = match end {
-            LootAllEnd::PackFull => Some("Loot All stopped because your pack is full.".to_owned()),
-            LootAllEnd::Overloaded => {
-                Some("Loot All stopped because you are carrying too much.".to_owned())
-            }
-            LootAllEnd::NotOpen => {
-                Some("Loot All stopped because the container is not open to you.".to_owned())
-            }
-            LootAllEnd::Busy => Some("Loot All stopped because you are busy.".to_owned()),
-            LootAllEnd::Cancelled => {
-                Some("Loot All stopped because you did not reach the container.".to_owned())
-            }
-            LootAllEnd::NoAnswer => {
-                Some("Loot All stopped because the game did not answer.".to_owned())
-            }
-            LootAllEnd::Done if left == 1 => Some("Loot All left 1 item behind.".to_owned()),
-            LootAllEnd::Done if left > 1 => Some(format!("Loot All left {left} items behind.")),
-            _ => None,
+            LootAllEnd::Done if left == 1 => Some(format!("{name} left 1 item behind.")),
+            LootAllEnd::Done if left > 1 => Some(format!("{name} left {left} items behind.")),
+            _ => why.map(|why| format!("{name} stopped because {why}.")),
         };
         if let Some(text) = text {
             out.emit(Notice::DisplayString {

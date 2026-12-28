@@ -709,6 +709,10 @@ pub struct GameState {
     /// How many items the open chest or corpse holds, its slot count: `None` when it has no
     /// limit or does not say.
     pub loot_capacity: Option<i32>,
+    /// The open chest is one the player stores things in: a house's, or a pack on the ground.
+    pub loot_stores: bool,
+    /// The items in the packs that join a stack of the same thing in it.
+    pub deposits: Vec<ObjectId>,
     /// A Loot All run is moving the loot's items to the pack.
     pub looting_all: bool,
     /// How far the item run (a group moved, given or dropped, or loot sorted) has got.

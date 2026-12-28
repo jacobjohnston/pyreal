@@ -64,6 +64,16 @@ pub trait GameView: std::fmt::Debug {
     fn loot_all_running(&self) -> bool {
         false
     }
+    /// Whether `id` is a container the player stores things in: a house's chest, or a pack left on
+    /// the ground. A corpse, a hook and a dungeon's chest are not.
+    fn stores_items(&self, _id: ObjectId) -> bool {
+        false
+    }
+    /// The items in the packs that join a stack of the same thing in the open chest, in pack
+    /// order. Empty unless the chest is one the player stores things in.
+    fn deposits(&self) -> Vec<ObjectId> {
+        Vec::new()
+    }
     /// The object last used on the player's behalf, by automation or a plugin, since the player
     /// last used something.
     fn used_on_behalf(&self) -> Option<ObjectId> {

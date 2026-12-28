@@ -1,6 +1,7 @@
 //! The item windows: the inventory and its pack column, the character's slots, the loot,
 //! vendor, trade and salvage windows.
 
+mod chest;
 mod chest_packs;
 mod commerce;
 mod details;

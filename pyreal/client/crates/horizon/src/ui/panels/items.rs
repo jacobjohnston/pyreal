@@ -491,16 +491,28 @@ impl Windows {
             .map_or(name.as_str(), |(pack, _)| pack.name.as_str());
         let title = TextStyle::new(Family::Body, 15.0, 0xFFFF_FFFF).edge(ctx.colours.edge());
         // A hook takes its decoration's name, which can be longer than its small window.
-        let (shown, cut) = kit::end_ellipsis(p, &title, name, body.w - 16.0 * k);
+        // The broom at the right, in a chest that can be tidied, and as much room at the left.
+        let stores = super::chest::stores(state);
+        let side = if stores { 46.0 } else { 8.0 } * k;
+        let (shown, cut) = kit::end_ellipsis(p, &title, name, body.w - 2.0 * side);
         let x = body.x + (body.w - p.measure(&title, &shown)) / 2.0;
         p.text(&title, x, body.y + 4.0 * k, &shown);
         let at = Rect::new(
-            body.x + 8.0 * k,
+            body.x + side,
             body.y + 4.0 * k,
-            body.w - 16.0 * k,
+            body.w - 2.0 * side,
             19.0 * k,
         );
         self.tip_when_cut(ctx, at, name, cut);
+        if stores {
+            let broom = Rect::new(
+                body.right() - 42.0 * k,
+                body.y + 2.0 * k,
+                34.0 * k,
+                26.0 * k,
+            );
+            self.chest_tidy_button(p, ctx, state, broom, open, out);
+        }
         let slot = 44.0 * k;
         let gap = 6.0 * k;
         let y0 = body.y + 36.0 * k;
@@ -605,37 +617,14 @@ impl Windows {
             );
         }
         let small = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
+        let foot = (body.right() - 8.0 * k, body.bottom() - 24.0 * k);
+        let buttons = self.loot_buttons(p, ctx, state, foot, out);
         let n = items.len();
-        p.text(
-            &small,
-            body.x + 8.0 * k,
-            body.bottom() - 20.0 * k,
-            &format!("{n} item{}", if n == 1 { "" } else { "s" }),
-        );
-        let bw = 88.0 * k;
-        let button = Rect::new(
-            body.right() - 8.0 * k - bw,
-            body.bottom() - 24.0 * k,
-            bw,
-            22.0 * k,
-        );
-        let request = loot_all_request(state);
-        let label = if state.looting_all {
-            "Stop"
-        } else {
-            "Loot All"
-        };
-        if kit::button(p, ctx, button, label, request.is_some()) {
-            out.requests.extend(request);
-        }
-        if ctx.input.hover(&button) {
-            let line = if state.looting_all {
-                "Stop moving items to your pack."
-            } else {
-                "Move everything in this container to your pack."
-            };
-            self.tip = Some(("Loot All".into(), vec![line.into()]));
-        }
+        let count = super::chest::progress_line(state)
+            .unwrap_or_else(|| format!("{n} item{}", if n == 1 { "" } else { "s" }));
+        let left = body.x + 8.0 * k;
+        let count = p.fit(&small, &count, buttons - left - 6.0 * k);
+        p.text(&small, left, body.bottom() - 20.0 * k, &count);
     }
 
     /// The chest's pack column: the chest's own tile, then each pack in it. A click shows that
@@ -747,6 +736,10 @@ impl Windows {
             if ctx.input.double_clicked(&r) {
                 // Showing a pack is a click; it is not used, which would close the chest.
                 *ctx.drag = None;
+            } else if ctx.input.right_clicked(&r) {
+                if let Some(it) = look {
+                    self.open_item_menu(it, Self::menu_anchor(ctx, r));
+                }
             } else if pressed {
                 self.loot_bag = pack;
                 self.loot_scroll = 0.0;
@@ -774,7 +767,7 @@ impl Windows {
                     }
                 }
             }
-            if ctx.input.hover(&r) {
+            if self.item_menu.is_none() && ctx.input.hover(&r) {
                 let line = match capacity {
                     Some(c) => format!("{held} / {c}"),
                     None if held == 0 => "Holds nothing".to_owned(),

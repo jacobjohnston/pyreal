@@ -94,7 +94,7 @@ fn world_mouse(a: u32, start: bool, dragged: [bool; 2]) -> PlayerInput {
 /// Whether the interface's `request` is the player acting in the game, rather than looking at a
 /// window or tidying the pack.
 fn is_deed(request: &UiRequest) -> bool {
-    use pyreal_client_contract::view::{DropTarget, InventoryIntent};
+    use pyreal_client_contract::view::{DropTarget, InventoryIntent, ItemRunKind};
     match request {
         UiRequest::Select(id) => id.0 != 0,
         UiRequest::DragDrop { target, .. } => matches!(
@@ -114,6 +114,10 @@ fn is_deed(request: &UiRequest) -> bool {
         | UiRequest::ExecuteTargetItem(_)
         | UiRequest::UseOn { .. }
         | UiRequest::LootAll(_)
+        | UiRequest::ItemRun {
+            kind: ItemRunKind::Deposit,
+            ..
+        }
         | UiRequest::CastSpell { .. }
         | UiRequest::PutInWorld(_)
         | UiRequest::GiveTo { .. }
@@ -1541,6 +1545,8 @@ impl HorizonFrontEnd {
                     .is_some()
                     .then(|| crate::state::item_of(&view, id));
                 state.loot_capacity = view.items_capacity(id).filter(|c| *c > 0);
+                state.loot_stores = view.stores_items(id);
+                state.deposits = view.deposits();
             }
             state.looting_all = view.loot_all_running();
             state.item_run = view.item_run();
@@ -3394,9 +3400,14 @@ mod tests {
 
     #[test]
     fn the_players_actions_count_and_looking_at_windows_or_tidying_do_not() {
-        use pyreal_client_contract::view::{DropTarget, InventoryIntent};
+        use pyreal_client_contract::view::{DropTarget, InventoryIntent, ItemRunKind, ItemStep};
         let id = ObjectId(0x5000_0001);
+        let run = |kind, step| UiRequest::ItemRun {
+            kind,
+            steps: vec![step],
+        };
         for r in [
+            run(ItemRunKind::Deposit, ItemStep::Deposit { item: id }),
             UiRequest::Select(id),
             UiRequest::Use(id),
             UiRequest::CastSpell { spell_id: 2 },
@@ -3419,6 +3430,13 @@ mod tests {
             assert!(is_deed(&r), "{r:?}");
         }
         for r in [
+            run(
+                ItemRunKind::TidyChest,
+                ItemStep::Arrange {
+                    item: id,
+                    container: id,
+                },
+            ),
             UiRequest::Select(ObjectId(0)),
             UiRequest::Appraise(id),
             UiRequest::QueryHealth(id),

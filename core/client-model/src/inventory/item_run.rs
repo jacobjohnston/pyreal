@@ -12,12 +12,17 @@
 //! `UseDone`, which comes after the reading is over. A scroll whose spell is known by then is
 //! passed over, and so is one the game refuses (its own chat line says why). It stops on combat,
 //! death and teleporting.
+//!
+//! A chest run tidies the open chest and its packs, or deposits carried items on the stacks there
+//! ([`crate::inventory::chest`]). It ends when the chest closes, on combat, death and teleporting. A step the
+//! server is too busy for goes again a few times.
 
 use std::collections::VecDeque;
 
 use pyreal_client_contract::view::{ItemRunKind, ItemRunProgress, ItemStep};
 use pyreal_primitives::{ObjectId, ServerTime};
 
+use super::chest::{deposit_line, Deposited, Joined};
 use super::requests::FEEDBACK_CHANNEL;
 use super::scrolls::scroll_spell;
 use super::SplitState;
@@ -43,13 +48,21 @@ pub struct ItemRun {
     skipped: u32,
     /// The step the server has not answered yet, and where its item stood when it was sent.
     waiting_on: Option<(ItemStep, Place)>,
-    /// The place the next arrange step puts its item at.
+    /// The place the next arrange step puts its item at, and in which pack.
     arranged: u32,
+    arranging: Option<ObjectId>,
+    /// The open chest a chest run works in.
+    chest: Option<ObjectId>,
+    /// The reason the server gave for refusing the step that is out, in a chest run.
+    refusal: Option<u32>,
+    /// The stack the last step joined, until its new size is known, in a chest run.
+    joined: Option<Joined>,
+    deposited: Deposited,
     /// The scroll being read, while the game has not answered.
     reading: Option<Reading>,
-    /// No read is sent before this, so the game has let the last one go.
-    next_read: Option<ServerTime>,
-    /// Too-busy answers to the scroll at the head of the run.
+    /// Nothing is sent before this, so the game has let the last step go.
+    wait_until: Option<ServerTime>,
+    /// Too-busy answers to the step at the head of the run.
     busy_tries: u8,
     /// Spells learned.
     learned: u32,
@@ -78,6 +91,14 @@ const READ_GAP: f64 = 0.3;
 const BUSY_TRIES: u8 = 3;
 /// `WeenieError::YoureTooBusy`.
 const YOURE_TOO_BUSY: u32 = 0x001D;
+/// `WeenieError::ActionCancelled` and `CantGetThere`: the walk to the chest was cut short.
+const ACTION_CANCELLED: u32 = 0x0036;
+const CANT_GET_THERE: u32 = 0x0037;
+/// `WeenieError::TheContainerIsClosed`.
+const CONTAINER_CLOSED: u32 = 0x03EE;
+/// The pause after a too-busy answer in a chest run, in seconds, and how many go again.
+const CHEST_BUSY_GAP: f64 = 0.75;
+const CHEST_BUSY_TRIES: u8 = 4;
 
 /// Why a run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,25 +110,34 @@ pub enum ItemRunEnd {
     PackFull(String),
     /// The player left the world.
     LeftWorld,
-    /// The player went into combat while tidying.
+    /// The player went into combat while tidying, learning or depositing.
     Combat,
     /// The server refused a step of a tidy.
     Refused,
-    /// The player died while learning.
+    /// The player died while learning or at a chest.
     Died,
-    /// The player teleported while learning.
+    /// The player teleported while learning or at a chest.
     Teleported,
+    /// The chest closed.
+    ChestClosed,
+    /// The player moved away as the character went to the chest.
+    WalkedOff,
 }
 
 impl World {
     /// Start a run of `steps`. Answers whether it started: not while Loot All or another run
-    /// goes, nor with nothing to do.
+    /// goes, nor with nothing to do, nor a chest run without a chest to store things in open.
     pub fn start_item_run(&mut self, kind: ItemRunKind, steps: Vec<ItemStep>) -> bool {
         if steps.is_empty()
             || self.player.is_none()
             || self.loot_all.is_some()
             || self.item_run.is_some()
         {
+            return false;
+        }
+        let over_chest = matches!(kind, ItemRunKind::TidyChest | ItemRunKind::Deposit);
+        let chest = self.open_store().filter(|_| over_chest);
+        if over_chest && chest.is_none() {
             return false;
         }
         self.item_run = Some(ItemRun {
@@ -118,8 +148,13 @@ impl World {
             skipped: 0,
             waiting_on: None,
             arranged: 0,
+            arranging: None,
+            chest,
+            refusal: None,
+            joined: None,
+            deposited: Deposited::default(),
             reading: None,
-            next_read: None,
+            wait_until: None,
             busy_tries: 0,
             learned: 0,
             stop: None,
@@ -127,12 +162,12 @@ impl World {
         true
     }
 
-    /// End a learning run at its next step, for `end` (a death or a teleport).
-    pub fn interrupt_learning(&mut self, end: ItemRunEnd) {
+    /// End a learning or chest run at its next step, for `end` (a death or a teleport).
+    pub fn interrupt_item_run(&mut self, end: ItemRunEnd) {
         if let Some(run) = self
             .item_run
             .as_mut()
-            .filter(|r| r.kind == ItemRunKind::Learn)
+            .filter(|r| r.kind == ItemRunKind::Learn || r.chest.is_some())
         {
             run.stop.get_or_insert(end);
         }
@@ -168,8 +203,12 @@ impl World {
             return Some(self.end_item_run(out, end));
         }
         let kind = self.item_run.as_ref()?.kind;
-        let tidy = kind == ItemRunKind::Tidy;
-        if (tidy || kind == ItemRunKind::Learn) && self.in_combat() {
+        let chest = self.item_run.as_ref()?.chest;
+        if chest.is_some() && chest != self.ground_object {
+            return Some(self.end_item_run(out, ItemRunEnd::ChestClosed));
+        }
+        let tidy = matches!(kind, ItemRunKind::Tidy | ItemRunKind::TidyChest);
+        if (tidy || matches!(kind, ItemRunKind::Learn | ItemRunKind::Deposit)) && self.in_combat() {
             return Some(self.end_item_run(out, ItemRunEnd::Combat));
         }
         if kind == ItemRunKind::Learn {
@@ -177,6 +216,19 @@ impl World {
         }
         if !self.request_lock.is_idle() {
             return None;
+        }
+        if chest.is_some() {
+            if let Some(end) = self.chest_refusal(now) {
+                return Some(self.end_item_run(out, end));
+            }
+            let run = self.item_run.as_ref()?;
+            let joining = run
+                .joined
+                .as_ref()
+                .is_some_and(|j| self.still_joining(j, now));
+            if joining || run.wait_until.is_some_and(|t| now.0 < t.0) {
+                return None;
+            }
         }
         let waiting = self.item_run.as_mut()?.waiting_on.take();
         if let Some((ItemStep::Arrange { item, container }, _)) = waiting {
@@ -193,6 +245,21 @@ impl World {
         } else if let Some((step, was)) = waiting {
             let now_at = self.place_of(step.item());
             let run = self.item_run.as_mut()?;
+            if matches!(step, ItemStep::Deposit { .. }) {
+                let had = u32::from(was.stack.unwrap_or(1).max(1));
+                match now_at {
+                    None => run.deposited.moved += had,
+                    // Used up: the server removed it, and the client knows it a while longer.
+                    Some(at) if at.container.is_none() && at.wielder.is_none() => {
+                        run.deposited.moved += had;
+                    }
+                    Some(at) if at == was => run.deposited.refused += 1,
+                    Some(at) if at.container == was.container => {
+                        run.deposited.moved += had.saturating_sub(u32::from(at.stack.unwrap_or(1)));
+                    }
+                    Some(_) => {}
+                }
+            }
             match now_at {
                 // Refused: the item has not moved.
                 Some(at) if at == was && tidy => {
@@ -217,7 +284,11 @@ impl World {
                 return Some(self.end_item_run(out, ItemRunEnd::Done));
             };
             let item = step.item();
-            if !self.carries(player, item) {
+            let in_reach = |id| match (kind, chest) {
+                (ItemRunKind::TidyChest, Some(chest)) => self.in_chest(chest, id),
+                _ => self.carries(player, id),
+            };
+            if !in_reach(item) {
                 self.item_run.as_mut()?.skipped += 1;
                 continue;
             }
@@ -257,9 +328,7 @@ impl World {
                 }
                 ItemStep::Drop { .. } => self.attempt_put_in_3d(req, out, item, now, true),
                 ItemStep::Merge { into, .. } => {
-                    if !self.carries(player, into)
-                        || self.is_merge_attempt_legal(item, into).is_err()
-                    {
+                    if !in_reach(into) || self.is_merge_attempt_legal(item, into).is_err() {
                         self.item_run.as_mut()?.skipped += 1;
                         continue;
                     }
@@ -271,7 +340,24 @@ impl World {
                             .saturating_sub(d.pwd.stack_size.unwrap_or(0))
                     });
                     let amount = was.stack.unwrap_or(1).clamp(1, room.max(1));
+                    let joined = chest.map(|_| self.joining(into, now));
+                    self.item_run.as_mut()?.joined = joined;
                     self.attempt_merge(req, out, item, into, u32::from(amount), now, true)
+                }
+                ItemStep::Deposit { .. } => {
+                    let Some(chest) = chest.filter(|_| self.can_deposit(item)) else {
+                        self.item_run.as_mut()?.skipped += 1;
+                        continue;
+                    };
+                    let Some((into, amount)) = self.deposit_target(item, chest) else {
+                        let run = self.item_run.as_mut()?;
+                        run.deposited.left += u32::from(was.stack.unwrap_or(1).max(1));
+                        run.done += 1;
+                        continue;
+                    };
+                    let joined = self.joining(into, now);
+                    self.item_run.as_mut()?.joined = Some(joined);
+                    self.attempt_merge(req, out, item, into, amount, now, true)
                 }
                 // A read belongs to a learning run.
                 ItemStep::Read { .. } => {
@@ -281,6 +367,10 @@ impl World {
                 ItemStep::Arrange { container, .. } => {
                     let at = self.index_in(container, item);
                     let run = self.item_run.as_mut()?;
+                    if run.arranging != Some(container) {
+                        run.arranging = Some(container);
+                        run.arranged = 0;
+                    }
                     let next = run.arranged;
                     match at {
                         // No longer in that pack: merged away, or moved.
@@ -309,6 +399,52 @@ impl World {
         }
     }
 
+    /// Read the refusal of a chest run's step, when the server refused it: too busy puts it back
+    /// to go again after a moment, and the end of the run is answered for a chest out of reach.
+    fn chest_refusal(&mut self, now: ServerTime) -> Option<ItemRunEnd> {
+        let run = self.item_run.as_mut()?;
+        let refusal = run.refusal.take();
+        let (step, was) = run.waiting_on?;
+        let arranged = usize::try_from(run.arranged).ok();
+        let refused = match step {
+            ItemStep::Arrange { item, container } => self.index_in(container, item) != arranged,
+            _ => self.place_of(step.item()) == Some(was),
+        };
+        let run = self.item_run.as_mut()?;
+        if !refused {
+            run.busy_tries = 0;
+            return None;
+        }
+        run.joined = None;
+        match refusal {
+            Some(YOURE_TOO_BUSY) if run.busy_tries < CHEST_BUSY_TRIES => {
+                run.busy_tries += 1;
+                run.waiting_on = None;
+                run.steps.push_front(step);
+                run.wait_until = Some(ServerTime(now.0 + CHEST_BUSY_GAP));
+                None
+            }
+            Some(ACTION_CANCELLED | CANT_GET_THERE) => Some(ItemRunEnd::WalkedOff),
+            Some(CONTAINER_CLOSED) => Some(ItemRunEnd::ChestClosed),
+            _ => {
+                run.busy_tries = 0;
+                None
+            }
+        }
+    }
+
+    /// Note a refusal while a chest run's step is out. The first reason given is kept, but one the
+    /// attempt-failed leaves blank says nothing.
+    pub fn note_chest_refusal(&mut self, reason: u32) {
+        if let Some(run) = self
+            .item_run
+            .as_mut()
+            .filter(|r| r.chest.is_some() && r.waiting_on.is_some() && reason != 0)
+        {
+            run.refusal.get_or_insert(reason);
+        }
+    }
+
     /// A weenie error `code` while a read is out: too busy reads the scroll again.
     pub fn note_read_refusal(&mut self, code: u32) {
         if let Some(r) = self.item_run.as_mut().and_then(|r| r.reading.as_mut()) {
@@ -334,7 +470,7 @@ impl World {
             let known = self.knows_spell(r.spell) == Some(true);
             let run = self.item_run.as_mut()?;
             run.reading = None;
-            run.next_read = Some(ServerTime(now.0 + READ_GAP));
+            run.wait_until = Some(ServerTime(now.0 + READ_GAP));
             if known {
                 run.learned += 1;
                 run.done += 1;
@@ -351,7 +487,7 @@ impl World {
         if self
             .item_run
             .as_ref()?
-            .next_read
+            .wait_until
             .is_some_and(|t| now.0 < t.0)
         {
             return None;
@@ -479,7 +615,11 @@ impl World {
             ItemRunKind::Give => Some(("Giving", "given")),
             ItemRunKind::Drop => Some(("Dropping", "dropped")),
             // Sorting and tidying are quiet: what they could not move stays where it is.
-            ItemRunKind::Sort | ItemRunKind::Tidy | ItemRunKind::Learn => None,
+            ItemRunKind::Sort | ItemRunKind::Tidy | ItemRunKind::TidyChest | ItemRunKind::Learn => {
+                None
+            }
+            // Its one line says what went and what stayed.
+            ItemRunKind::Deposit => None,
         };
         let text = verb.and_then(|(going, gone)| match &end {
             ItemRunEnd::PackFull(pack) => {
@@ -495,7 +635,9 @@ impl World {
             _ => None,
         });
         let learning = run.kind == ItemRunKind::Learn;
+        let depositing = run.kind == ItemRunKind::Deposit;
         let text = text.or_else(|| match end {
+            _ if depositing => Some(deposit_line(&end, run.deposited)),
             ItemRunEnd::Done if learning => Some(match run.learned {
                 0 => "No new spells were learned.".into(),
                 1 => "Learned 1 new spell.".into(),
@@ -504,8 +646,10 @@ impl World {
             ItemRunEnd::Combat if learning => {
                 Some("Learning stopped because you went into combat.".into())
             }
-            ItemRunEnd::Died => Some("Learning stopped because you died.".into()),
-            ItemRunEnd::Teleported => Some("Learning stopped because you teleported.".into()),
+            ItemRunEnd::Died if learning => Some("Learning stopped because you died.".into()),
+            ItemRunEnd::Teleported if learning => {
+                Some("Learning stopped because you teleported.".into())
+            }
             ItemRunEnd::Combat => Some("Tidy Pack stopped because you went into combat.".into()),
             ItemRunEnd::Refused => {
                 Some("Tidy Pack stopped because the game refused a move.".into())
@@ -1243,7 +1387,7 @@ mod tests {
             read_all(&mut w, &[10, 11]);
             run_for(&mut w, &mut req, &mut out, &mut t, 1);
             match why {
-                Some(end) => w.interrupt_learning(end),
+                Some(end) => w.interrupt_item_run(end),
                 None => w.combat.combat_mode = crate::combat::CombatMode::Melee,
             }
             assert!(run_for(&mut w, &mut req, &mut out, &mut t, 1).is_some());

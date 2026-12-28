@@ -72,6 +72,18 @@ pub enum ItemAct {
     PasteToChat,
     /// Read every scroll carried whose spell is unknown.
     LearnAll,
+    /// Take everything in the chest or corpse open, or in one of its packs.
+    LootAll,
+    LootPack,
+    /// Join what one of the player's packs, the main pack or all of them hold to the stacks in
+    /// the open chest.
+    Deposit,
+    DepositMain,
+    DepositAll,
+    /// Tidy the open chest's own slots, one of its packs, or all of it.
+    TidyChest,
+    TidyChestPack,
+    TidyWholeChest,
 }
 
 impl ItemAct {
@@ -109,6 +121,14 @@ impl ItemAct {
             Self::Rename => "Rename",
             Self::PasteToChat => "Paste to Chat",
             Self::LearnAll => "Learn All New Spells",
+            Self::LootAll => "Loot All",
+            Self::LootPack => "Loot Pack",
+            Self::Deposit => "Deposit",
+            Self::DepositMain => "Deposit from Main Pack",
+            Self::DepositAll => "Deposit from All Packs",
+            Self::TidyChest => "Tidy Chest",
+            Self::TidyChestPack => "Tidy Pack",
+            Self::TidyWholeChest => "Tidy Chest and Its Packs",
         }
     }
 
@@ -127,6 +147,7 @@ impl ItemAct {
             Self::TidyPack | Self::StopTidying => {
                 pyreal_client_contract::actions::pyreal::TIDY_PACK.0
             }
+            Self::LootAll => pyreal_client_contract::actions::pyreal::LOOT_ALL.0,
             _ => return None,
         })
     }
@@ -313,11 +334,11 @@ pub fn can_salvage(state: &GameState, salvaging: bool) -> bool {
 /// What is worn is not given, dropped or salvaged.
 #[must_use]
 pub fn acts(state: &GameState, item: &Item, at: Situation) -> Vec<(ItemAct, bool)> {
-    let in_loot = state
-        .loot
-        .as_ref()
-        .is_some_and(|(_, _, items)| items.iter().any(|i| i.id == item.id));
-    if in_loot {
+    // The chest itself stays where it is.
+    if state.loot.as_ref().is_some_and(|(id, _, _)| *id == item.id) {
+        return vec![(ItemAct::Examine, true), (ItemAct::PasteToChat, true)];
+    }
+    if state.loot_items().any(|i| i.id == item.id) {
         return vec![
             (ItemAct::Take, true),
             (ItemAct::Examine, true),
@@ -679,6 +700,10 @@ impl Windows {
                 (ItemAct::TidyPack, self.tidy_request(state, index).is_some())
             });
         }
+        // What the open chest offers for it, a pack or the chest, comes first.
+        if !menu.world {
+            list.splice(0..0, self.chest_rows(state, menu.item.id));
+        }
         // Drawn as a dropdown's open list hanging from the item: the same plain dark ground,
         // rows and highlight, under the item (over it where there is no room below); for the
         // selection in the world, a little right of the middle of the screen.
@@ -922,6 +947,14 @@ impl Windows {
                 self.paste_item(ctx, state, &now, out);
             }
             ItemAct::LearnAll => self.ask_learning(state),
+            ItemAct::LootAll
+            | ItemAct::LootPack
+            | ItemAct::Deposit
+            | ItemAct::DepositMain
+            | ItemAct::DepositAll
+            | ItemAct::TidyChest
+            | ItemAct::TidyChestPack
+            | ItemAct::TidyWholeChest => out.requests.extend(self.chest_act(state, act, id)),
             // The main pack stands for the character: bound, it is what an armed use goes on.
             ItemAct::SetToHotbar => {
                 use crate::ui::hud::cross::CrossBind;
@@ -1139,6 +1172,19 @@ mod tests {
             names(&acts(&state, &inside, NONE)),
             [ItemAct::Take, ItemAct::Examine, ItemAct::PasteToChat]
         );
+        // What a pack in it holds is in it too, and so is the pack.
+        let mut sack = item(None, 0, false);
+        sack.id = ObjectId(0x8000_0091);
+        sack.container = true;
+        let mut deeper = inside.clone();
+        deeper.id = ObjectId(0x8000_0092);
+        state.loot_packs = vec![(sack.clone(), vec![deeper.clone()])];
+        for it in [&sack, &deeper] {
+            assert_eq!(
+                names(&acts(&state, it, NONE)),
+                [ItemAct::Take, ItemAct::Examine, ItemAct::PasteToChat]
+            );
+        }
         let carried = names(&acts(&state, &item(None, 0, false), NONE));
         assert!(carried.contains(&ItemAct::Put) && !carried.contains(&ItemAct::Drop));
     }

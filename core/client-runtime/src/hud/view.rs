@@ -356,6 +356,12 @@ impl GameView for HudView<'_> {
     fn loot_all_running(&self) -> bool {
         self.world.loot_all_running()
     }
+    fn stores_items(&self, id: ObjectId) -> bool {
+        self.world.stores_items(id)
+    }
+    fn deposits(&self) -> Vec<ObjectId> {
+        self.world.deposits()
+    }
     fn used_on_behalf(&self) -> Option<ObjectId> {
         self.world.used_on_behalf
     }
