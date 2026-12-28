@@ -510,10 +510,8 @@ pub struct InteractionStats {
     /// toolbar selection-change handling — the clears with id 0 and the
     /// per-selection queries together.
     pub vital_queries: u64,
-    /// `0x001F Allegiance_UpdateRequest` sent by
-    /// allegiance-panel visibility changes — the subscribe on show and the
-    /// unsubscribe on hide. The roster has no other source, so without these the Allegiance
-    /// tab does nothing.
+    /// `0x001F Allegiance_UpdateRequest` sent: at login, on a change of patron or monarch, and by
+    /// the Allegiance window as it opens, refreshes and closes. The roster has no other source.
     pub allegiance_update_requests: u64,
     /// How many Swear / Break / Kick *questions* the panel's buttons raised, and how
     /// many of each the player then confirmed. Without the three button ids bound here the tab's

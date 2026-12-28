@@ -180,6 +180,9 @@ pub struct World {
     /// notice edge, which an unchanged roster would otherwise hide. The panel's update request is
     /// answered by one, and that answer is what takes its busy cursor down.
     pub allegiance_updates: u64,
+    /// Whether to ask for the allegiance: set by the login description and by a change of patron
+    /// or monarch, and taken by [`Self::ask_allegiance_when_due`].
+    pub allegiance_ask_due: bool,
     /// The `u32` the last one carried — ACE's `WeenieError`. **A measurement, not an input**:
     /// retail's receiver ignores its parameter entirely, and this exists so that a shard sending
     /// something other than the usual code is visible rather than silently taking the same arm.
@@ -397,6 +400,7 @@ impl World {
             allegiance_naming: crate::allegiance::AllegianceNaming::default(),
             allegiance_aborts: 0,
             allegiance_updates: 0,
+            allegiance_ask_due: false,
             allegiance_abort_last_reason: 0,
             portal_storm_level: 0.0,
             portal_storms_struck: 0,
@@ -2161,6 +2165,7 @@ impl World {
             w.waiting = false;
         }
         self.note_loot_refusal(reason, true);
+        self.note_chest_refusal(reason);
         self.note_equip_set_refusal(reason);
         // The list handler refills and flushes its pending item when the failed id is either this list's
         // parent container or the item id of any row in it. The
@@ -2367,6 +2372,19 @@ impl World {
     fn player_quality_handlers(&mut self, key: StatKey) {
         if key == StatKey::new(crate::qualities::StatType::Int, crate::vendor::COIN_VALUE) {
             self.update_total_value();
+        }
+        if key
+            == StatKey::new(
+                crate::qualities::StatType::Iid,
+                crate::allegiance::PATRON_QUALITY,
+            )
+            || key
+                == StatKey::new(
+                    crate::qualities::StatType::Iid,
+                    crate::allegiance::MONARCH_QUALITY,
+                )
+        {
+            self.allegiance_ask_due = true;
         }
     }
 

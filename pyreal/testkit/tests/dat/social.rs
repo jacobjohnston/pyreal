@@ -50,6 +50,7 @@ fn channels(c: &HeadlessClient) -> (bool, bool, bool) {
 
 pyreal_testkit::scenarios! {
     scenario_an_online_relative_opens_that_allegiance_channel => an_online_relative_opens_that_allegiance_channel ["allegiance.channels.an-online-patron-monarch-or-vassal-opens-that-channel"],
+    scenario_a_login_asks_for_the_allegiance_once_with_no_window_open => a_login_asks_for_the_allegiance_once_with_no_window_open ["allegiance.login.asks-for-the-allegiance-once-with-no-window-open"],
     scenario_every_typed_allegiance_command_sends_its_own_message => every_typed_allegiance_command_sends_its_own_message ["allegiance.commands.every-typed-allegiance-command-sends-its-own-message"],
     scenario_a_refused_allegiance_line_prints_and_sends_nothing => a_refused_allegiance_line_prints_and_sends_nothing ["allegiance.commands.a-refused-line-is-printed-where-the-player-reads-it-and-sends-nothing"],
     scenario_listening_is_an_option_and_broadcasting_is_a_channel => listening_is_an_option_and_broadcasting_is_a_channel ["allegiance.commands.listening-is-a-local-option-and-broadcasting-is-a-channel"],
@@ -116,6 +117,36 @@ pub fn an_online_relative_opens_that_allegiance_channel() {
     c.assert_behaviour(
         "allegiance.channels.an-online-patron-monarch-or-vassal-opens-that-channel",
         move |_| shut_to_start && only_vassals && all_three && shut_again,
+    );
+    c.shutdown();
+}
+
+// =============================================================================================
+// allegiance.login.asks-for-the-allegiance-once-with-no-window-open
+// =============================================================================================
+
+/// The running client asks for the allegiance once the player is described and known at login,
+/// and nothing asks again while the Allegiance window stays shut.
+pub fn a_login_asks_for_the_allegiance_once_with_no_window_open() {
+    let mut c = HeadlessClient::new(ClientSpec::gameplay_in_world(6));
+    let asks = |c: &HeadlessClient| {
+        let ask = |r: &&Request| matches!(r, Request::AllegianceUpdateRequest(m) if m.on_off == 1);
+        c.outbound().iter().filter(ask).count()
+    };
+    c.when(Inbound::event(
+        pyreal_client_net::client_session::SessionEvent::PlayerDescription(Box::default()),
+    ));
+    c.tick(3);
+    let before = asks(&c);
+    assert!(c.world_mut().set_player(ME), "the player id takes");
+    c.tick(3);
+    let at_login = asks(&c);
+    c.tick(60);
+    let later = asks(&c);
+
+    c.assert_behaviour(
+        "allegiance.login.asks-for-the-allegiance-once-with-no-window-open",
+        move |_| before == 0 && at_login == 1 && later == 1,
     );
     c.shutdown();
 }

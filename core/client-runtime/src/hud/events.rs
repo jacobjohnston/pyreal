@@ -1830,7 +1830,7 @@ impl Hud {
                         self.stats.player_deaths += 1;
                         let ours = world.is_the_player(m.killed) || world.is_the_player(m.killer);
                         if world.is_the_player(m.killed) {
-                            world.interrupt_learning(
+                            world.interrupt_item_run(
                                 pyreal_client_model::inventory::item_run::ItemRunEnd::Died,
                             );
                         }
@@ -1965,8 +1965,8 @@ impl Hud {
             // The chat scroll is the **only** receiver that handles that notice: every other
             // notice receiver ignores it. So the consumer really is the chat scroll and nothing
             // else.
-            // In particular the roster's `" *"` logged-in marker is **not** refreshed here — retail
-            // leaves it stale until the next `0x0020`, so this arm writes no `AllegianceData`.
+            // Retail left the roster's `" *"` logged-in marker stale until the next `0x0020`; this
+            // arm sets it, and a member who logs in opens their channel.
             //
             // The cached member name is the append target and the logon/logoff phrase is the
             // suffix, so the resulting line is `name + suffix`.
@@ -1974,8 +1974,7 @@ impl Hud {
             // **The allegiance data lookup's refusal is the handler's only guard, and it is a real
             // one.** A member the cached tree does not hold prints *nothing at all*. There is no id
             // fallback and no "someone".
-            // A client that has never sent `0x001B Allegiance_AllegianceUpdate` therefore shows no
-            // logon lines whatsoever, which is retail's behaviour and not a gap in this arm.
+            // The tree comes from the ask at login (`World::ask_allegiance_when_due`).
             //
             // **Neither side gates on `DisplayAllegianceLogonNotifications`.** That option (retail
             // ordinal 24) is the *server's* test: `Player_Allegiance.cs:455` / `:467` send this
@@ -1992,10 +1991,7 @@ impl Hud {
                         self.stats.allegiance_logins += 1;
                         // The bare name, not the full name: retail takes the stored name directly
                         // and never asks for the rank title.
-                        let name = world
-                            .allegiance
-                            .set_logged_in(m.member, m.now_logged_in != 0)
-                            .map(|d| d.name.clone());
+                        let name = world.allegiance_member_logged(m.member, m.now_logged_in != 0);
                         match name {
                             Some(name) => {
                                 let suffix = if m.now_logged_in == 0 {

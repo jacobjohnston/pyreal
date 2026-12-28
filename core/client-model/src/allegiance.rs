@@ -8,6 +8,11 @@
 use pyreal_primitives::ObjectId;
 use std::collections::BTreeMap;
 
+/// The player's `InstanceID` quality for their patron.
+pub const PATRON_QUALITY: u32 = 25;
+/// The player's `InstanceID` quality for their monarch.
+pub const MONARCH_QUALITY: u32 = 26;
+
 /// Allegiance data bitfield.
 pub mod allegiance_index {
     pub const UNDEF: u32 = 0;
@@ -382,6 +387,54 @@ impl crate::world::World {
         ));
     }
 
+    /// Asks for the allegiance once when it is due, as retail's panel did whether or not it was
+    /// open: at login, and when the player's patron or monarch changes. The Patron, Monarch and
+    /// Vassals channels open from the answer. Returns whether it asked.
+    pub fn ask_allegiance_when_due(&mut self, req: &mut dyn crate::RequestSink) -> bool {
+        // The answer is read from the player outwards, so the player comes first.
+        if !self.allegiance_ask_due || self.player.is_none() {
+            return false;
+        }
+        self.allegiance_ask_due = false;
+        self.allegiance_update_request(req, true);
+        true
+    }
+
+    /// The login notice (`0x027A`) for one member, returning their name. One who logs in opens
+    /// their channel, since ACE sends no `0x0020` for it. One who logs out leaves it open until
+    /// the next `0x0020`, so a line meant for them is not said aloud.
+    pub fn allegiance_member_logged(&mut self, id: ObjectId, on: bool) -> Option<String> {
+        let name = self.allegiance.set_logged_in(id, on)?.name.clone();
+        if on {
+            for (focus, open) in self.allegiance_channels() {
+                if open && !self.chat.is_talk_focus_enabled(focus) {
+                    self.chat.set_talk_focus_enabled(focus, true);
+                }
+            }
+        }
+        Some(name)
+    }
+
+    /// The Monarch, Patron and Vassals channels, each open while someone on it is online.
+    fn allegiance_channels(&self) -> [(crate::chat::TalkFocus, bool); 3] {
+        use crate::chat::TalkFocus;
+        let ids = self.allegiance_roster_ids();
+        let online = |id| {
+            self.allegiance
+                .look_up(id)
+                .is_some_and(AllegianceData::is_logged_in)
+        };
+        let monarch = ids
+            .monarch
+            .filter(|id| Some(*id) != ids.subject)
+            .is_some_and(online);
+        [
+            (TalkFocus::Monarch, monarch),
+            (TalkFocus::Patron, ids.patron.is_some_and(online)),
+            (TalkFocus::Vassals, ids.vassals.into_iter().any(online)),
+        ]
+    }
+
     /// The allegiance window's ask for one member's branch: `0x027B` by name, as
     /// `/allegiance info` sends it. The answer fills [`AllegianceBranches::known`] and, being the
     /// window's, prints nothing. Nothing goes out while the probe is out or after a refusal.
@@ -698,24 +751,9 @@ impl crate::world::World {
             self.allegiance_branches.access = BranchAccess::Untried;
             self.allegiance_branches.refused_standing = None;
         }
-        let ids = self.allegiance_roster_ids();
-        let online = |id| {
-            self.allegiance
-                .look_up(id)
-                .is_some_and(AllegianceData::is_logged_in)
-        };
-        let monarch = ids
-            .monarch
-            .filter(|id| Some(*id) != ids.subject)
-            .is_some_and(online);
-        let patron = ids.patron.is_some_and(online);
-        let vassals = ids.vassals.into_iter().any(online);
-        self.chat
-            .set_talk_focus_enabled(crate::chat::TalkFocus::Monarch, monarch);
-        self.chat
-            .set_talk_focus_enabled(crate::chat::TalkFocus::Patron, patron);
-        self.chat
-            .set_talk_focus_enabled(crate::chat::TalkFocus::Vassals, vassals);
+        for (focus, open) in self.allegiance_channels() {
+            self.chat.set_talk_focus_enabled(focus, open);
+        }
         self.allegiance.total
     }
 
@@ -1576,6 +1614,72 @@ mod tests {
         w.handle_allegiance_update(&through_the_wire(&other));
         assert!(w.allegiance_branches.known.is_empty());
         assert_eq!(w.allegiance_branches.access, BranchAccess::Untried);
+    }
+
+    /// Whether the allegiance is asked for now, and that nothing else goes out.
+    fn asks(w: &mut World) -> bool {
+        let mut sent = crate::RecordingRequests::default();
+        let asked = w.ask_allegiance_when_due(&mut sent);
+        let on =
+            crate::Request::AllegianceUpdateRequest(wire::AllegianceUpdateRequest { on_off: 1 });
+        assert_eq!(sent.0, if asked { vec![on] } else { Vec::new() });
+        asked
+    }
+
+    #[test]
+    fn a_new_patron_or_monarch_asks_for_the_allegiance_once() {
+        use crate::qualities::{update::QualityUpdate, StatKey, StatType, StatValue};
+        let me = ObjectId(1);
+        let mut w = World::new();
+        w.seed_player_desc(me, crate::Qualities::new());
+        assert!(!asks(&mut w), "nothing is due");
+        let mut sequence = 0;
+        let mut told = |w: &mut World, property| {
+            sequence += 1;
+            let _ = w.apply_player_quality_update(&QualityUpdate {
+                subject: None,
+                sequence,
+                key: StatKey::new(StatType::Iid, property),
+                value: StatValue::Iid(ObjectId(9)),
+            });
+        };
+        for property in [PATRON_QUALITY, MONARCH_QUALITY] {
+            told(&mut w, property);
+            assert!(asks(&mut w), "{property}");
+            assert!(!asks(&mut w), "{property}: once");
+        }
+        told(&mut w, PATRON_QUALITY);
+        told(&mut w, MONARCH_QUALITY);
+        assert!(asks(&mut w) && !asks(&mut w), "both at once ask once");
+        // Some other id of the player's.
+        told(&mut w, 2);
+        assert!(!asks(&mut w));
+    }
+
+    #[test]
+    fn a_patron_who_logs_in_opens_their_channel_and_one_who_logs_out_leaves_it() {
+        use crate::chat::TalkFocus;
+        let mut offline = synthesised_profile();
+        for (_, member) in &mut offline.hierarchy.members {
+            member.bitfield &= !wire::AllegianceData::LOGGED_IN;
+        }
+        let mut w = World::new();
+        w.set_player(ObjectId(1));
+        w.handle_allegiance_update(&through_the_wire(&offline));
+        let open = |w: &World| {
+            [TalkFocus::Monarch, TalkFocus::Patron, TalkFocus::Vassals]
+                .map(|f| w.chat.is_talk_focus_enabled(f))
+        };
+        assert_eq!(open(&w), [false; 3]);
+        assert_eq!(w.allegiance_member_logged(ObjectId(99), true), None);
+        assert_eq!(open(&w), [false; 3], "a stranger opens nothing");
+        assert!(w.allegiance_member_logged(ObjectId(5), true).is_some());
+        assert_eq!(open(&w), [false, true, false]);
+        w.chat.set_talk_focus(TalkFocus::Patron);
+        assert!(w.allegiance_member_logged(ObjectId(5), false).is_some());
+        assert_eq!(w.chat.talk_focus, TalkFocus::Patron);
+        w.handle_allegiance_update(&through_the_wire(&offline));
+        assert_eq!(open(&w), [false; 3], "the next update shuts it");
     }
 
     #[test]

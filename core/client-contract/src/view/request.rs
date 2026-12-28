@@ -38,6 +38,9 @@ pub enum ItemStep {
     Arrange { item: ObjectId, container: ObjectId },
     /// Read the spell scroll `item`, as the player's own Use would, and wait for the game's answer.
     Read { item: ObjectId },
+    /// Join the stack `item`, carried, to the stacks of the same thing in the open chest and its
+    /// packs, as much as they have room for.
+    Deposit { item: ObjectId },
 }
 
 impl ItemStep {
@@ -50,7 +53,8 @@ impl ItemStep {
             | Self::Drop { item }
             | Self::Merge { item, .. }
             | Self::Arrange { item, .. }
-            | Self::Read { item } => item,
+            | Self::Read { item }
+            | Self::Deposit { item } => item,
         }
     }
 }
@@ -70,6 +74,10 @@ pub enum ItemRunKind {
     Tidy,
     /// Spell scrolls read, to learn their spells.
     Learn,
+    /// Stacks joined and items put in order in the open chest or its packs.
+    TidyChest,
+    /// Carried items joined to the stacks in the open chest and its packs.
+    Deposit,
 }
 
 /// How far an item run has got, for its progress line.
@@ -223,7 +231,8 @@ pub enum UiRequest {
     },
     /// Close the external container after use, then unregister its range handler.
     CloseExternalContainer(ObjectId),
-    /// Move everything in the open ground container to the player's pack, one item at a time.
+    /// Move everything in the open ground container, or in one of its packs, to the player's pack,
+    /// one item at a time.
     LootAll(ObjectId),
     /// Stop the Loot All run.
     StopLootAll,
@@ -910,7 +919,8 @@ pub enum UiRequest {
     ///
     /// The allegiance panel has **five** call sites for it — its post-init, its
     /// player-description notice, its quality-changed handler and both arms of its
-    /// visibility change — and this build emits the visibility pair. The shard is
+    /// visibility change. This request is the window's, the visibility pair; the model asks at
+    /// login and on a change of patron or monarch, whatever is open. The shard is
     /// the only source of a roster: it answers this request, or pushes on a change to an
     /// allegiance it has already been asked about. A client that never sends it sees nothing, for
     /// ever, and cannot tell that apart from belonging to no allegiance.

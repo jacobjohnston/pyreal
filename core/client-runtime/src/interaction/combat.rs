@@ -224,6 +224,9 @@ impl Interaction {
     ) {
         let mut req = RecordingRequests::default();
         game.hold_dual_wield_repeat(&mut req);
+        if game.ask_allegiance_when_due(&mut req) {
+            self.stats.allegiance_update_requests += 1;
+        }
         if game.player_system.use_time_save(&mut req, now) {
             self.stats.player_modules_sent += 1;
         }

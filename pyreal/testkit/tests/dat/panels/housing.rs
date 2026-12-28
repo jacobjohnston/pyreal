@@ -197,18 +197,14 @@ pub(super) fn the_client_asks_about_the_house_once_when_it_learns_who_it_is() {
     let (mut c, mut peer) = a_house_client();
 
     let initialized = c.view().world().player_initialized;
-    // The requests are drained every frame, so the counters are the durable record and the
-    // outbound list is what names the one that went.
+    // The house requests alone: a login asks for the allegiance too.
     let sent = |c: &HeadlessClient| {
-        let s = &c.view().interaction().stats;
-        s.requests_sent + s.requests_undeliverable
+        let house = |r: &&pyreal_client_model::Request| {
+            matches!(r, pyreal_client_model::Request::QueryHouse(_))
+        };
+        c.outbound().iter().filter(house).count()
     };
     let after_first = sent(&c);
-    let named = c
-        .view()
-        .outbound()
-        .iter()
-        .any(|r| matches!(r, pyreal_client_model::Request::QueryHouse(_)));
 
     let desc = pyreal_protocol::login::LoginPlayerDescription::default();
     peer.event(&mut c, &desc);
@@ -222,9 +218,7 @@ pub(super) fn the_client_asks_about_the_house_once_when_it_learns_who_it_is() {
 
     c.assert_behaviour(
         "house.query.the-client-asks-about-the-house-once-when-it-learns-who-it-is",
-        move |_| {
-            initialized && named && after_second == after_first && after_third == after_first + 1
-        },
+        move |_| initialized && after_first == 1 && after_second == 1 && after_third == 2,
     );
     c.shutdown();
 }

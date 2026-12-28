@@ -707,6 +707,7 @@ impl World {
             .as_ref()
             .map_or(0, std::collections::BTreeMap::len);
         self.set_player_desc(desc);
+        self.allegiance_ask_due = true;
         dids
     }
 

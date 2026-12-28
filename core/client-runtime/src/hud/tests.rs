@@ -1246,6 +1246,83 @@ fn an_allegiance_login_notice_sets_the_members_online_bit() {
         .is_some_and(|d| d.is_logged_in()));
 }
 
+/// A login asks for the allegiance once with no window open, and the answer opens the patron,
+/// monarch and vassal channels. The next character's login asks afresh.
+#[test]
+fn a_login_asks_for_the_allegiance_and_the_answer_opens_its_channels() {
+    use crate::{interaction::Interaction, objects::ObjectStream};
+    use pyreal_client_model::{chat::TalkFocus, Request};
+    use pyreal_primitives::{LocalTime, ServerTime};
+    use pyreal_protocol::social as s;
+    const MONARCH: ObjectId = ObjectId(0x5000_0001);
+    const PATRON: ObjectId = ObjectId(0x5000_0002);
+    const VASSAL: ObjectId = ObjectId(0x5000_0004);
+    let member = |id: ObjectId| s::AllegianceData {
+        id,
+        name: format!("M{}", id.0 & 0xF),
+        bitfield: s::AllegianceData::LOGGED_IN,
+        ..Default::default()
+    };
+    let open = |w: &pyreal_client_model::World| {
+        [TalkFocus::Monarch, TalkFocus::Patron, TalkFocus::Vassals]
+            .map(|f| w.chat.is_talk_focus_enabled(f))
+    };
+    let asked = |inter: &mut Interaction, objects: &mut ObjectStream| {
+        inter.run_player_module_use_time(&mut objects.world, ServerTime(1.0));
+        let sent = inter.take_pending_requests();
+        sent.iter()
+            .filter(|r| matches!(r, Request::AllegianceUpdateRequest(m) if m.on_off == 1))
+            .count()
+    };
+    let mut objects = ObjectStream::new();
+    let mut inter = Interaction::new();
+    for me in [ObjectId(0x5000_0003), ObjectId(0x5000_0005)] {
+        let mut h = Hud::new();
+        assert_eq!(
+            asked(&mut inter, &mut objects),
+            0,
+            "nothing before the login"
+        );
+        let created = SessionEvent::PlayerCreated(me);
+        let _ = objects.apply_event(&created, LocalTime(1.0));
+        let desc = SessionEvent::PlayerDescription(Box::default());
+        let _ = h.apply_events(&[created, desc], &mut objects.world);
+        assert_eq!(asked(&mut inter, &mut objects), 1, "once at login");
+        assert_eq!(asked(&mut inter, &mut objects), 0, "and not again");
+        assert_eq!(open(&objects.world), [false; 3]);
+
+        let answer = s::AllegianceUpdate {
+            rank: 1,
+            profile: s::AllegianceProfile {
+                total_members: 4,
+                total_vassals: 1,
+                hierarchy: s::AllegianceHierarchy {
+                    version: 1,
+                    old_officer: Some(0),
+                    members: vec![
+                        (None, member(MONARCH)),
+                        (Some(MONARCH), member(PATRON)),
+                        (Some(PATRON), member(me)),
+                        (Some(me), member(VASSAL)),
+                    ],
+                    ..Default::default()
+                },
+            },
+        };
+        crate::interaction::apply_events_at_boundary(
+            &mut inter,
+            &[ui_event(&answer)],
+            &mut objects.world,
+            None,
+            &mut |_, _, _| {},
+        );
+        assert_eq!(open(&objects.world), [true; 3]);
+
+        let _ = objects.apply_event(&SessionEvent::LoggedOff, LocalTime(2.0));
+        assert_eq!(open(&objects.world), [false; 3], "gone with the character");
+    }
+}
+
 /// A `0x01C7` failure line is trimmed like the `0x028A`, `0x028B` and `0x00A0` arms'.
 #[test]
 fn a_use_done_failure_line_is_trimmed() {
