@@ -1,6 +1,6 @@
 //! The frame graph holds together, and a broken one is refused.
 
-use pyreal_engine::graph::{GraphDecl, GraphError, PassDecl, PassKind};
+use pyreal_engine::graph::{written, GraphDecl, GraphError, PassDecl, PassKind};
 use pyreal_engine::renderer::graph_decl;
 
 /// The engine's own graph: the sky's tables, the ground's depth, its pyramid, cull, the cover,
@@ -126,4 +126,13 @@ fn duplicate_passes_and_unread_writes_are_refused() {
         .reads(&["scene"])
         .writes(&["junk", "out"])]);
     assert_eq!(unread.validate(), Err(GraphError::Unread("junk")));
+}
+
+/// A pass that did nothing keeps an earlier frame's timestamps on Metal: they are not this frame's.
+#[test]
+fn a_pass_that_wrote_no_timestamps_took_no_time() {
+    let before = [[10, 20], [20, 35], [35, 40]];
+    let now = [[110, 121], [20, 35], [121, 126]];
+    assert_eq!(written(&now, &before), [[110, 121], [0, 0], [121, 126]]);
+    assert_eq!(written(&now, &[]), now);
 }

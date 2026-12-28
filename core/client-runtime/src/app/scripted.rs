@@ -681,9 +681,8 @@ impl<S: Shell> App<S> {
             .cfg
             .perf_capture_at
             .iter()
-            .filter(|(f, _)| *f == starting);
-        self.scripted_perf_captures
-            .extend(captures.map(|&(_, frames)| (starting, frames)));
+            .filter(|(f, ..)| *f == starting);
+        self.scripted_perf_captures.extend(captures.copied());
         let settings: Vec<String> = self
             .cfg
             .set_at

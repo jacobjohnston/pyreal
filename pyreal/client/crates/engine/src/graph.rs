@@ -114,6 +114,8 @@ impl GraphDecl {
 pub struct PassTiming {
     pub name: &'static str,
     pub ms: f64,
+    /// When it began, ms after the frame's first pass did.
+    pub start_ms: f64,
 }
 
 /// Where the timed frame is: recorded, its work done, its timestamps being read.
@@ -142,12 +144,24 @@ struct Timer {
     skipped: std::sync::Mutex<Vec<usize>>,
 }
 
+/// `now` with the pairs that are still `before`'s zeroed: Metal writes no timestamps for a compute
+/// pass with nothing in it, which leaves an earlier frame's.
+#[must_use]
+pub fn written(now: &[[u64; 2]], before: &[[u64; 2]]) -> Vec<[u64; 2]> {
+    now.iter()
+        .enumerate()
+        .map(|(i, p)| if before.get(i) == Some(p) { [0, 0] } else { *p })
+        .collect()
+}
+
 /// The graph, ready to record frames.
 #[derive(Debug)]
 pub struct FrameGraph {
     decl: GraphDecl,
     timer: Option<Timer>,
     timings: Vec<PassTiming>,
+    /// The timestamps last read back, a pair a pass.
+    ticks: Vec<[u64; 2]>,
     /// From the first pass's start to the last pass's end: the frame's GPU time, which the
     /// passes' own times overstate where the GPU overlaps them.
     span_ms: f64,
@@ -191,6 +205,7 @@ impl FrameGraph {
             decl,
             timer,
             timings: Vec::new(),
+            ticks: Vec::new(),
             span_ms: 0.0,
             timed: 0,
         })
@@ -202,7 +217,13 @@ impl FrameGraph {
     }
 
     /// Starts recording a frame into `encoder`; it is timed when no earlier timing is pending.
-    pub fn begin<'a>(&'a mut self, encoder: &'a mut wgpu::CommandEncoder) -> FrameRecorder<'a> {
+    /// With `apart`, each pass is submitted and finished before the next begins, so its time is
+    /// its own: a GPU that overlaps passes times one from when its vertices start, waits included.
+    pub fn begin<'a>(
+        &'a mut self,
+        encoder: &'a mut wgpu::CommandEncoder,
+        apart: Option<&'a crate::gpu::Gpu>,
+    ) -> FrameRecorder<'a> {
         if let Some(t) = self.timer.as_mut() {
             t.recording = matches!(t.state, TimerState::Idle);
             if t.recording {
@@ -215,6 +236,7 @@ impl FrameGraph {
             graph: self,
             encoder,
             next: 0,
+            apart,
         }
     }
 
@@ -310,19 +332,24 @@ impl FrameGraph {
             (Some(a), Some(b)) => ms(a, b),
             _ => 0.0,
         };
+        let ran = written(&pairs, &self.ticks);
+        let first = ran.iter().map(|p| p[0]).filter(|&t| t > 0).min();
+        self.ticks = pairs;
         self.timings = self
             .decl
             .passes
             .iter()
-            .zip(&pairs)
+            .zip(&ran)
             .map(|(p, pair)| PassTiming {
                 name: p.name,
                 ms: ms(pair[0], pair[1]),
+                start_ms: first.map_or(0.0, |a| ms(a, pair[0])),
             })
             .collect();
     }
 
-    /// The last timings read back, one per pass in order; empty without timestamp queries.
+    /// The last timings read back, one per pass in order, zero for a pass that did nothing; empty
+    /// without timestamp queries.
     #[must_use]
     pub fn timings(&self) -> &[PassTiming] {
         &self.timings
@@ -347,6 +374,8 @@ pub struct FrameRecorder<'a> {
     graph: &'a FrameGraph,
     encoder: &'a mut wgpu::CommandEncoder,
     next: usize,
+    /// The device each pass has to itself, when they are timed apart.
+    apart: Option<&'a crate::gpu::Gpu>,
 }
 
 impl<'a> FrameRecorder<'a> {
@@ -383,9 +412,20 @@ impl<'a> FrameRecorder<'a> {
             gpu.device.create_command_encoder(&Default::default()),
         );
         gpu.queue.submit([done.finish()]);
+        if self.apart.is_some() {
+            gpu.wait();
+        }
+    }
+
+    /// Finishes what is recorded so far when the passes are timed apart.
+    fn part(&mut self) {
+        if let Some(gpu) = self.apart {
+            self.flush(gpu);
+        }
     }
 
     pub fn compute(&mut self, name: &'static str) -> wgpu::ComputePass<'_> {
+        self.part();
         let at = self.step(name, PassKind::Compute);
         let timestamp_writes = self.timer().map(|t| wgpu::ComputePassTimestampWrites {
             query_set: &t.set,
@@ -405,6 +445,7 @@ impl<'a> FrameRecorder<'a> {
         color: &[Option<wgpu::RenderPassColorAttachment<'_>>],
         depth: Option<wgpu::RenderPassDepthStencilAttachment<'_>>,
     ) -> wgpu::RenderPass<'_> {
+        self.part();
         let at = self.step(name, PassKind::Render);
         let timestamp_writes = self.timer().map(|t| wgpu::RenderPassTimestampWrites {
             query_set: &t.set,

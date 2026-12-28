@@ -34,12 +34,15 @@ impl<S: Shell> App<S> {
         cfg.world_base = defaults.world_base;
         cfg.era_features = defaults.era_features;
         cfg.world_rules = defaults.world_rules;
-        // No server, so no world's overlay: the files as installed.
+        // No server, so no world's overlay and none of its published records: the files as
+        // installed.
         cfg.connect = false;
+        self.published = None;
         let files_change = cfg.dat_dir != start.dat_dir
             || cfg.classic_dat_dir != start.classic_dat_dir
             || crate::assets::world_set(&cfg) != crate::assets::world_set(&self.cfg)
-            || crate::world_overlay::laid_world(&self.store).is_some();
+            || crate::world_overlay::laid_world(&self.store).is_some()
+            || self.store.has_published();
         cfg.dat_dir.clone_from(&start.dat_dir);
         cfg.classic_dat_dir.clone_from(&start.classic_dat_dir);
         if files_change {
@@ -238,7 +241,7 @@ impl<S: Shell> App<S> {
             return;
         };
         let note = if key == Key::CopyReport {
-            let (_, said) = self.copy_report(shell);
+            let (_, said) = self.copy_report(shell, None);
             said.unwrap_or_else(|| "The report could not be copied.".to_owned())
         } else {
             let place = self.world.as_ref().and_then(crate::explore::camera_place);

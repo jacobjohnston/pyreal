@@ -23,6 +23,7 @@ mod imp {
 
     use pyreal_client_contract::overlay::{OverlayItem, OverlayReleased, OverlayTexture};
     use pyreal_client_contract::window::WindowHandles;
+    use pyreal_client_runtime::perf_capture::Timing;
     use pyreal_client_runtime::present::PresentError;
     use pyreal_client_runtime::world_state::WorldState;
     use pyreal_primitives::{AssetSource, DataId};
@@ -203,6 +204,12 @@ mod imp {
 
         fn frame_costs(&self) -> Option<pyreal_client_runtime::report::PresentCosts> {
             self.device.present_costs()
+        }
+
+        fn time_frames(&mut self, how: Timing) {
+            let r = &mut self.device.engine.renderer;
+            r.scale_held = how != Timing::Played;
+            r.passes_apart = how == Timing::Apart;
         }
 
         fn apply_device_preference_requests(

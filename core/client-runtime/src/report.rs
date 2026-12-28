@@ -78,7 +78,8 @@ pub struct PresentCosts {
     pub drawn_ground: f32,
     /// Better Lighting's whole time on the processor.
     pub better_lighting: f32,
-    /// Better Lighting's steps of the frame, by name.
+    /// The presentation's parts of the frame on the processor, by name; `render` holds `upload`,
+    /// `rays` and `pipelines`, and `gpu_wait` is time spent waiting on the device.
     pub steps: Vec<(&'static str, f32)>,
     /// Each pass's time preparing the frame.
     pub prepare: Vec<(&'static str, f32)>,
@@ -86,6 +87,13 @@ pub struct PresentCosts {
     pub encode: Vec<(&'static str, f32)>,
     /// Each pass's time on the GPU, where the device has timestamps; a few frames late.
     pub gpu: Vec<(&'static str, f32)>,
+    /// When each of those passes began, after the frame's first pass did.
+    pub gpu_starts: Vec<(&'static str, f32)>,
+    /// From the first pass's start to the last one's end: the GPU overlaps passes, so their
+    /// times can add up to more, and work with no timer of its own (MetalFX) is only in here.
+    pub gpu_span: f32,
+    /// The share of the picture's width the world is drawn at, percent.
+    pub render_scale: Option<u32>,
     /// What the presentation did besides its passes, for the hitch reports.
     pub work: Option<PresentWork>,
 }

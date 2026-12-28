@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::corestrings::{display_string, ID_LAUNCHER_ONLY};
+use crate::perf_capture::Timing;
 use pyreal_client_contract::persist::preferences::{text_of, UserPreferences};
 
 /// The parse failed. Every one of these surfaces to the user as corestrings 205, because
@@ -287,9 +288,10 @@ pub struct Config {
     /// (a key-map name, such as `ToggleAllegiancePanel`) happens as if its key had been pressed, so
     /// a run can open a window or work a toggle part way through.
     pub action_at: Vec<(u64, u32)>,
-    /// `--perf-capture-at <frame>:<frames>`, any number of times: as that frame starts, begin a
-    /// performance capture (`@perfcapture`) of that many frames, saved beside the preferences file.
-    pub perf_capture_at: Vec<(u64, u32)>,
+    /// `--perf-capture-at <frame>:<frames>[:held|:apart]`, any number of times: as that frame
+    /// starts, begin a performance capture (`@perfcapture`) of that many frames, saved beside the
+    /// preferences file, its frames drawn as [`Timing`] says.
+    pub perf_capture_at: Vec<(u64, u32, Timing)>,
     /// `--no-console`: do not borrow the console of the terminal the client was started from, so
     /// the run is silent even there. (A console is never created, with or without it.)
     ///
@@ -321,6 +323,11 @@ pub struct Config {
     /// `None`: a folder per server in the per-user cache, with one folder in it for each world the
     /// server has served ([`crate::world_overlay::overlay_dir`]).
     pub overlay_dat_dir: Option<PathBuf>,
+    /// `--published-records <address|game|off>`: where the world publishes records over HTTP
+    /// ([`crate::ac_overlay`]): a base address, `game` for `/ac-overlay` at the game's own
+    /// address, or `off` for none. `None`: the address the signed list of servers names for the
+    /// world, if it names one.
+    pub published_records: Option<String>,
     /// The art pack the high-fidelity presentation draws, the file the client was installed
     /// with, which the desktop host finds. `None`: no art pack.
     pub art_pack: Option<PathBuf>,
@@ -681,6 +688,7 @@ impl Default for Config {
             base_pack: None,
             classic_dat_dir: None,
             overlay_dat_dir: None,
+            published_records: None,
             world_base: None,
             era: None,
             era_features: pyreal_primitives::EraFeatureOverrides::default(),
@@ -848,6 +856,12 @@ const REBUILD_SWITCHES: &[Switch] = &[
     // Where the world's overlay is kept.
     Switch {
         long: "overlay-dat-dir",
+        short: None,
+        arity: Arity::Required,
+    },
+    // Where the world publishes records over HTTP.
+    Switch {
+        long: "published-records",
         short: None,
         arity: Arity::Required,
     },
@@ -1861,6 +1875,7 @@ impl Config {
             "dat-dir" => self.dat_dir = PathBuf::from(v),
             "classic-dat-dir" => self.classic_dat_dir = Some(PathBuf::from(v)),
             "overlay-dat-dir" => self.overlay_dat_dir = Some(PathBuf::from(v)),
+            "published-records" => self.published_records = Some(v.trim().to_string()),
             "world-base" => {
                 self.world_base = Some(match v.trim().to_ascii_lowercase().as_str() {
                     "modern" => pyreal_primitives::ContainerEra::Modern,
@@ -1901,7 +1916,14 @@ impl Config {
                 self.action_at.push((frame, action));
             }
             "perf-capture-at" => {
-                let (frame, frames) = v
+                let (rest, timing) = if let Some(rest) = v.strip_suffix(":apart") {
+                    (rest, Timing::Apart)
+                } else if let Some(rest) = v.strip_suffix(":held") {
+                    (rest, Timing::Held)
+                } else {
+                    (v, Timing::Played)
+                };
+                let (frame, frames) = rest
                     .split_once(':')
                     .and_then(|(f, n)| {
                         Some((f.trim().parse::<u64>().ok()?, n.trim().parse::<u32>().ok()?))
@@ -1909,10 +1931,10 @@ impl Config {
                     .filter(|(_, n)| *n > 0)
                     .ok_or_else(|| {
                         ConfigError::new(format!(
-                            "bad --perf-capture-at value {v:?}: expected <frame>:<frames>"
+                            "bad --perf-capture-at value {v:?}: expected <frame>:<frames>[:held|:apart]"
                         ))
                     })?;
-                self.perf_capture_at.push((frame, frames));
+                self.perf_capture_at.push((frame, frames, timing));
             }
             "capture-at" => {
                 let (frame, path) = v
@@ -2146,10 +2168,34 @@ impl Config {
                     use pyreal_client_contract::options::names::fidelity::{NAMES, RETIRED};
                     let fidelity = NAMES;
                     let bare = |f: &&str| f.strip_prefix("Fidelity.").unwrap_or(f).to_owned();
+                    // Effects Method, by its own name. A line from before it stands for one:
+                    // Original where the three settings it replaced were all off, Volumetric
+                    // where any was on, the nearest to what that client drew.
+                    const METHOD: &str = "EffectsMethod";
+                    let method = named.iter().find(|(n, _)| *n == METHOD).map_or_else(
+                        || {
+                            let is = |name: &str, off: &str| {
+                                named.iter().any(|(n, v)| *n == name && *v == off)
+                            };
+                            let all_off = is("NoVolumetricSmoke", "1")
+                                && is("NoLivingFlames", "1")
+                                && is("CloudDetail", "3");
+                            if all_off {
+                                "0"
+                            } else {
+                                "2"
+                            }
+                        },
+                        |e| e.1,
+                    );
+                    let method = format!(
+                        "{}={method}",
+                        pyreal_client_contract::options::names::EFFECTS_METHOD
+                    );
                     // An option no client has any more is read as nothing; any other is warned of.
-                    let unknown = named
-                        .iter()
-                        .filter(|(n, _)| !fidelity.iter().chain(RETIRED).any(|f| bare(f) == *n));
+                    let unknown = named.iter().filter(|(n, _)| {
+                        *n != METHOD && !fidelity.iter().chain(RETIRED).any(|f| bare(f) == *n)
+                    });
                     let set = fidelity.iter().map(|f| {
                         let bare = f.strip_prefix("Fidelity.").unwrap_or(f);
                         let v = named.iter().find(|(n, _)| *n == bare).map_or("0", |e| e.1);
@@ -2158,6 +2204,7 @@ impl Config {
                     let set: Vec<(u64, String)> = unknown
                         .map(|(n, v)| format!("Fidelity.{n}={v}"))
                         .chain(set)
+                        .chain([method])
                         .map(|s| (1, s))
                         .collect();
                     self.set_at.splice(0..0, set);

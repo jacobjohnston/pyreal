@@ -16,10 +16,19 @@
 //!   copy handed to Better Lighting), `drawn_ground` (its upkeep) and `better_lighting` (Better
 //!   Lighting's whole time on the processor);
 //! - `gpu_total`, the sum of the passes' GPU times;
-//! - `steps`, `prepare`, `encode` and `gpu_passes`: Better Lighting's steps, each pass's time
-//!   preparing and recording, and each pass's GPU time, as `name=ms` a space between.
+//! - `steps`, `prepare`, `encode` and `gpu_passes`: the presentation's parts on the processor,
+//!   each pass's time preparing and recording, and each pass's GPU time, as `name=ms` a space
+//!   between;
+//! - `gpu_starts`: when each of those passes began, after the first of them did;
+//! - `gpu_span`: from the first pass's start to the last one's end, the frame's GPU time, which
+//!   the passes' sum is not where the GPU overlaps them;
+//! - `render_scale`: the share of the picture's width the world was drawn at, percent.
 //!
-//! The GPU's times are those the device has handed back by the frame, a few frames late.
+//! `tools/frame-cost/frame_cost.py` makes a table by feature of it.
+//!
+//! The GPU's times are those the device has handed back by the frame, a few frames late. A capture
+//! with `# passes: apart` in its head had each pass finish before the next began: its pass times
+//! are their own, and its frames are slower than played ones.
 
 use std::fmt::Write as _;
 
@@ -53,7 +62,8 @@ pub fn header() -> String {
         h.push_str(c);
     }
     h.push_str(
-        ",walk,snapshot,drawn_ground,better_lighting,gpu_total,steps,prepare,encode,gpu_passes",
+        ",walk,snapshot,drawn_ground,better_lighting,gpu_total,steps,prepare,encode,gpu_passes,\
+         gpu_starts,gpu_span,render_scale",
     );
     h
 }
@@ -81,6 +91,21 @@ pub struct PerfCapture {
     frames_wanted: Option<usize>,
     /// The file's name, in place of the time it finished.
     pub name: Option<String>,
+    /// How its frames are drawn.
+    pub timing: Timing,
+}
+
+/// How the frames of a capture are drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Timing {
+    /// As they play.
+    #[default]
+    Played,
+    /// With dynamic resolution keeping the scale it has, so that frames compare.
+    Held,
+    /// With the scale kept, and each pass finished on the GPU before the next begins: the pass
+    /// times are their own, and the frame's is longer than when it plays.
+    Apart,
 }
 
 /// What a finished capture found.
@@ -151,6 +176,7 @@ impl PerfCapture {
             frame_ms: Vec::new(),
             frames_wanted: None,
             name: None,
+            timing: Timing::Played,
         }
     }
 
@@ -200,7 +226,7 @@ impl PerfCapture {
                 let gpu: f32 = c.gpu.iter().map(|(_, ms)| ms).sum();
                 let _ = write!(
                     self.rows,
-                    ",{:.3},{:.3},{:.3},{:.3},{gpu:.3},\"{}\",\"{}\",\"{}\",\"{}\"",
+                    ",{:.3},{:.3},{:.3},{:.3},{gpu:.3},\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",{:.3},{}",
                     c.walk,
                     c.snapshot,
                     c.drawn_ground,
@@ -209,9 +235,12 @@ impl PerfCapture {
                     pairs(&c.prepare),
                     pairs(&c.encode),
                     pairs(&c.gpu),
+                    pairs(&c.gpu_starts),
+                    c.gpu_span,
+                    c.render_scale.map_or(String::new(), |s| s.to_string()),
                 );
             }
-            None => self.rows.push_str(",,,,,,\"\",\"\",\"\",\"\""),
+            None => self.rows.push_str(",,,,,,\"\",\"\",\"\",\"\",\"\",,"),
         }
         self.rows.push('\n');
         self.frame_ms.push(ms);
@@ -249,6 +278,9 @@ impl PerfCapture {
             None => {
                 let _ = writeln!(out, "# seconds: {}", self.seconds);
             }
+        }
+        if self.timing == Timing::Apart {
+            out.push_str("# passes: apart\n");
         }
         let _ = writeln!(out, "# frames: {}", s.frames);
         let _ = writeln!(
@@ -320,6 +352,9 @@ mod tests {
             Some(&PresentCosts {
                 walk: 1.0,
                 gpu: vec![("sky", 0.25), ("lighting", 1.5)],
+                gpu_starts: vec![("sky", 0.0), ("lighting", 0.2)],
+                gpu_span: 1.7,
+                render_scale: Some(75),
                 steps: vec![("prepare", 0.5)],
                 ..PresentCosts::default()
             }),
@@ -341,6 +376,11 @@ mod tests {
         assert!(
             table[2].contains(",1.750,"),
             "the GPU's total: {}",
+            table[2]
+        );
+        assert!(
+            table[2].ends_with(",\"sky=0.000 lighting=0.200\",1.700,75"),
+            "{}",
             table[2]
         );
         assert!(text.contains("# gpu: a card\n"));

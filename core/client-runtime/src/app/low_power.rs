@@ -134,7 +134,7 @@ impl<S: Shell> App<S> {
         let gpu_ms = drawn
             .then(|| self.present.frame_costs())
             .flatten()
-            .map(|c| c.gpu.iter().map(|(_, ms)| ms).sum::<f32>());
+            .map(|c| c.gpu_span);
         self.monitor.note_frame(drawn, gpu_ms);
         let now = self.clock.monotonic_secs();
         let showing = self.low_power.showing();

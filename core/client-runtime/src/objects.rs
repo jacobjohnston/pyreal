@@ -727,6 +727,11 @@ impl Touched {
     }
 }
 
+/// What hears a notice as one message is applied, with the world as it then stands and the
+/// presences as the message found them.
+pub type ObjectDispatch<'a> =
+    dyn FnMut(&mut World, &BTreeMap<ObjectId, Presence>, pyreal_client_model::Notice) + 'a;
+
 /// [`pyreal_client_model::World`] plus the render facts, driven by the session's event stream.
 #[derive(Debug)]
 pub struct ObjectStream {
@@ -1348,6 +1353,12 @@ impl ObjectStream {
         self.world.physics(id).map(|p| p.state)
     }
 
+    /// The objects changed or deleted since the last sync, where no other can have been.
+    #[must_use]
+    pub fn touched_since_sync(&self) -> Option<&[ObjectId]> {
+        self.touched.only()
+    }
+
     /// The objects whose bodies the last two syncs may have made or changed, where that is known.
     pub(crate) fn touched_lately(&self) -> Option<Vec<ObjectId>> {
         Some(self.touched.lately()?.collect())
@@ -1432,6 +1443,10 @@ impl ObjectStream {
         left
     }
 
+    pub(crate) fn presence_table(&self) -> &BTreeMap<ObjectId, Presence> {
+        &self.presences
+    }
+
     /// Every object the server has put in the world, in id order.
     pub fn presences(&self) -> impl Iterator<Item = (ObjectId, &Presence)> {
         self.presences.iter().map(|(k, v)| (*k, v))
@@ -1481,7 +1496,7 @@ impl ObjectStream {
         for notice in notices.0 {
             if let pyreal_client_model::Notice::ObjectDeleted(id) = &notice {
                 let id = *id;
-                self.touched.all();
+                self.touched.note(id);
                 // Object removal unsets the parent and unparents children before deleting the old body.
                 let children: Vec<_> = self
                     .presences
@@ -1495,6 +1510,7 @@ impl ObjectStream {
                 // The model already retired the old edge. Project, never mutate a newly
                 // created same-id model object while draining its predecessor's notice.
                 for child in children {
+                    self.touched.note(child);
                     self.project_parent(child);
                 }
                 self.presences.remove(&id);
@@ -1572,32 +1588,31 @@ impl ObjectStream {
         &mut self,
         now: ServerTime,
         session: Option<&mut pyreal_client_net::client_session::Session<T>>,
-        dispatch: &mut dyn FnMut(&mut pyreal_client_model::World, pyreal_client_model::Notice),
+        dispatch: &mut ObjectDispatch<'_>,
     ) {
         self.use_time_dispatch(now, session, Some(dispatch));
     }
 
-    #[allow(clippy::type_complexity)] // a one-off tuple, named where it is read
     fn use_time_dispatch<T: pyreal_primitives::Transport>(
         &mut self,
         now: ServerTime,
         session: Option<&mut pyreal_client_net::client_session::Session<T>>,
-        mut dispatch: Option<
-            &mut dyn FnMut(&mut pyreal_client_model::World, pyreal_client_model::Notice),
-        >,
+        mut dispatch: Option<&mut ObjectDispatch<'_>>,
     ) {
         let mut notices = pyreal_client_model::RecordingSink::default();
         let mut asks = pyreal_client_model::RecordingRequests::default();
+        let due = self.players_due_to_go(now);
         self.world.use_time_with_dispatch(
             now,
             &mut |world, notice| {
                 if let Some(callback) = dispatch.as_mut() {
-                    callback(world, notice.clone());
+                    callback(world, &self.presences, notice.clone());
                 }
                 notices.0.push(notice);
             },
             &mut asks,
         );
+        self.note_players_gone(due);
         self.apply_notice_projection(notices, dispatch.is_none());
         let mut session = session;
         match dispatch.as_mut() {
@@ -1890,7 +1905,7 @@ impl ObjectStream {
         &mut self,
         e: &SessionEvent,
         now: LocalTime,
-        dispatch: &mut dyn FnMut(&mut pyreal_client_model::World, pyreal_client_model::Notice),
+        dispatch: &mut ObjectDispatch<'_>,
     ) -> Vec<(ObjectId, u16)> {
         let mut arrived = Vec::new();
         self.apply_with_dispatch(e, now, &mut arrived, Some(dispatch));
@@ -1969,15 +1984,12 @@ impl ObjectStream {
         self.apply_with_dispatch(e, now, arrived, None);
     }
 
-    #[allow(clippy::type_complexity)] // a one-off tuple, named where it is read
     fn apply_with_dispatch(
         &mut self,
         e: &SessionEvent,
         now: LocalTime,
         arrived: &mut Vec<(ObjectId, u16)>,
-        dispatch: Option<
-            &mut dyn FnMut(&mut pyreal_client_model::World, pyreal_client_model::Notice),
-        >,
+        dispatch: Option<&mut ObjectDispatch<'_>>,
     ) {
         match self.touches(e) {
             Some(id) => self.touched.note(id),
@@ -2023,8 +2035,8 @@ impl ObjectStream {
     }
 
     /// The one object `e` can change, where it is known to be about no other: a message that moves,
-    /// marks or plays something on an object other than the player's, or the first word of an
-    /// object nothing here refers to yet. `None` where more may change.
+    /// marks, deletes or plays something on an object other than the player's, or the first word
+    /// of an object nothing here refers to yet. `None` where more may change.
     fn touches(&self, e: &SessionEvent) -> Option<ObjectId> {
         let SessionEvent::WorldObject { opcode, body } = e else {
             return None;
@@ -2041,6 +2053,8 @@ impl ObjectStream {
             | Opcode::EFFECTS_SOUND_EVENT
             | Opcode::EFFECTS_PLAY_SCRIPT_TYPE
             | Opcode::EFFECTS_PLAY_SCRIPT_ID => Some(id),
+            // What it held is noted as it is let go.
+            Opcode::ITEM_DELETE_OBJECT => Some(id),
             // Its children, were any here first, change with it.
             Opcode::ITEM_CREATE_OBJECT => (!self.presences.contains_key(&id)
                 && self.world.physics(id).is_none()
@@ -2052,16 +2066,13 @@ impl ObjectStream {
         }
     }
 
-    #[allow(clippy::type_complexity)] // a one-off tuple, named where it is read
     fn world_view(
         &mut self,
         op: Opcode,
         body: &[u8],
         now: LocalTime,
         arrived: &mut Vec<(ObjectId, u16)>,
-        dispatch: Option<
-            &mut dyn FnMut(&mut pyreal_client_model::World, pyreal_client_model::Notice),
-        >,
+        dispatch: Option<&mut ObjectDispatch<'_>>,
     ) {
         match op {
             Opcode::ITEM_CREATE_OBJECT => {
@@ -2119,6 +2130,7 @@ impl ObjectStream {
                         .presence(m.id)
                         .is_some_and(|p| p.instance == m.instance_sequence)
                 {
+                    self.note_player_gone(m.id, "the server deleted it", now.0);
                     self.remove(m.id, now, dispatch);
                     self.world.note_corpse_loot_deleted(m.id);
                 }
@@ -2318,9 +2330,9 @@ impl ObjectStream {
             }
             // Received beside this stream: the teleport state reads the same events and takes
             // this one up. It has nothing to say to the object tables, the player's own position
-            // arriving as a position event. A learning run stops.
+            // arriving as a position event. A learning run stops, and so does one over a chest.
             Opcode::EFFECTS_PLAYER_TELEPORT => {
-                self.world.interrupt_learning(
+                self.world.interrupt_item_run(
                     pyreal_client_model::inventory::item_run::ItemRunEnd::Teleported,
                 );
                 self.world.server_feed.zone.teleport();
@@ -2336,16 +2348,13 @@ impl ObjectStream {
     }
 
     /// `0xF745` and `0xF7DB`, through the world tables' own two entry points.
-    #[allow(clippy::type_complexity)] // a one-off tuple, named where it is read
     fn create(
         &mut self,
         p: &pyreal_protocol::objects::ObjectCreatePayload,
         recreate: bool,
         now: LocalTime,
         arrived: &mut Vec<(ObjectId, u16)>,
-        mut dispatch: Option<
-            &mut dyn FnMut(&mut pyreal_client_model::World, pyreal_client_model::Notice),
-        >,
+        mut dispatch: Option<&mut ObjectDispatch<'_>>,
     ) {
         let id = p.id;
         let instance = p.physicsdesc.timestamps.instance;
@@ -2361,7 +2370,7 @@ impl ObjectStream {
         let mut callback = |world: &mut pyreal_client_model::World,
                             notice: pyreal_client_model::Notice| {
             if let Some(callback) = dispatch.as_mut() {
-                callback(world, notice.clone());
+                callback(world, &self.presences, notice.clone());
             }
             notices.0.push(notice);
         };
@@ -2718,20 +2727,17 @@ impl ObjectStream {
     }
 
     /// `0xF747 Item_DeleteObject` — smart-box delete handling removes the object.
-    #[allow(clippy::type_complexity)] // a one-off tuple, named where it is read
     fn remove(
         &mut self,
         id: ObjectId,
         now: LocalTime,
-        mut dispatch: Option<
-            &mut dyn FnMut(&mut pyreal_client_model::World, pyreal_client_model::Notice),
-        >,
+        mut dispatch: Option<&mut ObjectDispatch<'_>>,
     ) {
         let mut notices = pyreal_client_model::RecordingSink::default();
         self.world
             .delete_object_with_dispatch(id, ServerTime(now.0), &mut |world, notice| {
                 if let Some(callback) = dispatch.as_mut() {
-                    callback(world, notice.clone());
+                    callback(world, &self.presences, notice.clone());
                 }
                 notices.0.push(notice);
             });

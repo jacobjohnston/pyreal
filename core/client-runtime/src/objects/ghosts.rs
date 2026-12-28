@@ -8,8 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use pyreal_client_model::Notice;
-use pyreal_primitives::{CellId, LocalTime, ObjectId};
+use pyreal_primitives::{CellId, LocalTime, ObjectId, ServerTime};
 use pyreal_rules::weenie::bitfield;
 
 use super::ObjectStream;
@@ -98,6 +97,8 @@ pub(super) struct Watch {
     asking: bool,
     /// A line for each monster taken out, for the log file.
     lines: Vec<String>,
+    /// A line for each other player gone from the client, for the log a bug report carries.
+    players: Vec<String>,
 }
 
 impl Watch {
@@ -136,6 +137,41 @@ impl ObjectStream {
     /// The monsters taken out since the last call, one line each.
     pub fn take_ghost_lines(&mut self) -> Vec<String> {
         std::mem::take(&mut self.ghosts.lines)
+    }
+
+    /// The other players gone since the last call, however they went, one line each.
+    pub fn take_player_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ghosts.players)
+    }
+
+    /// Write down `id` going, where it is another player, before it goes.
+    pub(super) fn note_player_gone(&mut self, id: ObjectId, why: &str, now: f64) {
+        let line = self.player_line(id, why, now);
+        self.ghosts.players.extend(line);
+    }
+
+    fn player_line(&self, id: ObjectId, why: &str, now: f64) -> Option<String> {
+        (self.world.player != Some(id) && self.world.weenie(id)?.is_player())
+            .then(|| self.line(id, why, now))?
+    }
+
+    /// The other players whose destruction deadline is past, each with its line.
+    pub(super) fn players_due_to_go(&self, now: ServerTime) -> Vec<(ObjectId, String)> {
+        let due = self.world.tables.doomed.iter().filter(|(_, t)| t.0 < now.0);
+        due.filter_map(|(id, _)| {
+            let why = "it had no loaded place for 25 s";
+            Some((id, self.player_line(id, why, now.0)?))
+        })
+        .collect()
+    }
+
+    /// Keep the lines of the players of [`Self::players_due_to_go`] who went.
+    pub(super) fn note_players_gone(&mut self, due: Vec<(ObjectId, String)>) {
+        for (id, line) in due {
+            if self.world.weenie(id).is_none() {
+                self.ghosts.players.push(line);
+            }
+        }
     }
 
     /// The cell the player's body stands in, `None` while it is between places.
@@ -211,11 +247,10 @@ impl ObjectStream {
     }
 
     /// Take out what the server has disowned and what it has had time to forget.
-    #[allow(clippy::type_complexity)] // the stream's own callback shape
     pub(super) fn take_out_ghosts(
         &mut self,
         now: f64,
-        mut dispatch: Option<&mut dyn FnMut(&mut pyreal_client_model::World, Notice)>,
+        mut dispatch: Option<&mut super::ObjectDispatch<'_>>,
     ) {
         let mut out: Vec<(ObjectId, bool)> = Vec::new();
         let disowned = std::mem::take(&mut self.world.disowned);
@@ -269,12 +304,23 @@ impl ObjectStream {
 
     /// Write down a monster being taken out, with what tells how it came to be left behind.
     fn note_ghost(&mut self, id: ObjectId, gone: bool, now: f64) {
-        let Some(monster) = self.world.weenie(id).filter(|w| w.is_creature()) else {
+        if !self.world.weenie(id).is_some_and(|w| w.is_creature()) {
             return;
+        }
+        let why = if gone {
+            "the server does not hold it"
+        } else {
+            "the server has had time to forget it"
         };
-        let Some(at) = self.presences.get(&id).and_then(|p| p.position) else {
-            return;
-        };
+        self.note_player_gone(id, why, now);
+        let line = self.line(id, why, now);
+        self.ghosts.lines.extend(line);
+    }
+
+    /// Where `id` stood as it went, and how long it was quiet and out of view.
+    fn line(&self, id: ObjectId, why: &str, now: f64) -> Option<String> {
+        let name = &self.world.weenie(id)?.pwd.name;
+        let at = self.presences.get(&id)?.position?;
         let watched = self.ghosts.objects.get(&id).copied().unwrap_or_default();
         let player = self
             .world
@@ -296,18 +342,12 @@ impl ObjectStream {
                 p.cell.0
             )
         });
-        let why = if gone {
-            "the server does not hold it"
-        } else {
-            "the server has had time to forget it"
-        };
-        self.ghosts.lines.push(format!(
-            "{} {:08X} taken out as {why}: cell {:08X}{from}, quiet for {:.0} s, {away}",
-            monster.pwd.name,
+        Some(format!(
+            "{name} {:08X} taken out as {why}: cell {:08X}{from}, quiet for {:.0} s, {away}",
             id.0,
             at.cell.0,
             now - watched.heard,
-        ));
+        ))
     }
 
     /// The nearest quiet monster that has not been asked after lately.

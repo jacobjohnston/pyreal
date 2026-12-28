@@ -4,7 +4,8 @@
 
 use super::*;
 
-use crate::perf_capture::PerfCapture;
+use crate::frame_cost::{FrameCost, Next};
+use crate::perf_capture::{PerfCapture, Timing};
 use crate::report::{ReportCamera, ReportTime, VisualReport};
 
 impl<S: Shell> App<S> {
@@ -30,20 +31,95 @@ impl<S: Shell> App<S> {
     }
 
     /// Copy what `@report` copies, its line logged. The line, and the sentence saying it is on
-    /// the clipboard; `None` when the clipboard took nothing.
-    pub(super) fn copy_report(&self, shell: &mut S) -> (String, Option<String>) {
+    /// the clipboard; `None` when the clipboard took nothing. What the frame costs there is
+    /// measured from now and added to it, answered in chat window `window`.
+    pub(super) fn copy_report(
+        &mut self,
+        shell: &mut S,
+        window: Option<u32>,
+    ) -> (String, Option<String>) {
         let report = self.nearby_report(shell);
         let line = report.text.lines().next().unwrap_or_default().to_owned();
         tracing::info!("{line}");
+        self.drop_frame_cost();
         let said = shell
             .copy_text(&report.text)
             .then(|| pyreal_client_model::cmd::report::copied(report.named, report.within));
+        // A capture's frames are its own, and Low-Power Mode draws no world to time.
+        if said.is_some() && self.perf_capture.is_none() && !self.low_power.showing() {
+            self.frame_cost = Some((FrameCost::default(), report.text, window));
+        }
         (line, said)
+    }
+
+    /// Stop measuring a report's frame cost; the report stays as it was copied.
+    fn drop_frame_cost(&mut self) {
+        if self.frame_cost.take().is_some() {
+            self.present.time_frames(Timing::Played);
+        }
+    }
+
+    /// At the start of a frame, while a report's frame cost is measured: the frame before is
+    /// counted, and once there are enough the report is copied again with the cost after its
+    /// first line.
+    pub(super) fn frame_cost_use_time(&mut self, shell: &mut S) {
+        let Some((cost, ..)) = self.frame_cost.as_mut() else {
+            return;
+        };
+        let costs = self.present.frame_costs();
+        let (Some(costs), true, false) = (costs, self.world.is_some(), self.low_power.showing())
+        else {
+            self.drop_frame_cost();
+            return;
+        };
+        match cost.frame(&self.perf_steps, &costs) {
+            Next::Frame => return,
+            Next::Draw(how) => {
+                self.present.time_frames(how);
+                return;
+            }
+            Next::Done => self.present.time_frames(Timing::Played),
+        }
+        let Some((cost, report, window)) = self.frame_cost.take() else {
+            return;
+        };
+        let Some(cost) = cost.found() else {
+            tracing::info!("the report's frame cost: this device times no frames");
+            return;
+        };
+        let line = cost.line();
+        tracing::info!("{line}");
+        let (first, rest) = report.split_once('\n').unwrap_or((&report, ""));
+        let text = [first, &line, rest].join("\n");
+        if !shell.copy_text(text.trim_end()) {
+            return;
+        }
+        let parts: Vec<(&str, u32)> = cost
+            .parts
+            .iter()
+            .map(|(name, ms)| (*name, cost.share(*ms)))
+            .collect();
+        let said = pyreal_client_model::cmd::report::frame_cost(
+            cost.graphics,
+            cost.processor,
+            cost.scale,
+            &parts,
+        );
+        if let Some(window) = window {
+            self.objects.world.scroll.add_feedback_to_scroll(
+                &said,
+                pyreal_client_model::chat::text_type::DEFAULT,
+                true,
+                window,
+                pyreal_client_contract::feedback::Feedback::LOCAL,
+            );
+        }
     }
 
     /// Copy what `@minreport` copies, its line alone, logged. The line, and the sentence saying it
     /// is on the clipboard; `None` when the clipboard took nothing.
-    pub(super) fn copy_min_report(&self, shell: &mut S) -> (String, Option<String>) {
+    pub(super) fn copy_min_report(&mut self, shell: &mut S) -> (String, Option<String>) {
+        self.drop_frame_cost();
         let line = self.visual_report(shell).min_line();
         tracing::info!("{line}");
         let said = shell
@@ -210,7 +286,7 @@ impl<S: Shell> App<S> {
                 say(self, words::NO_WORLD, text_type::LOCAL_ERROR, window);
                 continue;
             }
-            let (line, said) = self.copy_report(shell);
+            let (line, said) = self.copy_report(shell, Some(window));
             say(self, &line, text_type::DEFAULT, window);
             if let Some(said) = said {
                 say(self, &said, text_type::DEFAULT, window);
@@ -237,6 +313,7 @@ impl<S: Shell> App<S> {
                 );
                 continue;
             }
+            self.drop_frame_cost();
             let report = self.visual_report(shell).line();
             self.perf_capture = Some(PerfCapture::new(seconds, window, report));
             say(
@@ -246,15 +323,19 @@ impl<S: Shell> App<S> {
                 window,
             );
         }
-        for (frame, frames) in std::mem::take(&mut self.scripted_perf_captures) {
+        for (frame, frames, timing) in std::mem::take(&mut self.scripted_perf_captures) {
             if self.perf_capture.is_some() {
                 tracing::warn!("--perf-capture-at {frame}: a capture is still recording");
                 continue;
             }
             tracing::info!("frame {frame}: a performance capture of {frames} frames");
+            self.drop_frame_cost();
             let report = self.visual_report(shell).line();
             let name = format!("perf-capture-frame{frame:06}.csv");
-            self.perf_capture = Some(PerfCapture::of_frames(frames, 0, report, name));
+            let mut capture = PerfCapture::of_frames(frames, 0, report, name);
+            capture.timing = timing;
+            self.perf_capture = Some(capture);
+            self.present.time_frames(timing);
         }
     }
 
@@ -278,6 +359,7 @@ impl<S: Shell> App<S> {
         let Some(capture) = self.perf_capture.take() else {
             return;
         };
+        self.present.time_frames(Timing::Played);
         let render = self.present.render_context(self.world.as_ref());
         let text = capture.file_text(&[
             ("gpu", render.adapter.clone()),

@@ -56,6 +56,8 @@ pub mod platform;
 
 /// The frame's step list: what `App::frame` did, in order.
 pub mod frame;
+/// `@report`'s frame cost: what share of the frame each part of the picture takes.
+pub mod frame_cost;
 /// The frame's event log. `App`'s ~30 test-only counters are one-line reads over it, and a
 /// replay harness's golden event log is built on it.
 pub mod frame_events;
@@ -98,6 +100,8 @@ pub mod flags;
 
 // The object / character / physics chain.
 
+/// A world's records published over HTTP, as the AC Overlay client patch reads them.
+pub mod ac_overlay;
 pub mod between_ticks;
 /// The top of a body as it is drawn this frame, where an interface puts a name over it.
 pub mod body_top;

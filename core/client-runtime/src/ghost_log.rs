@@ -1,5 +1,6 @@
 //! The ghost log, `ghosts.log` in the settings folder: a line for each monster the object stream
-//! takes out as one the server no longer holds.
+//! takes out as one the server no longer holds. Other players gone, however they went, are told to
+//! the client's own log, which a bug report carries.
 
 use crate::app::App;
 use crate::platform::files;
@@ -11,6 +12,9 @@ const LIMIT: usize = 256 * 1024;
 impl<S: Shell> App<S> {
     /// Add the monsters taken out this frame to the log.
     pub(crate) fn write_ghost_log(&mut self) {
+        for line in self.objects.take_player_lines() {
+            tracing::info!("player gone: {line}");
+        }
         let lines = self.objects.take_ghost_lines();
         if lines.is_empty() {
             return;

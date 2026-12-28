@@ -422,6 +422,10 @@ pub trait Presentation: std::fmt::Debug {
     fn frame_costs(&self) -> Option<crate::report::PresentCosts> {
         None
     }
+    /// How frames are drawn from now on, for a performance capture (`--perf-capture-at`).
+    fn time_frames(&mut self, how: crate::perf_capture::Timing) {
+        let _ = how;
+    }
 
     // ---------------------------------------------------------------------------------------
     // the overlay, any UI's -- see `pyreal_client_contract::overlay`

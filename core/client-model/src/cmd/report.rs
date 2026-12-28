@@ -3,7 +3,8 @@
 //!
 //! `@report` prints one line saying where the player stands, where the camera is and how the
 //! frame is drawn, and copies it with the objects nearest the player on the lines after it, so a
-//! picture seen on one machine can be drawn again on another.
+//! picture seen on one machine can be drawn again on another. About a second later it copies it
+//! again with what each part of the frame costs.
 //! `@minreport` prints and copies the same line's camera, place, draw distance, window and 3D
 //! view alone.
 //! `@perfcapture` records the frame times for a while and saves them to a file. Neither sends
@@ -39,6 +40,35 @@ pub fn copied(named: usize, within: usize) -> String {
         n if n < within => format!("The report and the {n} nearest objects are on the clipboard."),
         n => format!("The report and {n} nearby objects are on the clipboard."),
     }
+}
+
+/// How many parts of the picture the chat names; the report has them all.
+const PARTS_NAMED: usize = 5;
+
+/// The line once the report has what its frame costs: the graphics card's and the processor's
+/// milliseconds, the percent of full size it is drawn at, and the largest of the `parts`, each
+/// with its percent of the graphics card's time.
+#[must_use]
+pub fn frame_cost(
+    graphics: f32,
+    processor: f32,
+    scale: Option<u32>,
+    parts: &[(&str, u32)],
+) -> String {
+    let drawn = scale.map_or(String::new(), |s| {
+        format!(" The world is drawn at {s}% scale.")
+    });
+    let named: Vec<String> = parts
+        .iter()
+        .take(PARTS_NAMED)
+        .map(|(name, share)| format!("{name} {share}%"))
+        .collect();
+    format!(
+        "A frame here takes the graphics card {graphics:.1} ms and the processor {processor:.1} \
+         ms.{drawn} The graphics card's time goes to {}. The report on the clipboard now has \
+         the full list.",
+        named.join("; ")
+    )
 }
 
 /// The answer to a capture asked for while one is recording.
@@ -168,6 +198,24 @@ mod tests {
         assert_eq!(
             copied(40, 57),
             "The report and the 40 nearest objects are on the clipboard."
+        );
+    }
+
+    #[test]
+    fn the_frame_cost_sentence_names_the_largest_parts() {
+        let parts = [
+            ("a", 30),
+            ("b", 20),
+            ("c", 15),
+            ("d", 10),
+            ("e", 9),
+            ("f", 8),
+        ];
+        assert_eq!(
+            frame_cost(16.84, 5.7, Some(50), &parts),
+            "A frame here takes the graphics card 16.8 ms and the processor 5.7 ms. The world is \
+             drawn at 50% scale. The graphics card's time goes to a 30%; b 20%; c 15%; d 10%; e \
+             9%. The report on the clipboard now has the full list."
         );
     }
 

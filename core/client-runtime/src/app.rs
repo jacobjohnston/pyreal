@@ -24,6 +24,7 @@
 
 #[cfg(any(test, feature = "test-support"))]
 mod probe;
+pub mod published_records;
 #[cfg(any(test, feature = "test-support"))]
 pub use probe::{AppProbe, AppProbeMut};
 
@@ -169,6 +170,7 @@ fn scripted_preference(setting: &str) -> Option<(&'static str, pyreal_client_con
             performance::PERFORMANCE_PANEL,
             performance::DETAILED,
             crate::render_prefs::WIDE_SCREEN_VIEW,
+            pyreal_client_contract::options::names::EFFECTS_METHOD,
         ])
         .find(|n| n.eq_ignore_ascii_case(key))?;
     let (section, bare) = name.rsplit_once('.')?;
@@ -776,6 +778,14 @@ pub struct App<S: Shell> {
     pub served_pack: std::sync::Arc<std::sync::Mutex<crate::served_pack::WorldPack>>,
     /// The host's way to fetch a world's art pack; with none, no pack is fetched.
     pub fetch_bytes: Option<crate::served_pack::FetchBytes>,
+    /// The host's way to fetch a world's published records ([`crate::ac_overlay`]); with none,
+    /// what is kept of them is drawn and nothing is fetched.
+    pub fetch_body: Option<crate::ac_overlay::sync::FetchBody>,
+    /// The published records of the world this session is on, when it publishes any.
+    pub published: Option<published_records::PublishedRecords>,
+    /// How many times a batch of published records has been laid over the files since start-up
+    /// ([`Self::published_lays`]).
+    published_lays: u64,
     /// The art pack asked about this session, by its hash.
     art_pack_asked: Option<String>,
     /// The player accepted the pack being fetched, and is told if it is refused.
@@ -870,8 +880,9 @@ pub struct App<S: Shell> {
     scripted_preferences: Vec<(&'static str, pyreal_client_contract::PrefValue)>,
     /// Actions `--action-at` presses this frame, for the front end to press as its keys would.
     pub(crate) scripted_actions: Vec<pyreal_client_contract::actions::ActionId>,
-    /// Captures `--perf-capture-at` begins this frame: its frame and how many frames each records.
-    scripted_perf_captures: Vec<(u64, u32)>,
+    /// Captures `--perf-capture-at` begins this frame: its frame, how many frames each records and
+    /// how they are drawn for it.
+    scripted_perf_captures: Vec<(u64, u32, crate::perf_capture::Timing)>,
     /// How many frames [`Self::frame`] has begun, which is what `--set-at` and `--capture-at`
     /// count.
     frames_begun: u64,
@@ -902,6 +913,9 @@ pub struct App<S: Shell> {
     pub kept_awake: crate::platform::keep_awake::KeptAwake,
     /// The performance capture `@perfcapture` started, while it records.
     pub perf_capture: Option<crate::perf_capture::PerfCapture>,
+    /// The frame cost being measured for the report copied last, that report and the chat window it
+    /// was asked for in; `None` for Explore's.
+    frame_cost: Option<(crate::frame_cost::FrameCost, String, Option<u32>)>,
     /// The last thirty seconds of frames, and the hitch reports waiting ([`crate::hitch`]).
     pub hitches: crate::hitch::HitchLog,
     /// When the hitch log's clock started, and whether there was a world last frame.

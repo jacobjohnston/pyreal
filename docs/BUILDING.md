@@ -34,6 +34,8 @@ switch. A headless run takes a heavy hold on the machine lock; run it under
 `cargo xtask lock --quiet --` when its pass timings matter, so they are its own. A headless
 client run can stand where an `@report` line says and capture it:
 `pyreal --headless --no-ui --report <file> --capture <png>`.
+`python3 tools/frame-cost/frame_cost.py "<report line>"` draws such a place for about a minute and
+prints what share of the frame each feature takes there.
 
 `pyreal --explore [place]` flies a free camera through the world with no server, from `@loc`'s
 text, a report line or its `camera` field, or over Holtburg with none. The server list's Explore

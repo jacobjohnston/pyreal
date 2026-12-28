@@ -1,6 +1,7 @@
 //! The application run loop and ordered frame.
 
 use super::*;
+use crate::selection_geometry::SceneSelectionPhysics;
 
 impl<S: Shell> App<S> {
     /// Run the main loop: run the per-frame step until it returns false.
@@ -69,6 +70,7 @@ impl<S: Shell> App<S> {
             .frame_started(std::time::Instant::now(), self.perf_steps);
         // `@perfcapture`, while it records: the frame just finished.
         self.perf_capture_use_time(interval);
+        self.frame_cost_use_time(shell);
         // The hitch log: the frame just finished, and a report when one is due.
         self.hitch_use_time(shell, interval);
         self.events.drain_frame();
@@ -192,6 +194,8 @@ impl<S: Shell> App<S> {
         self.apply_waiting_records();
         // A patch's end waits for the rest of a manifest sent in parts for a minute at most.
         self.end_patch_whose_manifest_stalls();
+        // The records the world publishes over HTTP, as their sync brings them.
+        self.drive_published_records();
         self.process_logon_event_queue(shell, Vec::new());
         spans.step(FrameStep::PacketStep);
         self.events.push(FrameEvent::Step(FrameStep::PacketStep));
@@ -260,7 +264,7 @@ impl<S: Shell> App<S> {
             ws.blocking_for_cells = self.blocking_for_cells;
         }
         if self.pending_scene.is_none() && !was_blocking {
-            let (geometry, radius) = self.current_selection_geometry();
+            let (origin, radius) = self.selection_origin();
             let session = self.link.as_mut().map(|link| &mut link.net.session);
             let inter = &mut self.interaction;
             let hud = &mut self.hud;
@@ -269,8 +273,11 @@ impl<S: Shell> App<S> {
             self.objects.use_time_with_dispatch(
                 pyreal_primitives::ServerTime(self.timer.cur_time),
                 session,
-                &mut |world, notice| {
-                    inter.dispatch_object_notice(world, notice.clone(), &geometry, radius, now);
+                &mut |world, presences, notice| {
+                    let geometry = |world: &pyreal_client_model::World| {
+                        SceneSelectionPhysics::of(origin.as_ref(), presences, world)
+                    };
+                    inter.dispatch_object_notice(world, notice.clone(), geometry, radius, now);
                     object_panel_notice(shell, hud, inter, world, &notice);
                 },
             );

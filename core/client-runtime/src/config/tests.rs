@@ -206,6 +206,44 @@ fn the_world_profile_switch_takes_a_compiled_profile_and_refuses_any_other() {
     );
 }
 
+/// A report's Effects Method is set as the first frame starts. A line from before the menu
+/// stands for one: Original where Volumetric Smoke, Living Flames and Cloud Detail were all off,
+/// Volumetric where any was on, which is the nearest to what that client drew.
+#[test]
+fn a_report_replays_effects_method_and_a_line_from_before_it_stands_for_one() {
+    let method = |effects: &str| {
+        let line = format!(
+            "dereth report 1; loc 0xA8B3003A [186.3 32.4 89.7] 1 0 0 0; \
+             camera 0xA8B3 [182.2 35.5 91.2] yaw -1.57 pitch -0.26 cell 0xA8B3003A; \
+             fov 90 vertical 61.9 aspect 1; mode chase; effects {effects}"
+        );
+        let c = parse(&["--report", &line]).expect("parses");
+        let set: Vec<&str> = c
+            .set_at
+            .iter()
+            .filter_map(|(frame, s)| (*frame == 1).then_some(s.as_str()))
+            .filter(|s| s.contains("EffectsMethod"))
+            .collect();
+        assert_eq!(set.len(), 1, "{effects}: {:?}", c.set_at);
+        set[0].to_owned()
+    };
+    assert_eq!(
+        method("Shadows=1,EffectsMethod=1"),
+        "Display.EffectsMethod=1"
+    );
+    assert_eq!(method("EffectsMethod=0"), "Display.EffectsMethod=0");
+    // 0.6.1 and before: the three settings the menu replaced, each left out when it was on.
+    assert_eq!(method("Shadows=1"), "Display.EffectsMethod=2");
+    assert_eq!(
+        method("Shadows=1,NoVolumetricSmoke=1,CloudDetail=3"),
+        "Display.EffectsMethod=2"
+    );
+    assert_eq!(
+        method("NoVolumetricSmoke=1,NoLivingFlames=1,CloudDetail=3"),
+        "Display.EffectsMethod=0"
+    );
+}
+
 /// `--set-at` and `--capture-at` collect a frame and what to do there, in order.
 #[test]
 fn a_run_can_set_a_preference_and_take_a_picture_part_way_through() {
@@ -256,13 +294,23 @@ fn a_run_can_record_a_performance_capture_part_way_through() {
         "--perf-capture-at",
         "300:600",
         "--perf-capture-at",
-        "1200:600",
+        "1000:60:held",
+        "--perf-capture-at",
+        "1200:600:apart",
     ])
     .expect("parses");
-    assert_eq!(c.perf_capture_at, [(300, 600), (1200, 600)]);
+    assert_eq!(
+        c.perf_capture_at,
+        [
+            (300, 600, Timing::Played),
+            (1000, 60, Timing::Held),
+            (1200, 600, Timing::Apart),
+        ]
+    );
     assert!(parse(&["--perf-capture-at", "300"]).is_err());
     assert!(parse(&["--perf-capture-at", "300:0"]).is_err());
     assert!(parse(&["--perf-capture-at", "x:600"]).is_err());
+    assert!(parse(&["--perf-capture-at", "300:600:whole"]).is_err());
 }
 
 /// `--era` names the era the server's world plays; an unknown name is refused.

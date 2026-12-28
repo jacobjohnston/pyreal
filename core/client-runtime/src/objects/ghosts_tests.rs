@@ -2,7 +2,7 @@ use pyreal_client_model::World;
 use pyreal_client_net::client_session::testing::MockTransport;
 use pyreal_client_net::client_session::{Session, SessionEvent};
 use pyreal_primitives::{CellId, LocalTime, ObjectId, ServerTime};
-use pyreal_protocol::objects::{ItemCreateObject, ObjectCreatePayload};
+use pyreal_protocol::objects::{ItemCreateObject, ItemDeleteObject, ObjectCreatePayload};
 use pyreal_protocol::types::{
     physicsdesc::flags, AppraisalProfile, ObjDesc, PhysicsDesc, PositionWire, PublicWeenieDesc,
 };
@@ -312,4 +312,75 @@ fn a_moving_object_that_is_no_monster_stays() {
     s.watch_view(10.0, outdoors(0xAAB5_0001));
     tick(&mut s, 100.0);
     assert!(holds(&s));
+}
+
+const FRIEND: ObjectId = ObjectId(0x5000_0002);
+
+/// [`with_monster`] with another player in place of the monster.
+fn with_friend(cell: u32) -> ObjectStream {
+    let mut s = ObjectStream::new();
+    s.apply_event(&SessionEvent::PlayerCreated(PLAYER), LocalTime(0.0));
+    create(&mut s, PLAYER, ROOM, false, 0.0);
+    create(&mut s, FRIEND, cell, true, 0.0);
+    let friend = s.world.tables.weenies.get_mut(FRIEND).expect("the friend");
+    friend.pwd.bitfield |= bitfield::PLAYER;
+    s.world.publish_physics_cell(PLAYER, Some(CellId(ROOM)));
+    s
+}
+
+/// The one line the log is given about the friend, who is gone.
+fn friend_gone(s: &mut ObjectStream) -> String {
+    assert!(s.presence(FRIEND).is_none(), "the premise");
+    let lines = s.take_player_lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    lines[0].clone()
+}
+
+#[test]
+fn another_player_the_client_forgets_is_told_to_the_log() {
+    let mut s = with_friend(FAR);
+    s.watch_view(1.0, dungeon(&[]));
+    tick(&mut s, 31.0);
+    let line = friend_gone(&mut s);
+    assert!(line.contains("has had time to forget it"), "{line}");
+    assert!(line.contains("out of view for 30 s"), "{line}");
+    assert_eq!(s.take_ghost_lines().len(), 1, "and to the ghost log");
+}
+
+#[test]
+fn another_player_left_behind_by_a_teleport_is_told_to_the_log() {
+    let mut s = with_friend(FAR);
+    s.world.schedule_destroy(FRIEND, ServerTime(20.0));
+    tick(&mut s, 45.1);
+    let line = friend_gone(&mut s);
+    assert!(line.contains("no loaded place for 25 s"), "{line}");
+    assert!(s.take_ghost_lines().is_empty(), "no ghost");
+}
+
+#[test]
+fn another_player_the_server_deletes_is_told_to_the_log() {
+    let mut s = with_friend(NEXT);
+    let body = write_body(&ItemDeleteObject {
+        id: FRIEND,
+        instance_sequence: 0,
+    })
+    .expect("encode");
+    s.apply_event(
+        &SessionEvent::WorldObject {
+            opcode: Opcode::ITEM_DELETE_OBJECT,
+            body,
+        },
+        LocalTime(5.0),
+    );
+    let line = friend_gone(&mut s);
+    assert!(line.contains("the server deleted it"), "{line}");
+}
+
+#[test]
+fn a_monster_taken_out_is_not_told_to_the_log() {
+    let mut s = with_monster(FAR);
+    s.watch_view(1.0, dungeon(&[]));
+    tick(&mut s, 31.0);
+    assert!(!holds(&s), "the premise");
+    assert!(s.take_player_lines().is_empty());
 }
