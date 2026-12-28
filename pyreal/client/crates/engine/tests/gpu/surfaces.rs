@@ -227,6 +227,24 @@ fn a_picture_made_beside_the_frame_draws_as_one_uploaded_from_it() {
     }
 }
 
+/// Pictures waiting to be placed hold no commands: wgpu never frees an encoder's memory, and Metal
+/// loses the device at 4096 command buffers not yet submitted. Only Metal fails on a breach.
+#[test]
+fn pictures_waiting_to_be_placed_hold_no_commands() {
+    let mut e = engine();
+    let pixels = TexturePixels::solid([255; 4]);
+    let slot = e.materials.reserve_texture().expect("a slot");
+    let mut made: Vec<_> = (0..4200)
+        .map(|k| {
+            pyreal_engine::materials::MadeTexture::new(&e.gpu.device, &pixels)
+                .unwrap_or_else(|| panic!("the device is lost at picture {k}"))
+        })
+        .collect();
+    let last = made.pop().expect("a picture");
+    e.materials.place_textures(&e.gpu, vec![(slot, last)]);
+    assert_eq!(e.materials.texture_bytes(), 8);
+}
+
 /// A surface with no height map draws exactly alike with relief on and off.
 #[test]
 fn a_surface_without_a_height_map_draws_alike_with_relief_on_and_off() {
