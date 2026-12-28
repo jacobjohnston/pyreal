@@ -209,3 +209,62 @@ fn magic_requirements_follow_resolved_normal_spells() {
     p.magic.spells = None;
     assert!(runs(&p, Classic).is_empty());
 }
+
+#[test]
+fn a_launchers_elemental_bonus_follows_its_damage_bonus() {
+    let mut p = AppraisalView {
+        success: true,
+        valid_locations: equip::MISSILE_WEAPON,
+        ammo_type: ammo_type::BOLT,
+        weapon_type: Some(9),
+        elemental_damage_bonus: Some(12),
+        weapon: Some(pyreal_client_contract::view::WeaponView {
+            damage_type: 2,
+            weapon_skill: 47,
+            weapon_damage: 22,
+            damage_mod: 2.55,
+            weapon_time: 50,
+            weapon_offense: 1.0,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let lines = |p: &AppraisalView, variant| {
+        runs(p, variant)
+            .into_iter()
+            .map(|r| r.0)
+            .collect::<Vec<_>>()
+    };
+    let modern = lines(&p, Modern);
+    let at = modern
+        .iter()
+        .position(|l| l.starts_with("Skill: "))
+        .unwrap();
+    assert_eq!(
+        modern[at..at + 5],
+        [
+            "Skill: Missile Weapons (Crossbow)",
+            "Damage Bonus: 22",
+            "Elemental Damage Bonus: 12, Piercing.",
+            "Damage Modifier: +155%.",
+            "Speed: Slow (50)",
+        ]
+    );
+    let said = |lines: &[String]| {
+        lines
+            .iter()
+            .filter(|l| l.contains("Elemental"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        said(&lines(&p, Classic)),
+        ["Elemental Damage Bonus: 12, Piercing."]
+    );
+    p.weapon.as_mut().unwrap().damage_type = 0;
+    assert_eq!(said(&lines(&p, Modern)), ["Elemental Damage Bonus: 12."]);
+    for none in [None, Some(0)] {
+        p.elemental_damage_bonus = none;
+        assert!(said(&lines(&p, Modern)).is_empty());
+    }
+}

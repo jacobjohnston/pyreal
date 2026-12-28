@@ -381,7 +381,6 @@ fn eor(t: &Tables, kind: &str, base: &Base, p: &AppraisalView, g: &mut LootGrade
                     f64::from(n),
                 )
             });
-            g.damage = g.elemental_bonus;
             g.defense[0] = defense(0).and_then(|v| t.grade("missile_defense", v));
         } else if let Some((script, short)) = eor_melee_scripts(kind, w.weapon_skill) {
             g.damage = t.grade(
@@ -455,7 +454,6 @@ fn infiltration(t: &Tables, kind: &str, base: &Base, p: &AppraisalView, g: &mut 
                 f64::from(n),
             )
         });
-        g.damage = g.elemental_bonus;
         g.defense[0] = defense(0).and_then(|v| t.grade("missile_defense", v));
     } else {
         let short = kind.trim_end_matches("_ms");

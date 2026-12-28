@@ -107,6 +107,35 @@ fn eor_launcher_damage_modifier() {
 }
 
 #[test]
+fn a_launchers_elemental_bonus_is_graded_on_its_own_line() {
+    let mut p = AppraisalView {
+        success: true,
+        valid_locations: 0x0040_0000,
+        ammo_type: 1,
+        elemental_damage_bonus: Some(22),
+        weapon: Some(WeaponView {
+            damage_type: 0x10,
+            weapon_skill: 47,
+            weapon_time: 45,
+            weapon_offense: 1.0,
+            ..WeaponView::default()
+        }),
+        ..AppraisalView::default()
+    };
+    for era in [EraId::Eor, EraId::Infiltration] {
+        p.loot_grades = grade_item(&p, era, YUMI, &[]);
+        let runs = crate::appraisal::item_description_runs(&p);
+        let colour = |start: &str| {
+            runs.iter()
+                .find(|r| r.text.starts_with(start))
+                .map(|r| r.color)
+        };
+        assert_eq!(colour("Elemental Damage Bonus: 22, Fire."), Some(9));
+        assert_eq!(colour("Damage Bonus: 0"), Some(0));
+    }
+}
+
+#[test]
 fn eor_armor_level_and_element_protection() {
     let mut mods = [1.2f32, 1.0, 0.8, 0.6, 1.5, 0.5, 0.0, 0.4];
     let p = |mods| AppraisalView {

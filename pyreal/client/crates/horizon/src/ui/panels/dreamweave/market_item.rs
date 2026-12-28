@@ -729,4 +729,28 @@ mod tests {
         );
         assert!(lines.contains(&"Something New: 7"), "{lines:?}");
     }
+
+    #[test]
+    fn a_launcher_s_elemental_bonus_is_said_once() {
+        let props = [
+            "Damage Type: Piercing",
+            "Damage Modifier: +155%",
+            "Elemental Damage Bonus: 12",
+            "Speed: 50",
+            "Skill: Missile Weapons",
+            "Ammunition Type: Bolt",
+        ];
+        let d = Detail {
+            title: "Crossbow".into(),
+            props: props.iter().map(|s| (*s).to_owned()).collect(),
+            facts: vec![("Type".into(), "MissileWeapon".into())],
+            ..Detail::default()
+        };
+        let (_, lines, _) = details(7542, &d, None, None);
+        let said: Vec<_> = text(&lines)
+            .into_iter()
+            .filter(|l| l.contains("Elemental"))
+            .collect();
+        assert_eq!(said, ["Elemental Damage Bonus: 12, Piercing."]);
+    }
 }

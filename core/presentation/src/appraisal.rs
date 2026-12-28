@@ -811,11 +811,12 @@ pub fn inscription_signature(
 /// 4. `Damage: ` or **`Damage Bonus: `** — the fork is
 ///    `(loc & 0x400000) && ammo_type != NONE`, i.e. *this is a launcher with an ammunition
 ///    type*. A launcher also suppresses the `", <damage type>"` suffix;
-/// 5. `Damage Modifier: ` — launcher only, [`modifier_to_string`] of `damage_mod`, or `Unknown` on
+/// 5. `Elemental Damage Bonus: ` — int `0xCC` above zero, with the weapon's own damage type;
+/// 6. `Damage Modifier: ` — launcher only, [`modifier_to_string`] of `damage_mod`, or `Unknown` on
 ///    a failed assess;
-/// 6. `Speed: ` and, for a launcher, `Range: ` — `loc & 0x2500000`;
-/// 7. `Bonus to Attack Skill: ` — when `weapon_offense != 1.0` and this is *not* a launcher;
-/// 8. the ammunition sentence.
+/// 7. `Speed: ` and, for a launcher, `Range: ` — `loc & 0x2500000`;
+/// 8. `Bonus to Attack Skill: ` — when `weapon_offense != 1.0` and this is *not* a launcher;
+/// 9. the ammunition sentence.
 #[must_use]
 // The one cast is the `Bonus to Attack Skill` truncation; see [`modifier_to_string`].
 #[allow(clippy::cast_possible_truncation)]
@@ -932,19 +933,22 @@ fn weapon_and_armor_lines_for(
         }
     }
 
-    if variant == crate::DisplayVariant::Classic {
-        if let Some(n) = p.elemental_damage_bonus.filter(|n| *n > 0) {
-            out.push((
-                format!(
-                    "Elemental Damage Bonus: {n}, {}.",
-                    damage_type_to_string(w.damage_type)
-                ),
-                0,
-            ));
-        }
+    // 5. The elemental damage bonus. No enchantment bit covers it.
+    if let Some(n) = p
+        .elemental_damage_bonus
+        .filter(|n| *n > 0 && !p.launch_wording)
+    {
+        let element = match damage_type_to_string(w.damage_type) {
+            names if names.is_empty() => names,
+            names => format!(", {names}"),
+        };
+        out.push((
+            format!("Elemental Damage Bonus: {n}{element}."),
+            crate::loot_grade::graded_colour(0, p.loot_grades.elemental_bonus),
+        ));
     }
 
-    // 5. The damage modifier, launcher only. `0x3F`, and the failed-assess arm sets the colour to
+    // 6. The damage modifier, launcher only. `0x3F`, and the failed-assess arm sets the colour to
     //    a literal `0` before it picks its string.
     if launcher && !p.launch_wording {
         if p.success {
@@ -957,7 +961,7 @@ fn weapon_and_armor_lines_for(
         }
     }
 
-    // 6. Speed, and range for a launcher. Both `Unknown` literals have **two** spaces, unlike
+    // 7. Speed, and range for a launcher. Both `Unknown` literals have **two** spaces, unlike
     // the known branches. `Speed` takes `0x31`; both `Unknown` arms and the whole `Range` line
     // use colour 0.
     if loc & equip::SPEED_SHOWN != 0 {
@@ -995,7 +999,7 @@ fn weapon_and_armor_lines_for(
         }
     }
 
-    // 7. The attack-skill bonus, non-launchers only. `0x3E`.
+    // 8. The attack-skill bonus, non-launchers only. `0x3E`.
     if (w.weapon_offense - 1.0).abs() > f64::EPSILON && !launcher {
         let sign = if w.weapon_offense < 1.0 { '-' } else { '+' };
         let magnitude = ((1.0 - w.weapon_offense).abs() * 100.0 + 0.5) as i64;
@@ -1005,7 +1009,7 @@ fn weapon_and_armor_lines_for(
         ));
     }
 
-    // 8. The ammunition sentence.
+    // 9. The ammunition sentence.
     push_ammunition_line(&mut out, loc, p.ammo_type, p.launch_wording);
     out
 }
@@ -5283,6 +5287,7 @@ mod launch_wording_tests {
             valid_locations: equip::MISSILE_WEAPON,
             ammo_type: ammo_type::ARROW,
             weapon: Some(Default::default()),
+            elemental_damage_bonus: Some(12),
             ..Default::default()
         };
         let text = |p: &AppraisalView| {
@@ -5292,10 +5297,7 @@ mod launch_wording_tests {
                 .collect::<Vec<_>>()
         };
         let launch = text(&view(true));
-        assert!(
-            !launch.iter().any(|l| l.starts_with("Damage")),
-            "{launch:?}"
-        );
+        assert!(!launch.iter().any(|l| l.contains("Damage")), "{launch:?}");
         assert!(launch.iter().any(|l| l == "Cannot be used with shields."));
         assert!(launch.iter().any(|l| l == "Uses arrows as ammunition."));
         let later = text(&view(false));
