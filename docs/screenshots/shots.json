@@ -787,6 +787,612 @@
         "base_pack": "0.7.0",
         "retail_commit": "bc54f80b"
       }
+    },
+    {
+      "slug": "skeleton-fight",
+      "name": "Skeleton fight",
+      "caption": "A fighter in O-Yoroi armor and a mage casting Shock Wave against a Skeleton Noble weakened by Bludgeoning Vulnerability, near Lake Nemuel",
+      "alt": "A fighter in black O-Yoroi armor striking a Skeleton Noble as a vulnerability spell bursts around it, a mage casting Shock Wave behind them, retail on the left and Pyreal on the right",
+      "order": 12,
+      "site": true,
+      "site_top": false,
+      "readme": null,
+      "world": "eor",
+      "camera": {
+        "block": "0x7FCE",
+        "cell": "0x7FCE000B",
+        "x": 31.1,
+        "y": 53.9,
+        "z": 146.9,
+        "yaw": -3.6481853,
+        "pitch": -0.17,
+        "fov": 90.07
+      },
+      "time": 0.275,
+      "clock": 312311628.633368,
+      "weather": "clear",
+      "exposure": 0.6,
+      "scene": {
+        "frames": 60,
+        "bodies": [
+          {
+            "name": "lord",
+            "setup": "0x02000408",
+            "motion_table": "0x09000025",
+            "scale": 1.1,
+            "ahead": 4.9,
+            "right": 1.5,
+            "facing": {
+              "toward": "knight"
+            },
+            "stance": "SwordCombat",
+            "motion": "Ready",
+            "time": 1.3,
+            "scripts": [
+              "0x33000687@0.463"
+            ]
+          },
+          {
+            "name": "knight",
+            "character": "male",
+            "ahead": 4.5,
+            "right": -0.55,
+            "facing": {
+              "toward": "lord"
+            },
+            "stance": "SwordShieldCombat",
+            "motion": "SlashHigh",
+            "time": 1.1,
+            "wear": [
+              "0x1000082B,39,0.24",
+              "0x10000833,39,0.24",
+              "0x1000082E,39,0.60",
+              "0x1000082F,39,0.24"
+            ]
+          },
+          {
+            "name": "mage",
+            "character": "female",
+            "ahead": 7.6,
+            "right": -4.4,
+            "facing": {
+              "toward": "lord"
+            },
+            "stance": "Magic",
+            "motion": "MagicThrowMissile",
+            "time": 1.45,
+            "wear": [
+              "0x100007ce,1,0.5"
+            ]
+          },
+          {
+            "name": "wave",
+            "setup": "0x020003FA",
+            "ahead": 6.550000000000001,
+            "right": -2.1,
+            "facing": {
+              "toward": "lord"
+            },
+            "run": 15.0,
+            "lift": 1.3,
+            "table": "0x34000009",
+            "launch": 1.0
+          },
+          {
+            "name": "second",
+            "setup": "0x020013E3",
+            "motion_table": "0x09000025",
+            "scale": 1.0,
+            "ahead": 6.6,
+            "right": 4.3,
+            "facing": {
+              "toward": "knight"
+            },
+            "stance": "SwordCombat",
+            "motion": "RunForward",
+            "time": 0.3,
+            "run": 3.0
+          },
+          {
+            "name": "knight-1",
+            "setup": "0x0200013C",
+            "scale": 1.3,
+            "ahead": 7,
+            "right": 0,
+            "held": [
+              "knight",
+              1
+            ],
+            "placement": 1,
+            "dress": [
+              "0x10000134,20,0.5,0x04000BEF"
+            ]
+          },
+          {
+            "name": "knight-3",
+            "setup": "0x02000D76",
+            "scale": 0.75,
+            "ahead": 7,
+            "right": 0,
+            "held": [
+              "knight",
+              3
+            ],
+            "placement": 6,
+            "dress": [
+              "0x100003D9,4,0.5,0x04000BEF"
+            ]
+          },
+          {
+            "name": "lord-1",
+            "setup": "0x0200013E",
+            "scale": 1.1,
+            "ahead": 7,
+            "right": 0,
+            "held": [
+              "lord",
+              1
+            ],
+            "placement": 1,
+            "dress": [
+              "0x10000135,20,0.5,0x04000BEF"
+            ]
+          },
+          {
+            "name": "second-1",
+            "setup": "0x02000065",
+            "scale": 1.0,
+            "ahead": 7,
+            "right": 0,
+            "held": [
+              "second",
+              1
+            ],
+            "placement": 1,
+            "dress": [
+              "0x10000139,20,0.5,0x04000BEF"
+            ]
+          }
+        ],
+        "flags": [
+          "--body-intensity",
+          "1.0",
+          "--body-mark",
+          "1"
+        ]
+      },
+      "captured": {
+        "date": "2026-12-27",
+        "commit": "6a6a3587",
+        "base_pack": "0.7.0"
+      }
+    },
+    {
+      "slug": "exploration-marker",
+      "name": "Exploration Marker",
+      "caption": "A character in Radiant Blood armor touching a glowing Exploration Marker on the shore of Lake Lithanen in the morning",
+      "alt": "A character in red Radiant Blood armor touching the blue globe of an Exploration Marker by Lake Lithanen, retail on the left and Pyreal on the right",
+      "order": 13,
+      "site": true,
+      "site_top": false,
+      "readme": null,
+      "world": "eor",
+      "camera": {
+        "block": "0x5EB8",
+        "cell": "0x5DB80039",
+        "fov": 90.07,
+        "x": -2.0,
+        "y": 11.3,
+        "z": 1.1,
+        "yaw": -2.13,
+        "pitch": 0.02
+      },
+      "time": 0.253,
+      "clock": 312311628.633368,
+      "weather": "clear",
+      "exposure": 0.75,
+      "scene": {
+        "frames": 60,
+        "bodies": [
+          {
+            "name": "marker",
+            "setup": "0x0200187F",
+            "at": [
+              0.965306,
+              8.55759
+            ],
+            "facing": 0,
+            "wake": "glowing",
+            "state": "60041C"
+          },
+          {
+            "name": "player",
+            "character": "male",
+            "at": [
+              0.965306,
+              9.507589999999999
+            ],
+            "facing": 180,
+            "motion": "Pickup15",
+            "time": 0.5,
+            "wear": [
+              "0x10000748,21,0.50",
+              "0x1000074C,21,0.50",
+              "0x10000747,21,0.50",
+              "0x10000745,21,0.50",
+              "0x1000074A,21,0.50",
+              "0x10000744,21,0.50",
+              "0x10000746,21,0.50",
+              "0x1000074B,21,0.50",
+              "0x10000749,21,0.50"
+            ]
+          }
+        ]
+      },
+      "captured": {
+        "date": "2026-12-27",
+        "commit": "6a6a3587",
+        "base_pack": "0.7.0"
+      }
+    },
+    {
+      "slug": "golem-chase",
+      "name": "Golem chase",
+      "caption": "A runner in Prismatic Shadow armor chased over the northern ice by a Glacial Golem Margrave and a crowd of penguins",
+      "alt": "A runner in Prismatic Shadow armor fleeing a towering ice golem with the sun behind it and penguins of many colors, retail on the left and Pyreal on the right",
+      "order": 14,
+      "site": true,
+      "site_top": false,
+      "readme": null,
+      "world": "eor",
+      "camera": {
+        "block": "0x48F2",
+        "cell": "0x48F20018",
+        "x": 71.229965,
+        "y": 188.96005,
+        "z": 1.55,
+        "yaw": -1.7204353,
+        "pitch": 0.095,
+        "fov": 75
+      },
+      "time": 0.265,
+      "clock": 312326868.633368,
+      "weather": "clear",
+      "exposure": 0.42,
+      "scene": {
+        "frames": 90,
+        "bodies": [
+          {
+            "name": "runner",
+            "character": "male",
+            "ahead": 5.0,
+            "right": 0.95,
+            "facing": 282.6,
+            "run": 4.0,
+            "motion": "RunForward",
+            "time": 1.8,
+            "wear": [
+              "0x10000850,9,0.50",
+              "0x1000084B,9,0.50",
+              "0x1000084F,9,0.50",
+              "0x1000084D,9,0.50",
+              "0x10000852,9,0.50",
+              "0x1000084C,9,0.50",
+              "0x1000084E,9,0.50",
+              "0x10000853,9,0.50",
+              "0x10000851,9,0.50"
+            ]
+          },
+          {
+            "name": "golem",
+            "setup": "0x02000BEC",
+            "motion_table": "0x09000081",
+            "scale": 1.75,
+            "ahead": 8.9,
+            "right": -1.4,
+            "facing": 253.7,
+            "run": 4.0,
+            "motion": "RunForward",
+            "time": 1.95,
+            "dress": [
+              "0x10000316,10,0.5,0x04001336"
+            ]
+          },
+          {
+            "name": "pen0",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.4,
+            "ahead": 7.8,
+            "right": -3.75,
+            "facing": 231.2,
+            "run": 4.0,
+            "motion": "RunForward",
+            "time": 1.5,
+            "dress": [
+              "0x10000599,13,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen1",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.3,
+            "ahead": 9.6,
+            "right": -3.0,
+            "facing": 246.1,
+            "run": 2.0,
+            "motion": "WalkForward",
+            "time": 1.7,
+            "dress": [
+              "0x10000599,14,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen2",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.3,
+            "ahead": 9.3,
+            "right": -5.75,
+            "facing": 232.8,
+            "run": 2.0,
+            "motion": "WalkForward",
+            "time": 1.9,
+            "dress": [
+              "0x10000599,61,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen3",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.3,
+            "ahead": 11.4,
+            "right": -6.0,
+            "facing": 240.7,
+            "run": 4.0,
+            "motion": "RunForward",
+            "time": 1.6,
+            "dress": [
+              "0x10000599,2,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen4",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.4,
+            "ahead": 9.4,
+            "right": 0.55,
+            "facing": 274.4,
+            "run": 4.0,
+            "motion": "RunForward",
+            "time": 1.55,
+            "dress": [
+              "0x10000599,8,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen5",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.4,
+            "ahead": 8.6,
+            "right": 2.3,
+            "facing": 295.0,
+            "run": 2.0,
+            "motion": "WalkForward",
+            "time": 1.6,
+            "dress": [
+              "0x10000599,2,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen6",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.4,
+            "ahead": 7.4,
+            "right": 3.25,
+            "facing": 313.6,
+            "run": 4.0,
+            "motion": "RunForward",
+            "time": 1.75,
+            "dress": [
+              "0x10000599,14,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen7",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.3,
+            "ahead": 11.4,
+            "right": 1.45,
+            "facing": 282.2,
+            "run": 2.0,
+            "motion": "WalkForward",
+            "time": 2.0,
+            "dress": [
+              "0x10000599,61,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen8",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.4,
+            "ahead": 9.6,
+            "right": 4.15,
+            "facing": 306.5,
+            "run": 2.0,
+            "motion": "WalkForward",
+            "time": 1.85,
+            "dress": [
+              "0x10000599,13,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen9",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.3,
+            "ahead": 8.2,
+            "right": 4.75,
+            "facing": 318.5,
+            "run": 4.0,
+            "motion": "RunForward",
+            "time": 1.5,
+            "dress": [
+              "0x10000599,39,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen10",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.4,
+            "ahead": 10.2,
+            "right": 6.3,
+            "facing": 315.3,
+            "run": 2.0,
+            "motion": "WalkForward",
+            "time": 1.65,
+            "dress": [
+              "0x10000599,8,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen11",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.3,
+            "ahead": 13.4,
+            "right": 4.75,
+            "facing": 298.1,
+            "run": 4.0,
+            "motion": "RunForward",
+            "time": 1.9,
+            "dress": [
+              "0x10000599,13,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen12",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 1.3,
+            "ahead": 15.0,
+            "right": 2.75,
+            "facing": 286.8,
+            "run": 2.0,
+            "motion": "WalkForward",
+            "time": 1.5,
+            "dress": [
+              "0x10000599,14,0.0,0x0400197C"
+            ]
+          },
+          {
+            "name": "pen13",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 2.4,
+            "ahead": 14.5,
+            "right": -5.6,
+            "facing": 250.9,
+            "run": 2.0,
+            "motion": "WalkForward",
+            "time": 1.8,
+            "dress": [
+              "0x100005D1,8,0.5,0x04001D43"
+            ]
+          },
+          {
+            "name": "pen14",
+            "setup": "0x02001252",
+            "motion_table": "0x0900017B",
+            "scale": 2.2,
+            "ahead": 14.5,
+            "right": 7.7,
+            "facing": 306.9,
+            "run": 2.0,
+            "motion": "WalkForward",
+            "time": 1.6,
+            "dress": [
+              "0x100005D1,2,0.5,0x04001D43"
+            ]
+          }
+        ]
+      },
+      "captured": {
+        "date": "2026-12-27",
+        "commit": "6a6a3587",
+        "base_pack": "0.7.0"
+      }
+    },
+    {
+      "slug": "storm-runner",
+      "name": "Thunderstorm",
+      "caption": "A runner in Olthoi Amuli armor caught in a thunderstorm south of Hebian-To, lightning striking in the distance",
+      "alt": "A runner in blue Olthoi Amuli armor crossing wet grass in the rain as lightning strikes in the distance, retail on the left and Pyreal on the right",
+      "order": 15,
+      "site": true,
+      "site_top": false,
+      "readme": null,
+      "world": "eor",
+      "camera": {
+        "block": "0xE64B",
+        "cell": "0xE64B003F",
+        "x": 178.5,
+        "y": 170.5,
+        "z": 33.35,
+        "yaw": -0.5235987755982988,
+        "pitch": 0.115,
+        "fov": 84
+      },
+      "time": 0.8,
+      "clock": 312395501.3896667,
+      "weather": "storm",
+      "exposure": 0.33,
+      "scene": {
+        "frames": 90,
+        "flags": [
+          "--rained",
+          "3600"
+        ],
+        "bodies": [
+          {
+            "name": "runner",
+            "character": "male",
+            "at": [
+              179.87,
+              175.48
+            ],
+            "facing": 125,
+            "motion": "RunForward",
+            "time": 1.6,
+            "wear": [
+              "0x1000072B,21,0.50",
+              "0x1000072C,21,0.50",
+              "0x10000716,21,0.50",
+              "0x100006F7,21,0.50",
+              "0x10000735,21,0.50"
+            ]
+          }
+        ]
+      },
+      "retail": {
+        "flags": [
+          "--day-group",
+          "3"
+        ]
+      },
+      "captured": {
+        "date": "2026-12-27",
+        "commit": "6a6a3587",
+        "base_pack": "0.7.0"
+      }
     }
   ]
 }

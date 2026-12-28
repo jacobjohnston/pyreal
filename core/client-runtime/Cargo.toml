@@ -68,6 +68,8 @@ serde_json.workspace = true
 flate2.workspace = true
 # served_pack.rs -- a world's art pack is checked against the SHA-256 its status names.
 sha2.workspace = true
+# ac_overlay/list.rs -- the signed list of servers that publish records (ECDSA secp256r1).
+ring.workspace = true
 thiserror.workspace = true
 # The runtime's progress lines, problems and frame-loop spans. A facade only: whoever runs the
 # runtime (the client, the headless binary) installs the subscriber that receives them.

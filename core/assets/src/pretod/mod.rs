@@ -28,7 +28,7 @@ pub struct ClassicPortal {
 #[derive(Clone)]
 enum Source {
     File(Arc<DatFile>),
-    Store(RetailDatStore),
+    Store(Box<RetailDatStore>),
 }
 
 impl fmt::Debug for ClassicPortal {
@@ -73,7 +73,7 @@ impl ClassicPortal {
             store.classic_files()
         }?;
         Some(Self {
-            source: Source::Store(older),
+            source: Source::Store(Box::new(older)),
         })
     }
 

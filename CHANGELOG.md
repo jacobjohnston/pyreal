@@ -7,6 +7,52 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-28
+
+### Added
+
+- You can keep a part of the HUD always on top, such as the shortcut bar, the vitals or the minimap. Open HUD Layout, click the two small squares in the corner of the part's box and save. The part is then drawn over your windows, and clicks on it go to the part.
+- Loot Pack, beside Loot All, takes everything out of one pack in an open chest or corpse. Click the pack on the left of the Loot window first, or right-click it.
+- A chest in your house, or a pack left on the ground, has the Tidy broom that your own packs have. It joins part stacks and sorts the items, in the chest or in the pack you are looking at. Right-click the chest to tidy it and all its packs together.
+- Deposit, in a chest in your house or a pack left on the ground, adds the items in your main pack to the stacks of the same item in the chest and its packs. What does not fit stays with you, and a line in the chat says how much. Items that are marked Keep or Junk, attuned or on a sell list stay with you too. Right-click one of your packs, or the chest, to deposit from your other packs.
+- Right-clicking the chest or a pack in the Loot window opens a menu of what you can do with it.
+- Pyreal reads the world data a server publishes for the AC Overlay client patch. On a server that takes part, such as Aelrynth, you see its own lands, dungeons and models. The data downloads while you play and is kept for the next time you log in. While a first download runs, the world around you reloads as new data arrives, at most once in ten seconds. Your installed game files are not changed.
+
+### Changed
+
+- @report now also says what the frame costs where you stand. It copies the report at once, as before. About a second later it adds a line with the milliseconds a frame takes on the graphics card and the processor, and the share each part of the picture has, such as sun shadows, grass and lighting. The chat names the five largest. The game runs a little slower while it measures. Copy Report in Exploration Mode does the same.
+- On DreamWeave, RynthSuite no longer stops when the server's Rynth setting is off. Dungeon patrols stay off in Threads, as before.
+- The biggest world events run more smoothly on all graphics settings. A message from the server now takes about the same work however many players, monsters and spells are around you.
+- Fast Weapon Swap now also applies when Auto-Combat changes one melee weapon for another, or one launcher for another that uses the same ammunition, as it does in RynthAi. The new weapon should be in hand sooner. You are in peace mode for a moment during the swap.
+- Effects Method on the Graphics tab chooses how smoke, steam, fire, liquid and clouds are drawn: Original, Enhanced or Volumetric. It takes the place of Volumetric Smoke, Living Flames and Cloud Detail. Enhanced draws these effects lit and drifting at a much lower cost, and is the choice on the Low, Medium and High presets. Old School and Very Low use Original, and Ultra uses Volumetric. The settings you had are carried over.
+- The Low preset uses Enhanced portals.
+- God Rays is gentler at all levels. High is what Medium was, Medium is what Low was, and Low is lighter still. God Rays now starts at Medium and the presets from Low to Ultra set it to Medium, which looks as Low did. A level you chose yourself keeps its name, so Low is now the lighter Low.
+- With Enhanced Spell Effects on and Effects Method on Enhanced or Volumetric, an Acid Stream flies as one body of green liquid in the shape of the original glob, and a slim trail of acid cloud streams behind it in place of its bubbles. The cloud glows green, churns, sinks a little and thins away within a second. On Volumetric the clouds of the nearest few bolts are drawn as the cloud round an acid Elemental is, and the other bolts' clouds are drawn as they are on Enhanced. The splash where a bolt lands is still drops of liquid. On Original, or with Enhanced Spell Effects off, the bolt is the original glob and its bubbles.
+- Frost Bolt's snowflakes are points of ice that sparkle, like the snow round a frost elemental. Half of them catch the light for a moment as they fly. With Enhanced Spell Effects off they are the snowflake pictures they were.
+- Frost Bolt's star glows evenly from inside its clear ice. The ball of white light in its middle is gone, and the bolt lights the ground and walls round it half as brightly.
+- The log sent with a bug report now says when another player disappears from your game and why, so a report about a friend you can't see tells more.
+- The base art pack is Enhanced Environment 0.7.1. Trees take less work to draw, and the ice round the Frozen Gearknight is clear.
+
+### Fixed
+
+- Patron, Monarch and Vassals chat are ready as soon as you enter the world, whenever someone on them is online. They used to stay grayed out until you opened the Allegiance window. They also open when your patron, monarch or a vassal logs in after you, or when you swear allegiance.
+- A bow, crossbow or atlatl with an elemental damage bonus now shows it in its item details, with its element, such as Elemental Damage Bonus: 12, Piercing. The line has the color of how good the bonus is. That color used to be on the Damage Bonus line.
+- Auto-Combat stops the attack on a monster that runs out of Monster Range, once it is past the distance the fight keeps it to (Disengage Range, or 3 meters past Monster Range). A melee character could go on charging after it, again and again with Automatically Repeat Attacks off.
+- On DreamWeave, a World Event that starts some way from a town, such as 18 clicks from Qalaba'r, is followed as one event with one notice. When the server gives no coordinates, the Activity card still says which town it is near.
+- On DreamWeave, the Dailies view tells the new rule for the Drift Tiers other than Drift Summoning. You can loot the next trophy 20 hours after the last one, and turn in a trophy at any time.
+- Golems and other monsters are no longer built from the wrong parts after you travel for a while. A golem's stones could turn into pieces of other places, with the wrong pictures, or into large walls that filled a dungeon's halls.
+- Pyreal no longer takes more and more memory as you travel. Since 0.6.1, many new pictures loading at once left memory behind that was never given back, so the game slowed down and stalled once the computer ran out, soonest on laptops and with several clients open.
+- A spell or an item dropped on a popped-out chat window or an open list no longer lands in the slot hidden under it.
+- A drag begun on a plugin's HUD goes on as it should when the pointer leaves the HUD. A list's scroll bar used to jump to the top, and a picture you drag could jump far away.
+- A character stuck on a route or a hunt now jumps forward to get over what is in its way, as RynthAi does. It used to jump straight up first, which got it nowhere. It still jumps straight up when a portal or a known trap is ahead.
+- With Effects Method on Enhanced or Volumetric, the white bursts of energy that rise in the Power Forges and by the Guardian Lair stones are bursts of crackling light, with sparks at their base. They were being drawn as columns of steam.
+- Those bursts of energy light the ground, the walls and the smoke around them in strong violet, as they did in the original game. Their light was a faint pale glow.
+- A Water Golem's water shows its roundness in dungeons, at night and from a distance, where it had looked like flat blue discs. Its water is shaded by the sun, the sky and the light of the room. Its glow from within is fainter and fades toward the edge of each drop. The sun's glint on it stays in view from far off.
+
+### Thanks
+
+- vicomte found why Pyreal took more and more memory and made the fix.
+
 ## [0.6.1] - 2026-12-27
 
 ### Added
@@ -3004,7 +3050,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.2
 [0.6.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.1
 [0.6.0]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.0
 [0.5.7]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.7

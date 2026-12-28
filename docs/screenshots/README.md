@@ -23,6 +23,10 @@ On the right is Pyreal on its Ultra preset, at a fixed exposure chosen for the s
 | Caulcano's lava at midnight, with fire elementals, a Magma Golem and a volcanic vent (`caulcano-creatures`) | [retail](caulcano-creatures-retail.jpg) | [Pyreal](caulcano-creatures-pyreal.jpg) | [both](caulcano-creatures-compare.jpg) |
 | The falls below Ithaenc Cathedral in the morning, with a rainbow in the spray (`waterfall-rainbow`) | [retail](waterfall-rainbow-retail.jpg) | [Pyreal](waterfall-rainbow-pyreal.jpg) | [both](waterfall-rainbow-compare.jpg) |
 | Pyre Minions and a Pyre Champion among the Graveyard's purple candles in the afternoon, Grave Rats behind them (`graveyard-candles`) | [retail](graveyard-candles-retail.jpg) | [Pyreal](graveyard-candles-pyreal.jpg) | [both](graveyard-candles-compare.jpg) |
+| A fighter in O-Yoroi armor and a mage casting Shock Wave against a Skeleton Noble weakened by Bludgeoning Vulnerability, near Lake Nemuel (`skeleton-fight`) | [retail](skeleton-fight-retail.jpg) | [Pyreal](skeleton-fight-pyreal.jpg) | [both](skeleton-fight-compare.jpg) |
+| A character in Radiant Blood armor touching a glowing Exploration Marker on the shore of Lake Lithanen in the morning (`exploration-marker`) | [retail](exploration-marker-retail.jpg) | [Pyreal](exploration-marker-pyreal.jpg) | [both](exploration-marker-compare.jpg) |
+| A runner in Prismatic Shadow armor chased over the northern ice by a Glacial Golem Margrave and a crowd of penguins (`golem-chase`) | [retail](golem-chase-retail.jpg) | [Pyreal](golem-chase-pyreal.jpg) | [both](golem-chase-compare.jpg) |
+| A runner in Olthoi Amuli armor caught in a thunderstorm south of Hebian-To, lightning striking in the distance (`storm-runner`) | [retail](storm-runner-retail.jpg) | [Pyreal](storm-runner-pyreal.jpg) | [both](storm-runner-compare.jpg) |
 <!-- shots: end -->
 
 ## Drawing the library
