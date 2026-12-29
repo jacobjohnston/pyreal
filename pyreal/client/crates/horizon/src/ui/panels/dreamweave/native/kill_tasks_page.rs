@@ -13,6 +13,10 @@ use crate::ui::Outcome;
 /// A row's button that shows the way to its NPC, and the one that stops showing it.
 pub const DIRECTIONS: &str = "Directions";
 pub const STOP: &str = "Stop";
+/// The button that puts the tasks back on the Activity card, while they are put away.
+pub const SHOW_ON_CARD: &str = "Show on Activity Card";
+const SHOW_ON_CARD_TIP: &str =
+    "Lists your kill tasks in progress on the Activity card again. You put them away with a right-click.";
 /// The groups, in their order.
 pub const GROUPS: [(&str, &[TaskState]); 5] = [
     ("Ready to Turn In", &[TaskState::Ready]),
@@ -25,6 +29,8 @@ pub const GROUPS: [(&str, &[TaskState]); 5] = [
 const HEAD: f32 = 26.0;
 const ROW: f32 = 48.0;
 const LEG: f32 = 17.0;
+/// The row under the list with the button for the Activity card.
+const CARD_ROW: f32 = 34.0;
 /// How long the task just asked for stays lit.
 const LIT_SECONDS: f64 = 8.0;
 
@@ -121,6 +127,21 @@ impl DreamWeave {
         let k = p.scale;
         self.kill_buttons.clear();
         let tasks = self.quests.kill_tasks.clone();
+        let server_now = self.quests.server_now(pg.state.wall);
+        let away = tasks.put_away && !tasks.active(server_now, 1).0.is_empty();
+        let mut r = r;
+        if away && pg.activity_card {
+            r.h -= CARD_ROW * k;
+            let w = kit::button_label_width(p, SHOW_ON_CARD) + 20.0 * k;
+            let b = Rect::new(r.right() - w, r.bottom() + 8.0 * k, w, 26.0 * k);
+            self.kill_buttons.push((String::new(), SHOW_ON_CARD, b));
+            if ctx.over_quiet(&b) {
+                self.tip = Some((SHOW_ON_CARD.to_owned(), vec![SHOW_ON_CARD_TIP.to_owned()]));
+            }
+            if kit::button(p, ctx, b, SHOW_ON_CARD, true) {
+                self.quests.kill_tasks.put_away = false;
+            }
+        }
         kit::well(p, r);
         if tasks.rows.is_empty() {
             p.text_in(&st.dim, r, Align::Centre, "You have no kill tasks.");

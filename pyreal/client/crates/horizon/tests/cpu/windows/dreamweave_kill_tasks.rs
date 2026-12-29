@@ -5,7 +5,9 @@ use pyreal_client_contract::UiRequest;
 use pyreal_client_model::server_feed::FeedMessage;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
-use pyreal_horizon::ui::panels::dreamweave::native::kill_tasks_page::{DIRECTIONS, STOP};
+use pyreal_horizon::ui::panels::dreamweave::native::kill_tasks_page::{
+    DIRECTIONS, SHOW_ON_CARD, STOP,
+};
 use pyreal_horizon::ui::panels::dreamweave::native::{KILL_TASKS_VIEW, PINS_VIEW, QUESTS_PAGE};
 use pyreal_horizon::ui::panels::dreamweave::quests::{
     nav_guide, nav_numbered, op, part_page, request, NAV_ROUTE, UPDATE,
@@ -404,6 +406,38 @@ fn the_activity_card_shows_the_tasks_in_progress_until_they_are_put_away() {
     assert_eq!(card(&h).len(), 6, "another is taken");
 }
 
+#[test]
+fn kill_tasks_put_away_come_back_to_the_card_from_their_view() {
+    let mut state = on();
+    push(&mut state, UPDATE, tasks(true, &SAMPLE));
+    let mut h = open(&state, KILL_TASKS_VIEW);
+    let offered = |h: &Harness| {
+        let all = &h.ui.windows.dreamweave.kill_buttons;
+        all.iter().any(|(_, l, _)| *l == SHOW_ON_CARD)
+    };
+    assert_eq!(card(&h).len(), 5);
+    assert!(!offered(&h), "nothing is put away");
+    let title = h.ui.hud.activity_drawn.texts[0].1;
+    h.move_to(title.x + 4.0, title.y + 4.0);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.input.pressed[1] = false;
+    h.frame(&state);
+    assert!(card(&h).is_empty() && offered(&h), "put away");
+    h.ui.options.awareness.activity_card = false;
+    h.frame(&state);
+    h.frame(&state);
+    assert!(!offered(&h), "the card is off");
+    h.ui.options.awareness.activity_card = true;
+    h.frame(&state);
+    h.frame(&state);
+    let b = button(&h, "", SHOW_ON_CARD);
+    assert!(click(&mut h, &state, b).is_empty(), "nothing is asked");
+    h.frame(&state);
+    assert_eq!(card(&h).len(), 5, "back on the card");
+    assert!(!offered(&h));
+}
+
 /// An instrument: the kill tasks, the offer, a step's parts and the card, into
 /// `<PYREAL_UI_SHOTS>/dreamweave-*.png`.
 #[test]
@@ -431,6 +465,17 @@ fn draw_the_kill_tasks_for_a_person_to_look_at() {
     push(&mut state, NAV_ROUTE, route(6, 1, &legs, 0));
     h.move_to(b.x - 300.0, b.y - 40.0);
     shot(&mut h, &state, "kill-tasks");
+    h.ui.windows.dreamweave.quests.kill_tasks.put_away = true;
+    h.frame(&state);
+    let b = button(&h, "", SHOW_ON_CARD);
+    h.move_to(b.x + 5.0, b.y + 5.0);
+    shot(&mut h, &state, "kill-tasks-put-away");
+    h.ui.windows.dreamweave.quests.kill_tasks.put_away = false;
+    h.frame(&state);
+    h.frame(&state);
+    let title = h.ui.hud.activity_drawn.texts[0].1;
+    h.move_to(title.x + 4.0, title.y + 4.0);
+    shot(&mut h, &state, "kill-tasks-card-tip");
     h.move_to(5.0, 5.0);
     push(&mut state, UPDATE, three_keys(1));
     h.ui.windows.dreamweave.quest_view = 0;

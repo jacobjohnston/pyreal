@@ -189,7 +189,8 @@ pub struct KillTasks {
     pub way: Option<Way>,
     /// A task the player just asked to track, for the window to show.
     pub asked: Option<String>,
-    /// The player put the Activity card's kill tasks away, until another is taken.
+    /// The player put the Activity card's kill tasks away, until another is taken or they are
+    /// shown on it again from their view.
     pub put_away: bool,
     /// The rows of a whole list come so far, with the time and the number of its parts and the
     /// part due next.

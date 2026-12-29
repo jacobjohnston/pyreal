@@ -474,6 +474,9 @@ impl DreamWeave {
             if let Some(icon) = it.icon.and_then(|d| p.art.ac_icon(d)) {
                 p.sprite(&icon, icon_r, 0xFFFF_FFFF);
             }
+            if let Some(mark) = self.mule.marks.get(pyreal_primitives::ObjectId(it.id)) {
+                crate::ui::panels::items::row_badge(p, icon_r, mark);
+            }
             let cw = 64.0 * k;
             let count = Rect::new(rows.right() - bar - cw - 8.0 * k, y + 5.0 * k, cw, 16.0 * k);
             if it.count > 1 {

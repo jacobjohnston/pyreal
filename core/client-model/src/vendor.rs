@@ -61,6 +61,9 @@ pub struct ItemProfile {
 
 use pyreal_rules::vendor::*;
 
+mod deliveries;
+pub use deliveries::{Deliveries, Delivery};
+
 /// The value of one of `pwd`: a stack's value is the whole stack's.
 #[must_use]
 pub fn unit_value(pwd: &PublicWeenieDesc) -> i32 {
@@ -263,12 +266,24 @@ pub struct Shop {
 /// failure, and no list; a refused one is the same with no items. The items are the difference.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CountedBuy {
-    /// The rows bought from: the row, its class and how many were asked for.
-    pub rows: Vec<(ObjectId, u32, i32)>,
+    pub rows: Vec<BoughtRow>,
+    /// What the player had when it was sent, which it did not bring.
+    pub owned: std::collections::BTreeSet<ObjectId>,
     /// The items the server put in the pack since the purchase before this one was answered.
     pub received: Vec<ObjectId>,
     /// The vendor's list came while this was the oldest.
     pub listed: bool,
+}
+
+/// A row bought from.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BoughtRow {
+    pub item: ObjectId,
+    pub wcid: u32,
+    /// Its name without the count.
+    pub name: String,
+    /// How many were asked for.
+    pub amount: i32,
 }
 
 /// A purchase in the vendor's alternate currency the server has not yet answered.
@@ -720,12 +735,13 @@ impl crate::world::World {
             Default::default()
         };
         let (pending_spend, profile_spent) = self.answer_pending_spend(m.merchant_id);
+        self.finish_listed_buy();
         let mut counted_buys = std::mem::take(&mut self.shop.counted_buys);
         if !same_vendor {
-            counted_buys.clear();
-        }
-        if counted_buys.front().is_some_and(|b| b.listed) {
-            counted_buys.pop_front();
+            // The shop was closed first: what came was still bought.
+            for buy in std::mem::take(&mut counted_buys) {
+                self.deliver(buy);
+            }
         }
         if let Some(oldest) = counted_buys.front_mut() {
             oldest.listed = true;
@@ -907,6 +923,8 @@ impl crate::world::World {
         self.shop = Shop {
             total_value: self.shop.total_value,
             pending_spend: self.shop.pending_spend,
+            // One sent just before still brings its items.
+            counted_buys: std::mem::take(&mut self.shop.counted_buys),
             ..Shop::default()
         };
         out.emit(crate::Notice::CloseVendor);
@@ -2129,20 +2147,26 @@ impl crate::world::World {
 
     /// Remember a purchase of rows the vendor counts until the server answers it.
     fn note_counted_buy(&mut self, requested: &[(ObjectId, i32)]) {
-        let mut rows: Vec<(ObjectId, u32, i32)> = Vec::new();
+        let mut rows: Vec<BoughtRow> = Vec::new();
         for &(id, amount) in requested {
             let Some(row) = self.shop.stock_item(id).filter(|row| row.amount != -1) else {
                 continue;
             };
-            let wcid = row.pwd.wcid;
-            match rows.iter_mut().find(|(item, ..)| *item == id) {
-                Some((_, _, asked)) => *asked += amount,
-                None => rows.push((id, wcid, amount)),
+            match rows.iter_mut().find(|r| r.item == id) {
+                Some(r) => r.amount += amount,
+                None => rows.push(BoughtRow {
+                    item: id,
+                    wcid: row.pwd.wcid,
+                    name: deliveries::bare(&row.pwd.name).to_owned(),
+                    amount,
+                }),
             }
         }
         if !rows.is_empty() {
+            let owned = self.owned_items();
             self.shop.counted_buys.push_back(CountedBuy {
                 rows,
+                owned,
                 ..CountedBuy::default()
             });
         }
@@ -2165,6 +2189,7 @@ impl crate::world::World {
             return;
         };
         if !buy.received.is_empty() {
+            self.deliver(buy.clone());
             self.shop.uncounted.push(buy);
             self.count_bought_items();
         }
@@ -2185,19 +2210,19 @@ impl crate::world::World {
                 self.shop.uncounted.push(buy);
                 continue;
             };
-            for &(item, wcid, amount) in &buy.rows {
+            for row in &buy.rows {
                 // The Mule hands over all of a purchase or none of it, so a class short of what
                 // was asked for came from somewhere else.
-                let came: i64 = known.iter().filter(|k| k.0 == wcid).map(|k| k.1).sum();
+                let came: i64 = known.iter().filter(|k| k.0 == row.wcid).map(|k| k.1).sum();
                 let asked: i64 = buy
                     .rows
                     .iter()
-                    .filter(|r| r.1 == wcid)
-                    .map(|r| i64::from(r.2))
+                    .filter(|r| r.wcid == row.wcid)
+                    .map(|r| i64::from(r.amount))
                     .sum();
                 if came >= asked {
-                    self.take_from_stock(item, amount);
-                    self.take_from_buy_list(item, amount);
+                    self.take_from_stock(row.item, row.amount);
+                    self.take_from_buy_list(row.item, row.amount);
                 }
             }
             self.prune_vendor_basket_descriptions();
@@ -2286,11 +2311,18 @@ impl crate::world::World {
         }
     }
 
+    /// The oldest purchase is over, once the vendor's list came while it was.
+    fn finish_listed_buy(&mut self) {
+        if self.shop.counted_buys.front().is_some_and(|b| b.listed) {
+            if let Some(buy) = self.shop.counted_buys.pop_front() {
+                self.deliver(buy);
+            }
+        }
+    }
+
     /// End an unsuccessful request without treating a generic acknowledgement as delivery.
     pub fn vendor_use_done(&mut self, error: u32) {
-        if self.shop.counted_buys.front().is_some_and(|b| b.listed) {
-            self.shop.counted_buys.pop_front();
-        }
+        self.finish_listed_buy();
         let refreshed = match &self.shop.pending_transaction {
             Some(
                 PendingTransaction::Buy { refreshed, .. }
@@ -2340,6 +2372,7 @@ impl crate::world::World {
         if !self.shop.uncounted.is_empty() {
             self.count_bought_items();
         }
+        self.settle_deliveries();
         let Some(mut transaction) = self.shop.pending_transaction.take() else {
             return;
         };

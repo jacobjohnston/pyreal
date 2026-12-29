@@ -4729,7 +4729,7 @@
    "name": "Show Activity Card",
    "plugin": "Pyreal",
    "group": "HUD",
-   "summary": "A card under the radar with where your Thread or a World Event stands: monsters killed, the boss, entries left on your gem, the time left and the reward to claim.",
+   "summary": "A card under the radar with where your Thread or a World Event stands: monsters killed, the boss, entries left on your gem, the time left and the reward to claim. It lists your kill tasks in progress too. Right-click them to put them away, and choose Show on Activity Card under DreamWeave > Quests > Kill Tasks to bring them back.",
    "where": [
     "Menu bar System > Settings > Interface > Server Specific Interfaces > Show Activity Card"
    ],
@@ -4740,6 +4740,7 @@
    "keywords": [
     "thread",
     "thread gem",
+    "kill tasks",
     "monsters killed",
     "boss",
     "entries",

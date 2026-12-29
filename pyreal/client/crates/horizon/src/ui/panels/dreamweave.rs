@@ -22,6 +22,7 @@ pub mod links;
 pub mod market;
 pub mod market_item;
 pub mod mule;
+pub mod mule_marks;
 pub mod native;
 pub mod pins;
 pub mod quests;
@@ -76,7 +77,10 @@ pub const SWEEP_GAP: f64 = 6.0;
 pub const QUEST_GIVE_UP: f64 = 20.0;
 
 /// The vendor open now when it is the account's own storage.
-fn account_storage(dw: &DreamWeave, state: &GameState) -> Option<pyreal_primitives::ObjectId> {
+pub(super) fn account_storage(
+    dw: &DreamWeave,
+    state: &GameState,
+) -> Option<pyreal_primitives::ObjectId> {
     let m = &dw.mule;
     let vendor = state.shop.as_ref()?.vendor?;
     (m.open.as_deref().is_some_and(|o| ours(state, o)) && m.open_id == Some(vendor.0))
@@ -138,6 +142,19 @@ pub fn realm_notice(state: &GameState, line: &ChatLine) -> bool {
 }
 
 impl DreamWeave {
+    /// The marks on the mule, read when their file changes and as the account's storage opens.
+    fn follow_mule_marks(&mut self, state: &GameState) {
+        if self.who.is_empty() {
+            return;
+        }
+        let open = account_storage(self, state).is_some();
+        let opened = open && !std::mem::replace(&mut self.storage_open, open);
+        self.storage_open = open;
+        if self.mule.marks.check(state.wall, opened) {
+            self.mule.settle_marks();
+        }
+    }
+
     /// The words the chat shows for `line` in place of the server's: DreamWeave's earned-stamp
     /// line told plainly ([`quests::earned_told`]).
     #[must_use]
@@ -331,6 +348,8 @@ pub struct DreamWeave {
     /// The server told where the character is without being asked, so it is not asked again.
     realm_told: bool,
     vendor_open: bool,
+    /// The account's own storage was open last frame.
+    storage_open: bool,
     /// Where the readings are kept for the next login.
     cache: cache::Cache,
     /// The quest catalog was asked for this login, with the hash of the one kept.
@@ -925,6 +944,11 @@ impl Windows {
             self.dreamweave.vendor_opened(vendor);
         }
         self.dreamweave.vendor_open = state.shop.is_some();
+        self.dreamweave.follow_mule_marks(state);
+        self.dreamweave
+            .mule
+            .marks
+            .carry_over(state, &mut self.marks);
         if state.shop.is_none() {
             self.dreamweave.mule.open = None;
             self.dreamweave.mule.open_id = None;
@@ -1009,7 +1033,9 @@ impl Windows {
         // What the storage's rows' assessments show is kept, to show while it is closed.
         if account_storage(dw, state).is_some() {
             for a in &state.appraised {
-                dw.mule.note_detail(a, state.wall);
+                if dw.mule.note_detail(a, state.wall) {
+                    dw.mule.settle_marks();
+                }
             }
         }
         // The account's storage open: each of its rows is assessed again once a login.
@@ -1241,6 +1267,8 @@ impl Windows {
             now: ctx.time,
             typing: &mut self.typing_field,
             luminance,
+            activity_card: self.options_page.awareness.activity_card
+                && state.allows_feature(crate::ui::activity::FEATURE),
         };
         // The Mods page reads the assessments, which the windows hold.
         if let Some(area) = self.dreamweave.native(p, ctx, body, page, out) {

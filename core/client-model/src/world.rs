@@ -245,6 +245,8 @@ pub struct World {
     ///
     /// Stack quantity selection and the two vendor-use guards read it. See [`crate::vendor::Shop`].
     pub shop: crate::vendor::Shop,
+    /// The items bought from a player's own storage, with their rows.
+    pub(crate) deliveries: crate::vendor::Deliveries,
     /// Shared stack quantity used by inventory actions and both toolbars.
     pub split: crate::inventory::SplitState,
     pub(crate) split_selection: Option<ObjectId>,
@@ -419,6 +421,7 @@ impl World {
             ai_fellows: Vec::new(),
             trade: crate::trade::TradeSystem::default(),
             shop: crate::vendor::Shop::default(),
+            deliveries: crate::vendor::Deliveries::default(),
             split: crate::inventory::SplitState::default(),
             split_selection: None,
             split_aim: None,

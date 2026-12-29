@@ -303,3 +303,91 @@ fn an_item_described_after_the_answer_is_still_taken_off_once() {
     done(&mut c);
     assert_eq!(shown(&c), a_row("Mana Scarab (285 in vault)", 285));
 }
+
+/// The items delivered, each with its row.
+fn delivered(c: &HeadlessClient) -> Vec<(ObjectId, u32)> {
+    let all = c.view().world().deliveries();
+    all.iter().map(|d| (d.row, d.item.0)).collect()
+}
+
+#[test]
+fn each_item_bought_is_known_by_its_row_whichever_way_the_server_answers() {
+    // Some left, with no list; then the last of a row, with one.
+    let mut c = at_the_mule(vec![scarabs(105), salvage(1)]);
+    buy(&mut c, SCARABS, 5);
+    give(&mut c, FIRST_BOUGHT, SCARAB_CLASS, 5);
+    assert!(delivered(&c).is_empty(), "not before the answer");
+    no_list(&mut c);
+    assert_eq!(delivered(&c), [(SCARABS, FIRST_BOUGHT)]);
+    buy(&mut c, SALVAGE, 1);
+    give(&mut c, FIRST_BOUGHT + 1, SALVAGE_CLASS, 1);
+    c.when(Inbound::message(&list(vec![scarabs(100)])));
+    done(&mut c);
+    let both = [(SCARABS, FIRST_BOUGHT), (SALVAGE, FIRST_BOUGHT + 1)];
+    assert_eq!(delivered(&c), both);
+    // A refused one brings nothing, and neither does something looted since.
+    buy(&mut c, SCARABS, 5);
+    no_list(&mut c);
+    give(&mut c, FIRST_BOUGHT + 2, SCARAB_CLASS, 5);
+    done(&mut c);
+    assert_eq!(delivered(&c), both);
+}
+
+#[test]
+fn buy_all_gives_each_row_its_own_items_in_the_order_asked() {
+    // Two rows of one class and name: the server hands them over in the order of the list.
+    const OTHER: ObjectId = ObjectId(0x8000_0103);
+    let boots = |id| row(id, SALVAGE_CLASS, "Steel Toe Boots", 1, 0);
+    let mut c = at_the_mule(vec![boots(SALVAGE), scarabs(300), boots(OTHER)]);
+    for (item, split) in [(OTHER, 1), (SCARABS, 100), (SCARABS, 50), (SALVAGE, 1)] {
+        c.when(Player::ui(UiRequest::VendorAddToBuyList { item, split }));
+    }
+    c.when(Player::ui(UiRequest::VendorBuyAll));
+    give(&mut c, FIRST_BOUGHT, SALVAGE_CLASS, 1);
+    give(&mut c, FIRST_BOUGHT + 1, SCARAB_CLASS, 100);
+    give(&mut c, FIRST_BOUGHT + 2, SCARAB_CLASS, 50);
+    // One of another class came from somewhere else.
+    give(&mut c, FIRST_BOUGHT + 3, 7, 1);
+    give(&mut c, FIRST_BOUGHT + 4, SALVAGE_CLASS, 1);
+    no_list(&mut c);
+    assert_eq!(
+        delivered(&c),
+        [
+            (OTHER, FIRST_BOUGHT),
+            (SCARABS, FIRST_BOUGHT + 1),
+            (SCARABS, FIRST_BOUGHT + 2),
+            (SALVAGE, FIRST_BOUGHT + 4),
+        ]
+    );
+}
+
+#[test]
+fn an_item_moved_between_packs_during_a_purchase_is_not_taken_for_it() {
+    let mut c = at_the_mule(vec![scarabs(300)]);
+    give(&mut c, FIRST_BOUGHT, SCARAB_CLASS, 5);
+    buy(&mut c, SCARABS, 5);
+    into_the_pack(&mut c, FIRST_BOUGHT);
+    give(&mut c, FIRST_BOUGHT + 1, SCARAB_CLASS, 5);
+    no_list(&mut c);
+    assert_eq!(delivered(&c), [(SCARABS, FIRST_BOUGHT + 1)]);
+}
+
+#[test]
+fn an_item_described_late_or_after_the_shop_closed_is_still_known_by_its_row() {
+    let mut c = at_the_mule(vec![scarabs(300)]);
+    buy(&mut c, SCARABS, 5);
+    into_the_pack(&mut c, FIRST_BOUGHT);
+    no_list(&mut c);
+    assert!(delivered(&c).is_empty(), "nothing is known of it yet");
+    describe(&mut c, FIRST_BOUGHT, SCARAB_CLASS, 5);
+    done(&mut c);
+    assert_eq!(delivered(&c), [(SCARABS, FIRST_BOUGHT)]);
+
+    buy(&mut c, SCARABS, 5);
+    c.when(Player::ui(UiRequest::VendorClose));
+    assert!(!c.view().world().shop.is_open());
+    give(&mut c, FIRST_BOUGHT + 1, SCARAB_CLASS, 5);
+    no_list(&mut c);
+    let both = [(SCARABS, FIRST_BOUGHT), (SCARABS, FIRST_BOUGHT + 1)];
+    assert_eq!(delivered(&c), both);
+}

@@ -80,6 +80,14 @@ fn mark_badge(p: &mut Painter<'_>, r: Rect, right: f32, mark: super::marks::Mark
     mark_glyph(p, Rect::new(right - side, r.y + 3.0 * k, side, side), mark);
 }
 
+/// A mark at the top right of an item's picture in a list's row, as large against it as
+/// on a tile.
+pub(super) fn row_badge(p: &mut Painter<'_>, icon: Rect, mark: super::marks::Mark) {
+    let side = (icon.w * 14.0 / 32.0).round();
+    let r = Rect::new(icon.right() + p.scale - side, icon.y + p.scale, side, side);
+    mark_glyph(p, r, mark);
+}
+
 impl Windows {
     /// One item tile: drawn as the game composes it, and answering the pointer as its lists do.
     pub(super) fn item_tile(

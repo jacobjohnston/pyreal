@@ -16,6 +16,8 @@ use pyreal_client_contract::UiRequest;
 use pyreal_presentation::vendor as retail;
 use pyreal_primitives::ObjectId;
 
+use super::dreamweave::account_storage;
+use super::marks::Mark;
 use super::{WindowId, Windows};
 use crate::art::Family;
 use crate::draw::{Rect, WHITE};
@@ -74,6 +76,8 @@ struct Row {
     count: String,
     of: String,
     right: String,
+    /// The mark on an item of the account's mule.
+    mark: Option<Mark>,
 }
 
 /// `currency` is the vendor's for a row it sells, `None` for a row it buys in pyreals.
@@ -89,6 +93,7 @@ fn shop_row(r: &ShopRow, currency: Option<&ShopCurrency>) -> Row {
         count: String::new(),
         of: String::new(),
         right: retail::amount(r.price, currency),
+        mark: None,
     }
 }
 
@@ -134,6 +139,7 @@ fn trade_row(r: &TradeRow) -> Row {
         },
         of: String::new(),
         right: String::new(),
+        mark: None,
     }
 }
 
@@ -223,6 +229,9 @@ fn list(
         // The chosen row's picture glows as a selected tile does.
         if let Some((_, pulse)) = selected.filter(|_| on) {
             kit::select_glow(p, icon_r, pulse, 1.0);
+        }
+        if let Some(mark) = row.mark {
+            super::items::row_badge(p, icon_r, mark);
         }
         // The name stops short of the price, which a vendor's own currency makes long.
         let name_x = icon_r.right() + 8.0 * k;
@@ -579,7 +588,15 @@ impl Windows {
                 out.requests
                     .push(UiRequest::VendorSetObjectStackSize { item, size });
             }
-            let rows: Vec<Row> = stock.iter().map(|r| shop_row(r, currency)).collect();
+            // Marks show on the account's own mule alone.
+            let dw = &self.dreamweave;
+            let own_mule = self.on_dreamweave && account_storage(dw, state).is_some();
+            let mule_row = |r: &ShopRow| Row {
+                mark: dw.mule.marks.get(r.item).filter(|_| own_mule),
+                ..shop_row(r, currency)
+            };
+            let rows: Vec<Row> = stock.iter().map(|r| mule_row(r)).collect();
+            let basket: Vec<Row> = shop.buy_list.iter().map(mule_row).collect();
             let list_area = Rect::new(left.x, left.y + 30.0 * k, left.w, left.h - 30.0 * k);
             let Pressed {
                 clicked,
@@ -710,6 +727,13 @@ impl Windows {
                         .push(UiRequest::VendorAddToBuyList { item, split });
                 }
             }
+            // Keep and Junk for the mule's items, as over the pack.
+            if own_mule {
+                let keep = Rect::new(left.x + 2.0 * bw + 36.0 * k, by, 34.0 * k, 28.0 * k);
+                let junk = keep.offset(38.0 * k, 0.0);
+                self.mule_mark_button(p, ctx, state, keep, Mark::Keep);
+                self.mule_mark_button(p, ctx, state, junk, Mark::Junk);
+            }
             // The basket.
             p.text(&dim, right.x, right.y - 20.0 * k, "Shopping list");
             let mut heading_right = right.right();
@@ -740,11 +764,6 @@ impl Windows {
                     self.tip = Some((FILL_COMPONENTS.into(), vec![FILL_COMPONENTS_TIP.into()]));
                 }
             }
-            let basket: Vec<Row> = shop
-                .buy_list
-                .iter()
-                .map(|r| shop_row(r, currency))
-                .collect();
             let pressed = list(
                 p,
                 ctx,

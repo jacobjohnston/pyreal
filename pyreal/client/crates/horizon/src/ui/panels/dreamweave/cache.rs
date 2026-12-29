@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{abilities, boards, catalog, mule, DreamWeave};
+use super::{abilities, boards, catalog, mule, mule_marks, DreamWeave};
 
 /// How often what changed is written, in seconds.
 pub const EVERY: u64 = 5;
@@ -110,6 +110,9 @@ pub struct SavedMule {
     pub duels: Option<mule::Duels>,
     /// What each row's assessment showed, by its id.
     pub details: BTreeMap<u32, mule::Detail>,
+    /// What tells each item marked in [`super::mule_marks`] again, by the id in its file.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub marked: BTreeMap<u32, u64>,
 }
 
 /// The character's backup's part: the account's mule and the mules shared with the character.
@@ -264,6 +267,7 @@ impl DreamWeave {
             status_seen: m.status_seen,
             duels: m.duels,
             details: m.details.clone(),
+            marked: m.marks.looks.clone(),
         }
     }
 
@@ -283,6 +287,7 @@ impl DreamWeave {
         m.status_seen = s.status_seen;
         m.duels = s.duels;
         m.details = s.details;
+        m.marks.looks = s.marked;
     }
 
     /// The mule as the character's backup keeps it.
@@ -306,6 +311,7 @@ impl DreamWeave {
         mule.saved_at = self.cache.mule_saved_at;
         // The backup has the items' assessments whole.
         mule.details.clear();
+        mule.marked.clear();
         mule.duels = None;
         Some(self.backup_part(&mule))
     }
@@ -373,6 +379,10 @@ impl DreamWeave {
             self.restore_mule(s);
             self.cache.last_mule = self.to_saved_mule();
         }
+        let looks = std::mem::take(&mut self.mule.marks.looks);
+        let marks_path = dir.map(|d| d.join(mule_marks::file_name(address, &owner)));
+        self.mule.marks.load(marks_path, looks);
+        self.mule.settle_marks();
         self.cache.mule_path = mule_path;
         self.cache.character = name.to_owned();
         self.cache.part_due = self.to_saved_mule() != empty;

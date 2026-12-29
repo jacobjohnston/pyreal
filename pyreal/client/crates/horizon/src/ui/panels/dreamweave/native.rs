@@ -124,6 +124,8 @@ pub struct Page<'a> {
     pub typing: &'a mut u32,
     /// Luminance earned this session and per hour, from the Experience Tracker's numbers.
     pub luminance: Option<(u64, Option<f64>)>,
+    /// The Activity card is on, so kill tasks put away from it can come back.
+    pub activity_card: bool,
 }
 
 impl DreamWeave {

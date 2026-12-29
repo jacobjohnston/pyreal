@@ -424,6 +424,14 @@ impl Refresh {
         out.watch_appraisals.extend(self.watched.iter().copied());
     }
 
+    /// Assess the rows `ids` before the others that wait.
+    pub fn first(&mut self, ids: &std::collections::BTreeSet<u32>) {
+        if !ids.is_empty() {
+            let rows = self.queued.make_contiguous();
+            rows.sort_by_key(|id| !ids.contains(&id.0));
+        }
+    }
+
     /// How many rows wait to be assessed.
     #[must_use]
     pub fn waiting(&self) -> usize {
@@ -718,6 +726,8 @@ pub struct Mule {
     pub refresh: Refresh,
     /// What each row's assessment showed, by its id.
     pub details: std::collections::BTreeMap<u32, Detail>,
+    /// The Keep and Junk marks on what it holds.
+    pub marks: super::mule_marks::MuleMarks,
     /// The row of the inventory whose kept details the pointer is on this frame.
     pub hovered: Option<u32>,
     /// The storage's rows waiting to hold for [`SETTLE`], and since when.
@@ -1148,7 +1158,27 @@ impl Mule {
         self.items = Some(items);
         self.live = true;
         self.seen_at = Some(wall);
+        self.settle_marks();
         true
+    }
+
+    /// Work out again which rows are marked. Those only their assessment can tell of are assessed
+    /// first.
+    pub fn settle_marks(&mut self) {
+        let items = self.items.as_deref().unwrap_or_default();
+        let unsure = self.marks.settle(items, &self.details);
+        self.refresh.first(&unsure);
+    }
+
+    /// Put `mark` on the row `id`, or take it off when the row has it.
+    pub fn toggle_mark(&mut self, id: u32, mark: crate::ui::panels::marks::Mark) {
+        let Some(it) = self.stored(id).cloned() else {
+            return;
+        };
+        let new = (self.marks.get(pyreal_primitives::ObjectId(id)) != Some(mark)).then_some(mark);
+        if self.marks.put(&it, self.details.get(&id), new) {
+            self.settle_marks();
+        }
     }
 
     /// The row `id` of what the mule holds.
@@ -1165,20 +1195,21 @@ impl Mule {
         self.details.get(&id).filter(|d| bare(&d.name) == name)
     }
 
-    /// An assessment of a row of the open storage, at `wall`: what it shows is kept.
-    pub fn note_detail(&mut self, a: &crate::ui::appraisals::Appraised, wall: u64) {
+    /// An assessment of a row of the open storage, at `wall`: what it shows is kept. Whether it
+    /// changed.
+    pub fn note_detail(&mut self, a: &crate::ui::appraisals::Appraised, wall: u64) -> bool {
         if !a.success {
-            return;
+            return false;
         }
         let Some(name) = self.stored(a.id.0).map(|s| s.name.clone()) else {
-            return;
+            return false;
         };
         let (title, lines, pieces) = crate::ui::panels::item_tip::kept_detail(a);
         let same = self.details.get(&a.id.0).is_some_and(|d| {
             d.name == name && d.title == title && d.lines == lines && d.pieces == pieces
         });
         if same {
-            return;
+            return false;
         }
         self.details.insert(
             a.id.0,
@@ -1190,6 +1221,7 @@ impl Mule {
                 assessed_at: wall,
             },
         );
+        true
     }
 
     /// Send `command` when DreamWeave's wait has passed.

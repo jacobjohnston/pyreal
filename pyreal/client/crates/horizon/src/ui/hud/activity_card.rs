@@ -44,7 +44,10 @@ const URGENT: u32 = 0xFFFF_6A5A;
 
 /// The tooltip of a section's title.
 const EVENT_TIP: &str = "Right-click to put this event away.";
-const TASKS_TIP: &str = "Right-click to put your kill tasks away until you take another.";
+const TASKS_TIP: [&str; 2] = [
+    "Right-click to put your kill tasks away until you take another.",
+    "To bring them back sooner, open the DreamWeave window's Quests page and choose Show on Activity Card under Kill Tasks.",
+];
 
 /// What the card drew this frame.
 #[derive(Debug, Default)]
@@ -176,8 +179,9 @@ impl Hud {
             let event = section.kind == Kind::Event && self.activity.event.is_some();
             let tasks = section.kind == Kind::KillTasks;
             if (event || tasks) && ctx.over(&title) {
-                let says = if tasks { TASKS_TIP } else { EVENT_TIP };
-                tip = Some((section.title.clone(), vec![says.to_owned()]));
+                let says: &[&str] = if tasks { &TASKS_TIP } else { &[EVENT_TIP] };
+                let says = says.iter().map(|s| (*s).to_owned()).collect();
+                tip = Some((section.title.clone(), says));
             }
             let mut y = top + CARD_HEAD * k;
             if let Some(about) = &section.about {
