@@ -199,7 +199,7 @@ impl Particles {
     #[must_use]
     pub fn setup_lamps(&self, driver: &MotionDriver, mut lamps: Vec<Lamp>) -> Vec<Lamp> {
         // A portal drawn as a vortex carries its own light ([`crate::gates::lamp`]).
-        if self.portals && crate::gates::is_portal(driver) {
+        if self.portals && crate::gates::is_portal(driver) || self.disc(driver).is_some() {
             lamps.clear();
             return lamps;
         }

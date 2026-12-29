@@ -620,6 +620,9 @@ pub struct Particles {
     /// Particles of emitters the engine does not step (the client's own objects'), gathered for
     /// the next frame by [`Self::gather`]; drawn with the hosts' and emptied by the frame.
     pub external: Vec<Drawn>,
+    /// The swirls worn as bodies gathered for the next frame ([`Self::gather`]), drawn as portals
+    /// ([`crate::gates::stacked`]) and emptied by the frame.
+    pub discs: Vec<crate::gates::Worn>,
     /// The jets of the client's fountains gathered for the next frame ([`Self::gather`]), drawn
     /// with the hosts' ([`crate::fountains::frame_jets`]) and emptied by the frame.
     pub body_jets: Vec<crate::fountains::BodyJets>,
@@ -798,6 +801,7 @@ impl Default for Particles {
             portal_colours: HashMap::new(),
             detail: 1.0,
             external: Vec::new(),
+            discs: Vec::new(),
             body_jets: Vec::new(),
             gathered: 0,
             bodies: HashMap::new(),
@@ -1465,6 +1469,50 @@ impl Particles {
         }
     }
 
+    /// The swirl `driver` wears that is drawn as a portal, its own model left out.
+    #[must_use]
+    pub fn disc(&self, driver: &MotionDriver) -> Option<crate::gates::Disc> {
+        (self.on && self.portals)
+            .then(|| crate::gates::disc_of(driver))
+            .flatten()
+    }
+
+    /// Notes the swirl `driver` wears for the next frame's portals.
+    fn note_disc(&mut self, driver: &MotionDriver, cell: u32, offset: Vec3) {
+        let Some(mut disc) = self.disc(driver) else {
+            return;
+        };
+        let look = crate::gates::look_of(&*driver.assets, DataId(disc.script), |id| {
+            self.sprites
+                .get(&id)
+                .map(|s| s.as_ref().map(|s| (s.colour, s.half)))
+        });
+        disc.centre += offset;
+        self.discs.extend(look.map(|look| crate::gates::Worn {
+            disc,
+            look,
+            cell,
+            width: self.show.width(),
+            shown: self.show.shown() * self.glow * disc.seen,
+            light: self.show.light() * self.glow * disc.seen,
+        }));
+    }
+
+    /// The portals the gathered swirls make, seen from `eye`, and their lamps.
+    fn stand_discs(&mut self, eye: Vec3) {
+        for (g, w) in crate::gates::stacked(std::mem::take(&mut self.discs)) {
+            let (clock, air, group) = (self.clock, self.air, self.gathered);
+            self.external.extend(crate::gates::drawn(
+                &g, w.cell, eye, clock, air, w.shown, group,
+            ));
+            let lit = w.lit();
+            if lit > 0.0 {
+                self.glow_lamps.push(crate::gates::lamp(&g, w.cell, lit));
+            }
+            self.gathered += 1;
+        }
+    }
+
     /// The colour of a portal of `setup` as last drawn, if one has been.
     #[must_use]
     pub fn portal_colour(&self, setup: u32) -> Option<Vec3> {
@@ -1548,6 +1596,7 @@ impl Particles {
     /// space), so it isn't piled into the next one.
     pub fn forget_gathered(&mut self) {
         self.external.clear();
+        self.discs.clear();
         self.glow_lamps.clear();
         self.fires.clear();
         self.body_jets.clear();
@@ -1585,6 +1634,7 @@ impl Particles {
         let struck: Option<std::collections::HashSet<u32>> =
             self.unseen.then(|| self.strikes.keys().copied().collect());
         let (jets, embers) = (self.body_jets.len(), self.embers.len());
+        self.note_disc(driver, cell, offset);
         self.gather_whole(driver, cell, offset, eye, shadow, held, pools);
         if let Some(struck) = struck {
             // Only its lamps are kept.
@@ -2745,6 +2795,7 @@ impl Particles {
                 }
             }
         }
+        self.stand_discs(eye);
         self.hoops(eye, planes);
         self.drip(eye);
         self.embers(eye);

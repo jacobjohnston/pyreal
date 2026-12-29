@@ -187,6 +187,81 @@ fn picking_finds_an_object_by_its_translucent_surfaces() {
     assert_eq!(engine.renderer.pick(&engine.gpu, jamb), Some(body.object));
 }
 
+/// A swirl worn as a body and stood upright gives way to its portal, its own picture left out, and
+/// still stops a click; with Portal Style Original it is drawn as retail's.
+#[test]
+fn a_swirl_worn_as_a_body_is_drawn_as_a_portal() {
+    let mut engine = engine();
+    engine.renderer.exposure = pyreal_engine::renderer::Exposure::Manual(0.1);
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let mut loader = AssetLoader::default();
+    let turn = std::f32::consts::FRAC_1_SQRT_2;
+    let mut body = Body::new(
+        Arc::new(DatAnimAssets::new(Arc::clone(&store))),
+        DataId(0x0200_1871),
+        None,
+        Frame::new(
+            DVec3::new(0.0, 4.0, 1.0),
+            Quat {
+                w: turn,
+                x: turn,
+                y: 0.0,
+                z: 0.0,
+            },
+        ),
+    )
+    .expect("a carrier");
+    body.driver.part_array.parts[0].gfxobj_id = DataId(pyreal_engine::gates::DISCS[0].0);
+    let camera = camera();
+    let size = (320, 320);
+    let mut frame = |engine: &mut Engine, gathered: bool| {
+        for g in engine.particles.missing_sprites(&body.driver) {
+            pyreal_engine::particles::prepare_sprite(engine, &mut loader, &store, g);
+        }
+        assert_eq!(body.place(engine, &mut loader, &store), 1);
+        if gathered {
+            engine.particles.gather(
+                &body.driver,
+                pyreal_engine::cells::OUTSIDE,
+                Vec3::ZERO,
+                camera.position,
+                false,
+                false,
+                &pyreal_engine::fountains::Pools::default(),
+            );
+        }
+        let picture = engine
+            .render_to_rgba(&camera, &SkyLight::default(), size)
+            .expect("a frame");
+        let lamps = engine.particles.glow_lamps.len();
+        let at = pixel_of(&camera, size, Vec3::new(0.1, 4.0, 1.1));
+        let picked = engine.renderer.pick(&engine.gpu, at);
+        body.remove(&mut engine.scene);
+        (picture, lamps, picked == Some(body.object))
+    };
+    // Whether two pictures differ over more than a hundredth of the view.
+    let differ = |a: &[u8], b: &[u8]| {
+        let far = |(a, b): (&[u8; 4], &[u8; 4])| (0..3).any(|c| a[c].abs_diff(b[c]) > 24);
+        let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+        let n = a.iter().zip(b).filter(|&p| far(p)).count();
+        n > a.len() / 100
+    };
+    engine.particles.portals = false;
+    let retail = frame(&mut engine, true);
+    engine.particles.portals = true;
+    let hidden = frame(&mut engine, false);
+    let portal = frame(&mut engine, true);
+    let empty = engine
+        .render_to_rgba(&camera, &SkyLight::default(), size)
+        .expect("a frame");
+    assert!(differ(&retail.0, &empty), "retail's swirl");
+    assert!(!differ(&hidden.0, &empty), "its own picture is left out");
+    assert!(differ(&portal.0, &empty), "its portal");
+    assert!(differ(&portal.0, &retail.0), "not retail's swirl");
+    assert_eq!((retail.1, portal.1), (0, 1), "its portal's lamp");
+    assert!(retail.2 && hidden.2 && portal.2, "a click finds it");
+}
+
 /// With the temporal anti-aliasing on a still scene, consecutive frames settle: once the history
 /// holds the jitter's offsets, two frames differ by far less than two frames drawn before it did,
 /// and the settled frame differs from the unjittered one only at edges.

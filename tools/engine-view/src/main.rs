@@ -81,7 +81,7 @@
 //! items it wears, which cover its own dress and leave the setup's own parts elsewhere, or go over a
 //! character's creation dress) and
 //! `--translucency` describe them as a server describes a creature. A body's own `;KEY=VALUE`
-//! settings (`stance`, `motion`, `facing`, `time`, `stride`, `swing` (RADIUS,DEG_PER_SECOND: swung
+//! settings (`stance`, `motion`, `facing`, `pitch` (degrees tipped back before it is turned), `time`, `stride`, `swing` (RADIUS,DEG_PER_SECOND: swung
 //! round where it was put, its length pointing out, as a weapon in a swing), `dress`, `wear`, `script`,
 //! `translucency`, `state` (the weenie's state word, hex: without lighting on, 0x800, its lights are off), `placement` (the description's, 103 for an item on a house hook), `lift`, metres over the ground it keeps as it walks, `fall`, metres a second it climbs beside its stride, facing along its flight, `table` (its weenie's script table), `launch` (its Launch script's intensity, played as it is made) and `preroll` (seconds its default script runs first)) win over those flags
 //! for it alone; `base` (a palette), `sub` (PALETTE:OFFSET:LENGTH) and `part` (INDEX:MODEL), the last
@@ -1630,7 +1630,8 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
             Some(h) => -h.to_radians(),
             None => pyreal_primitives::num::math::atan2f(-to_eye.x, to_eye.y),
         };
-        let q = glam::Quat::from_rotation_z(yaw);
+        let q = glam::Quat::from_rotation_z(yaw)
+            * glam::Quat::from_rotation_x(spec.pose.pitch.unwrap_or(0.0).to_radians());
         let mut frame = pyreal_primitives::Frame::new(
             pyreal_primitives::Vec3::new(at.x, at.y, at.z),
             pyreal_primitives::Quat {
@@ -1948,6 +1949,14 @@ fn report(engine: &mut Engine, timings: &[(String, Vec<f64>)], spans: &[f64]) {
         kinds(pyreal_engine::lamps::LampKind::Glow),
         engine.renderer.lamps_lit,
         engine.renderer.rays.instances
+    );
+    let (counts, _) = engine.renderer.read_clusters(&engine.gpu);
+    println!(
+        "light clusters: {} hold lamps, the fullest {}, {} of them more than 48, {} lamps listed in all",
+        counts.iter().filter(|&&n| n > 0).count(),
+        counts.iter().max().unwrap_or(&0),
+        counts.iter().filter(|&&n| n > 48).count(),
+        counts.iter().map(|&n| u64::from(n)).sum::<u64>()
     );
     if let Some(f) = &engine.far {
         let (nodes, tris) = f.drawn();

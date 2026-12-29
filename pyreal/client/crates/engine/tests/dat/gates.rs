@@ -6,7 +6,7 @@ use pyreal_animation::data::{AnimAssets, ParticleType};
 use pyreal_animation::hooks::HookKind;
 use pyreal_animation::MotionDriver;
 use pyreal_dat::RetailDatStore;
-use pyreal_engine::gates::{is_portal, SCRIPTS};
+use pyreal_engine::gates::{disc_of, is_portal, look_of, stacked, Worn, DISCS, SCRIPTS};
 use pyreal_engine::particles::sprite_of;
 use pyreal_primitives::DataId;
 use pyreal_world_data::anim_assets::DatAnimAssets;
@@ -144,4 +144,140 @@ fn each_portal_is_drawn_in_its_swirls_hue_and_size() {
         assert!((look(setup).reach - 3.625).abs() < 1e-3, "{name}");
     }
     assert!((look(0x0200_167E).reach - 5.075).abs() < 1e-3);
+}
+
+/// Each swirl worn as a flat model is its portal's own: it wears the picture its script's swirl does,
+/// 1.45 m wide. No setup of any era wears one, so only a server's own scenery is drawn by them.
+#[test]
+fn the_swirls_worn_as_bodies_are_the_portals_own_and_no_setups() {
+    use crate::decode;
+    use pyreal_assets::{GfxObj, Setup};
+    use pyreal_dat::DbType;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    let surfaces = |id: DataId| {
+        let g: GfxObj = decode(&store, DbType::GfxObj, id).expect("a model");
+        g.surfaces
+    };
+    for (gfx, script) in DISCS {
+        let gfx = DataId(gfx);
+        let steps = assets.script(DataId(script)).expect("a portal's script");
+        let worn = surfaces(gfx);
+        assert!(
+            steps.steps.iter().any(|s| match &s.hook.kind {
+                HookKind::CreateParticle(c) => assets
+                    .emitter_info(c.emitter_info_id)
+                    .is_some_and(|e| surfaces(sprite_of(&e)) == worn),
+                _ => false,
+            }),
+            "{gfx}: its portal's picture"
+        );
+        let half = pyreal_engine::puffs::picture_half(&store, gfx);
+        assert!((half - 0.725).abs() < 1e-3, "{gfx}: {half}");
+    }
+    for store in [
+        pyreal_dat::testing::open_store_or_fail(),
+        pyreal_dat::testing::open_classic_store_or_fail(),
+        pyreal_dat::testing::open_launch_store_or_fail(),
+    ] {
+        let setups = store.ids_of(DbType::Setup);
+        assert!(!setups.is_empty());
+        for id in setups {
+            if let Some(s) = decode::<Setup>(&store, DbType::Setup, id) {
+                assert!(
+                    !s.parts.iter().any(|p| DISCS.iter().any(|d| d.0 == p.0)),
+                    "{id}"
+                );
+            }
+        }
+    }
+}
+
+/// A world event's portal: five swirls on carriers tipped upright, one before the other, are one
+/// portal where the widest stands and as wide; tipped back into the sky they keep retail's look.
+#[test]
+fn a_servers_stack_of_swirls_is_one_portal_when_it_stands() {
+    use pyreal_primitives::num::math::{cosf, sinf};
+    use pyreal_primitives::{Frame, Quat, Vec3};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let layer = |gfx: u32, scale: f32, north: f32, pitch: f32| {
+        let mut d = MotionDriver::new(Arc::clone(&assets));
+        assert!(d.set_setup(assets.setup(DataId(0x0200_1871)).expect("the carrier")));
+        d.part_array.parts[0].gfxobj_id = DataId(gfx);
+        d.scale = scale;
+        d.part_array
+            .set_scale_internal(Vec3::new(scale, scale, scale));
+        let half = pitch.to_radians() * 0.5;
+        d.update_parts(&Frame::new(
+            Vec3::new(10.0, 20.0 + north, 5.0),
+            Quat {
+                w: cosf(half),
+                x: sinf(half),
+                y: 0.0,
+                z: 0.0,
+            },
+        ));
+        d
+    };
+    let look = |script: u32| {
+        look_of(&*assets, DataId(script), |id| {
+            let colour = pyreal_engine::puffs::picture(&store, DataId(id)).1;
+            let half = pyreal_engine::puffs::picture_half(&store, DataId(id));
+            Some(Some((colour, half)))
+        })
+        .expect("a look")
+    };
+    let (purple, yellow) = (0x0100_1BD5, 0x0100_1CED);
+    let layers = [
+        (purple, 6.9),
+        (yellow, 5.5),
+        (purple, 4.1),
+        (yellow, 2.8),
+        (purple, 1.7),
+    ];
+    let mut worn = Vec::new();
+    let mut north = 0.0;
+    for (gfx, scale) in layers {
+        let standing = disc_of(&layer(gfx, scale, north, 90.0)).expect("a swirl standing");
+        assert!((standing.half - 0.725 * scale).abs() < 1e-3);
+        assert!(standing.axis.y.abs() > 0.999, "{standing:?}");
+        assert_eq!(disc_of(&layer(gfx, scale, north, 0.0)), None);
+        assert_eq!(disc_of(&layer(gfx, scale, north, 185.0)), None);
+        worn.push(Worn {
+            disc: standing,
+            look: look(standing.script),
+            cell: 0,
+            width: 1.0,
+            shown: 1.0,
+            light: 1.0,
+        });
+        north -= 0.2;
+    }
+    let one = stacked(worn);
+    let [(g, _)] = one.as_slice() else {
+        panic!("{one:?}")
+    };
+    assert!(g.centre.distance(glam::Vec3::new(10.0, 20.0, 5.0)) < 0.1);
+    // Its opening shows to 0.77 of its radius, retail's swirl to 0.84 of its picture's half width.
+    let (seen, was) = (g.radius * 0.77, 0.725 * 6.9 * 0.84);
+    assert!((seen / was - 1.0).abs() < 0.05, "{seen} m, {was} m");
+    assert_eq!(g.colour, look(0x3300_067A).colour);
+    assert_eq!(g.heart, look(0x3300_06FE).colour);
+    // Half see-through it shows half; with another picture it keeps retail's look.
+    let mut faint = layer(purple, 6.9, 0.0, 90.0);
+    faint.part_array.parts[0].set_translucency(0.5, false);
+    let seen = disc_of(&faint).expect("a faint swirl").seen;
+    assert!((seen - 0.5).abs() < 1e-6, "{seen}");
+    let mut repainted = layer(purple, 6.9, 0.0, 90.0);
+    repainted.part_array.parts[0].surface_overrides =
+        Some(pyreal_animation::parts::SurfaceOverrides {
+            texture_maps: vec![(DataId(0x0500_16E7), DataId(0x0500_126F))],
+            ..Default::default()
+        });
+    assert_eq!(disc_of(&repainted), None);
+    // An ordinary portal's own model is none of them.
+    let mut portal = MotionDriver::new(Arc::clone(&assets));
+    assert!(portal.set_setup(assets.setup(DataId(0x0200_01B3)).expect("a portal")));
+    assert_eq!(disc_of(&portal), None);
 }

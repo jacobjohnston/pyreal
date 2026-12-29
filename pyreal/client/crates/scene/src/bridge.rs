@@ -874,6 +874,9 @@ impl Bridge {
                     cell,
                     eye,
                 );
+                // A swirl worn as a body gives way to its portal ([`pyreal_engine::gates::DISCS`]).
+                let disc = engine.particles.disc(&driver).map(|d| d.part);
+                engine.scene.pick_only(&drawn.instances, disc);
             } else {
                 for i in drawn.instances.drain(..).flatten() {
                     engine.scene.remove_instance(i);
@@ -1510,7 +1513,9 @@ impl Bridge {
     ) {
         // A Rolling Death ball has no emitters, only what it sheds.
         let rolling = pyreal_engine::rolling_death::element(driver).is_some();
-        if driver.particles.is_empty() && !rolling || !engine.particles.on {
+        // Nor does a swirl worn as a body.
+        let bare = !rolling && engine.particles.disc(driver).is_none();
+        if driver.particles.is_empty() && bare || !engine.particles.on {
             return;
         }
         for g in engine.particles.missing_sprites(driver) {

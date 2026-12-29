@@ -332,6 +332,8 @@ impl Body {
             n += usize::from(instance.is_some());
             self.instances.push(instance);
         }
+        let disc = engine.particles.disc(&self.driver).map(|d| d.part);
+        engine.scene.pick_only(&self.instances, disc);
         n
     }
 

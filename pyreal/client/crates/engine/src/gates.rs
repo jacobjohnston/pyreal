@@ -17,6 +17,10 @@
 //! The portals are told by their setups' default scripts ([`SCRIPTS`]), which every era shares.
 //! A broken or destroyed portal, a portal's swirl on a gem or an orb, and creatures that carry one
 //! keep retail's look.
+//!
+//! A server may build a portal of its own from scenery (DreamWeave's world events do): retail's
+//! swirl pictures worn as bodies ([`DISCS`]), stood upright and stacked, the smaller spinning the
+//! faster. Such a stack is drawn as one portal as wide as its widest disc ([`stacked`]).
 
 use glam::{Affine3A, Mat3, Vec3};
 use pyreal_animation::data::ParticleType;
@@ -42,6 +46,32 @@ pub const SCRIPTS: [(u32, u32, &str); 11] = [
     (0x3300_0E05, 0x0200_102A, "orange and shadow"),
     (0x3300_10EF, 0x0200_167E, "great purple"),
 ];
+
+/// Retail's swirls as flat models, each with the script of the portal whose picture it wears. No
+/// setup wears one: only a server's own scenery does.
+pub const DISCS: [(u32, u32); 7] = [
+    (0x0100_1BD5, 0x3300_067A),
+    (0x0100_28C0, 0x3300_06FA),
+    (0x0100_28BC, 0x3300_06FB),
+    (0x0100_28BD, 0x3300_06FC),
+    (0x0100_28BF, 0x3300_06FD),
+    (0x0100_1CED, 0x3300_06FE),
+    (0x0100_28BE, 0x3300_07A4),
+];
+/// A disc's half width at its own size (metres), and how far under its middle the ground its lamp
+/// and dust stand on is taken to be, over that: its server may sink its edge in the ground.
+const DISC_HALF: f32 = 0.725;
+const DISC_BASE: f32 = 0.6;
+/// A portal's radius over its widest disc's half width: its opening shows as far out as the disc's
+/// swirl, which holds its strength to its edge.
+const DISC_REACH: f32 = 1.09;
+/// How far from level a disc may face (its axis's height) and still stand as a portal: one lying in
+/// the sky as a storm of light keeps retail's look.
+const DISC_LEVEL: f32 = 0.5;
+/// How alike two discs of a stack face (a cosine), and how far apart they stand at most, across
+/// their axis and along it (over the widest's half width).
+const STACK_FACING: f32 = 0.98;
+const STACK_APART: [f32; 2] = [0.2, 0.5];
 
 /// How far its colour is reckoned from its picture's mean colour (a glow picture's mean is about
 /// half its colour; a swirl's darker).
@@ -74,6 +104,124 @@ pub struct Gate {
     pub seed: u32,
     /// The picture its dust is drawn with (its first emitter's).
     pub sprite: u32,
+    /// How many times as far out as a plain portal's its dust starts.
+    pub spread: f32,
+}
+
+/// A swirl worn as a body: the part wearing it, its portal's script, its middle, the axis it faces
+/// along, its half width (metres), and how much of it its server's translucency leaves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Disc {
+    pub part: usize,
+    pub script: u32,
+    pub centre: Vec3,
+    pub axis: Vec3,
+    pub half: f32,
+    pub seen: f32,
+}
+
+/// The swirl `driver` wears as a body standing upright, where its parts are posed; none where its
+/// server gave it another picture, whose colour is no portal's.
+#[must_use]
+pub fn disc_of(driver: &MotionDriver) -> Option<Disc> {
+    driver
+        .part_array
+        .parts
+        .iter()
+        .enumerate()
+        .find_map(|(part, p)| {
+            let script = DISCS.iter().find(|d| d.0 == p.gfxobj_id.0)?.1;
+            let repainted = p
+                .surface_overrides
+                .as_ref()
+                .is_some_and(|o| !o.texture_maps.is_empty());
+            if repainted || crate::body::part_hidden(p) {
+                return None;
+            }
+            let t = crate::asset::object::frame_affine(&p.pos);
+            let axis = Vec3::from(t.matrix3.z_axis).normalize_or(Vec3::Z);
+            (axis.z.abs() <= DISC_LEVEL).then(|| Disc {
+                part,
+                script,
+                centre: t.translation.into(),
+                axis,
+                half: DISC_HALF * p.gfxobj_scale.x.max(1e-3),
+                seen: 1.0 - p.material.map_or(0.0, |m| m.translucency),
+            })
+        })
+}
+
+/// A [`Disc`] gathered to be drawn, in render space: its portal's look, the cell it is seen
+/// through, how wide it has opened, and how much it and its light show.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Worn {
+    pub disc: Disc,
+    pub look: GateLook,
+    pub cell: u32,
+    pub width: f32,
+    pub shown: f32,
+    pub light: f32,
+}
+
+/// The portals `worn` make, each with its widest disc: discs facing one way about one middle are one
+/// portal, of its widest's colour, its far light its next colour's.
+#[must_use]
+pub fn stacked(mut worn: Vec<Worn>) -> Vec<(Gate, Worn)> {
+    worn.sort_by(|a, b| b.disc.half.total_cmp(&a.disc.half));
+    let mut out: Vec<(Gate, Worn)> = Vec::new();
+    for w in worn {
+        let d = &w.disc;
+        let own = out.iter_mut().find(|(_, first)| {
+            let f = &first.disc;
+            let off = d.centre - f.centre;
+            let along = off.dot(f.axis);
+            f.axis.dot(d.axis).abs() >= STACK_FACING
+                && (off - f.axis * along).length() <= STACK_APART[0] * f.half
+                && along.abs() <= STACK_APART[1] * f.half
+        });
+        match own {
+            Some((g, first)) => {
+                if g.heart == first.look.heart && d.script != first.disc.script {
+                    g.heart = w.look.colour;
+                }
+            }
+            None => out.push((portal_of(&w), w)),
+        }
+    }
+    out
+}
+
+impl Worn {
+    /// How much its portal's light shows: one narrower than a plain portal lights by its area.
+    #[must_use]
+    pub fn lit(&self) -> f32 {
+        let share = self.disc.half * DISC_REACH / (self.look.reach * REACH);
+        self.light * (share * share).min(1.0)
+    }
+}
+
+/// The portal disc `w` makes alone.
+fn portal_of(w: &Worn) -> Gate {
+    let d = &w.disc;
+    let radius = d.half * DISC_REACH;
+    Gate {
+        centre: d.centre,
+        axis: d.axis,
+        radius: radius * w.width,
+        base: d.centre.z - d.half * DISC_BASE,
+        colour: w.look.colour,
+        heart: w.look.heart,
+        seed: seed_at(d.centre),
+        sprite: w.look.sprite,
+        spread: (radius / (w.look.reach * REACH)).max(1.0),
+    }
+}
+
+/// A portal's seed, a hash of its place.
+fn seed_at(at: Vec3) -> u32 {
+    #[allow(clippy::cast_sign_loss)] // a hash
+    let word = |v: f32| floor_to_i32(v) as u32;
+    word(at.x * 7.31).wrapping_mul(0x9E37_79B9) ^ word(at.y * 5.17).wrapping_mul(0x85EB_CA6B)
 }
 
 /// Whether a setup whose default script is `script` is a portal's.
@@ -130,9 +278,6 @@ pub fn gate_of(
     let ground = driver.particle_parent_frame().origin;
     let radius = look.reach * REACH * scale;
     let centre = centre + offset;
-    #[allow(clippy::cast_sign_loss)] // a hash of its place
-    let seed = (floor_to_i32(ground.x * 7.31) as u32).wrapping_mul(0x9E37_79B9)
-        ^ (floor_to_i32(ground.y * 5.17) as u32).wrapping_mul(0x85EB_CA6B);
     Some(Gate {
         centre,
         axis,
@@ -140,8 +285,9 @@ pub fn gate_of(
         base: ground.z + offset.z,
         colour: look.colour,
         heart: look.heart,
-        seed,
+        seed: seed_at(Vec3::new(ground.x, ground.y, ground.z)),
         sprite: look.sprite,
+        spread: 1.0,
     })
 }
 
@@ -226,15 +372,18 @@ fn emitters(
     })
 }
 
-/// The pictures portal `driver`'s script draws, for [`crate::particles::prepare_sprite`].
+/// The pictures the script of portal `driver` (or of the swirl it wears) draws, for
+/// [`crate::particles::prepare_sprite`].
 #[must_use]
 pub fn pictures(driver: &MotionDriver) -> Vec<DataId> {
     let script = driver
         .part_array
         .setup
         .as_ref()
-        .and_then(|s| s.default_script);
-    match script.filter(|s| is_portal_script(*s)) {
+        .and_then(|s| s.default_script)
+        .filter(|s| is_portal_script(*s))
+        .or_else(|| disc_of(driver).map(|d| DataId(d.script)));
+    match script {
         Some(s) => emitters(&*driver.assets, s)
             .iter()
             .map(|e| sprite_of(e))
@@ -527,7 +676,7 @@ pub fn view_axis(g: &Gate, eye: Vec3) -> Vec3 {
 #[must_use]
 pub fn place(g: &Gate, axis: Vec3, k: u32, t: f32) -> Vec3 {
     let turn = std::f32::consts::TAU * unit(k ^ 1);
-    let out_by = MOTE_FROM[0] + (MOTE_FROM[1] - MOTE_FROM[0]) * unit(k ^ 2);
+    let out_by = (MOTE_FROM[0] + (MOTE_FROM[1] - MOTE_FROM[0]) * unit(k ^ 2)) * g.spread;
     let high = MOTE_HIGH * unit(k ^ 3) * unit(k ^ 3);
     let start = Vec3::new(
         g.centre.x + cosf(turn) * out_by,
@@ -610,7 +759,68 @@ mod tests {
             heart: Vec3::new(0.6, 0.05, 1.0),
             seed: 1234,
             sprite: 0x0100_16C9,
+            spread: 1.0,
         }
+    }
+
+    /// A purple disc `half` wide at `centre`, facing north.
+    fn worn(centre: Vec3, half: f32) -> Worn {
+        let colour = Vec3::new(0.6, 0.05, 1.0);
+        Worn {
+            disc: Disc {
+                part: 0,
+                script: 0x3300_067A,
+                centre,
+                axis: Vec3::Y,
+                half,
+                seen: 1.0,
+            },
+            look: GateLook {
+                colour,
+                heart: colour,
+                reach: 3.625,
+                sprite: 0x0100_16C9,
+            },
+            cell: 0,
+            width: 1.0,
+            shown: 1.0,
+            light: 1.0,
+        }
+    }
+
+    /// A stack of discs is one portal, its widest disc's in size, place and colour, its far light its
+    /// next colour's; two portals side by side, back to back or across a corner stay apart.
+    #[test]
+    fn a_stack_of_discs_is_one_portal() {
+        let at = Vec3::new(10.0, 20.0, 6.0);
+        let gold = Vec3::new(1.0, 0.8, 0.1);
+        let mut stack: Vec<Worn> = [1.7, 2.8, 4.1, 5.5, 6.9]
+            .into_iter()
+            .zip([0.8, 0.6, 0.4, 0.2, 0.0])
+            .map(|(scale, along)| worn(at + Vec3::Y * along, scale * DISC_HALF))
+            .collect();
+        for w in stack.iter_mut().skip(1).step_by(2) {
+            w.disc.script = 0x3300_06FE;
+            w.look.colour = gold;
+        }
+        let one = stacked(stack.clone());
+        let [(g, first)] = one.as_slice() else {
+            panic!("{one:?}")
+        };
+        assert_eq!((g.centre, g.colour), (at, first.look.colour));
+        assert_eq!(g.heart, gold);
+        assert!((g.radius - 6.9 * DISC_HALF * DISC_REACH).abs() < 1e-5);
+        assert!(g.spread > 1.0);
+        // A great one lights as a plain portal does, a small one less.
+        assert!((first.lit() - 1.0).abs() < 1e-6);
+        assert!(worn(at, 1.7).lit() < 0.5);
+
+        let beside = worn(at + Vec3::X * 12.0, 5.0);
+        let behind = worn(at + Vec3::Y * 8.0, 5.0);
+        let mut turned = worn(at, 5.0);
+        turned.disc.axis = Vec3::X;
+        stack.extend([beside, behind, turned]);
+        assert_eq!(stacked(stack).len(), 4);
     }
 
     /// Every mote comes nearer the portal over its trip, ends inside the disc and purple, and is

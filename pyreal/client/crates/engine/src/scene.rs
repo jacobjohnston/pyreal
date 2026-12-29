@@ -515,6 +515,8 @@ pub struct Scene {
     translucent: std::collections::BTreeSet<u32>,
     /// Instances faded by their own translucency (their cell word's top byte).
     faded: std::collections::BTreeSet<u32>,
+    /// Translucent instances left out of the view that still stop a click ([`Self::pick_only`]).
+    picked_only: std::collections::BTreeSet<u32>,
     /// Materials whose pictures scroll.
     scrolling: std::collections::HashSet<u32>,
     ground_instances: std::collections::BTreeSet<u32>,
@@ -662,6 +664,7 @@ impl Scene {
             ground: Vec::new(),
             translucent: std::collections::BTreeSet::new(),
             faded: std::collections::BTreeSet::new(),
+            picked_only: std::collections::BTreeSet::new(),
             scrolling: std::collections::HashSet::new(),
             ground_instances: std::collections::BTreeSet::new(),
             ground_dirty: false,
@@ -1061,6 +1064,7 @@ impl Scene {
         self.ground.clear();
         self.translucent.clear();
         self.faded.clear();
+        self.picked_only.clear();
         self.ground_instances.clear();
         self.ground_dirty = false;
         for (c, at) in self.chain_count.iter_mut().zip(&mut self.unused_since) {
@@ -1134,8 +1138,31 @@ impl Scene {
         }
     }
 
+    /// Leaves the translucent instance of `only` among a body's `parts` out of the view, where a
+    /// click still finds it; the others are seen again.
+    pub fn pick_only(&mut self, parts: &[Option<u32>], only: Option<usize>) {
+        if only.is_none() && self.picked_only.is_empty() {
+            return;
+        }
+        for (k, i) in parts.iter().enumerate() {
+            let Some(i) = *i else { continue };
+            if only == Some(k) {
+                self.picked_only.insert(i);
+            } else {
+                self.picked_only.remove(&i);
+            }
+        }
+    }
+
+    /// Whether instance `i` is left out of the view for clicks alone ([`Self::pick_only`]).
+    #[must_use]
+    pub fn is_pick_only(&self, i: u32) -> bool {
+        self.picked_only.contains(&i)
+    }
+
     /// Counts a removed instance out again.
     fn count_out(&mut self, id: u32, mesh: MeshId) {
+        self.picked_only.remove(&id);
         for m in self.lod_chain(mesh) {
             if let Some(c) = self.chain_count.get_mut(m.0 as usize) {
                 *c = c.saturating_sub(1);

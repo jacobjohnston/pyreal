@@ -51,7 +51,7 @@ impl Kind {
     /// The kind `driver` is, `creature` when its weenie is a creature's.
     #[must_use]
     pub fn of(driver: &MotionDriver, creature: bool) -> Self {
-        if crate::gates::is_portal(driver) {
+        if crate::gates::is_portal(driver) || crate::gates::disc_of(driver).is_some() {
             Self::Portal
         } else if creature {
             Self::Creature

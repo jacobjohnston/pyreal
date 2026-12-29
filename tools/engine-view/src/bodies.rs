@@ -64,6 +64,8 @@ pub struct Pose {
     pub stance: Option<MotionCommand>,
     pub motion: Option<MotionCommand>,
     pub facing: Option<f32>,
+    /// Degrees it is tipped back about its own X axis before it is turned (a server's scenery).
+    pub pitch: Option<f32>,
     pub time: Option<f64>,
     pub stride: Option<(f32, f32)>,
     /// Metres a second it climbs (falls when negative) beside its stride, facing along its flight
@@ -168,7 +170,7 @@ impl Wake {
     }
 }
 
-/// A body spec's `;KEY=VALUE` tail (`stance`, `motion`, `facing`, `time`, `stride`, `swing`, `dress`,
+/// A body spec's `;KEY=VALUE` tail (`stance`, `motion`, `facing`, `pitch`, `time`, `stride`, `swing`, `dress`,
 /// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `base=PALETTE`, `sub=PALETTE:OFFSET:LENGTH`
 /// and `part=INDEX:MODEL` (a creature's own palette and part rows, the last two repeated), `lift`, `fall`, `table`, `launch`, `preroll`, `translucency`, `state`, `fade`,
 /// `appear`, `vanish`, `hit`, `dissolve`, `id`, `placement`, `held=BODY:LOCATION`, `wcid`, `hidden`,
@@ -186,6 +188,7 @@ fn pose(spec: &str) -> Result<(&str, Pose), String> {
             "stance" => p.stance = Some(command(v.trim())?),
             "motion" => p.motion = Some(command(v.trim())?),
             "facing" => p.facing = Some(n(v)?),
+            "pitch" => p.pitch = Some(n(v)?),
             "time" => p.time = Some(f64::from(n(v)?)),
             "lift" => p.lift = Some(n(v)?),
             "fall" => p.fall = Some(n(v)?),
@@ -838,7 +841,9 @@ pub fn gather(
             .and_then(|p| p.rainbow(b.setup))
             .map(|p| pyreal_engine::pack::brew_colour(engine.renderer.clock, p));
         // A Rolling Death ball has no emitters, only what it sheds.
-        let rolling = pyreal_engine::rolling_death::element(&b.driver).is_some();
+        // Nor does a swirl worn as a body.
+        let rolling = pyreal_engine::rolling_death::element(&b.driver).is_some()
+            || engine.particles.disc(&b.driver).is_some();
         // A model that wakes shows its effects and lights by its glow, as the client's.
         let glow = glow_of(b.object);
         let lit = glow.map_or(b.lit, |g| g > 0.0);
