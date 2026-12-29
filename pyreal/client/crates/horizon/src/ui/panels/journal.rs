@@ -5,7 +5,9 @@
 //! panels do.
 
 use pyreal_client_contract::journal::JournalAction;
+use pyreal_client_contract::view::CharacterInfo;
 use pyreal_client_contract::UiRequest;
+use pyreal_primitives::EraFeatures;
 
 use super::Windows;
 use crate::art::Family;
@@ -37,6 +39,33 @@ pub fn duration_words(seconds: i64) -> String {
     } else {
         words.join(", ")
     }
+}
+
+/// The rows of the Profile tab's LIFE section above the innate attributes.
+fn life_rows(info: &CharacterInfo, features: &EraFeatures) -> Vec<(&'static str, String)> {
+    use pyreal_presentation::character as sheet;
+    let mut rows = Vec::new();
+    if let Some(t) = info.created {
+        let born = pyreal_client_contract::ctime::strftime_c(i64::from(t), info.utc_offset_secs);
+        rows.push(("Born", born));
+    }
+    if let Some(age) = info.age {
+        rows.push(("Age", duration_words(i64::from(age))));
+    }
+    rows.push(("Deaths", info.num_deaths.to_string()));
+    if features.endurance_benefits {
+        let resists = sheet::resist_band(info.strength, info.endurance);
+        // The two always share a word, so they share a row.
+        rows.push(("Natural and drain resistances", resists.to_owned()));
+        let regeneration = sheet::regeneration_band(info.strength, info.endurance);
+        rows.push(("Regeneration bonus", regeneration.to_owned()));
+    }
+    // The weapon masteries stay off the sheet: since Spring 2014 they make no difference.
+    if info.summoning_mastery > 0 {
+        let mastery = sheet::summoning_mastery_name(info.summoning_mastery);
+        rows.push(("Summoning mastery", mastery.to_owned()));
+    }
+    rows
 }
 
 /// The contract's labels.
@@ -1052,19 +1081,10 @@ impl Windows {
         if let Some(info) = &state.character_info {
             p.text(&section, area.x + 14.0 * k, y, "LIFE");
             y += 24.0 * k;
-            if let Some(age) = info.age {
-                row(p, y, "Age", &duration_words(i64::from(age)));
+            for (l, v) in life_rows(info, &state.world_services.features) {
+                row(p, y, l, &v);
                 y += 18.0 * k;
             }
-            row(p, y, "Deaths", &info.num_deaths.to_string());
-            y += 18.0 * k;
-            row(
-                p,
-                y,
-                "Burden",
-                &format!("{} / {}", info.encumbrance, info.capacity),
-            );
-            y += 18.0 * k;
             let innate = info
                 .innate
                 .iter()
@@ -1219,5 +1239,39 @@ mod tests {
         );
         assert_eq!(super::duration_words(7_200), "2 hours");
         assert_eq!(super::duration_words(0), "0 seconds");
+    }
+
+    #[test]
+    fn the_life_rows_tell_what_the_world_has() {
+        let info = super::CharacterInfo {
+            created: Some(0),
+            strength: 100,
+            endurance: 200,
+            melee_mastery: 2,
+            ranged_mastery: 8,
+            summoning_mastery: 3,
+            ..Default::default()
+        };
+        let all = super::EraFeatures::ALL;
+        let rows = super::life_rows(&info, &all);
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(l, v)| (*l, v.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("Born", "1/1/1970 12:00:00 AM"),
+                ("Deaths", "0"),
+                ("Natural and drain resistances", "Mediocre"),
+                ("Regeneration bonus", "Hardy"),
+                ("Summoning mastery", "Naturalist"),
+            ],
+            "the weapon masteries make no difference and are left out"
+        );
+        let early = super::EraFeatures {
+            endurance_benefits: false,
+            ..all
+        };
+        let rows = super::life_rows(&super::CharacterInfo::default(), &early);
+        let labels: Vec<&str> = rows.iter().map(|(l, _)| *l).collect();
+        assert_eq!(labels, ["Deaths"]);
     }
 }

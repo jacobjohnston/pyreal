@@ -38,6 +38,45 @@ pub mod var {
 /// the runtime's HUD is what asks the qualities.
 pub use pyreal_client_contract::panels::characterinfo::prop;
 
+/// The summoning mastery's name, which says whose essences the character can use.
+#[must_use]
+pub fn summoning_mastery_name(v: i32) -> &'static str {
+    match v {
+        1 => "Primalist",
+        2 => "Necromancer",
+        3 => "Naturalist",
+        _ => "Unknown",
+    }
+}
+
+/// The word for `sum` on a ladder of five upper bounds.
+fn band(sum: i32, bounds: [i32; 5]) -> &'static str {
+    const WORDS: [&str; 5] = ["None", "Poor", "Mediocre", "Hardy", "Resilient"];
+    bounds
+        .iter()
+        .zip(WORDS)
+        .find(|(top, _)| sum <= **top)
+        .map_or("Indomitable", |(_, word)| word)
+}
+
+/// The natural and the drain resistances' word, from the raw Strength and Endurance.
+#[must_use]
+pub fn resist_band(strength: i32, endurance: i32) -> &'static str {
+    band(
+        strength.saturating_add(endurance),
+        [200, 260, 320, 380, 440],
+    )
+}
+
+/// The regeneration bonus's word, in which Endurance counts twice.
+#[must_use]
+pub fn regeneration_band(strength: i32, endurance: i32) -> &'static str {
+    band(
+        strength.saturating_add(endurance.saturating_mul(2)),
+        [200, 346, 470, 580, 690],
+    )
+}
+
 /// The 43 augmentation rows, in retail's order: `(quality id, token)`, each behind `if (v > 0)`.
 ///
 /// Every one of them gets an augmentation-count integer variable in retail, including the
@@ -208,5 +247,32 @@ mod tests {
             "the load mod clamps to 0 at twice capacity"
         );
         assert_eq!(burden_penalty_percent(5.0), 100);
+    }
+
+    /// Oracle: the client's two ladders, at every bound.
+    #[test]
+    fn the_resistance_and_regeneration_words_change_just_past_each_bound() {
+        let words = [
+            "None",
+            "Poor",
+            "Mediocre",
+            "Hardy",
+            "Resilient",
+            "Indomitable",
+        ];
+        for (i, top) in [200, 260, 320, 380, 440].into_iter().enumerate() {
+            assert_eq!(resist_band(top - 100, 100), words[i]);
+            assert_eq!(resist_band(top - 99, 100), words[i + 1]);
+        }
+        for (i, top) in [200, 346, 470, 580, 690].into_iter().enumerate() {
+            assert_eq!(regeneration_band(top - 200, 100), words[i]);
+            assert_eq!(regeneration_band(top - 199, 100), words[i + 1]);
+        }
+    }
+
+    #[test]
+    fn a_summoning_mastery_is_named() {
+        let names = [1, 2, 3, 9].map(summoning_mastery_name);
+        assert_eq!(names, ["Primalist", "Necromancer", "Naturalist", "Unknown"]);
     }
 }

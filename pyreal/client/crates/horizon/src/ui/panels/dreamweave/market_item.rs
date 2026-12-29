@@ -410,7 +410,11 @@ pub fn appraisal(
                 p.special.absorb_magic_damage = true;
                 Some(())
             }
-            "Healing Kit Bonus" => pct(v).map(|m| p.healkit_mod = Some(1.0 + m)),
+            // The whole multiplier: a kit that heals as the skill does is +100%.
+            "Healing Kit Bonus" => pct(v).map(|m| {
+                p.healkit_mod = Some(m);
+                p.weenie_is_healer = true;
+            }),
             "Cooldown" => {
                 float(v.trim_end_matches(" seconds")).map(|s| p.special.cooldown_duration = Some(s))
             }
@@ -494,13 +498,10 @@ pub fn appraisal(
         let bits = l.map_or(0, |l| damage_types(&l.summary));
         p.caster_damage_type = (bits != 0).then(|| i32::try_from(bits).unwrap_or(0));
     }
+    // Lines taken above that the game's text leaves out for this item follow as written.
+    let mut unsaid: Vec<&str> = Vec::new();
     if p.elemental_damage_mod.is_some() && p.caster_damage_type.is_none() {
-        rest.extend(
-            d.props
-                .iter()
-                .filter(|l| l.starts_with("Elemental Damage Modifier: "))
-                .cloned(),
-        );
+        unsaid.push("Elemental Damage Modifier");
     }
     if armed || p.valid_locations & ex::equip::ANY_WEAPON != 0 && weapon.weapon_skill != 0 {
         p.weapon = Some(weapon);
@@ -518,6 +519,34 @@ pub fn appraisal(
     }
     if p.long_desc.is_some() && (p.description_material.is_some() || p.description_gems.is_some()) {
         p.long_desc_decoration = Some(2 | 4);
+    }
+    // The description names the material and the gems.
+    if p.long_desc.is_none() {
+        unsaid.extend(["Material", "Gems"]);
+    }
+    // A bow names its element with its elemental bonus alone, and a caster with its modifier.
+    let launcher = p.valid_locations & ex::equip::MISSILE_WEAPON != 0 && p.ammo_type != 0;
+    let element_said = kind == "Caster" && p.elemental_damage_mod.is_some()
+        || p.weapon.is_some()
+            && p.valid_locations & ex::equip::ANY_WEAPON != 0
+            && (!launcher || p.elemental_damage_bonus.is_some_and(|n| n > 0));
+    if !element_said || weapon.damage_type == 0 {
+        unsaid.push("Damage Type");
+    }
+    // The spellcraft and the mana stand with the spells.
+    if d.spells.is_empty() {
+        unsaid.extend(["Spellcraft", "Mana", "Mana Cost", "Mana Rate"]);
+    }
+    // An inscription is shown with who wrote it.
+    p.inscribable = p.inscription.is_some() && p.scribe_name.is_some();
+    if !p.inscribable {
+        unsaid.extend(["Inscription", "Scribe"]);
+    }
+    for line in &d.props {
+        let label = line.split_once(": ").map(|(label, _)| label);
+        if label.is_some_and(|l| unsaid.contains(&l)) && !rest.contains(line) {
+            rest.push(line.clone());
+        }
     }
     if let Some(w) = d.fact("Wield") {
         p.wield_requirements = wield(w);
@@ -752,5 +781,95 @@ mod tests {
             .filter(|l| l.contains("Elemental"))
             .collect();
         assert_eq!(said, ["Elemental Damage Bonus: 12, Piercing."]);
+    }
+
+    /// What a listing of `kind` with `props` says, described or not.
+    fn said(kind: &str, desc: Option<&str>, spells: &[&str], props: &[&str]) -> Vec<String> {
+        let d = Detail {
+            title: "Listed".into(),
+            desc: desc.map(str::to_owned),
+            props: props.iter().map(|s| (*s).to_owned()).collect(),
+            spells: spells.iter().map(|s| (*s).to_owned()).collect(),
+            facts: vec![("Type".into(), kind.into())],
+            ..Detail::default()
+        };
+        let (_, lines, _) = details(7543, &d, None, None);
+        lines.into_iter().map(|(l, _)| l).collect()
+    }
+
+    fn count(lines: &[String], what: &str) -> usize {
+        lines.iter().filter(|l| l.contains(what)).count()
+    }
+
+    #[test]
+    fn a_listing_s_inscription_is_shown_with_its_scribe() {
+        let both = ["Inscription: For the Queen", "Scribe: Asheron"];
+        let lines = said("Misc", None, &[], &both);
+        assert!(lines.ends_with(&["For the Queen".into(), "--Asheron".into()]));
+        assert_eq!(count(&lines, "Queen"), 1, "{lines:?}");
+        // Without who wrote it, as written.
+        let lines = said("Misc", None, &[], &both[..1]);
+        assert_eq!(lines.last().map(String::as_str), Some(both[0]));
+    }
+
+    #[test]
+    fn a_listed_healing_kit_s_bonus_is_its_whole_multiplier() {
+        let lines = said("Misc", None, &[], &["Healing Kit Bonus: +175%"]);
+        assert!(
+            lines.contains(&"Restoration Bonus: 175%".to_owned()),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_weapon_s_element_is_said_once_whatever_the_weapon() {
+        let bow = [
+            "Damage Type: Fire",
+            "Damage Modifier: +140%",
+            "Speed: 40",
+            "Skill: Missile Weapons",
+            "Ammunition Type: Arrow",
+        ];
+        let lines = said("MissileWeapon", None, &[], &bow);
+        assert_eq!(count(&lines, "Damage Type: Fire"), 1, "{lines:?}");
+        assert_eq!(count(&lines, "Fire"), 1, "{lines:?}");
+        let sword = ["Damage: 10 - 20", "Damage Type: Fire", "Speed: 40"];
+        let lines = said("MeleeWeapon", None, &[], &sword);
+        assert_eq!(count(&lines, "Fire"), 1, "{lines:?}");
+        for wand in [
+            &["Damage Type: Fire", "Elemental Damage Modifier: +11%"][..],
+            &["Damage Type: Fire"],
+            &["Damage Type: Fire", "Speed: 40"],
+        ] {
+            let lines = said("Caster", None, &[], wand);
+            assert_eq!(count(&lines, "Fire"), 1, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn material_gems_and_mana_follow_as_written_where_the_text_has_no_place_for_them() {
+        let props = [
+            "Material: Gold",
+            "Gems: 4 White Sapphire",
+            "Spellcraft: 210",
+            "Mana: 900 / 1200",
+            "Mana Rate: 1 point every 20 seconds",
+        ];
+        let bare = said("Jewelry", None, &[], &props);
+        for p in props {
+            assert_eq!(bare.iter().filter(|l| *l == p).count(), 1, "{p}: {bare:?}");
+        }
+        let full = said("Jewelry", Some("Ring"), &["Strength Self I"], &props);
+        for p in props {
+            assert!(!full.iter().any(|l| l == p), "{p}: {full:?}");
+        }
+        for told in [
+            "Gold Ring, set with 4 White Sapphires",
+            "Spellcraft: 210.",
+            "Mana: 900 / 1200.",
+            "Mana Cost: 1 point per 20 seconds.",
+        ] {
+            assert_eq!(count(&full, told), 1, "{told}: {full:?}");
+        }
     }
 }

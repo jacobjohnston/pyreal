@@ -1,7 +1,7 @@
 //! Spell component warnings, and the wanted counts on a world whose server keeps none: both kept
 //! per world and character in a small text file in the client's settings folder ([`file_name`]),
 //! one line per component class, `691 20 50` (class, warn at, wanted), and [`TRACKED`] with `1` or
-//! `0` once the player has ticked or cleared the Components tab's Tracked Components box.
+//! `0` once the player has cleared or ticked the Components tab's Show All Components box.
 //!
 //! A component carried at or below its warning shows on the HUD's status row. A world speaking
 //! the 1999 protocol keeps no wanted counts, so they are given back to the game after each player
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use pyreal_client_contract::view::{ComponentCategory, ComponentRow};
 use pyreal_client_contract::UiRequest;
 
-/// The file's word for the Tracked Components box, followed by `1` (ticked) or `0`.
+/// The file's word for the Show All Components box, followed by `1` (clear) or `0` (ticked).
 pub const TRACKED: &str = "tracked";
 
 /// The highest warning, the same bound as a wanted count.
@@ -48,10 +48,12 @@ pub struct ComponentWatch {
     restored_after: Option<u64>,
     /// The game's wanted counts when last looked at.
     seen: Vec<(u32, i32)>,
-    /// The Tracked Components box as the player last set it; `None` before they have.
+    /// Whether the player last cleared Show All Components; `None` before they have set it.
     tracked_choice: Option<bool>,
-    /// The box's state until the player sets it, settled when the tab first draws.
-    tracked_default: Option<bool>,
+    /// The box is ticked because nothing was tracked, over what the player last set.
+    all_held: bool,
+    /// The player cleared the box with nothing tracked.
+    cleared_empty: bool,
 }
 
 impl ComponentWatch {
@@ -72,22 +74,32 @@ impl ComponentWatch {
         self.save();
     }
 
-    /// Whether the Components tab lists only the tracked components (its Tracked Components
-    /// box). Until the player sets the box it is ticked when `any_tracked` the first time this
-    /// is asked for the character, and stays so.
-    pub fn tracked_only(&mut self, any_tracked: bool) -> bool {
-        self.tracked_choice
-            .unwrap_or_else(|| *self.tracked_default.get_or_insert(any_tracked))
+    /// Whether the Components tab lists only the tracked components (its Show All Components box
+    /// clear). With nothing tracked the box is ticked, whatever was kept, and stays so until the
+    /// player clears it or the character is loaded again; otherwise it is as the player last set
+    /// it, clear at first. `known` once the character's counts have come: until then nothing is
+    /// settled.
+    pub fn tracked_only(&mut self, any_tracked: bool, known: bool) -> bool {
+        if any_tracked {
+            self.cleared_empty = false;
+        } else if !known {
+            return false;
+        } else if !self.cleared_empty {
+            self.all_held = true;
+        }
+        !self.all_held && self.tracked_choice.unwrap_or(true)
     }
 
-    /// The Tracked Components box as the player last set it, if they have.
+    /// Whether the player last cleared the Show All Components box, if they have set it.
     #[must_use]
     pub fn tracked_choice(&self) -> Option<bool> {
         self.tracked_choice
     }
 
-    /// Tick or clear the Tracked Components box, kept with the character.
+    /// List only the tracked components (Show All Components clear) or all, kept with the character.
     pub fn set_tracked_only(&mut self, on: bool) {
+        self.all_held = false;
+        self.cleared_empty = on;
         if self.tracked_choice == Some(on) {
             return;
         }
@@ -137,7 +149,8 @@ impl ComponentWatch {
                     "0" => Some(false),
                     _ => None,
                 });
-        self.tracked_default = None;
+        self.all_held = false;
+        self.cleared_empty = false;
         self.loaded_for = Some(key);
         self.restored_after = None;
         self.seen.clear();
@@ -345,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn the_box_ticked_lists_the_tracked_components_carried_or_not() {
+    fn the_box_clear_lists_the_tracked_components_carried_or_not() {
         let carried = vec![ComponentCategory {
             category: 0,
             rows: vec![
@@ -410,35 +423,50 @@ mod tests {
     }
 
     #[test]
-    fn the_box_starts_ticked_only_with_something_tracked_and_is_kept_once_set() {
+    fn the_box_starts_clear_only_with_something_tracked_and_is_kept_once_set() {
         let dir = std::env::temp_dir().join(format!("pyreal-component-box-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut w = ComponentWatch::default();
-        w.load_for(Some(&dir), "127.0.0.1:9000", "Tester");
-        assert!(!w.tracked_only(false), "off with nothing tracked");
-        assert!(
-            !w.tracked_only(true),
-            "settled when first asked: a count set meanwhile leaves it"
-        );
-        let mut tracking = ComponentWatch::default();
-        tracking.load_for(Some(&dir), "127.0.0.1:9000", "Tracker");
-        assert!(tracking.tracked_only(true), "on with something tracked");
+        let load = || {
+            let mut w = ComponentWatch::default();
+            w.load_for(Some(&dir), "127.0.0.1:9000", "Tester");
+            w
+        };
+        let mut w = load();
+        assert!(!w.tracked_only(false, true), "all with nothing tracked");
+        assert!(!w.tracked_only(true, true), "a first count set leaves it");
+        assert!(load().tracked_only(true, true), "tracked at first");
         w.set_warn(691, 5);
         w.set_tracked_only(true);
+        assert!(w.tracked_only(true, true));
         let path = dir.join(file_name("127.0.0.1:9000", "Tester"));
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.lines().any(|l| l == "tracked 1"), "{text}");
         assert_eq!(parse(&text).len(), 1, "the line is no component's");
-        let mut again = ComponentWatch::default();
-        again.load_for(Some(&dir), "127.0.0.1:9000", "Tester");
+        let mut again = load();
         assert_eq!(again.tracked_choice(), Some(true));
-        assert!(again.tracked_only(false), "the choice beats the default");
+        assert!(again.tracked_only(true, true));
         assert_eq!(again.warn_at(691), 5);
         again.set_tracked_only(false);
-        let mut cleared = ComponentWatch::default();
-        cleared.load_for(Some(&dir), "127.0.0.1:9000", "Tester");
-        assert!(!cleared.tracked_only(true));
+        assert!(!load().tracked_only(true, true), "the choice is kept");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_nothing_tracked_the_box_is_ticked_whatever_was_kept() {
+        let mut w = ComponentWatch {
+            tracked_choice: Some(true),
+            ..ComponentWatch::default()
+        };
+        assert!(!w.tracked_only(false, false), "before the counts have come");
+        assert!(w.tracked_only(true, true), "nothing was settled by that");
+        assert!(!w.tracked_only(false, true), "the last count taken off");
+        assert!(!w.tracked_only(true, true), "a count set leaves it ticked");
+        assert_eq!(w.tracked_choice(), Some(true), "what was kept stays");
+        // Cleared by hand with nothing tracked it stays clear, until a count comes and goes.
+        w.set_tracked_only(true);
+        assert!(w.tracked_only(false, true));
+        assert!(w.tracked_only(true, true));
+        assert!(!w.tracked_only(false, true));
     }
 
     #[test]

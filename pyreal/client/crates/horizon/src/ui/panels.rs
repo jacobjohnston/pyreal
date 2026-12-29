@@ -66,6 +66,7 @@ pub use spells::{
     level_icon_power, spell_all_filter_rect, spell_filter_rects, spell_level_row, spell_list_rect,
 };
 pub mod loot_editor;
+pub mod lua_window;
 pub mod map;
 pub mod map_pins;
 mod map_spawns;
@@ -189,13 +190,15 @@ pub enum WindowId {
     TradeShop,
     /// The luminance auras and augmentations the character has.
     Augmentations,
+    /// RynthLua's window: the scripts, their editor and their consoles.
+    Lua,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 49] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -245,6 +248,7 @@ impl WindowId {
         Self::Translate,
         Self::TradeShop,
         Self::Augmentations,
+        Self::Lua,
     ];
 
     /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
@@ -306,6 +310,7 @@ impl WindowId {
             "command-buttons" | "buttons" => Self::CommandButtons,
             "meta" | "metas" => Self::Meta,
             "meta-rule" => Self::MetaRule,
+            "lua" => Self::Lua,
             "timed-commands" | "timed" => Self::TimedCommands,
             "crafting" | "kits" => Self::Crafting,
             "find-feature" | "find" => Self::FindFeature,
@@ -360,6 +365,7 @@ impl WindowId {
             Self::CommandButtons => "Command Buttons",
             Self::Meta => "Meta",
             Self::MetaRule => "Edit Meta Rule",
+            Self::Lua => "Lua",
             Self::TimedCommands => "Timed Commands",
             Self::Crafting => "Crafting",
             Self::FindFeature => "Find a Feature",
@@ -449,6 +455,8 @@ impl WindowId {
             Self::Meta => ((560.0, 560.0), (600.0, 120.0)),
             // RynthSuite's Edit Meta Rule window's size, beside the Meta panel.
             Self::MetaRule => ((480.0, 420.0), (640.0, 180.0)),
+            // RynthCore's Lua window's size.
+            Self::Lua => ((420.0, 560.0), (620.0, 140.0)),
             // The card's commands with their words beside them, and room for its nine tabs.
             Self::DreamWeave => ((900.0, 620.0), (500.0, 110.0)),
             // Sized by its nodes and placed in turn: [`Windows::geometry_of`].
@@ -485,6 +493,17 @@ pub fn burden_percent(burden: f32) -> String {
         "{}%",
         pyreal_primitives::num::to_i32((burden * 100.0).round())
     )
+}
+
+/// The burden as the Profile tab says it: what is carried, what can be, and the share in percent.
+fn burden_words(state: &GameState) -> Option<String> {
+    use pyreal_presentation::character::num;
+    let share = state.burden.map(burden_percent);
+    let Some(c) = &state.character_info else {
+        return share;
+    };
+    let carried = format!("{} / {}", num(c.encumbrance), num(c.capacity));
+    Some(share.map_or(carried.clone(), |s| format!("{carried} ({s})")))
 }
 
 /// The colour a burden over what can be carried is shown in.
@@ -708,8 +727,8 @@ pub struct Windows {
     filter_list_top: usize,
     pub filter_assessing: bool,
     filter_asked_at: f64,
-    /// The character's Keep and Junk marks, the requests held back to ask about a Keep item,
-    /// and those the player said yes to.
+    /// The character's Keep and Junk marks, the requests held back to ask about a Keep item or a
+    /// set's piece, and those the player said yes to.
     pub marks: marks::Marks,
     pub keep_asked: Vec<marks::KeepAsked>,
     /// The line of a command button waiting for the player's yes.
@@ -1050,6 +1069,8 @@ pub struct Windows {
     pub translate: translate::Translate,
     /// The Trade Shop window.
     pub trade_shop: trade_shop::TradeShopWindow,
+    /// RynthLua's window.
+    pub lua: lua_window::LuaWindow,
     /// The Meta panel, RynthCore's MetaFace, and the Edit Meta Rule window, a second one that
     /// only shows its rule editor.
     meta_face: meta_face::MetaFace,
@@ -1252,6 +1273,13 @@ impl Windows {
             id if rynthai::follows_size(id) => {
                 #[allow(clippy::cast_precision_loss)] // LINT-OK: a percent.
                 let k = self.rynthai.state.prefs.size.clamp(50, 200) as f32 / 100.0;
+                let size = match self.rynthai.state.prefs.lua {
+                    #[allow(clippy::cast_precision_loss)] // LINT-OK: a window's size.
+                    Some((w, h)) if id == WindowId::Lua => {
+                        lua_window::at_least((w as f32, h as f32))
+                    }
+                    _ => size,
+                };
                 ((size.0 * k, size.1 * k), pos)
             }
             _ => (size, pos),
@@ -1453,6 +1481,7 @@ impl Windows {
             || (self.is_open(WindowId::RynthAi) && self.dash_typing)
             || (self.is_open(WindowId::Meta) && self.meta_face.typing())
             || (self.is_open(WindowId::MetaRule) && self.meta_rule.typing())
+            || (self.is_open(WindowId::Lua) && self.lua.typing())
     }
 
     /// Escape taken by what stands over every window: a key the key bindings page is waiting
@@ -1482,6 +1511,7 @@ impl Windows {
             WindowId::RynthSettings => self.rynth_settings.takes_escape(),
             WindowId::Meta => self.meta_face.takes_escape(),
             WindowId::MetaRule => self.meta_rule.takes_escape(),
+            WindowId::Lua => self.lua.takes_escape(),
             WindowId::Journal => {
                 self.exploration_view.sort_open && self.journal_page() == JournalTab::Exploration
             }
@@ -1851,6 +1881,7 @@ impl Windows {
                     }
                     None => size,
                 },
+                WindowId::Lua => self.lua_resize(ctx, &s, size, (pos.0 * k, pos.1 * k), k),
                 _ => size,
             };
             s.pop_out = self.can_pop_out(id);
@@ -2036,6 +2067,7 @@ impl Windows {
             WindowId::TradeShop => self.trade_shop_window(p, ctx, body),
             WindowId::Meta => self.meta_window(p, ctx, state, body),
             WindowId::MetaRule => self.meta_rule_window(p, ctx, state, body),
+            WindowId::Lua => self.lua_window(p, ctx, body),
             WindowId::DreamWeave => self.dreamweave_window(p, ctx, state, body, out),
             WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
         }
@@ -2440,10 +2472,8 @@ impl Windows {
                     self.tip = Some(("Pyreals".to_owned(), vec![note.to_owned()]));
                 }
                 y += 20.0 * k;
-                if let Some(b) = state.burden {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let pct = pyreal_primitives::num::to_i32((b * 100.0).round());
-                    row(p, y, "Burden", format!("{pct}%"));
+                if let Some(b) = burden_words(state) {
+                    row(p, y, "Burden", b);
                 }
                 y += 30.0 * k;
                 let rest = Rect::new(mid.x, y, mid.w, mid.bottom() - y - 8.0 * k);

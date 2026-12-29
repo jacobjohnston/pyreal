@@ -833,3 +833,58 @@ fn the_pyreals_row_says_the_total_counts_the_bank_on_dreamweave() {
         super::common::breaks_text_rules(pyreal_horizon::ui::game::PYREALS_WITH_BANK).is_none()
     );
 }
+
+/// With all the Profile tab can say of a character, Choose Title stands inside the sheet, and in a
+/// world without the Titles tab the list still shows a whole title.
+#[test]
+fn a_full_profile_tab_leaves_room_for_the_titles() {
+    use pyreal_plugin_api::{FeatureRule, WorldPolicy};
+    let mut state = augmented();
+    state.burden = Some(0.45);
+    state.titles.titles = (1..=6).map(|i| (i, format!("Title {i}"))).collect();
+    state.titles.display = 2;
+    let info = state.character_info.as_mut().expect("the character's life");
+    info.created = Some(1_047_683_333);
+    info.age = Some(12_345_678);
+    info.encumbrance = 41_250;
+    info.capacity = 91_500;
+    info.strength = 290;
+    info.endurance = 200;
+    info.summoning_mastery = 3;
+    for denied in [false, true] {
+        if denied {
+            let mut policy = WorldPolicy::published(std::collections::BTreeMap::new());
+            policy.features.insert("titles".into(), FeatureRule::Deny);
+            state.world_policy = Arc::new(policy);
+        }
+        let mut h = Harness::with_built_in_art();
+        h.ui.windows.open(WindowId::Character, -1.0);
+        h.frame(&state);
+        h.frame(&state);
+        let snap = h.input.nav.last.clone();
+        let bar = snap.tabs_in(snap.layers.len()).expect("the tabs");
+        h.input.pad.tab_step = Some((bar, 2));
+        h.frame(&state);
+        h.frame(&state);
+        let (_, window) = h.ui.windows.rects(1.0)[0];
+        // The sheet's frame is the last 16 pixels of the window.
+        let foot = window.bottom() - 16.0;
+        if denied {
+            // A row cut off at the list's foot is noted cut.
+            let first = rows(&h)[0];
+            assert!(first.h > 21.0 && first.bottom() <= foot, "{first:?}");
+        } else {
+            let lowest = h
+                .input
+                .nav
+                .last
+                .targets
+                .iter()
+                .map(|t| t.rect)
+                .filter(|r| r.x > bar.x && r.bottom() < window.bottom() + 40.0)
+                .map(|r| r.bottom())
+                .fold(0.0, f32::max);
+            assert!(lowest <= foot, "{lowest} is past {foot}");
+        }
+    }
+}

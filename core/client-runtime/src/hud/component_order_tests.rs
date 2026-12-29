@@ -169,7 +169,7 @@ fn peas_follow_their_components() {
 }
 
 /// A player in `store`'s world carrying one Lead Scarab, and the rows the tab lists with its
-/// Components in Inventory box clear.
+/// Show All Components box ticked.
 fn world_list(
     store: &pyreal_dat::RetailDatStore,
 ) -> Vec<pyreal_client_contract::ComponentCategory> {
@@ -198,7 +198,7 @@ fn world_list(
 
 const LEAD_SCARAB: u32 = 691;
 
-/// With the box clear the tab lists each era's own table, less the entries no player could
+/// With the box ticked the tab lists each era's own table, less the entries no player could
 /// hold, and a later era only adds to an earlier one's list.
 #[test]
 #[cfg_attr(
@@ -257,5 +257,69 @@ fn each_era_lists_its_whole_component_table() {
             "{era} adds to the one before it"
         );
         earlier = names;
+    }
+}
+
+/// The Mana Scarab's class and icon, as End of Retail servers and files have them.
+const MANA_SCARAB: u32 = 37155;
+const MANA_SCARAB_ICON: u32 = 0x0600_67A5;
+
+/// Mana Scarabs carried are listed with their name, icon, count and wanted count, and listed at
+/// 0 when none are; an era without them has no row for them.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads all three dat sets: --features retail-dats"
+)]
+fn mana_scarabs_are_listed_where_the_era_has_them() {
+    for (era, store) in stores() {
+        let has_them = era == "End of Retail";
+        let none = world_list(&store);
+        let row = none
+            .iter()
+            .flat_map(|c| c.rows.iter())
+            .find(|r| r.wcid == MANA_SCARAB);
+        assert_eq!(row.map(|r| r.owned), has_them.then_some(0), "{era}");
+        if !has_them {
+            continue;
+        }
+        let mut world = World::new();
+        world.player = Some(PLAYER);
+        let mut me = Weenie::new(PLAYER);
+        me.pwd.obj_type = pyreal_rules::weenie::item_type::CREATURE;
+        world.tables.weenies.insert(PLAYER, me);
+        let mut hud = Hud::new();
+        hud.load_tables(&store, &world);
+        assert!(world.install_component_catalogue(&hud.component_catalogue));
+        let mut inv = pyreal_client_model::objects::ObjectInventory::new(PLAYER);
+        for (id, stack) in [(0x6000_0000, 100), (0x6000_0001, 23)] {
+            let id = ObjectId(id);
+            let mut w = Weenie::new(id);
+            w.pwd.wcid = MANA_SCARAB;
+            w.pwd.name = "Mana Scarab".into();
+            w.pwd.obj_type = pyreal_rules::weenie::item_type::SPELL_COMPONENTS;
+            w.pwd.stack_size = Some(stack);
+            w.pwd.container_id = Some(PLAYER);
+            world.tables.weenies.insert(id, w);
+            inv.items.push(id);
+        }
+        world.tables.inventories.insert(PLAYER, inv);
+        world.initialize_spell_components();
+        world.player_system.set_desired_comp_level(MANA_SCARAB, 200);
+        for list in [
+            component_categories(&world),
+            world_component_categories(&world),
+        ] {
+            let rows: Vec<_> = list
+                .iter()
+                .flat_map(|c| c.rows.iter().map(move |r| (c.category, r)))
+                .filter(|(_, r)| r.wcid == MANA_SCARAB)
+                .collect();
+            assert_eq!(rows.len(), 1, "one row for both stacks");
+            let (category, r) = rows[0];
+            assert_eq!((category, r.name.as_str()), (0, "Mana Scarab"));
+            assert_eq!((r.owned, r.desired), (123, 200));
+            assert_eq!(r.icon.map(|i| i.0), Some(MANA_SCARAB_ICON));
+        }
     }
 }

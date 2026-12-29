@@ -161,7 +161,7 @@ fn a_warning_typed_or_stepped_is_kept_with_the_character() {
     );
 }
 
-/// Clicks the Tracked Components box.
+/// Clicks the Show All Components box.
 fn flip_the_box(h: &mut Harness, state: &GameState) {
     let foot = component_filter_rect(body(h), 1.0);
     click(h, state, (foot.x + 18.0, foot.y + foot.h / 2.0));
@@ -174,8 +174,8 @@ fn a_component_carried_none_of_stays_listed_when_kept() {
     state.components_kept = vec![(5, row(PRISMATIC_TAPER, "Prismatic Taper", 0, 250))];
     let mut h = on_components(&dir, &state);
     assert!(
-        h.ui.windows.component_watch.tracked_only(false),
-        "listed with the box ticked"
+        h.ui.windows.component_watch.tracked_only(true, true),
+        "listed with the box clear"
     );
     // The second row is the taper's: its wanted count can still be changed.
     let c = columns(&h, 1);
@@ -416,6 +416,7 @@ fn a_count_typed_is_set_when_a_box_drawn_after_it_takes_the_keyboard() {
 fn in_a_world(wanted: i32) -> GameState {
     let mut state = caster();
     state.components[0].rows[0].desired = wanted;
+    state.player_desc_serial = Some(1);
     state.components_in_world = vec![
         ComponentCategory {
             category: 0,
@@ -433,19 +434,22 @@ fn in_a_world(wanted: i32) -> GameState {
 }
 
 #[test]
-fn the_box_ticked_lists_the_tracked_components_and_is_kept_with_the_character() {
+fn the_box_clear_lists_the_tracked_components_and_is_kept_with_the_character() {
     let dir = settings_folder("box");
     let state = in_a_world(10);
     let mut h = on_components(&dir, &state);
     let watch = &mut h.ui.windows.component_watch;
-    assert!(watch.tracked_only(false), "ticked with a component tracked");
+    assert!(
+        watch.tracked_only(true, true),
+        "clear with a component tracked"
+    );
     assert_eq!(watch.tracked_choice(), None, "nothing set by the player");
-    // Ticked, the Lead Scarab with its wanted count is the one row.
+    // Clear, the Lead Scarab with its wanted count is the one row.
     let (second, third) = (centre(columns(&h, 1).up), centre(columns(&h, 2).up));
     assert!(click(&mut h, &state, second).is_empty());
     flip_the_box(&mut h, &state);
     assert_eq!(h.ui.windows.component_watch.tracked_choice(), Some(false));
-    // Clear, the Iron Scarab carried none of is the second row and its wanted count can be set.
+    // Ticked, the Iron Scarab carried none of is the second row and its wanted count can be set.
     assert!(
         click(&mut h, &state, second).contains(&UiRequest::SetDesiredComponentLevel {
             wcid: IRON_SCARAB,
@@ -458,17 +462,52 @@ fn the_box_ticked_lists_the_tracked_components_and_is_kept_with_the_character() 
             level: 1
         })
     );
-    // Kept with the character: a new client for the same character starts clear.
+    // Kept with the character: a new client for the same character starts ticked.
     let mut h = on_components(&dir, &state);
-    assert!(!h.ui.windows.component_watch.tracked_only(true));
+    assert!(!h.ui.windows.component_watch.tracked_only(true, true));
 }
 
 #[test]
-fn the_box_starts_clear_when_nothing_is_tracked() {
+fn the_box_shows_ticked_with_nothing_tracked_though_it_was_kept_clear() {
+    let dir = settings_folder("kept-clear");
+    let state = in_a_world(0);
+    let file = dir.join(pyreal_horizon::ui::panels::component_watch::file_name(
+        &state.address,
+        &state.name,
+    ));
+    std::fs::write(&file, "tracked 1\n").unwrap();
+    let mut h = on_components(&dir, &state);
+    assert_eq!(h.ui.windows.component_watch.tracked_choice(), Some(true));
+    let second = centre(columns(&h, 1).up);
+    assert!(
+        click(&mut h, &state, second).contains(&UiRequest::SetDesiredComponentLevel {
+            wcid: IRON_SCARAB,
+            level: 1
+        }),
+        "the world's components are listed"
+    );
+    // That count set, the list stays whole; a new login lists it alone.
+    let mut counted = in_a_world(0);
+    counted.components_in_world[0].rows[1].desired = 1;
+    let third = centre(columns(&h, 2).up);
+    assert!(!click(&mut h, &counted, third).is_empty());
+    let mut h = on_components(&dir, &counted);
+    assert!(click(&mut h, &counted, third).is_empty());
+    let first = centre(columns(&h, 0).up);
+    assert!(
+        click(&mut h, &counted, first).contains(&UiRequest::SetDesiredComponentLevel {
+            wcid: IRON_SCARAB,
+            level: 2
+        })
+    );
+}
+
+#[test]
+fn the_box_starts_ticked_when_nothing_is_tracked() {
     let dir = settings_folder("untracked");
     let state = in_a_world(0);
     let mut h = on_components(&dir, &state);
-    assert!(!h.ui.windows.component_watch.tracked_only(true));
+    assert!(!h.ui.windows.component_watch.tracked_only(true, true));
     assert_eq!(h.ui.windows.component_watch.tracked_choice(), None);
     let second = centre(columns(&h, 1).up);
     assert!(

@@ -3209,8 +3209,19 @@ pub fn item_description_runs_for(
             Lifespan => out.extend(lifespan_lines(p)),
         }
     }
+    if let Some(cost) = p.augmentation_cost {
+        push_item_info(&mut out, augmentation_cost_line(cost), true, 0);
+    }
     colour_spell_names(p, &mut out);
     out
+}
+
+/// What using an augmentation gem costs, the last line of its text.
+fn augmentation_cost_line(cost: i64) -> String {
+    format!(
+        "Using this gem will drain {} points of your available experience.",
+        crate::numfmt::exact_number(cost)
+    )
 }
 
 /// Every graded spell's name, wherever the item's text names it, in its grade's colour.

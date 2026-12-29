@@ -268,3 +268,19 @@ fn a_launchers_elemental_bonus_follows_its_damage_bonus() {
         assert!(said(&lines(&p, Modern)).is_empty());
     }
 }
+
+#[test]
+fn an_augmentation_gem_s_cost_ends_its_text() {
+    let p = AppraisalView {
+        success: true,
+        long_desc: Some("A gem.".into()),
+        use_text: Some("Use this gem.".into()),
+        augmentation_cost: Some(1_000_000_000),
+        ..Default::default()
+    };
+    let cost = "Using this gem will drain 1,000,000,000 points of your available experience.";
+    for variant in [Classic, Modern] {
+        let last = runs(&p, variant).pop().unwrap();
+        assert_eq!((last.0.as_str(), last.1), (cost, true));
+    }
+}

@@ -363,7 +363,8 @@ impl Windows {
     /// carried, the count to warn at and the count wanted. Both counts are typed into their box
     /// (set when the box lets the keyboard go, Escape dropping it) or stepped with the arrows
     /// beside it (by ten with Shift). The world's components are listed, at 0 for none carried;
-    /// with the Tracked Components box ticked, only those with a warning or a wanted count.
+    /// with the Show All Components box clear, only those with a warning or a wanted count. The
+    /// box is ticked while no component has either.
     pub(super) fn components(
         &mut self,
         p: &mut Painter<'_>,
@@ -400,20 +401,23 @@ impl Windows {
         let any_tracked = whole
             .iter()
             .flat_map(|c| c.rows.iter())
-            .any(|r| component_watch::is_tracked(r, &self.component_watch));
-        let tracked_only = self.component_watch.tracked_only(any_tracked);
+            .any(|r| component_watch::is_tracked(r, &self.component_watch))
+            // Counts Pyreal keeps for a 1999 world, before they are given back to the game.
+            || state.wire_1999 && self.component_watch.wanted().next().is_some();
+        let known = state.player_desc_serial.is_some();
+        let tracked_only = self.component_watch.tracked_only(any_tracked, known);
         let foot = component_filter_rect(body, k);
         let boxed = kit::checkbox(
             p,
             ctx,
             Rect::new(foot.x + 8.0 * k, foot.y, 20.0 * k, foot.h),
-            tracked_only,
+            !tracked_only,
         );
-        p.text(&dim, foot.x + 32.0 * k, foot.y + 2.0 * k, TRACKED);
+        p.text(&dim, foot.x + 32.0 * k, foot.y + 2.0 * k, SHOW_ALL);
         let label = Rect::new(
             foot.x + 30.0 * k,
             foot.y,
-            p.measure(&dim, TRACKED) + 4.0 * k,
+            p.measure(&dim, SHOW_ALL) + 4.0 * k,
             foot.h,
         );
         // The label answers the pointer, but its box is the one stop for the pad.
@@ -436,8 +440,8 @@ impl Windows {
         p.list.push_clip(area);
         if rows.is_empty() {
             let empty = if tracked_only {
-                "No components are tracked. Clear Tracked Components and set a Warn At or Wanted \
-                 count to track one."
+                "No components have a Warn At or Wanted count. Tick Show All Components to list \
+                 them all."
             } else {
                 "No components known."
             };
@@ -544,8 +548,8 @@ impl Windows {
 /// How strongly the picture of a component carried none of is drawn.
 const NONE_CARRIED_ALPHA: f32 = 0.4;
 
-/// The Components tab's filter: the components with a Warn At or Wanted count.
-const TRACKED: &str = "Tracked Components";
+/// The Components tab's box: clear, the components with a Warn At or Wanted count alone.
+const SHOW_ALL: &str = "Show All Components";
 
 /// The Warn At label's tooltip.
 const WARN_TIP: &str = "When you carry this many or fewer, the component's picture shows beside \
@@ -581,7 +585,7 @@ pub struct ComponentColumns {
     pub wanted_number: Rect,
 }
 
-/// The rows' area of the components tab in the window's `body`: under the tabs, the Tracked
+/// The rows' area of the components tab in the window's `body`: under the tabs, the Show All
 /// Components box and the column labels.
 #[must_use]
 pub fn component_list_rect(body: Rect, k: f32) -> Rect {
@@ -589,7 +593,7 @@ pub fn component_list_rect(body: Rect, k: f32) -> Rect {
     Rect::new(body.x, top, body.w, body.bottom() - 4.0 * k - top)
 }
 
-/// The Tracked Components box's row in the components tab in `body`: under the tabs, over
+/// The Show All Components box's row in the components tab in `body`: under the tabs, over
 /// the column labels.
 #[must_use]
 pub fn component_filter_rect(body: Rect, k: f32) -> Rect {
