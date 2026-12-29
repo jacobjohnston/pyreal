@@ -36,6 +36,16 @@ fn modules() -> Vec<(&'static str, String)> {
         ),
         ("lighting", source::lighting()),
         ("dry lighting", source::lighting_dry()),
+        ("split lighting", source::split(&source::lighting())),
+        (
+            "lamp light in rooms",
+            source::lamps(&source::lighting_dry(), true),
+        ),
+        ("lamp light", source::lamps(&source::lighting(), false)),
+        (
+            "dry lamp light",
+            source::lamps(&source::lighting_dry(), false),
+        ),
         ("roofs", source::roofs()),
         ("wet ground", source::wet_ground()),
         ("tonemap", source::tonemap()),

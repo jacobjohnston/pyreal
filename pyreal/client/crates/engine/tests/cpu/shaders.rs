@@ -35,6 +35,19 @@ fn every_module_validates() {
     }
     validate("lighting", &source::lighting());
     validate("dry lighting", &source::lighting_dry());
+    for (label, src) in [
+        ("lighting", source::lighting()),
+        ("dry lighting", source::lighting_dry()),
+    ] {
+        let split = source::split(&src);
+        assert!(split != src);
+        validate(&format!("split {label}"), &split);
+        for indoors in [true, false] {
+            let lamps = source::lamps(&src, indoors);
+            assert!(lamps.contains(&format!("let indoor = {indoors};")));
+            validate(&format!("lamps of {label}, indoors {indoors}"), &lamps);
+        }
+    }
     validate("roofs", &source::roofs());
     validate("wet ground", &source::wet_ground());
     validate("tonemap", &source::tonemap());

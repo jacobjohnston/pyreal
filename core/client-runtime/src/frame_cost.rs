@@ -24,7 +24,7 @@ const PARTS: &[(&str, &[&str])] = &[
         &["gbuffer", "prepass", "hiz", "cull", "cover"],
     ),
     ("sun shadows", &["shadow-cull", "shadows"]),
-    ("lamps", &["clusters", "lamp-shadows"]),
+    ("lamps", &["clusters", "lamp-shadows", "lamp light"]),
     ("ambient occlusion", &["gtao", "ao "]),
     ("global illumination", &["probes"]),
     ("reflections", &["mirror"]),
