@@ -2638,7 +2638,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "pyreal-animation"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-dat",
@@ -2649,7 +2649,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-art"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "glam",
  "png",
@@ -2666,7 +2666,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-art-pack"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-assets"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-dat",
  "pyreal-primitives",
@@ -2697,7 +2697,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-audio"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-dat",
@@ -2709,7 +2709,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-audio-out"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "cpal",
  "pyreal-audio",
@@ -2718,14 +2718,14 @@ dependencies = [
 
 [[package]]
 name = "pyreal-automation"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-plugin-api",
 ]
 
 [[package]]
 name = "pyreal-chargen"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-animation",
  "pyreal-assets",
@@ -2737,7 +2737,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "embed-resource",
  "glam",
@@ -2788,7 +2788,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client-contract"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "glam",
  "pyreal-primitives",
@@ -2797,7 +2797,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client-model"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-client-contract",
@@ -2812,7 +2812,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client-net"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "polling",
  "pyreal-client-net",
@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client-runtime"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "blake3",
  "flate2",
@@ -2859,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client-shell"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-animation",
  "pyreal-automation",
@@ -2886,20 +2886,21 @@ dependencies = [
  "pyreal-ui-logic",
  "pyreal-world-data",
  "pyreal-world-render",
+ "raw-window-handle",
  "thiserror 2.0.20",
  "tracing",
 ]
 
 [[package]]
 name = "pyreal-clipboard"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "arboard",
 ]
 
 [[package]]
 name = "pyreal-codecs"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-client-contract",
  "pyreal-primitives",
@@ -2909,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-console"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "objc2 0.6.4",
  "objc2-foundation 0.3.2",
@@ -2917,7 +2918,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-dat"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "miniz_oxide 0.8.9",
  "pyreal-primitives",
@@ -2927,7 +2928,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-desktop"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "chrono",
  "core-graphics",
@@ -2954,7 +2955,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-engine"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "ash",
  "block2 0.6.2",
@@ -2984,7 +2985,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-engine-view"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "glam",
  "png",
@@ -3008,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-gpu-probe"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pollster",
  "serde_json",
@@ -3017,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-horizon"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "png",
  "pyreal-animation",
@@ -3053,7 +3054,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-input"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-client-contract",
@@ -3064,15 +3065,16 @@ dependencies = [
 
 [[package]]
 name = "pyreal-landscape"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-primitives",
 ]
 
 [[package]]
 name = "pyreal-launch"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
+ "blake3",
  "pyreal-dat",
  "pyreal-plugin-api",
  "pyreal-plugin-package",
@@ -3085,11 +3087,11 @@ dependencies = [
 
 [[package]]
 name = "pyreal-machine-lock"
-version = "0.6.2"
+version = "0.6.3"
 
 [[package]]
 name = "pyreal-meta-harness"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-plugin-api",
  "pyreal-plugin-host",
@@ -3098,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-navigation"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-client-runtime",
@@ -3112,7 +3114,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-physics"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-dat",
@@ -3122,14 +3124,14 @@ dependencies = [
 
 [[package]]
 name = "pyreal-plugin-api"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-primitives",
 ]
 
 [[package]]
 name = "pyreal-plugin-host"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-audio",
@@ -3153,11 +3155,12 @@ dependencies = [
  "sha2",
  "toml",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "pyreal-plugin-immediate"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-client-contract",
  "pyreal-plugin-api",
@@ -3166,7 +3169,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-plugin-lua"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "mlua",
  "pyreal-plugin-api",
@@ -3174,7 +3177,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-plugin-package"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-plugin-api",
  "sha2",
@@ -3184,7 +3187,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-plugin-ui"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "png",
  "pyreal-client-contract",
@@ -3195,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-plugin-wasm"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-plugin-api",
  "scoped-tls-hkt",
@@ -3206,7 +3209,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-power"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "objc2 0.6.4",
  "objc2-foundation 0.3.2",
@@ -3214,7 +3217,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-presentation"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-client-contract",
  "pyreal-primitives",
@@ -3223,7 +3226,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-primitives"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "libm",
  "pxfm",
@@ -3232,7 +3235,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-protocol"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-primitives",
  "thiserror 2.0.20",
@@ -3240,7 +3243,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-rules"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-primitives",
@@ -3249,7 +3252,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-rynthai-panel"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-primitives",
  "pyreal-ui-kit",
@@ -3258,7 +3261,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-scene"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "glam",
  "naga",
@@ -3286,7 +3289,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-terrain"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-landscape",
@@ -3295,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-testkit"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-animation",
  "pyreal-assets",
@@ -3337,7 +3340,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-text"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-primitives",
@@ -3346,7 +3349,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-transport"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-primitives",
  "thiserror 2.0.20",
@@ -3354,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-ui-kit"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "png",
  "pyreal-client-contract",
@@ -3366,7 +3369,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-ui-logic"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-chargen",
@@ -3378,14 +3381,14 @@ dependencies = [
 
 [[package]]
 name = "pyreal-weakness-tables"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-automation",
 ]
 
 [[package]]
 name = "pyreal-wire1999"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-dat",
  "pyreal-primitives",
@@ -3396,7 +3399,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-world-data"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-animation",
  "pyreal-assets",
@@ -3409,7 +3412,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-world-render"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-primitives",
@@ -5476,7 +5479,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "flate2",
  "png",

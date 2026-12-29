@@ -7,6 +7,51 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-29
+
+### Added
+
+- Seedsow and Snowreap can be played with their own data files, the ClassicDereth 1.0 portal and cell files. Pyreal uses them on those servers alone. Without them, signing in to one says which files to add.
+- Scripts written for RynthLua, RynthSuite's Lua plugin on Windows, run in Pyreal. Press Lua on the RynthAi dashboard to open the Lua window, where you can start, stop, write and edit scripts and read what each one prints. `/lua` works too. The first time a script runs, Pyreal asks what it may do, such as act for you, talk to other players or give items away, and nothing is allowed until you tick it. Scripts can draw their own windows, and you can choose the ones that start by themselves. docs/rynthlua.md says where scripts go and what differs from Windows.
+- The Profile tab of the Character window shows when your character was born, how strong your natural and drain resistances and your regeneration bonus are, and your summoning mastery. The two Burden rows are now one.
+- On DreamWeave, you can mark the items on your mule Keep or Junk. Open your mule, click an item in the Shop window and press the green check or the red trash can beside Add to List. The mark shows on the item's picture there and on the Mule page. When you take the item from your mule, it has the same mark in your pack. The Mark as Keep and Mark as Junk keys work there too.
+- Other programs can mark your mule's items by writing a small file in Pyreal's settings folder. docs/mule-marks.md describes it.
+- On DreamWeave, kill tasks you put away from the Activity card with a right-click can be brought back. In the DreamWeave window, open Quests, then Kill Tasks, and choose Show on Activity Card. The button is there while they are put away.
+- Pyreal asks before a piece of one of your equipment sets is sold, salvaged, traded, given or dropped, and before a pack holding one is, as it does for an item marked Keep. The question names the item and the set. Giving or dropping a group leaves the pieces of your sets out.
+
+### Changed
+
+- Data Files asks for one folder. Pyreal scans it and its subfolders, up to 10 deep and for up to 5 seconds, and lists the sets of data files it found, where each one is, and any that have been changed or are the wrong version. If you had already chosen your folders, Pyreal starts with the closest folder that holds all of them.
+- The Source view of the Meta window colors its text with the One Dark scheme.
+- Auto-Combat's log says when nothing is heard of an attack spell it cast: no hit, no resist and no kill. The line names the monster and gives where you and it stood, where the server last had each of you if that was somewhere else, and whether the line of sight was clear.
+- The box on the Spellbook's Components tab is now Show All Components, in place of Tracked Components. Tick it to list all the spell components of your world's era. Clear it to list only those with a Warn At or Wanted count. It is ticked for each character who has none of those counts. For a character who has one it starts clear, so a component you carry without a count, such as Mana Scarabs, shows once you tick it. Pyreal keeps your choice for each character.
+- A plugin can no longer fill your disk. The files in its data folder can take up to 256 MB together, and it can add up to 1,000 lines or 256 KB to Pyreal's log in a minute. The log says how many lines were left out. A plugin can have up to 64 commands.
+- Pyreal's log file is moved aside to pyreal.1.log when it reaches 32 MB, and a new one is started. Only the last one moved aside is kept.
+- The great portals of DreamWeave's world events are drawn in Pyreal's own portal style, as large as they were. Set Portal Style to Original to see the old swirls.
+- The cross hotbars you set in Gamepad Mode are kept on your computer and are no longer saved to the server with your character. Bars you had already set stay as they are. Each computer you play on keeps its own.
+- The base art pack is Enhanced Environment 0.7.2. The trees' branches come to a point or go in behind the leaves. Some had ended in a flat cut.
+
+### Fixed
+
+- A plugin that sorts a long list of long texts can no longer freeze the game. It is stopped like any other plugin that takes too long.
+- When a server closes the connection because your data files don't match its own, Pyreal says so. It said only that the connection was lost.
+- Dekarutide, Unfamiliar Shores, Seedsow and Snowreap keep their own era and rules once you add them from Known Worlds. Pyreal had played them as End of Retail worlds.
+- Auto-Loot's log says when it leaves an item because you already carry as many as its Keep # rule keeps, and names the rule and the count. It said only that nothing in the corpse was wanted. `/ra loot why` says so too.
+- Corrosion and Corruption show on the target bar and over a creature's name, with their time left, as Destructive Curse does. Corruption's outer bolts can hit any creature, so with several creatures of one name around, Corruption shows only when it is certain which one was hit.
+- A debuff you cast that is weaker than one of yours already on a creature no longer takes its place on the target bar.
+- The smoke of a volcanic vent is free of the dark specks that showed where the vent lights it.
+- The smoke of a volcanic vent trails up and away again on Enhanced and Volumetric. Its thin upper puffs had gone missing in 0.6.2.
+- Lightning shows the billows of a storm's clouds again. In 0.6.2 a strike lit the closed sky evenly, and its billows disappeared while the flash lasted.
+- A Water Golem's water joins smoothly where its largest drop meets the drops beside it. A pale sliver with a hard edge showed at the join, and the outline of the largest drop was slightly angular. Blood, syrup and the acid of spells are drawn the same way.
+- A Water Golem's water is shaded evenly across the join between two drops. Patches with hard edges showed there from close up.
+- The ground under Bandit Castle's bridges and in the passage of its gatehouse is drawn. You could see through it to the land far below. Other bridges built the same way are fixed too.
+- Rooms you can only reach by going down from the floor above, such as the basements of houses and mansions and the room under Bandit Castle's keep, are lit by their own lamps, as dungeons are. By day they were filled with light like the sky's and were far brighter than in the original game.
+- The ground, walls and creatures in a crowded fight are lit evenly. With many spells and glowing things in one place, squares of light and dark flickered over them, and some spells, creatures and houses were left dark.
+- The picture keeps its brightness as you walk between a daylit room and a cellar or dungeon, and settles from there.
+- Augmentation gems say how much experience they cost, as the last line of their item details.
+- Items on DreamWeave's Marketplace show their inscription and who wrote it, a healing kit's bonus, and a bow's damage type. Material, gems, spellcraft and mana also show on items that have no description or spells.
+- A plugin can no longer change who may enter or use your house, remove guests from it, abandon it or change who may loot your corpse on its own. It needs your click or a command you typed first, as it does for /die. Your house recalls, the guest list and RynthSuite's metas work as before.
+
 ## [0.6.2] - 2026-12-28
 
 ### Added
@@ -3050,7 +3095,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.3
 [0.6.2]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.2
 [0.6.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.1
 [0.6.0]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.0

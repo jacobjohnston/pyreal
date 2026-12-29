@@ -437,10 +437,9 @@
         ]
       },
       "captured": {
-        "date": "2026-12-26",
-        "commit": "d31e93f4",
-        "base_pack": "0.6.5.62",
-        "retail_commit": "bc54f80b"
+        "date": "2026-12-28",
+        "commit": "9177f181",
+        "base_pack": "0.7.2.0"
       }
     },
     {
@@ -634,10 +633,9 @@
         ]
       },
       "captured": {
-        "date": "2026-12-26",
-        "commit": "d31e93f4",
-        "base_pack": "0.6.5.62",
-        "retail_commit": "bc54f80b"
+        "date": "2026-12-28",
+        "commit": "9177f181",
+        "base_pack": "0.7.2.0"
       }
     },
     {
@@ -1389,9 +1387,9 @@
         ]
       },
       "captured": {
-        "date": "2026-12-27",
-        "commit": "6a6a3587",
-        "base_pack": "0.7.0"
+        "date": "2026-12-28",
+        "commit": "9177f181",
+        "base_pack": "0.7.2.0"
       }
     }
   ]
