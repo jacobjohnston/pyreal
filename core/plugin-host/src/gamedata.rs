@@ -33,6 +33,27 @@ pub trait PluginGameData: std::fmt::Debug {
         let _ = now;
         self.read_portal(id).map_or(Read::Absent, Read::Bytes)
     }
+
+    /// One of the game's pictures, composed as its lists draw it: width, height and RGBA pixels.
+    fn picture(&self, what: &Picture) -> Option<(u32, u32, Vec<u8>)> {
+        let _ = what;
+        None
+    }
+}
+
+/// A picture of the game's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Picture {
+    /// Render surface `0x06......`, alone.
+    Icon(u32),
+    /// An object's icon on its tile.
+    Object(pyreal_client_contract::view::SlotDecoration),
+    /// A spell's icon with its level's ground and badge.
+    Spell {
+        icon: u32,
+        power: u32,
+        bitfield: u32,
+    },
 }
 
 /// A record of the game's data as a product has it now.

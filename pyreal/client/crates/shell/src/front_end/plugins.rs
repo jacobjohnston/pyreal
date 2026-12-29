@@ -390,11 +390,25 @@ impl<H: Host> ClientShell<H> {
     /// frames lowered for this frame's overlay; what a plugin copied goes on the clipboard.
     fn follow_immediate(&mut self, cx: &mut Cx<'_, H>) {
         let size = cx.present().size();
+        let windows = cx.popouts();
+        let mut ui = self.horizon.ui.as_mut();
         let (changes, copied) = match host_mut(cx) {
-            Some(host) => (
-                self.plugins.immediate.frame(host, size),
-                host.take_immediate_copies().pop(),
-            ),
+            Some(host) => {
+                let immediate = &mut self.plugins.immediate;
+                if let Some(ui) = ui.as_deref_mut() {
+                    host.cover_script_windows(ui.asks_player());
+                    host.offer_script_popouts(ui.script_popouts_offered());
+                    immediate.hear(host, ui.take_script_pane_events(), &windows);
+                    let strips = host.script_strips().into_iter().filter(|s| !s.out);
+                    let view = |s| super::scripts::strip_view(s, (0.0, 0.0), 1.0);
+                    ui.set_script_strips(strips.map(view).collect());
+                }
+                let changes = immediate.frame(host, size);
+                if let Some(ui) = ui {
+                    ui.set_script_panes(immediate.panes(host, &windows));
+                }
+                (changes, host.take_immediate_copies().pop())
+            }
             None => {
                 self.plugins.immediate.items.clear();
                 (Vec::new(), None)
@@ -534,6 +548,8 @@ impl<H: Host> ClientShell<H> {
         if let Some(r) = host.take_away_report() {
             ui.show_away_report(Some(super::automation::report_view(&r)));
         }
+        // RynthLua's window.
+        self.scripts.carry(host, ui);
         // The Loot Editor: its file requests and tests, their answers.
         super::loot_editor::carry(host, ui);
         host.show_combat_page(ui.automation_combat_shown());

@@ -34,6 +34,7 @@ use pyreal_plugin_host::{
 use pyreal_plugin_host::{HttpRequest, HttpResponse, PeerMessage, PluginNet, PluginPeers};
 
 mod publications;
+pub mod scripts;
 
 /// The plugins folder's name in the settings folder, and of the folder of plugins that come with
 /// the client, beside its program.
@@ -255,9 +256,9 @@ pub struct DirFiles {
 }
 
 impl pyreal_plugin_host::PluginFiles for DirFiles {
-    fn fits_file_limit(&mut self, plugin: &str, path: &str, limit: usize) -> bool {
-        // A report can be replaced every second: the folder is counted only for a new path.
-        self.root.join(plugin).join(path).is_file() || self.list(plugin).len() < limit
+    fn file_size(&mut self, plugin: &str, path: &str) -> Option<u64> {
+        let meta = self.root.join(plugin).join(path).metadata().ok()?;
+        meta.is_file().then_some(meta.len())
     }
 
     fn list(&mut self, plugin: &str) -> Vec<String> {
@@ -861,6 +862,8 @@ impl DesktopPlugins {
             self.bundled_dir.iter().cloned().collect(),
         )));
         if let Some(dir) = &self.settings_dir {
+            // RynthSuite beside the settings folder, or where `PYREAL_RYNTHSUITE_DIR` says.
+            let suite = pyreal_plugin_host::automation::files::suite::suite_dir(dir);
             host = host
                 .with_files(Box::new(
                     DirFiles {
@@ -869,8 +872,12 @@ impl DesktopPlugins {
                     .with_publications(),
                 ))
                 .with_automation_dir(dir.clone())
-                // RynthSuite beside the settings folder, or where `PYREAL_RYNTHSUITE_DIR` says.
-                .with_suite_dir(pyreal_plugin_host::automation::files::suite::suite_dir(dir));
+                .with_scripts(
+                    Box::new(pyreal_plugin_lua::RynthLuaEngine),
+                    Box::new(scripts::ScriptDir::open(&suite, &scripts::EXAMPLES)),
+                    Box::new(scripts::ScriptData::open(&suite)),
+                )
+                .with_suite_dir(suite);
         }
         if let Some(dir) = &self.settings_dir {
             match LoopbackPeers::open(dir) {
@@ -966,6 +973,40 @@ impl pyreal_plugin_host::gamedata::PluginGameData for StoreData {
     fn read_portal(&self, id: u32) -> Option<Vec<u8>> {
         self.0.read_portal(pyreal_primitives::DataId(id)).ok()
     }
+
+    fn picture(&self, what: &pyreal_plugin_host::gamedata::Picture) -> Option<(u32, u32, Vec<u8>)> {
+        use pyreal_plugin_host::gamedata::Picture;
+        use pyreal_primitives::DataId;
+        use pyreal_ui_logic::items;
+        let textures = pyreal_scene::textures::TextureStore::new(&self.0);
+        let lookup = |group: u32, value: u32| {
+            pyreal_client_runtime::assets::enum_did(&*self.0, group, value)
+        };
+        let recipe = match *what {
+            Picture::Icon(did) => {
+                let icon = textures.bgra8(DataId(did)).ok()?;
+                return Some((icon.width, icon.height, rgba(icon.pixels.concat())));
+            }
+            Picture::Object(ref d) => items::object_recipe_by(&lookup, d),
+            Picture::Spell {
+                icon,
+                power,
+                bitfield,
+            } => items::spell_recipe_by(&lookup, power, Some(DataId(icon)), bitfield),
+        };
+        let layer = |id| textures.icon_data(id).ok();
+        let made = pyreal_ui_logic::icon::composite(recipe, &layer)?;
+        let (width, height) = (made.width, made.height);
+        Some((width, height, rgba(made.levels.into_iter().next()?)))
+    }
+}
+
+/// BGRA pixels as RGBA.
+fn rgba(mut pixels: Vec<u8>) -> Vec<u8> {
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    pixels
 }
 
 /// The plugin host installed in the application's frame, if any.

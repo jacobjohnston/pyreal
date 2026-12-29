@@ -16,7 +16,6 @@ use pyreal_ui_kit::draw::{Argb, Rect};
 use pyreal_ui_kit::input::{is_typed, vk};
 
 use crate::flat;
-use crate::icons::mix;
 use crate::theme::Theme;
 use crate::ui::{Face, Ui};
 
@@ -50,6 +49,27 @@ const HELD_KEYS: [usize; 7] = [
 /// How many changes the undo list keeps.
 const UNDO_STEPS: usize = 200;
 
+/// The One Dark colours, for source of any kind.
+pub mod one_dark {
+    use pyreal_ui_kit::draw::Argb;
+
+    pub const GROUND: Argb = 0xFF28_2C34;
+    pub const TEXT: Argb = 0xFFAB_B2BF;
+    pub const COMMENT: Argb = 0xFF7F_848E;
+    pub const RED: Argb = 0xFFE0_6C75;
+    pub const GREEN: Argb = 0xFF98_C379;
+    pub const YELLOW: Argb = 0xFFE5_C07B;
+    pub const BLUE: Argb = 0xFF61_AFEF;
+    pub const PURPLE: Argb = 0xFFC6_78DD;
+    pub const CYAN: Argb = 0xFF56_B6C2;
+    pub const ORANGE: Argb = 0xFFD1_9A66;
+    pub const LINE_NUMBER: Argb = 0xFF63_6D83;
+    pub const LINE: Argb = 0xFF31_353F;
+    pub const LINE_IDLE: Argb = 0xFF2C_313C;
+    pub const SELECTION: Argb = 0xFF3E_4451;
+    pub const CARET: Argb = 0xFF52_8BFF;
+}
+
 /// The colours an editor is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodeLook {
@@ -68,21 +88,20 @@ pub struct CodeLook {
 }
 
 impl CodeLook {
-    /// The editor in the theme's colours, as a typed box is drawn: the inset ground, the line's
-    /// edge (the accent with the keyboard), the text and a faint gutter, the accent seen through
-    /// for a selection and a light band on the caret's line.
+    /// The editor in One Dark under every scheme, its edge the theme's line (the accent with the
+    /// keyboard).
     #[must_use]
-    pub fn of(t: &Theme) -> Self {
+    pub const fn of(t: &Theme) -> Self {
         Self {
-            text: t.text,
-            number: t.faint,
-            ground: t.inset,
+            text: one_dark::TEXT,
+            number: one_dark::LINE_NUMBER,
+            ground: one_dark::GROUND,
             edge: t.line,
             edge_focus: t.accent,
-            line: mix(t.inset, t.text, 0.08),
-            line_idle: mix(t.inset, t.text, 0.04),
-            selection: Theme::a(t.accent, 0.4),
-            caret: t.text,
+            line: one_dark::LINE,
+            line_idle: one_dark::LINE_IDLE,
+            selection: one_dark::SELECTION,
+            caret: one_dark::CARET,
         }
     }
 }
@@ -187,6 +206,15 @@ impl CodeEditor {
         self.caret = at.min(self.chars.len());
         self.anchor = self.caret;
         self.follow = true;
+    }
+
+    /// Put the caret at the start of line `n`, counted from 1, and bring it into view.
+    pub fn go_to_line(&mut self, n: usize) {
+        let starts = line_starts(&self.chars);
+        let at = starts[(n.max(1) - 1).min(starts.len() - 1)];
+        self.set_caret(at);
+        self.follow = true;
+        self.focus_asked = true;
     }
 
     /// The caret's line from 0, and its column from 0 with each tab as wide as it is drawn.
@@ -441,7 +469,8 @@ impl CodeEditor {
     }
 
     /// The editor over `r`, named `name` for tests, focused while `focus` holds `id`, its lines
-    /// coloured by `colour` (byte offsets into each line). Whether it has the keyboard.
+    /// coloured by `colour` (each line's number from 0 and its text; byte offsets into it). Whether
+    /// it has the keyboard.
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -451,20 +480,25 @@ impl CodeEditor {
         focus: &mut u32,
         id: u32,
         look: &CodeLook,
-        colour: &dyn Fn(&str) -> Vec<Span>,
+        colour: &dyn Fn(usize, &str) -> Vec<Span>,
     ) -> bool {
         ui.note(name, r);
         if self.focus_asked {
             *focus = id;
             self.focus_asked = false;
         }
+        // The source's colours are drawn as they are, whatever the scheme.
+        let theme = ui.t;
+        ui.t.as_is = true;
         flat::fill(ui, r, 3.0, look.ground);
+        ui.t.as_is = theme.as_is;
         let edge = if *focus == id {
             look.edge_focus
         } else {
             look.edge
         };
         flat::edge(ui, r, 3.0, edge);
+        ui.t.as_is = true;
         let style = ui.style(Face::Code12, look.text, 0.0);
         let line_h = ui.p.line_height(&style).round().max(1.0);
         let starts = line_starts(&self.chars);
@@ -522,6 +556,7 @@ impl CodeEditor {
                 self.scroll = top + line_h - inner.h;
             }
         }
+        ui.t.as_is = theme.as_is;
         let bar = flat::scroll(
             ui,
             &format!("{name} scroll"),
@@ -529,6 +564,7 @@ impl CodeEditor {
             content_h,
             &mut self.scroll,
         );
+        ui.t.as_is = true;
         let text_area = Rect::new(inner.x, inner.y, (inner.w - bar).max(0.0), inner.h);
         let text_x = text_area.x + gutter;
         let view_w = (text_area.right() - text_x - ui.px(4.0)).max(1.0);
@@ -640,7 +676,7 @@ impl CodeEditor {
             // The text in its colours.
             let text: String = self.chars[s..e].iter().collect();
             let mut tone: Vec<Argb> = vec![look.text; e - s];
-            for (from, to, c) in colour(&text) {
+            for (from, to, c) in colour(n, &text) {
                 for (i, (at, _)) in text.char_indices().enumerate() {
                     if at >= from && at < to {
                         tone[i] = c;
@@ -675,6 +711,7 @@ impl CodeEditor {
         }
         ui.flush_text();
         ui.p.list.pop_clip();
+        ui.t = theme;
         let _ = col;
         focused
     }
@@ -816,15 +853,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_editor_s_look_comes_from_the_theme() {
+    fn the_editor_is_one_dark_with_the_theme_s_edge() {
         let t = Theme::pyreal(0xFFFF_FFFF, 0xFFC8_C4BA);
         let look = CodeLook::of(&t);
         assert_eq!(
             (look.text, look.ground, look.edge),
-            (t.text, t.inset, t.line)
+            (one_dark::TEXT, one_dark::GROUND, t.line)
         );
         assert_eq!(look.edge_focus, t.accent);
-        assert_eq!(look.number, t.faint);
     }
 
     fn editor(text: &str, caret: usize) -> CodeEditor {
@@ -951,7 +987,7 @@ mod tests {
         let t = Theme::pyreal(0xFFFF_FFFF, 0xFFC8_C4BA);
         let mut ui = Ui::with_theme(&mut p, &mut ctx, 100, t);
         let look = CodeLook::of(&t);
-        let colour = |_: &str| -> Vec<Span> { vec![(0, 2, 0xFF00_FF00)] };
+        let colour = |_: usize, _: &str| -> Vec<Span> { vec![(0, 2, 0xFF00_FF00)] };
         e.draw(
             &mut ui,
             "code",

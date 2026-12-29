@@ -242,16 +242,19 @@ pub enum Family {
     Heading,
     /// Banners and big numbers.
     Banner,
+    /// Source code: every letter as wide as the next.
+    Code,
 }
 
 impl Family {
     /// Every family.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Body,
         Self::Numerals,
         Self::BarNumbers,
         Self::Heading,
         Self::Banner,
+        Self::Code,
     ];
 
     /// Its name in the font table.
@@ -263,6 +266,7 @@ impl Family {
             Self::BarNumbers => "BarNumbers",
             Self::Heading => "Heading",
             Self::Banner => "Banner",
+            Self::Code => "Code",
         }
     }
 }

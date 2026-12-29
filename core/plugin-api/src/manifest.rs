@@ -52,9 +52,9 @@ impl PluginId {
     }
 }
 
-/// The first labels of the ids kept for the host itself: no plugin's id starts `dereth.` or
-/// `pyreal.`.
-pub const RESERVED_NAMESPACES: [&str; 2] = ["dereth", "pyreal"];
+/// The first labels of the ids kept for the host itself: no plugin's id starts `dereth.`,
+/// `pyreal.` or `rynthlua.` (the scripts').
+pub const RESERVED_NAMESPACES: [&str; 3] = ["dereth", "pyreal", "rynthlua"];
 
 impl fmt::Display for PluginId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -320,7 +320,7 @@ impl fmt::Display for ManifestError {
             Self::ReservedId(s) => write!(
                 f,
                 "{s:?} is in a namespace kept for the client itself ({})",
-                RESERVED_NAMESPACES.map(|n| format!("{n}.")).join(" and ")
+                RESERVED_NAMESPACES.map(|n| format!("{n}.")).join(", ")
             ),
             Self::BadVersion(s) => write!(f, "{s:?} is not a SemVer version"),
             Self::BadApi(s) => write!(f, "{s:?} is not an API version (MAJOR.MINOR)"),

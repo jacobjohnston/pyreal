@@ -145,6 +145,12 @@ pub struct Window {
     pub cursor: Cursor,
     /// Where an input method's candidate box goes, while the window takes text.
     pub text_rect: Option<Rect>,
+    /// Where the host draws over it: there it always counts as drawn. No frame names it.
+    pub solid: Option<Rect>,
+    /// The host draws it in a window of its own, out of the game's. No frame names it.
+    pub out: bool,
+    /// The pointer is not where it is drawn: it is in another window of the desktop's.
+    pub away: bool,
     pub lists: Vec<DrawList>,
 }
 
@@ -192,6 +198,9 @@ impl Window {
     /// alpha, at least [`VISIBLE_ALPHA`]). Only there does the window take the pointer.
     #[must_use]
     pub fn drawn_at(&self, x: f32, y: f32, textures: &Textures) -> bool {
+        if self.solid.is_some_and(|s| s.contains(x, y)) {
+            return true;
+        }
         let r = self.rect;
         let inside = |clip: [f32; 4]| {
             x >= clip[0].max(r.x)
@@ -443,6 +452,9 @@ impl Frame {
                 captures,
                 cursor,
                 text_rect,
+                solid: None,
+                out: false,
+                away: false,
                 lists,
             });
         }

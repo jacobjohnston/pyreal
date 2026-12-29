@@ -120,6 +120,7 @@ pub mod policy_source;
 pub mod quest_flags;
 pub mod quests;
 pub mod reads;
+pub mod scripts;
 pub mod search;
 pub mod services;
 pub mod session;
@@ -153,7 +154,9 @@ pub use crate::overlay::{OverlayView, Overlays};
 pub use crate::package::{Package, PackageError, PluginSource, StaticSource};
 pub use crate::peers::{BusEndpoint, LocalBus, NoPeers, PeerMessage, PluginPeers};
 use crate::slot::{Scope, SlotState, Status, Window};
-pub use crate::storage::{MemoryFiles, MemoryStorage, NoFiles, PluginFiles, PluginStorage};
+pub use crate::storage::{
+    FolderLimit, MemoryFiles, MemoryStorage, NoFiles, PluginFiles, PluginStorage,
+};
 
 /// The host's own command verb: `/plugin`.
 pub const HOST_VERB: &str = "plugin";
@@ -507,16 +510,20 @@ pub(crate) fn host_line(text: &str) -> ChatMessage {
     }
 }
 
-/// The chat's line for an error plugin `m` met (`text`, its traceback after its first line): the
-/// first line alone, under the plugin's name, and for an entry stopped by its time budget
-/// (`budget`) without where it was running. The whole text goes to the client's log.
-pub(crate) fn error_line(m: &pyreal_plugin_api::Manifest, text: &str, budget: bool) -> String {
-    tracing::warn!(target: "dereth::plugin", "{}: {text}", m.id);
+/// The chat's line for an error the plugin of `st` met (`text`, its traceback after its first
+/// line): the first line alone, under the plugin's name, and for an entry stopped by its time
+/// budget (`budget`) without where it was running. The text goes to the client's log.
+pub(crate) fn error_line(st: &mut SlotState, text: &str, budget: bool) -> String {
+    st.write_log(tracing::Level::WARN, text);
     let mut first = text.lines().next().unwrap_or_default();
     if budget {
         first = first.split(" (at ").next().unwrap_or_default();
     }
-    format!("{}: {}", told_name(m), shown::bounded(first, shown::LINE))
+    format!(
+        "{}: {}",
+        told_name(&st.manifest),
+        shown::bounded(first, shown::LINE)
+    )
 }
 
 /// The chat's line for a line plugin `m` printed: on one line, cut to its length, under the
@@ -607,6 +614,10 @@ pub struct PluginHost {
     /// The area plugins' windows of their own drawing are drawn in, as the presentation last
     /// said: its width and height in their logical pixels, and the screen's pixels to one.
     immediate_screen: Option<(f64, f64, f64)>,
+    /// The scripts' windows are hidden: a question of Pyreal's is on the screen.
+    scripts_covered: bool,
+    /// The script's window whose close button is held.
+    close_held: Option<(String, u32, scripts::windows::Key)>,
     /// Textures of plugins since unloaded, which the presentation is yet to let go.
     immediate_gone: Vec<(String, u32)>,
     /// Events told one plugin at the next frame that are no gesture of the player's (the screen
@@ -724,6 +735,8 @@ pub struct PluginHost {
     selected_weakness: Option<(u32, String)>,
     /// The session's era by name, for Pyreal's weakness table.
     weakness_era: &'static str,
+    /// RynthLua's scripts, in a host that runs them.
+    scripts: Option<Box<scripts::Scripts>>,
 }
 
 /// The host's own fetches of a world's weakness table have ids from here down, apart from the
@@ -771,10 +784,11 @@ fn is_gesture(e: &Event) -> bool {
 fn immediate_stack<'a>(
     plugins: &'a [Slot],
     router: &pyreal_plugin_immediate::Router,
+    covered: bool,
 ) -> Vec<(String, pyreal_plugin_immediate::route::Drawn<'a>)> {
     let mut stack: Vec<_> = plugins
         .iter()
-        .filter(|s| s.state.active)
+        .filter(|s| s.state.active && !(covered && s.state.script.is_some()))
         .filter_map(|s| {
             s.state.immediate.as_ref().map(|f| {
                 (
@@ -819,6 +833,8 @@ impl PluginHost {
             fights: combat_events::CombatTracker::new(),
             ui_inbox: VecDeque::new(),
             immediate_screen: None,
+            scripts_covered: false,
+            close_held: None,
             immediate_gone: Vec::new(),
             told: VecDeque::new(),
             shared: Shared {
@@ -879,6 +895,7 @@ impl PluginHost {
             weakness_request: WEAKNESS_REQUESTS,
             selected_weakness: None,
             weakness_era: "eor",
+            scripts: None,
         }
     }
 
@@ -1466,6 +1483,7 @@ impl PluginHost {
         let verb = verb.to_ascii_lowercase();
         let known = verb == HOST_VERB
             || verb == SHOP_VERB
+            || verb == scripts::VERB
             || self
                 .plugins
                 .iter()
@@ -2158,7 +2176,7 @@ impl PluginHost {
             .plugins
             .iter()
             .filter(|s| s.state.status == Status::Running)
-            .filter(|s| !s.state.builtin)
+            .filter(|s| !s.state.builtin && s.state.script.is_none())
             .map(|s| s.state.manifest.id.to_string())
             .collect();
         for id in running {
@@ -2239,7 +2257,7 @@ impl PluginHost {
     pub fn plugins(&self) -> Vec<PluginInfo> {
         self.plugins
             .iter()
-            .filter(|s| !s.state.builtin)
+            .filter(|s| !s.state.builtin && s.state.script.is_none())
             .map(|s| {
                 let st = &s.state;
                 PluginInfo {
@@ -2818,7 +2836,7 @@ impl PluginHost {
         let mut frames: Vec<_> = self
             .plugins
             .iter()
-            .filter(|s| s.state.active)
+            .filter(|s| s.state.active && !(self.scripts_covered && s.state.script.is_some()))
             .filter_map(|s| {
                 s.state
                     .immediate
@@ -2833,7 +2851,7 @@ impl PluginHost {
     /// The active plugins' windows of their own drawing as they are drawn, back to front, for the
     /// router.
     fn drawn_stack(&self) -> Vec<(String, pyreal_plugin_immediate::route::Drawn<'_>)> {
-        immediate_stack(&self.plugins, &self.shared.immediate)
+        immediate_stack(&self.plugins, &self.shared.immediate, self.scripts_covered)
     }
 
     /// Route one input among the plugins' windows of their own drawing: each plugin's input is
@@ -2852,7 +2870,7 @@ impl PluginHost {
         {
             return false;
         }
-        let stack = immediate_stack(&self.plugins, &self.shared.immediate);
+        let stack = immediate_stack(&self.plugins, &self.shared.immediate, self.scripts_covered);
         let (told, taken) = f(&mut self.shared.immediate, &stack);
         for (plugin, e) in told {
             self.ui_inbox.push_back((Some(plugin), e));
@@ -2872,7 +2890,10 @@ impl PluginHost {
     /// from the game.
     pub fn immediate_pointer_moved(&mut self, x: f32, y: f32) -> bool {
         let s = self.immediate_scale();
-        self.route_immediate(|r, st| r.moved(st, x / s, y / s))
+        self.pointer_goes_to(None);
+        let taken = self.route_immediate(|r, st| r.moved(st, x / s, y / s));
+        self.settle_script_windows();
+        taken
     }
 
     /// The pointer left the game's window.
@@ -2887,6 +2908,9 @@ impl PluginHost {
         button: pyreal_plugin_immediate::Button,
         down: bool,
     ) -> bool {
+        if self.script_strip_button(button, down) {
+            return true;
+        }
         self.route_immediate(|r, st| r.button(st, button, down))
     }
 
@@ -2986,6 +3010,7 @@ impl PluginHost {
     /// The game's window lost the focus: no press is held any more.
     pub fn immediate_unfocused(&mut self) {
         self.shared.immediate.unfocused();
+        self.close_held = None;
     }
 
     /// What changed of the plugins' textures since the last call, for the presentation: each
@@ -3030,6 +3055,9 @@ impl PluginHost {
             return;
         }
         self.immediate_screen = Some(now);
+        #[allow(clippy::cast_possible_truncation)] // screen pixels
+        let area = (now.0 as f32, now.1 as f32);
+        self.shared.immediate_area = area;
         // Each active plugin here now hears it; one that becomes active later hears it then.
         let active: Vec<String> = self
             .plugins
@@ -3408,7 +3436,7 @@ impl PluginHost {
     pub fn bar(&self) -> Vec<BarEntry> {
         self.plugins
             .iter()
-            .filter(|s| s.state.active)
+            .filter(|s| s.state.active && s.state.script.is_none())
             .map(|s| {
                 let st = &s.state;
                 let first = |kind: pyreal_plugin_api::NodeKind| {
@@ -3607,9 +3635,18 @@ impl PluginHost {
             searching,
         );
         let (mine, _) = self.frame_budgets();
+        if let Some(s) = self.scripts.as_deref_mut() {
+            s.spent = std::time::Duration::ZERO;
+        }
+        for (id, verb) in std::mem::take(&mut self.shared.verbs_taken) {
+            if let Some(i) = self.index(&id) {
+                self.plugins[i].state.commands.remove(&verb);
+            }
+        }
         for s in &mut self.plugins {
             s.prints = 0;
-            s.state.frame_spent = if s.state.is_runner() {
+            s.state.turn_log(self.now, false);
+            s.state.frame_spent = if s.state.is_runner() || s.state.script.is_some() {
                 std::time::Duration::ZERO
             } else {
                 let past = s.state.frame_spent.saturating_sub(mine);
@@ -3666,7 +3703,10 @@ impl PluginHost {
                     } else {
                         "unloaded"
                     };
-                    if let Some(i) = self.index(&id) {
+                    if let Some(i) = self
+                        .index(&id)
+                        .filter(|i| self.plugins[*i].state.script.is_none())
+                    {
                         let name = self.name_of(&id);
                         self.unload(i, Some(frame));
                         self.tell_life(&id, &name, done);
@@ -3845,6 +3885,9 @@ impl PluginHost {
         for (_, e) in &events {
             match e.name.as_str() {
                 "session.login" => {
+                    if let Some(s) = self.scripts.as_deref_mut() {
+                        s.login = true;
+                    }
                     self.welcome_lines = 0;
                     if !self.welcome_in_flight {
                         self.welcome_fetch = None;
@@ -3899,6 +3942,9 @@ impl PluginHost {
                     }
                 }
                 "session.logout" => {
+                    if let Some(s) = self.scripts.as_deref_mut() {
+                        s.logout = true;
+                    }
                     if let Some(n) = self.shared.automation.as_mut() {
                         n.flush_learned();
                     }
@@ -4007,13 +4053,24 @@ impl PluginHost {
                 n.meta_schedule_note_sent(line);
             }
         }
-        let mut typed: Vec<_> = frame.typed.to_vec();
+        // The scripts' own command is the player's alone: only what they typed is taken here.
+        let (lua, mut typed): (Vec<_>, Vec<_>) = frame
+            .typed
+            .iter()
+            .cloned()
+            .partition(|c| c.verb == scripts::VERB);
+        if let Some(s) = self.scripts.as_deref_mut() {
+            s.lines.extend(lua.into_iter().map(|c| c.args));
+        }
         // A route's chat lines, as typed: another extension's command runs as one typed would,
         // and anything else goes where a typed line goes (the game's own commands run, the rest
         // is said).
         for line in std::mem::take(&mut self.route_lines) {
             match self.extension_line(&line) {
                 // Which plugins run is the player's to say, not a shared route's.
+                Some(c) if c.verb == scripts::VERB => self.tell(
+                    "A route or timed command attempted to use /lua. Only you can: type it, or use the Lua window.",
+                ),
                 Some(c) if turns_a_plugin_on(&c) => self.tell(
                     "A route or timed command attempted to enable a plugin. Enable plugins manually with /plugin or in the Plugins window.",
                 ),
@@ -4202,6 +4259,8 @@ impl PluginHost {
             self.dispatch(*target, e, frame);
         }
         self.carry_on_long_work(frame);
+        self.step_scripts(frame);
+        self.tell_scripts(frame);
         let attacking = {
             let c = &frame.world.combat;
             c.repeat_attacking
@@ -4354,6 +4413,9 @@ impl PluginHost {
             let mut verbs: Vec<String> = self.shared.verbs.keys().cloned().collect();
             verbs.push(HOST_VERB.to_owned());
             verbs.push(SHOP_VERB.to_owned());
+            if self.scripts.is_some() {
+                verbs.push(scripts::VERB.to_owned());
+            }
             for v in botwords::BOT_VERBS {
                 if !verbs.iter().any(|x| x == v) {
                     verbs.push(v.to_owned());
@@ -4402,7 +4464,7 @@ impl PluginHost {
                     .iter()
                     .any(|e| e.starts_with("combat."))
         });
-        fights || self.listens_to_messages()
+        fights || self.scripts_hear_trades() || self.listens_to_messages()
     }
 
     /// Whether a running, active plugin listens to the message stream.
@@ -5356,6 +5418,9 @@ impl PluginHost {
     /// Whether plugin `i` may enter its VM again this frame: neither it nor the plugins together
     /// are past their share of it.
     fn may_enter(&self, i: usize) -> bool {
+        if self.plugins[i].state.script.is_some() {
+            return self.script_may_enter(i);
+        }
         let (mine, all) = self.frame_budgets();
         self.plugins[i].state.frame_spent < mine && self.frame_spent < all
     }
@@ -5408,6 +5473,7 @@ impl PluginHost {
                     || !st.backlog.is_empty()
                     || st.frame_spent >= share
                     || self.frame_spent >= all
+                    || (st.script.is_some() && !self.script_may_enter(i))
                 {
                     continue;
                 }
@@ -5447,6 +5513,7 @@ impl PluginHost {
                 vm_clock,
                 loading,
                 entry_chunk,
+                scripts,
                 ..
             } = self;
             let slot = &mut plugins[i];
@@ -5454,6 +5521,11 @@ impl PluginHost {
                 return None;
             }
             let mut vm = slot.vm.take()?;
+            // A script's data is kept apart from every plugin's.
+            let files = match scripts.as_deref_mut() {
+                Some(s) if slot.state.script.is_some() => &mut s.files,
+                _ => files,
+            };
             let mut call = Call {
                 slot: &mut slot.state,
                 frame,
@@ -5474,6 +5546,22 @@ impl PluginHost {
             // of the frame.
             let before = st.frame_spent;
             st.frame_spent += took;
+            if st.script.is_some() {
+                // The scripts have a share of the frame of their own, and end on their own faults.
+                if let Some(s) = scripts.as_deref_mut() {
+                    s.spent += took;
+                }
+                return match result {
+                    Ok(r) => Some(r),
+                    Err(err) => {
+                        st.log(format!("error: {err}"));
+                        if let Some(sc) = st.script.as_deref_mut() {
+                            sc.ended = Some("stopped by an error".to_owned());
+                        }
+                        None
+                    }
+                };
+            }
             // A plugin's entry past its budget is its own debt, never the runner's wait.
             *frame_spent += if st.is_runner() || *loading {
                 took
@@ -5505,7 +5593,7 @@ impl PluginHost {
                                 message: message.to_owned(),
                             }
                         });
-                        shared.tell(&error_line(&st.manifest, &text, budget));
+                        shared.tell(&error_line(st, &text, budget));
                     }
                     st.log(text);
                     if err.kind == ScriptErrorKind::Budget {
@@ -5926,6 +6014,12 @@ impl PluginHost {
     fn unload(&mut self, i: usize, frame: Option<&HookFrame<'_>>) -> Option<Value> {
         let e = Event::new("plugin.unload", Value::Nil);
         let state = self.enter(i, frame, |vm, call| vm.deliver(call, &e));
+        self.take_out(i);
+        state.filter(|v| !v.is_nil())
+    }
+
+    /// Take slot `i` out with everything it holds, its store written.
+    fn take_out(&mut self, i: usize) -> Slot {
         let mut slot = self.plugins.remove(i);
         let id = slot.state.manifest.id.to_string();
         self.release(&id);
@@ -5935,13 +6029,13 @@ impl PluginHost {
             .extend(gone.into_iter().map(|t| (id.clone(), t)));
         self.shared.immediate.forget(&id);
         flush_slot(&mut slot.state, self.storage.as_mut());
+        slot.state.turn_log(self.now, true);
         for verb in slot.state.commands.keys() {
             self.shared.verbs.remove(verb);
             self.shared.verbs_changed = true;
         }
-        let id = slot.state.manifest.id.to_string();
         self.host_log(format!("unloaded {id}"));
-        state.filter(|v| !v.is_nil())
+        slot
     }
 
     /// Reload plugin `id` (`why`: the player's Reload, or their Enable of a plugin stopped on a
@@ -5964,6 +6058,10 @@ impl PluginHost {
             }
             return;
         };
+        if self.plugins[i].state.script.is_some() {
+            self.tell("That is a Lua script. /lua restart starts it again.");
+            return;
+        }
         let old_package = self.plugins[i].state.package.clone();
         let builtin = self.plugins[i].state.builtin;
         // The windows the player had open open again as the new instance declares them.

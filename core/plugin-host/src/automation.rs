@@ -1589,7 +1589,9 @@ impl Native {
                 .with_kept(kept_casts.clone()),
         ));
         engine.add(Box::new(
-            AutoHeal::new(heal).with_drain(Box::new(combat_handle.clone())),
+            AutoHeal::new(heal)
+                .with_drain(Box::new(combat_handle.clone()))
+                .with_scripts(combat_handle.scripts()),
         ));
         if let Some(name) = profile {
             let text = files
@@ -3588,6 +3590,13 @@ impl Native {
                 list
             },
         )
+    }
+
+    /// The scripts' hold on the spells, and the engine's time now.
+    pub(crate) fn script_spells(
+        &self,
+    ) -> (pyreal_automation::script_spells::ScriptSpells, Duration) {
+        (self.combat.scripts(), self.clock.now())
     }
 
     /// Whether the frame clock reads the frame time alone ([`FrameClock::set_steady`]).

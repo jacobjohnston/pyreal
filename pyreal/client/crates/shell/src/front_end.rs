@@ -24,6 +24,7 @@ mod plugin_drag;
 mod plugin_immediate;
 mod plugins;
 mod scripted_run;
+mod scripts;
 
 /// The executable's front end: the Horizon interface, once it is up, and the host services it
 /// draws on.
@@ -36,6 +37,7 @@ pub struct ClientShell<H: Host> {
     pub(crate) plugins: plugins::PluginSurface,
     /// The Automation window's and the Automation tab's view of the engine.
     pub(crate) automation: automation::AutomationSurface,
+    pub(crate) scripts: scripts::ScriptSurface,
     /// The navigation marks' route, last read.
     pub(crate) nav_marks: nav_marks::NavMarksSurface,
     /// Whether the interface was asked for at start-up: it comes up once its art is in.
@@ -118,6 +120,7 @@ impl<H: Host> ClientShell<H> {
             horizon: horizon::HorizonFace::default(),
             plugins: plugins::PluginSurface::default(),
             automation: automation::AutomationSurface::default(),
+            scripts: scripts::ScriptSurface::default(),
             nav_marks: nav_marks::NavMarksSurface::default(),
             ui_started: false,
         }
@@ -777,6 +780,8 @@ impl<H: Host> Shell for ClientShell<H> {
     fn compose_ui(&mut self, cx: &mut Cx<'_, H>) {
         if let Some(ui) = self.horizon.ui.as_mut() {
             horizon::compose(ui, cx);
+            let strips = ui.compose_script_strips(cx);
+            self.plugins.immediate.lay_strips(strips);
         }
         self.plugin_world_marks(cx);
         self.follow_nav_marks(cx);

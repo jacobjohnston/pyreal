@@ -119,7 +119,14 @@ fn main_open(app: &mut App) -> Option<bool> {
 
 /// A headless `App` on the retail dats on a display `size` pixels across and down, with `host`
 /// installed, eight frames run and each plugin's main window opened from the plugin bar.
-fn app_at(host: PluginHost, (width, height): (u32, u32)) -> App {
+fn app_at(host: PluginHost, size: (u32, u32)) -> App {
+    app_with(size, |app| {
+        app.install_frame_hook(Box::new(PluginHook { host }));
+    })
+}
+
+/// [`app_at`], its plugin host put in by `install`.
+pub(super) fn app_with((width, height): (u32, u32), install: impl FnOnce(&mut App)) -> App {
     assert!(
         pyreal_dat::testing::have_dats(),
         "the retail dats are this file's fixture: none at {} -- set PYREAL_TEST_DAT_DIR",
@@ -140,7 +147,7 @@ fn app_at(host: PluginHost, (width, height): (u32, u32)) -> App {
         .unwrap_or_else(|e| panic!("the UI shell starts: {e:?}"));
     app.load_first_pixel_scene()
         .unwrap_or_else(|e| panic!("the first scene loads: {e:?}"));
-    app.install_frame_hook(Box::new(PluginHook { host }));
+    install(&mut app);
     for _ in 0..8 {
         app.frame();
     }
@@ -162,7 +169,7 @@ fn app_at(host: PluginHost, (width, height): (u32, u32)) -> App {
 }
 
 /// A left click at `(x, y)`, through the window's events, a frame for each.
-fn click(app: &mut App, (x, y): (f32, f32)) {
+pub(super) fn click(app: &mut App, (x, y): (f32, f32)) {
     app.queue_window_event(HostEvent::CursorMoved {
         x: f64::from(x),
         y: f64::from(y),
@@ -215,7 +222,7 @@ fn panel(app: &App, title: &str) -> Panel {
 
 /// The frame as the device drew it, kept as a PNG under `PYREAL_TEST_PLUGIN_WINDOWS_DIR` when it
 /// is set: width, height and BGRA bytes.
-fn capture(app: &mut App, name: &str) -> (u32, u32, Vec<u8>) {
+pub(super) fn capture(app: &mut App, name: &str) -> (u32, u32, Vec<u8>) {
     let (w, h, bgra) = app
         .renderer_mut()
         .capture_bgra()
@@ -241,7 +248,7 @@ fn capture(app: &mut App, name: &str) -> (u32, u32, Vec<u8>) {
 }
 
 /// The colour at `(x, y)` of a captured frame `w` wide.
-fn px(frame: &(u32, u32, Vec<u8>), x: f32, y: f32) -> (u8, u8, u8) {
+pub(super) fn px(frame: &(u32, u32, Vec<u8>), x: f32, y: f32) -> (u8, u8, u8) {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (x, y) = (x as u32, y as u32);
     let i = ((y * frame.0 + x) * 4) as usize;

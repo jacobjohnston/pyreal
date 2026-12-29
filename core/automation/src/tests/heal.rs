@@ -4429,3 +4429,46 @@ fn stamina_is_topped_off_between_fights_by_default() {
     let (sent, _) = first_step(&c, &HealSettings::default());
     assert_eq!(sent, [kit(STAMINA_KIT)]);
 }
+
+/// Auto-Heal with a script on the heals, `c` in a fight with one monster.
+fn scripted(c: &Character) -> (Rig, crate::script_spells::ScriptSpells) {
+    use crate::script_spells::{Kind, ScriptSpells};
+    let scripts = ScriptSpells::default();
+    assert_eq!(scripts.take("medic", &[Kind::Heal]), [Kind::Heal]);
+    let mut r = Rig::new();
+    let auto = AutoHeal::new(no_failsafe()).with_scripts(scripts.clone());
+    r.auto.add(Box::new(auto));
+    set(&mut r, c);
+    r.on(BotFeature::Vitals).expect("allowed");
+    (r, scripts)
+}
+
+#[test]
+fn a_script_chooses_the_heal_before_a_kit_and_with_no_answer_the_kit_goes() {
+    use crate::script_spells::Pick;
+    let mut c = with_kits();
+    c.health = HURT;
+    c.stance = Stance::Magic;
+    let spell = *c.book.known.iter().next().expect("a spell known");
+    let (mut r, scripts) = scripted(&c);
+    r.run(0.2, 0.1);
+    let (owner, asked) = scripts.asked().remove(0);
+    assert_eq!((owner.as_str(), asked.kind.key()), ("medic", "heal"));
+    assert_eq!((asked.health, asked.target), (Some(57), 0));
+    assert!(asked.heal_line > 57, "{}", asked.heal_line);
+    assert!(commands(&r).is_empty(), "waiting: {:?}", commands(&r));
+    let pick = Pick {
+        spell,
+        ..Pick::default()
+    };
+    assert!(scripts.answer("medic", asked.kind, asked.seq, pick, asked.deadline));
+    r.run(0.3, 0.1);
+    assert_eq!(commands(&r), [cast(spell)]);
+    // Nobody answers this one, and the kit goes after the wait.
+    let (mut r, _scripts) = scripted(&c);
+    r.run(0.5, 0.1);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+    r.run(1.0, 0.1);
+    assert_eq!(commands(&r).len(), 1);
+    assert_ne!(commands(&r)[0], cast(spell));
+}

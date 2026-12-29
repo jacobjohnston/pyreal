@@ -65,6 +65,8 @@ pyreal-automation = { workspace = true, features = ["test-support"] }
 # The device's counters.
 # The engine of the plugins the tests load into a plugin host.
 pyreal-plugin-lua.workspace = true
+# For the tests' windows out of the game's.
+raw-window-handle.workspace = true
 
 [lints]
 workspace = true

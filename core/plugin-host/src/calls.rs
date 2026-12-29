@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use pyreal_automation::script_spells::{Kind, Pick};
 use pyreal_client_contract::chat::interface::ChatMessage;
 use pyreal_client_contract::view::Vital;
 use pyreal_client_model::cmd::CommandInterp;
@@ -16,7 +17,11 @@ use pyreal_plugin_api::{
 };
 use pyreal_primitives::{ObjectId, Position};
 
+use crate::gamedata::Picture;
 use crate::observe::chat_type;
+use crate::scripts::events;
+use crate::scripts::rules::{self, Ability, Class};
+use crate::scripts::windows;
 use crate::slot::{SlotState, Timer, Window};
 use crate::HostConfig;
 
@@ -90,6 +95,8 @@ pub struct Shared {
     /// Every claimed verb and its plugin, to refuse a second claim.
     pub verbs: BTreeMap<String, String>,
     pub verbs_changed: bool,
+    /// Verbs a plugin claimed from a script, each with the script's id, for it to lose.
+    pub verbs_taken: Vec<(String, String)>,
     /// The character whose store scope is open.
     pub character: Option<String>,
     /// The world and the account logged in, for the store scopes.
@@ -151,6 +158,11 @@ pub struct Shared {
     pub service_calls: Vec<crate::services::ServiceCall>,
     /// Where the player's input goes among the plugins' windows of their own drawing.
     pub immediate: pyreal_plugin_immediate::Router,
+    /// The area those windows are drawn in, in logical pixels.
+    pub immediate_area: (f32, f32),
+    /// Whether a script's window can go in a window of its own here, and the one the pointer is in.
+    pub popouts: bool,
+    pub pointer_in: Option<windows::HudOf>,
     /// Text plugins copied, for the clipboard, the last last.
     pub copied: Vec<String>,
     /// Calls delivered and not yet answered, by id.
@@ -195,6 +207,10 @@ enum SentJob {
     Domain(AutoDomain),
     /// A death or a change of player-killer status: only after the player's gesture.
     Gesture,
+    /// Who may enter or use the house or loot the player's corpse, or giving the house up: only
+    /// after the player's gesture, but from the client's own meta runner, whose metas send these
+    /// unasked as RynthAi's do.
+    Access,
 }
 
 /// The job of a line whose client verb is `verb`, `args` after it, as `table` reads it.
@@ -218,12 +234,45 @@ fn sent_job(table: &CommandInterp, verb: &str, args: &str) -> SentJob {
         H::House if sub_is(&["recall", "re", "mansion_recall", "alleg_recall", "ma"]) => {
             SentJob::Domain(AutoDomain::Nav)
         }
+        H::House if changes_house(&words) => SentJob::Access,
+        H::Permit if sub_is(&["add", "remove"]) => SentJob::Access,
         H::Allegiance | H::Squelch | H::Unsquelch | H::FriendsAdd | H::FriendsRemove => {
             SentJob::Domain(AutoDomain::Social)
         }
         H::Friends if sub_is(&["add", "remove"]) => SentJob::Domain(AutoDomain::Social),
         _ => SentJob::Open,
     }
+}
+
+/// Whether the words after `/house` change who may enter or use the house, or give it up.
+fn changes_house(words: &[String]) -> bool {
+    let is = |i: usize, names: &[&str]| {
+        words
+            .get(i)
+            .is_some_and(|w| names.iter().any(|n| n.eq_ignore_ascii_case(w)))
+    };
+    is(
+        0,
+        &[
+            "open",
+            "close",
+            "boot",
+            "remove",
+            "boot_all",
+            "remove_all",
+            "abandon",
+        ],
+    ) || is(0, &["guest", "storage"])
+        && is(
+            1,
+            &[
+                "add",
+                "remove",
+                "remove_all",
+                "add_allegiance",
+                "remove_allegiance",
+            ],
+        )
 }
 
 impl Shared {
@@ -285,9 +334,15 @@ pub const LIST_MOST: usize = 250;
 /// The most text a plugin copies to the clipboard at once.
 pub const COPY_MAX: usize = 1 << 20;
 
-/// The most bytes one data file a plugin saves may hold, and the most files its data folder may.
+/// The most bytes one data file a plugin saves may hold, the most files its data folder may, and
+/// the most bytes those files may take together, the player's own files in it counted.
 pub const DATA_FILE_MAX: usize = 4 << 20;
 pub const DATA_FILES_MAX: usize = 1000;
+pub const DATA_FOLDER_MAX: u64 = 256 << 20;
+
+/// The most commands one plugin may have, and the most characters of one's help kept.
+pub const COMMANDS_MAX: usize = 64;
+pub const HELP_CHARS: usize = 1024;
 
 /// What a journey's `opts` allow it, and whether the host draws it. Each kind of leg is an action
 /// of its own domain: a portal used, a recall item used and a recall by command are travel
@@ -376,6 +431,28 @@ fn millis(v: &Value, min: f64, max: f64, what: &str) -> Result<f64, CallError> {
                 max * 1000.0
             ))
         })
+}
+
+/// The verb and the words `automation.command` is asked with.
+fn command_words(args: &[Value]) -> Result<(String, Vec<String>), CallError> {
+    let verb = arg_str(args, 0, "the verb")?.to_ascii_lowercase();
+    let words = match args.get(1) {
+        Some(Value::List(l)) => l
+            .iter()
+            .map(|w| {
+                w.as_str()
+                    .map_or_else(|| value_text(Some(w)), str::to_owned)
+            })
+            .collect(),
+        Some(v) => v
+            .as_str()
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+        None => Vec::new(),
+    };
+    Ok((verb, words))
 }
 
 /// The movement control a held motion names.
@@ -617,6 +694,10 @@ impl Call<'_, '_> {
                     .map(|(_, t)| *t - self.slot.loaded_at),
             ),
             "open" => Value::from(crate::reads::open(f, id)),
+            "target_type" => Value::from(d.target_type),
+            "radar_color" => Value::from(d.blip_color.map(u32::from)),
+            "radar_behavior" => Value::from(d.radar_enum.map(u32::from)),
+            "physics_state" => Value::from(f.world.physics(id).map(|p| p.state)),
             _ => Value::Nil,
         })
     }
@@ -880,23 +961,7 @@ impl Call<'_, '_> {
             // A bot's command word a meta's line (or a plugin) asks: `automation.command(verb,
             // words)` answers { ok, said } or { ok = false, why }.
             "automation.command" => {
-                let verb = arg_str(args, 0, "the verb")?.to_ascii_lowercase();
-                let words: Vec<String> = match args.get(1) {
-                    Some(Value::List(l)) => l
-                        .iter()
-                        .map(|w| {
-                            w.as_str()
-                                .map_or_else(|| value_text(Some(w)), str::to_owned)
-                        })
-                        .collect(),
-                    Some(v) => v
-                        .as_str()
-                        .unwrap_or_default()
-                        .split_whitespace()
-                        .map(str::to_owned)
-                        .collect(),
-                    None => Vec::new(),
-                };
+                let (verb, words) = command_words(args)?;
                 let resumed = args.get(2).and_then(Value::as_bool).unwrap_or(false);
                 self.automation_word(&verb, &words, resumed)
             }
@@ -1034,15 +1099,7 @@ impl Call<'_, '_> {
                                 format!("{opt} is not an option this client's automation has.")
                             }))));
                     };
-                    let on = match args.get(1) {
-                        Some(Value::Bool(b)) => *b,
-                        Some(v) => {
-                            v.as_f64().is_some_and(|x| x != 0.0)
-                                || v.as_str().is_some_and(|t| t.eq_ignore_ascii_case("true"))
-                        }
-                        None => false,
-                    };
-                    (f, on)
+                    (f, is_on(args.get(1)))
                 };
                 let runner = self.slot.is_runner();
                 if !runner {
@@ -2204,6 +2261,328 @@ impl Call<'_, '_> {
     }
 }
 
+/// What a script asks of the host, held to its list ([`rules`]) and the player's ticks.
+impl Call<'_, '_> {
+    /// Whether the script may do what is of `class`; `what` names it for the refusal.
+    fn script_may(&mut self, class: Class, what: &str) -> Result<(), CallError> {
+        let need = match class {
+            Class::Free => return Ok(()),
+            Class::Needs(a) => a,
+            Class::ByContent | Class::Refused => {
+                return Err(CallError::Failed(format!(
+                    "not_allowed: no script may use {what}"
+                )))
+            }
+        };
+        let Some(sc) = self.slot.script.as_deref_mut() else {
+            return Ok(());
+        };
+        if sc.grants.contains(&need) {
+            return Ok(());
+        }
+        if sc.denied.insert(need) {
+            sc.console.print(&format!(
+                "Pyreal did not let this script {}. Tick it in the Lua window to allow it.",
+                need.doing()
+            ));
+        }
+        Err(CallError::Failed(format!(
+            "not_allowed: this script may not {}",
+            need.doing()
+        )))
+    }
+
+    /// Whether `id` is in the character's own packs, or is the character.
+    fn is_carried(&self, id: ObjectId) -> bool {
+        let Some(w) = self.frame.map(|f| f.world) else {
+            return false;
+        };
+        let Some(me) = w.player else {
+            return false;
+        };
+        let mut at = Some(id);
+        for _ in 0..4 {
+            match at {
+                Some(i) if i == me => return true,
+                Some(i) => at = w.weenie(i).and_then(|x| x.pwd.container_id),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// The class of an action that goes by what it is done to.
+    fn act_class(&self, name: &str, a: &Value) -> [Class; 2] {
+        let id = |key: &str| {
+            a.get(key)
+                .as_i64()
+                .and_then(|i| u32::try_from(i).ok())
+                .map(ObjectId)
+        };
+        match name {
+            "items.move" | "items.split" | "items.merge" => {
+                let to = if name == "items.merge" {
+                    id("target")
+                } else {
+                    id("container")
+                };
+                // Nowhere named is the main pack.
+                let own = to.map_or(name != "items.merge", |t| self.is_carried(t));
+                let into = if own {
+                    Class::Free
+                } else {
+                    Class::Needs(Ability::Items)
+                };
+                [Class::Needs(Ability::Act), into]
+            }
+            "social.answer" => {
+                let asked = self.frame.and_then(|f| {
+                    let context = u32::try_from(a.get("question").as_i64()?).ok()?;
+                    let q = f.world.character_questions.get(context)?;
+                    Some(q.confirmation_type)
+                });
+                match asked {
+                    // An allegiance's or a fellowship's.
+                    Some(1 | 4) => [Class::Needs(Ability::Social), Class::Free],
+                    _ => [Class::Needs(Ability::Items), Class::Needs(Ability::Social)],
+                }
+            }
+            _ => [Class::Refused; 2],
+        }
+    }
+
+    /// A script's operation: refused, answered here, or none for the host to answer as a
+    /// plugin's.
+    fn script_op(&mut self, op: &str, args: &[Value]) -> Result<Option<Value>, CallError> {
+        match rules::operation(op).unwrap_or(Class::Refused) {
+            Class::ByContent => {}
+            class => self.script_may(class, op)?,
+        }
+        match op {
+            "act.request" => {
+                let name = arg_str(args, 0, "the action")?;
+                match rules::action(name).unwrap_or(Class::Refused) {
+                    Class::ByContent => {
+                        let a = args.get(1).cloned().unwrap_or_else(Value::map);
+                        for class in self.act_class(name, &a) {
+                            self.script_may(class, name)?;
+                        }
+                    }
+                    class => self.script_may(class, name)?,
+                }
+                Ok(None)
+            }
+            "automation.set" | "automation.take" => {
+                let f = BotFeature::parse(arg_str(args, 0, "the activity")?);
+                let on = op == "automation.take" || is_on(args.get(1));
+                if on && f.is_some_and(rules::feature_loses_items) {
+                    self.script_may(Class::Needs(rules::Ability::Items), op)?;
+                }
+                Ok(None)
+            }
+            "automation.set_option" => {
+                let opt = arg_str(args, 0, "the option")?;
+                self.script_may(rules::option(opt), op)?;
+                if is_on(args.get(1)) && vtank_option(opt).is_some_and(rules::feature_loses_items) {
+                    self.script_may(Class::Needs(rules::Ability::Items), op)?;
+                }
+                Ok(None)
+            }
+            "automation.command" => {
+                let (verb, words) = command_words(args)?;
+                // What cannot be read is refused in its own words further on.
+                let Ok(word) = crate::botwords::read(&verb, &words) else {
+                    return Ok(None);
+                };
+                let line = format!("/{verb} {}", words.join(" "));
+                self.script_may(rules::word(&word), &line)?;
+                if rules::word_loses_items(&word) {
+                    self.script_may(Class::Needs(rules::Ability::Items), &line)?;
+                }
+                let crate::botwords::Word::MetaLine(line) = word else {
+                    return Ok(None);
+                };
+                // The words metas use items and people by: the runner carries them out.
+                let no = |why: &str| Some(Value::map().with("ok", false).with("why", why));
+                let Some(n) = self.shared.automation.as_mut() else {
+                    return Ok(no("No character is in the world."));
+                };
+                Ok(match n.metas.run_line(&line, true) {
+                    Ok(()) => Some(Value::map().with("ok", true)),
+                    Err(why) => no(&why),
+                })
+            }
+            // Its last word: why it ended.
+            "rynth.ended" => {
+                let why = args.first().and_then(Value::as_str).unwrap_or("finished");
+                let why = crate::shown::bounded(why, crate::shown::LINE);
+                if let Some(sc) = self.slot.script.as_deref_mut() {
+                    sc.ended = Some(why);
+                }
+                Ok(Some(Value::Nil))
+            }
+            "events.subscribe" | "events.unsubscribe" => {
+                let name = arg_str(args, 0, "the event name")?;
+                if !events::is_own(name) {
+                    return Ok(None);
+                }
+                if let Some(sc) = self.slot.script.as_deref_mut() {
+                    if op == "events.subscribe" {
+                        sc.hears.insert(name.to_owned());
+                    } else {
+                        sc.hears.remove(name);
+                    }
+                }
+                Ok(Some(Value::Nil))
+            }
+            // The line the player typed that this script is being told of goes nowhere.
+            "rynth.eat" => {
+                let script = self.slot.script.as_deref_mut();
+                let Some(input) = script.and_then(|s| s.input.as_mut()) else {
+                    return Err(bad("a line is eaten only while the script is told of it"));
+                };
+                *input = true;
+                Ok(Some(Value::Nil))
+            }
+            "rynth.combat_info" => Ok(Some(self.spell_owners())),
+            "rynth.combat_take" => {
+                let want = args.first().unwrap_or(&Value::Nil);
+                let mut kinds: Vec<Kind> = Kind::ALL.into();
+                kinds.retain(|k| want.get(k.key()).as_bool() == Some(true));
+                let name = self.script_name();
+                if let Some(n) = self.shared.automation.as_ref() {
+                    kinds = n.script_spells().0.take(&name, &kinds);
+                }
+                let mut answer = self.spell_owners();
+                for k in Kind::ALL {
+                    answer = answer.with(k.key(), kinds.contains(&k));
+                }
+                if let Some(sc) = self.slot.script.as_deref_mut() {
+                    sc.chooses = kinds.into_iter().collect();
+                }
+                Ok(Some(answer))
+            }
+            "rynth.combat_answer" => {
+                let a = args.first().unwrap_or(&Value::Nil);
+                let number = |key: &str| {
+                    let n = a.get(key).as_i64().unwrap_or(0);
+                    u32::try_from(n).map_err(|_| bad(format!("{key} is a whole number")))
+                };
+                let kind = a.get("kind").as_str().and_then(Kind::from_key);
+                let kind = kind.ok_or_else(|| bad("the kind is \"attack\" or \"heal\""))?;
+                let flag = |key: &str| a.get(key).as_bool().unwrap_or(false);
+                let pick = Pick {
+                    spell: number("spell")?,
+                    target: number("target")?,
+                    area: flag("area"),
+                    no_judge: flag("nojudge"),
+                };
+                let (seq, name) = (number("seq")?, self.script_name());
+                let spells = self.shared.automation.as_ref().map(|n| n.script_spells());
+                let taken = spells.is_some_and(|(s, now)| s.answer(&name, kind, seq, pick, now));
+                Ok(Some(Value::Bool(taken)))
+            }
+            "ui.immediate.icon" => {
+                let texture = arg_u32(args, 0, "the texture's id")?;
+                let id = arg_u32(args, 2, "the picture's id")?;
+                let what = match arg_str(args, 1, "the kind of picture")? {
+                    "icon" => Picture::Icon(id),
+                    "object" => {
+                        let view = self.frame(op)?.view;
+                        // One not told of yet may be soon.
+                        let Some(d) = view.slot_decoration(ObjectId(id)) else {
+                            return Ok(Some(Value::Bool(false)));
+                        };
+                        Picture::Object(d)
+                    }
+                    "spell" => {
+                        let s = self.frame(op)?.view.spell(id);
+                        let s = s.ok_or_else(|| bad(format!("there is no spell {id}")))?;
+                        Picture::Spell {
+                            icon: s.icon.map_or(0, |d| d.0),
+                            power: s.icon_power,
+                            bitfield: s.bitfield,
+                        }
+                    }
+                    _ => return Err(bad("a picture is an icon, an object or a spell")),
+                };
+                let made = self.data.picture(&what);
+                let (w, h, rgba) = made.ok_or_else(|| bad(format!("there is no picture {id}")))?;
+                let textures = &mut self.slot.immediate_textures;
+                textures.make(texture, w, h, Some(&rgba)).map_err(bad)?;
+                Ok(Some(Value::Bool(true)))
+            }
+            "files.delete_data" => {
+                let path = arg_str(args, 0, "the file's path")?;
+                check_data_path(path)?;
+                let id = self.slot.folder();
+                let deleted = self.files.delete(&id, path).map(|()| Value::Bool(true));
+                deleted.map(Some).map_err(CallError::Failed)
+            }
+            "rynth.huds" => {
+                let huds = args.first().and_then(Value::as_list).unwrap_or_default();
+                let huds = huds
+                    .iter()
+                    .take(crate::scripts::MAX_HUDS)
+                    .filter_map(|h| {
+                        Some(crate::scripts::Hud {
+                            id: h.get("id").as_i64()?,
+                            name: crate::shown::bounded(
+                                h.get("name").as_str()?,
+                                crate::shown::NAME,
+                            ),
+                            title: h
+                                .get("title")
+                                .as_str()
+                                .map(|t| crate::shown::bounded(t, crate::shown::NAME)),
+                            shown: h.get("shown").as_bool().unwrap_or(false),
+                            bar: h.get("bar").as_bool().unwrap_or(true),
+                            frameless: h.get("frameless").as_bool().unwrap_or(false),
+                            no_pop_out: h.get("no_pop_out").as_bool().unwrap_or(false),
+                            error: h
+                                .get("error")
+                                .as_str()
+                                .map(|e| crate::shown::bounded(e, crate::shown::LINE)),
+                        })
+                    })
+                    .collect();
+                if let Some(sc) = self.slot.script.as_deref_mut() {
+                    sc.list_huds(huds);
+                }
+                self.settle_frame();
+                Ok(Some(Value::Nil))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+impl Call<'_, '_> {
+    fn script_name(&self) -> String {
+        let script = self.slot.script.as_deref();
+        script.map(|s| s.name.clone()).unwrap_or_default()
+    }
+
+    /// The scripts that choose the attack and the heal spells.
+    fn spell_owners(&self) -> Value {
+        let spells = self.shared.automation.as_ref().map(|n| n.script_spells().0);
+        let owner = |k: Kind| spells.as_ref().and_then(|s| s.owner(k));
+        Value::map()
+            .with("attack_owner", owner(Kind::Attack))
+            .with("heal_owner", owner(Kind::Heal))
+    }
+
+    /// The last frame in line with where the pointer is, a script's with only what the script may
+    /// show of it.
+    fn settle_frame(&mut self) {
+        let slot = &mut *self.slot;
+        if let Some(frame) = slot.immediate.as_mut() {
+            let me = slot.manifest.id.as_str();
+            windows::settle(frame, me, slot.script.as_deref(), self.shared);
+        }
+    }
+}
+
 impl HostCalls for Call<'_, '_> {
     #[allow(clippy::too_many_lines)]
     fn call(&mut self, op: &str, args: &[Value]) -> Result<Value, CallError> {
@@ -2211,6 +2590,11 @@ impl HostCalls for Call<'_, '_> {
         if let Some(since) = pyreal_plugin_api::schema::op_since(op) {
             if !self.config.admits(&self.slot.manifest, op, since) {
                 return Err(CallError::Unknown(op.to_owned()));
+            }
+        }
+        if self.slot.script.is_some() {
+            if let Some(answer) = self.script_op(op, args)? {
+                return Ok(answer);
             }
         }
         match op {
@@ -2221,6 +2605,7 @@ impl HostCalls for Call<'_, '_> {
                     pyreal_plugin_immediate::Frame::read(args.first().unwrap_or(&Value::Nil), data)
                         .map_err(bad)?;
                 self.slot.immediate = Some(frame);
+                self.settle_frame();
                 Ok(Value::Nil)
             }
             "ui.immediate.texture" => {
@@ -2331,6 +2716,15 @@ impl HostCalls for Call<'_, '_> {
                     )));
                 }
                 self.prints += 1;
+                // A script's line says whose it is.
+                let named = self.slot.script.as_deref().map(|s| {
+                    format!(
+                        "[{}] {}",
+                        s.name,
+                        crate::shown::one_line(text, crate::shown::LOCAL_LINE)
+                    )
+                });
+                let text = named.as_deref().unwrap_or(text);
                 self.shared.note(crate::Note::Printed {
                     plugin: self.slot.manifest.id.to_string(),
                     text: text.to_owned(),
@@ -2374,7 +2768,7 @@ impl HostCalls for Call<'_, '_> {
                         "{name:?} is not a command name (letters, digits, _ and -)"
                     )));
                 }
-                if name == crate::HOST_VERB {
+                if name == crate::HOST_VERB || name == crate::scripts::VERB {
                     return Err(bad(format!("/{name} is the host's own command")));
                 }
                 if BOT_VERBS.contains(&name.as_str()) {
@@ -2386,16 +2780,39 @@ impl HostCalls for Call<'_, '_> {
                     }
                 }
                 let me = self.slot.manifest.id.to_string();
-                if let Some(owner) = self.shared.verbs.get(&name) {
-                    if *owner != me {
+                if let Some(owner) = self.shared.verbs.get(&name).filter(|o| **o != me) {
+                    // A plugin the player installed comes before a script.
+                    if self.slot.script.is_some() || !crate::scripts::is_script(owner) {
                         return Err(bad(format!("/{name} is already claimed by {owner}")));
                     }
+                    let taken = (owner.clone(), name.clone());
+                    self.shared.verbs_taken.push(taken);
                 }
-                let help = args
+                let mut help = args
                     .get(1)
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
+                // The client's own meta runner is held to neither limit.
+                if !self.slot.is_runner() {
+                    let script = self.slot.script.is_some();
+                    let (who, most) = if script {
+                        ("a script", crate::scripts::MAX_COMMANDS)
+                    } else {
+                        ("a plugin", COMMANDS_MAX)
+                    };
+                    if self.slot.commands.len() >= most && !self.slot.commands.contains_key(&name) {
+                        return Err(CallError::Failed(format!(
+                            "{who} may have at most {most} commands"
+                        )));
+                    }
+                    if script {
+                        help = crate::shown::bounded(&help, crate::scripts::HELP_CHARS);
+                    } else if help.chars().nth(HELP_CHARS).is_some() {
+                        help = help.chars().take(HELP_CHARS - 1).collect();
+                        help.push('\u{2026}');
+                    }
+                }
                 self.slot.commands.insert(name.clone(), help);
                 self.shared.verbs.insert(name, me);
                 self.shared.verbs_changed = true;
@@ -2403,7 +2820,10 @@ impl HostCalls for Call<'_, '_> {
             }
             "commands.remove" => {
                 let name = arg_str(args, 0, "the command name")?.to_ascii_lowercase();
-                if self.slot.commands.remove(&name).is_some() {
+                let me = self.slot.manifest.id.as_str();
+                if self.slot.commands.remove(&name).is_some()
+                    && self.shared.verbs.get(&name).is_some_and(|o| o == me)
+                {
                     self.shared.verbs.remove(&name);
                     self.shared.verbs_changed = true;
                 }
@@ -2461,14 +2881,18 @@ impl HostCalls for Call<'_, '_> {
             }
             "task.error" => {
                 let msg = arg_str(args, 0, "the error")?;
+                if self.slot.script.is_some() {
+                    self.slot.log(format!("error: {msg}"));
+                    return Ok(Value::Nil);
+                }
                 let line = format!("error in a task: {msg}");
                 // Within its lines a frame; past them it is in the log alone.
                 if self.prints < PRINTS_PER_FRAME {
                     self.prints += 1;
                     self.shared
-                        .tell(&crate::error_line(&self.slot.manifest, &line, false));
+                        .tell(&crate::error_line(self.slot, &line, false));
                 } else {
-                    tracing::warn!(target: "dereth::plugin", "{}: {line}", self.slot.manifest.id);
+                    self.slot.write_log(tracing::Level::WARN, &line);
                 }
                 self.slot.log(line);
                 let now = self.now();
@@ -3117,13 +3541,13 @@ impl HostCalls for Call<'_, '_> {
                 {
                     return Ok(Value::Nil);
                 }
-                let id = self.slot.manifest.id.to_string();
+                let id = self.slot.folder();
                 Ok(self.files.read(&id, path).map_or(Value::Nil, |b| {
                     Value::from(String::from_utf8_lossy(&b).into_owned())
                 }))
             }
             "files.data_list" => {
-                let id = self.slot.manifest.id.to_string();
+                let id = self.slot.folder();
                 let mut list = self.files.list(&id);
                 list.sort();
                 Ok(Value::List(list.into_iter().map(Value::from).collect()))
@@ -3133,9 +3557,9 @@ impl HostCalls for Call<'_, '_> {
                 let text = arg_str(args, 1, "the snapshot")?;
                 check_data_path(path)?;
                 pyreal_plugin_api::engine::check_publication(path, text)?;
-                let id = self.slot.manifest.id.to_string();
+                let id = self.slot.folder();
                 self.files
-                    .publish(&id, path, text.as_bytes(), DATA_FILES_MAX)
+                    .publish(&id, path, text.as_bytes(), self.slot.folder_limit())
                     .map(Value::Bool)
                     .map_err(CallError::Failed)
             }
@@ -3148,13 +3572,10 @@ impl HostCalls for Call<'_, '_> {
                         "a data file is at most {DATA_FILE_MAX} bytes"
                     )));
                 }
-                let id = self.slot.manifest.id.to_string();
-                let known = self.files.list(&id);
-                if !known.iter().any(|k| k == path) && known.len() >= DATA_FILES_MAX {
-                    return Err(CallError::Failed(format!(
-                        "a data folder holds at most {DATA_FILES_MAX} files"
-                    )));
-                }
+                let id = self.slot.folder();
+                self.files
+                    .check_room(&id, path, text.len(), self.slot.folder_limit())
+                    .map_err(CallError::Failed)?;
                 self.files
                     .write(&id, path, text.as_bytes())
                     .map(|()| Value::Bool(true))
@@ -3191,7 +3612,23 @@ impl HostCalls for Call<'_, '_> {
                 else {
                     return Err(bad("the line has characters the client cannot send"));
                 };
-                if let Some((verb, args)) = pyreal_client_runtime::frame_hook::command_verb(&sent) {
+                let verb = pyreal_client_runtime::frame_hook::command_verb(&sent);
+                if self.slot.script.is_some() {
+                    let fallback;
+                    let table = match self.frame {
+                        Some(f) => f.commands_table,
+                        None => {
+                            fallback = CommandInterp::new();
+                            &fallback
+                        }
+                    };
+                    let class = rules::line(table, verb.as_ref().map(|(v, a)| (v.as_str(), *a)));
+                    self.script_may(class, "chat.send")?;
+                }
+                if let Some((verb, args)) = verb {
+                    if verb == crate::scripts::VERB {
+                        return Err(bad("/lua is the player's own command"));
+                    }
                     if verb == crate::HOST_VERB || self.shared.verbs.contains_key(&verb) {
                         return Err(bad(format!(
                             "/{verb} is a plugin's command; call it directly"
@@ -3222,8 +3659,10 @@ impl HostCalls for Call<'_, '_> {
                                 d.name()
                             )));
                         }
-                        SentJob::Gesture if self.slot.activation_until >= self.now() => {}
-                        SentJob::Gesture => {
+                        SentJob::Access if self.slot.is_runner() => {}
+                        SentJob::Gesture | SentJob::Access
+                            if self.slot.activation_until >= self.now() => {}
+                        SentJob::Gesture | SentJob::Access => {
                             return Err(CallError::Failed(format!(
                                 "/{verb} can only follow the player's click or command"
                             )));
@@ -3818,6 +4257,9 @@ impl HostCalls for Call<'_, '_> {
 
     fn console(&mut self, line: &str) {
         self.slot.log(line);
+        if self.slot.script.is_some() {
+            return;
+        }
         // Told in the chat under the plugin's name, within its lines a frame; past them it is in
         // the log alone.
         if self.prints < PRINTS_PER_FRAME {
@@ -3826,7 +4268,7 @@ impl HostCalls for Call<'_, '_> {
                 .printed
                 .push(crate::printed_line(&self.slot.manifest, line));
         } else {
-            tracing::info!(target: "dereth::plugin", "{}: {line}", self.slot.manifest.id);
+            self.slot.write_log(tracing::Level::INFO, line);
         }
     }
 
@@ -4271,6 +4713,18 @@ fn feature_permitted(slot: &SlotState, f: BotFeature) -> Result<(), CallError> {
             f.name(),
             missing.join(" and ")
         )))
+    }
+}
+
+/// Whether an option's value switches it on.
+fn is_on(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Bool(b)) => *b,
+        Some(v) => {
+            v.as_f64().is_some_and(|x| x != 0.0)
+                || v.as_str().is_some_and(|t| t.eq_ignore_ascii_case("true"))
+        }
+        None => false,
     }
 }
 

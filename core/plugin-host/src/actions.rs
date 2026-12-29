@@ -1677,7 +1677,8 @@ pub struct OpenCast {
 
 /// Whether `plugin` is one of the client's own packages (RynthSuite's runner and the like).
 fn is_own(plugin: &str) -> bool {
-    pyreal_plugin_api::PluginId::parse(plugin).is_some_and(|p| p.is_reserved())
+    !crate::scripts::is_script(plugin)
+        && pyreal_plugin_api::PluginId::parse(plugin).is_some_and(|p| p.is_reserved())
 }
 
 /// How many of the actions sent [`ActionQueue::sent_by`] answers for: far more than are sent

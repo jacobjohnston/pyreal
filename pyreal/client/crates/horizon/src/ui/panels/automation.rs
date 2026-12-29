@@ -356,8 +356,7 @@ pub enum AutomationRequest {
     Knob(&'static str, String),
     /// One of the `/ra` words, done as if typed: about what is selected or carried.
     Word(Vec<String>),
-    /// Open the plugin panel (`/plugin`), which lists the Lua scripts and plugins: RynthAi's Lua
-    /// button.
+    /// Open the plugin panel (`/plugin`), which lists the plugins.
     PluginPanel,
     /// Start on the Navigation window: its route walked, with RynthSuite running.
     NavStart,

@@ -116,11 +116,12 @@ const ABOUT_CONFIG: &str = "pyreal/about.toml";
 const ABOUT_TEMPLATE: &str = "pyreal/about.hbs";
 
 /// The typefaces Horizon's glyph pages are drawn from, and their licence files (`fonts/README.md`).
-pub const HORIZON_FONTS: [(&str, &str); 4] = [
+pub const HORIZON_FONTS: [(&str, &str); 5] = [
     ("Noto Sans", "NotoSans-OFL.txt"),
     ("Saira", "Saira-OFL.txt"),
     ("Pathway Gothic One", "PathwayGothicOne-OFL.txt"),
     ("Cormorant SC", "CormorantSC-OFL.txt"),
+    ("Fira Code", "FiraCode-OFL.txt"),
 ];
 pub const HORIZON_FONT_LICENCES: &str = "pyreal/client/crates/horizon/fonts/licences";
 

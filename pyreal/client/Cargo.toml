@@ -49,6 +49,8 @@ pyreal-primitives.workspace = true
 pyreal-client-shell.workspace = true
 pyreal-desktop.workspace = true
 pyreal-scene.workspace = true
+# The game's own composition of item and spell icons, for scripts' windows.
+pyreal-ui-logic.workspace = true
 pyreal-console.workspace = true
 # The headless replay translates recorded host events and physical controls.
 pyreal-input.workspace = true
@@ -122,8 +124,6 @@ pyreal-world-data.workspace = true
 # The engine's picture path and an art pack's materials, for the served records' test.
 pyreal-engine.workspace = true
 pyreal-art-pack.workspace = true
-# The icon composition and its mapper groups, for the icon tests.
-pyreal-ui-logic.workspace = true
 glam.workspace = true
 # Surface capabilities offered a headless renderer, for the HDR Output test.
 wgpu = "31"

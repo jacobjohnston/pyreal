@@ -86,6 +86,7 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::Translate => "translate",
         WindowId::Meta => "meta",
         WindowId::MetaRule => "meta-rule",
+        WindowId::Lua => "lua",
         WindowId::DreamWeave => "dreamweave",
         WindowId::RynthAi => "rynthai",
         WindowId::Layout | WindowId::Plugin(_) => return None,
@@ -125,6 +126,7 @@ pub(super) const fn reopens(id: WindowId) -> bool {
             | WindowId::GlobalInventory
             | WindowId::Translate
             | WindowId::Meta
+            | WindowId::Lua
             | WindowId::RynthAi
     )
 }

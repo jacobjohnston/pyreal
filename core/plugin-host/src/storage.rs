@@ -39,6 +39,13 @@ impl PluginStorage for MemoryStorage {
     }
 }
 
+/// What a plugin's data folder may hold: its files, and the bytes they take together (`None`: any).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderLimit {
+    pub files: usize,
+    pub bytes: Option<u64>,
+}
+
 /// A plugin's data folder: files the player puts there for it (profiles, routes in other
 /// programs' formats) and files it saves there for the player. Each plugin sees only its own;
 /// paths are `/`-separated and relative.
@@ -46,11 +53,50 @@ pub trait PluginFiles: std::fmt::Debug {
     /// Every file in the plugin's folder, by path.
     fn list(&mut self, plugin: &str) -> Vec<String>;
 
-    /// Whether `path` may be written in a folder of at most `limit` files: a file already there
-    /// takes no more room.
-    fn fits_file_limit(&mut self, plugin: &str, path: &str, limit: usize) -> bool {
-        let known = self.list(plugin);
-        known.len() < limit || known.iter().any(|entry| entry == path)
+    /// The bytes of one file, if it is there.
+    fn file_size(&mut self, plugin: &str, path: &str) -> Option<u64> {
+        self.read(plugin, path).map(|b| b.len() as u64)
+    }
+
+    /// The bytes of every file in the plugin's folder together.
+    fn size(&mut self, plugin: &str) -> u64 {
+        self.list(plugin)
+            .iter()
+            .filter_map(|f| self.file_size(plugin, f))
+            .sum()
+    }
+
+    /// Whether `path` may be written with `len` bytes in a folder held to `limit`. A file that
+    /// grows no larger always may, even in a folder the player filled past its limit.
+    ///
+    /// # Errors
+    /// The limit the write would pass, in words for the plugin.
+    fn check_room(
+        &mut self,
+        plugin: &str,
+        path: &str,
+        len: usize,
+        limit: FolderLimit,
+    ) -> Result<(), String> {
+        let old = self.file_size(plugin, path);
+        let len = len as u64;
+        // The folder is walked only when the write takes more room.
+        if old.is_some_and(|old| len <= old) {
+            return Ok(());
+        }
+        if old.is_none() && self.list(plugin).len() >= limit.files {
+            return Err(format!("a data folder holds at most {} files", limit.files));
+        }
+        let Some(most) = limit.bytes else {
+            return Ok(());
+        };
+        if self.size(plugin).saturating_sub(old.unwrap_or(0)) + len > most {
+            return Err(format!(
+                "the data folder is full: its files may take at most {} MiB together",
+                most >> 20
+            ));
+        }
+        Ok(())
     }
 
     /// One file's bytes, if it is there.
@@ -62,7 +108,16 @@ pub trait PluginFiles: std::fmt::Debug {
     /// The host could not write it.
     fn write(&mut self, plugin: &str, path: &str, bytes: &[u8]) -> Result<(), String>;
 
-    /// Write a report the next one replaces, in a folder of at most `limit` files. A host may
+    /// Delete one file.
+    ///
+    /// # Errors
+    /// The host keeps no such file, or could not delete it.
+    fn delete(&mut self, plugin: &str, path: &str) -> Result<(), String> {
+        let _ = plugin;
+        Err(format!("{path} could not be deleted"))
+    }
+
+    /// Write a report the next one replaces, in a folder held to `limit`. A host may
     /// write it later and keep only the newest; `false` when an earlier one of this path failed.
     ///
     /// # Errors
@@ -72,11 +127,9 @@ pub trait PluginFiles: std::fmt::Debug {
         plugin: &str,
         path: &str,
         bytes: &[u8],
-        limit: usize,
+        limit: FolderLimit,
     ) -> Result<bool, String> {
-        if !self.fits_file_limit(plugin, path, limit) {
-            return Err(format!("a data folder holds at most {limit} files"));
-        }
+        self.check_room(plugin, path, bytes.len(), limit)?;
         self.write(plugin, path, bytes).map(|()| true)
     }
 
@@ -146,9 +199,22 @@ impl PluginFiles for MemoryFiles {
             .cloned()
     }
 
+    fn file_size(&mut self, plugin: &str, path: &str) -> Option<u64> {
+        self.files
+            .get(&(plugin.to_owned(), path.to_owned()))
+            .map(|b| b.len() as u64)
+    }
+
     fn write(&mut self, plugin: &str, path: &str, bytes: &[u8]) -> Result<(), String> {
         self.files
             .insert((plugin.to_owned(), path.to_owned()), bytes.to_vec());
         Ok(())
+    }
+
+    fn delete(&mut self, plugin: &str, path: &str) -> Result<(), String> {
+        self.files
+            .remove(&(plugin.to_owned(), path.to_owned()))
+            .map(|_| ())
+            .ok_or_else(|| format!("there is no {path}"))
     }
 }

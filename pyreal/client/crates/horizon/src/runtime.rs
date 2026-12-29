@@ -44,6 +44,7 @@ const RETAIL_PAGES: &[(&str, crate::ui::panels::WindowId)] = &[
 
 mod pad_mode;
 mod popouts;
+pub use popouts::SCRIPT_PANES;
 
 /// The front-end context the shared runtime hands the Horizon interface at each step.
 pub type Cx<'a, S> = pyreal_client_runtime::ui_context::UiContext<'a, S>;
@@ -196,6 +197,8 @@ pub struct HorizonFrontEnd {
     last_time: Option<f64>,
     /// When the previews last moved, in the runtime's seconds.
     preview_clock: Option<f64>,
+    /// What the player did to the scripts' windows out of the game's, by the window's number.
+    script_pane_events: Vec<(u32, pyreal_client_contract::window::PopoutEvent)>,
     /// Whether each pointer button went down over the world, so its release goes there too.
     world_press: [bool; 2],
     /// Where each drop on the world waiting in the outbox was let go, in order.
@@ -347,6 +350,7 @@ impl HorizonFrontEnd {
             outbox: Outbox::owned(),
             last_time: None,
             preview_clock: None,
+            script_pane_events: Vec::new(),
             world_press: [false; 2],
             drops_at: std::collections::VecDeque::new(),
             player_input: PlayerInput::default(),
@@ -1189,11 +1193,19 @@ impl HorizonFrontEnd {
                 .keys()
                 .map(|id| (*id, view.item_wcid(*id)))
                 .collect();
-            state.cast_at = cx
-                .model()
-                .magic
-                .cast_at
-                .map(|(n, id)| (n, id, view.name(id).unwrap_or_default().to_owned()));
+            let magic = &cx.model().magic;
+            state.cast_at = magic.cast_at.map(|(count, on, spell)| {
+                let spell = magic
+                    .spell_table
+                    .as_ref()
+                    .and_then(|t| t.spells.get(&spell));
+                crate::ui::game::CastAt {
+                    count,
+                    on,
+                    name: view.name(on).unwrap_or_default().to_owned(),
+                    spell: spell.map(|s| s.name.clone()).unwrap_or_default(),
+                }
+            });
         }
         self.travel.follow(cx.travel_status());
         state.travel.clone_from(&self.travel);
@@ -1593,6 +1605,8 @@ impl HorizonFrontEnd {
             );
             let shop = view.shop();
             state.shop = shop.open.then_some(shop);
+            let bought = cx.objects().world.deliveries();
+            state.bought = bought.iter().map(|d| (d.row, d.item)).collect();
             let trade = view.trade();
             state.trade = trade.open.then_some(trade);
             // The pictures of what the vendor and trade windows list, composed as tiles are.
@@ -2666,6 +2680,97 @@ impl HorizonFrontEnd {
     /// What the run controller says for the automation windows this frame.
     pub fn set_automation(&mut self, view: crate::ui::panels::automation::AutomationView) {
         self.ui.windows.automation.view = view;
+    }
+
+    /// What the Lua window asks of the scripts, since the last call.
+    pub fn take_lua_requests(&mut self) -> Vec<crate::ui::panels::lua_window::LuaRequest> {
+        self.ui.windows.lua.take_requests()
+    }
+
+    /// Whether the Lua window is open.
+    #[must_use]
+    pub fn lua_shown(&self) -> bool {
+        let windows = &self.ui.windows;
+        windows.is_open(crate::ui::panels::WindowId::Lua)
+    }
+
+    /// The script whose console the Lua window shows.
+    #[must_use]
+    pub fn lua_console_wanted(&self) -> String {
+        self.ui.windows.lua.wanted_console().to_owned()
+    }
+
+    /// The scripts as the host has them.
+    pub fn set_lua(&mut self, view: crate::ui::panels::lua_window::LuaView) {
+        self.ui.windows.lua.view = view;
+    }
+
+    /// The running scripts' own windows, for the dashboard's tab of them.
+    pub fn set_script_windows(
+        &mut self,
+        windows: Vec<crate::ui::panels::lua_window::ScriptWindow>,
+    ) {
+        self.ui.windows.lua.windows = windows;
+    }
+
+    /// The text of a script the Lua window's editor asked for.
+    pub fn lua_loaded(&mut self, name: &str, text: Option<String>) {
+        self.ui.windows.lua.loaded(name, text);
+    }
+
+    /// Whether a question of the game's or Pyreal's is on the screen.
+    #[must_use]
+    pub fn asks_player(&self) -> bool {
+        self.ui.asks_player
+    }
+
+    /// The strips over the scripts' own windows, for the frame about to be drawn.
+    pub fn set_script_strips(
+        &mut self,
+        strips: Vec<crate::ui::panels::lua_window::ScriptStripView>,
+    ) {
+        self.ui.windows.lua.strips = strips;
+    }
+
+    /// The scripts' windows out of the game's, for the frame about to be drawn.
+    pub fn set_script_panes(&mut self, panes: Vec<crate::ui::panels::lua_window::ScriptPane>) {
+        self.ui.windows.lua.panes = panes;
+    }
+
+    /// Whether a script's window can go out of the game's now.
+    #[must_use]
+    pub fn script_popouts_offered(&self) -> bool {
+        self.ui.windows.popouts_offered
+    }
+
+    /// What the player did to the scripts' windows out of the game's since the last call.
+    pub fn take_script_pane_events(
+        &mut self,
+    ) -> Vec<(u32, pyreal_client_contract::window::PopoutEvent)> {
+        std::mem::take(&mut self.script_pane_events)
+    }
+
+    /// Those strips' batches, in the order given, once [`Self::compose`] has run.
+    pub fn compose_script_strips<S: Shell>(
+        &mut self,
+        cx: &mut Cx<'_, S>,
+    ) -> Vec<Vec<pyreal_client_contract::overlay::OverlayItem>> {
+        let lists = std::mem::take(&mut self.ui.windows.lua.strip_lists);
+        let art = Arc::clone(&self.ui.art);
+        let size = cx.present().size();
+        lists
+            .iter()
+            .map(|l| {
+                self.overlay
+                    .compose_popout(cx.present_mut(), &art, l, size, &[])
+            })
+            .collect()
+    }
+
+    /// Opens the Lua window for a script's question.
+    pub fn show_lua_question(&mut self) {
+        let now = self.ui.time;
+        self.ui.windows.show_lua_question(now);
     }
 
     /// The buyer's Player Shop window as the host has it, at `now` (seconds): it opens when one

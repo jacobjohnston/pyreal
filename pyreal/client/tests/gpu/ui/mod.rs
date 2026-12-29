@@ -2,3 +2,4 @@
 //! Horizon interface's pixels.
 
 mod plugin_windows;
+mod script_windows;

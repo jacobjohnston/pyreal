@@ -39,8 +39,8 @@ pub mod ui;
 
 pub use interface::{
     Drawer, FileAct, FileKind, FileRow, FileVerb, HuntSet, HuntWindow, Key, Masked, NavKind,
-    Output, Patrol, PetTone, Popup, Prefs, Remote, Request, Run, Setting, Side, Stance, State,
-    Switch, View, Window,
+    Output, Patrol, PetTone, Popup, Prefs, Remote, Request, Run, ScriptWindow, Setting, Side,
+    Stance, State, Switch, View, Window,
 };
 
 use pyreal_ui_kit::draw::Rect;

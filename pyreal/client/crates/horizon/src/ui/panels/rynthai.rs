@@ -170,7 +170,7 @@ pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
         WindowId::FindFeature => Glyph::Magnifier,
         WindowId::GlobalInventory => Glyph::Globe,
         WindowId::Translate => Glyph::TextAa,
-        WindowId::Meta | WindowId::MetaRule => Glyph::FileCode,
+        WindowId::Meta | WindowId::MetaRule | WindowId::Lua => Glyph::FileCode,
         _ => return None,
     })
 }
@@ -201,6 +201,7 @@ pub const fn follows_size(id: WindowId) -> bool {
             | WindowId::Translate
             | WindowId::Meta
             | WindowId::MetaRule
+            | WindowId::Lua
     )
 }
 
@@ -290,9 +291,9 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::ReportProblem => WindowId::BugReport,
         // RynthSuite's Meta panel.
         Window::Meta => WindowId::Meta,
-        // Item Counts, the Experience Tracker and the plugin panel are answered apart
-        // (`rynthai_has`).
-        Window::ExperienceTracker | Window::Plugins | Window::ItemCounts => return None,
+        // Item Counts and the Experience Tracker are answered apart (`rynthai_has`).
+        Window::ExperienceTracker | Window::ItemCounts => return None,
+        Window::Lua => WindowId::Lua,
     })
 }
 
@@ -309,7 +310,7 @@ const ALL_WINDOWS: [Window; 31] = [
     Window::Inventory,
     Window::Items,
     Window::Character,
-    Window::Plugins,
+    Window::Lua,
     Window::Spells,
     Window::Quests,
     Window::Fellowship,
@@ -712,6 +713,7 @@ impl Windows {
             not: switch(BotFeature::Loot).not,
         });
         View {
+            script_windows: self.lua.windows.clone(),
             colours: self.options_page.rynth_colours.custom().copied(),
             in_world: state.in_world,
             run,
@@ -813,8 +815,6 @@ impl Windows {
             Window::ExperienceTracker => {
                 state.in_world && state.allows_feature(crate::ui::session_rates::FEATURE)
             }
-            // The Lua button opens the plugin panel, which is always there.
-            Window::Plugins => true,
             // Only on DreamWeave, while Show DreamWeave Interface is on.
             Window::DreamWeave => state.in_world && self.dreamweave_shown(state),
             _ => place(w).is_some_and(|id| self.offers(id)),
@@ -1358,11 +1358,6 @@ impl Windows {
                         .request(AutomationRequest::Switch { feature: f, on });
                 }
             }
-            // The Lua button opens the plugin panel, the plugin host's own window, which lists
-            // the Lua scripts and plugins found and turns them on and off.
-            Request::Toggle(Window::Plugins) => {
-                self.automation.request(AutomationRequest::PluginPanel);
-            }
             Request::Toggle(Window::ExperienceTracker) => {
                 let on = !self.xp_tracker.on;
                 self.xp_tracker.on = on;
@@ -1493,6 +1488,7 @@ impl Windows {
             Request::ResetRates => self.xp_tracker.rates.reset(now),
             Request::Hunt(set) => self.rynthai_hunt(set),
             Request::LootRares(on) => self.rynthai_loot_rares(on),
+            Request::ScriptWindow(script, id, on) => self.lua.show_window(&script, id, on),
             Request::PopOut(true) => self.pop_out(WindowId::RynthAi),
             Request::PopOut(false) => self.dock(WindowId::RynthAi),
             Request::SummonPets(on) => {

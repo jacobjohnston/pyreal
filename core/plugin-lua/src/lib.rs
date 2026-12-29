@@ -38,6 +38,7 @@
 //! turn into success.
 
 pub mod profile;
+pub mod rynthlua;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -55,7 +56,8 @@ use std::time::{Duration, Instant};
 const PRELUDE: &str = include_str!("prelude.lua");
 
 /// The host's libraries written in Lua over the plugin interface, each compiled the first time a
-/// plugin's `require` names it: UtilityBelt's script API (`dereth.ubscript`) and its parts.
+/// plugin's `require` names it: UtilityBelt's script API (`dereth.ubscript`) and RynthLua's
+/// (`dereth.rynthlua`), each in parts.
 pub const LIBRARIES: &[(&str, &str)] = &[
     ("dereth.ubscript", include_str!("ubscript/base.lua")),
     ("dereth.ubscript.enums", include_str!("ubscript/enums.lua")),
@@ -69,6 +71,43 @@ pub const LIBRARIES: &[(&str, &str)] = &[
         "dereth.ubscript.modules",
         include_str!("ubscript/modules.lua"),
     ),
+    ("dereth.rynthlua", include_str!("rynthlua/init.lua")),
+    ("dereth.rynthlua.base", include_str!("rynthlua/base.lua")),
+    ("dereth.rynthlua.enums", include_str!("rynthlua/enums.lua")),
+    (
+        "dereth.rynthlua.enum_data",
+        include_str!("rynthlua/enum_data.lua"),
+    ),
+    (
+        "dereth.rynthlua.error_data",
+        include_str!("rynthlua/error_data.lua"),
+    ),
+    (
+        "dereth.rynthlua.settings_data",
+        include_str!("rynthlua/settings_data.lua"),
+    ),
+    ("dereth.rynthlua.lang", include_str!("rynthlua/lang.lua")),
+    ("dereth.rynthlua.json", include_str!("rynthlua/json.lua")),
+    ("dereth.rynthlua.world", include_str!("rynthlua/world.lua")),
+    (
+        "dereth.rynthlua.character",
+        include_str!("rynthlua/character.lua"),
+    ),
+    (
+        "dereth.rynthlua.speech",
+        include_str!("rynthlua/speech.lua"),
+    ),
+    (
+        "dereth.rynthlua.actions",
+        include_str!("rynthlua/actions.lua"),
+    ),
+    (
+        "dereth.rynthlua.modules",
+        include_str!("rynthlua/modules.lua"),
+    ),
+    ("dereth.rynthlua.imgui", include_str!("rynthlua/imgui.lua")),
+    ("dereth.rynthlua.draw", include_str!("rynthlua/draw.lua")),
+    ("dereth.rynthlua.api", include_str!("rynthlua/api.lua")),
 ];
 
 /// The registry key of the host call that exists while the host is inside the VM.
@@ -76,6 +115,14 @@ const HOST_KEY: &str = "dereth.host";
 
 /// Values nested deeper than this do not cross between a plugin and its host.
 const MAX_DEPTH: usize = 64;
+
+/// What a VM runs: a plugin, or a RynthLua script ([`rynthlua`]), whose long work is paused rather
+/// than stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    Plugin,
+    Rynth,
+}
 
 /// The Luau engine.
 #[derive(Debug, Default, Clone, Copy)]
@@ -87,7 +134,7 @@ impl ScriptEngine for LuauEngine {
     }
 
     fn instantiate(&self, limits: Limits) -> Result<Box<dyn ScriptInstance>, ScriptError> {
-        LuauInstance::new(limits)
+        LuauInstance::new(limits, Runs::Plugin)
             .map(|i| Box::new(i) as Box<dyn ScriptInstance>)
             .map_err(|e| {
                 ScriptError::new(
@@ -95,6 +142,20 @@ impl ScriptEngine for LuauEngine {
                     format!("the VM could not be made: {e}"),
                 )
             })
+    }
+}
+
+/// The engine that runs RynthLua's scripts ([`rynthlua`]).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RynthLuaEngine;
+
+impl ScriptEngine for RynthLuaEngine {
+    fn name(&self) -> &'static str {
+        "rynthlua"
+    }
+
+    fn instantiate(&self, limits: Limits) -> Result<Box<dyn ScriptInstance>, ScriptError> {
+        rynthlua::instance(limits)
     }
 }
 
@@ -226,6 +287,9 @@ struct Budget {
     /// Interrupts since the entry began.
     work: Cell<u32>,
     tripped: Cell<bool>,
+    /// Entries in which a RynthLua script's thread was stopped, and whether this one is counted.
+    stuck: Cell<u32>,
+    stuck_now: Cell<bool>,
     /// The end of the grace after the first overrun of this entry.
     grace: Cell<Option<Duration>>,
 }
@@ -266,8 +330,9 @@ impl std::fmt::Debug for LuauInstance {
 }
 
 impl LuauInstance {
-    fn new(limits: Limits) -> mlua::Result<Self> {
-        Self::with_clock(
+    fn new(limits: Limits, runs: Runs) -> mlua::Result<Self> {
+        Self::with_clock_for(
+            runs,
             limits,
             Rc::new(MachineClock {
                 start: Instant::now(),
@@ -281,7 +346,13 @@ impl LuauInstance {
     /// # Errors
     /// The VM could not be made.
     pub fn with_clock(limits: Limits, clock: Rc<dyn VmClock>) -> mlua::Result<Self> {
+        Self::with_clock_for(Runs::Plugin, limits, clock)
+    }
+
+    fn with_clock_for(runs: Runs, limits: Limits, clock: Rc<dyn VmClock>) -> mlua::Result<Self> {
         let lua = Lua::new();
+        let main = lua.current_thread().to_pointer();
+        let stop_for = Duration::from_secs_f64(limits.stop_ms.max(0.0) / 1000.0);
         let budget = Rc::new(Budget::default());
         let b = budget.clone();
         let profile = limits.profile.then(|| Rc::new(profile::Profile::default()));
@@ -293,6 +364,11 @@ impl LuauInstance {
                 if let Some(p) = &p {
                     p.sample(lua, now);
                 }
+                // A script thread whose turn is over is paused; code that cannot be paused (a
+                // `table.sort` comparison, a metatable's function) runs on, short of the stop.
+                if runs == Runs::Rynth && b.deadline.get().is_some_and(|d| now > d) && now <= stop {
+                    return Ok(VmState::Yield);
+                }
                 let work = b.work.get().saturating_add(1);
                 b.work.set(work);
                 if now > stop && (work >= MIN_WORK || now > stop + STALL) {
@@ -300,6 +376,19 @@ impl LuauInstance {
                         None => b.grace.set(Some(now + GRACE)),
                         Some(end) if now < end => return Ok(VmState::Continue),
                         Some(_) => {}
+                    }
+                    if runs == Runs::Rynth {
+                        // The scheduler, on the main thread, has as long again to go on without
+                        // the script thread that was stopped.
+                        let scheduler = lua.current_thread().to_pointer() == main;
+                        if scheduler && now <= stop + stop_for {
+                            return Ok(VmState::Continue);
+                        }
+                        b.tripped.set(scheduler);
+                        if !b.stuck_now.replace(true) {
+                            b.stuck.set(b.stuck.get().saturating_add(1));
+                        }
+                        return Err(mlua::Error::runtime(rynthlua::STUCK));
                     }
                     b.tripped.set(true);
                     return Err(mlua::Error::runtime(format!(
@@ -372,12 +461,15 @@ impl LuauInstance {
         for (name, bits) in pyreal_plugin_api::slots::EQUIPMENT_SLOTS {
             slots.set(*name, *bits)?;
         }
+        let rynth = (runs == Runs::Rynth)
+            .then(|| rynthlua::natives(&lua, clock.clone(), &budget))
+            .transpose()?;
         let (api, dispatch, new_entry): (Table, Function, Function) = lua
             .load(PRELUDE)
             .set_name("=bindings")
             .set_mode(ChunkMode::Text)
             .call((
-                hostcall, compile, traceback, libraries, left, load_time, spent, slots,
+                hostcall, compile, traceback, libraries, left, load_time, spent, slots, rynth,
             ))?;
         let globals = lua.globals();
         let mut api_names = Vec::new();
@@ -410,6 +502,7 @@ impl LuauInstance {
         &mut self,
         host: &mut dyn HostCalls,
         label: &str,
+        turn_ms: Option<f64>,
         body: impl FnOnce(&Lua) -> mlua::Result<R>,
     ) -> Result<R, ScriptError> {
         let clock = &*self.clock;
@@ -420,6 +513,7 @@ impl LuauInstance {
         let cell = RefCell::new(host);
         let lua = &self.lua;
         self.budget.tripped.set(false);
+        self.budget.stuck_now.set(false);
         self.budget.grace.set(None);
         self.budget.work.set(0);
         let entries = if label == "load" {
@@ -427,11 +521,9 @@ impl LuauInstance {
         } else {
             pyreal_plugin_api::engine::entry_budgets(label)
         };
-        self.budget.begin(
-            clock.now(),
-            self.limits.call_budget_ms.max(0.0) * entries,
-            self.limits.stop_ms,
-        );
+        let budget_ms = turn_ms.unwrap_or(self.limits.call_budget_ms.max(0.0) * entries);
+        self.budget
+            .begin(clock.now(), budget_ms, self.limits.stop_ms);
         let profile = self.profile.as_deref();
         let new_entry = self.new_entry.clone();
         let result = lua.scope(|scope| {
@@ -915,7 +1007,7 @@ impl ScriptInstance for LuauInstance {
     ) -> Result<(), ScriptError> {
         let budget = Rc::clone(&self.budget);
         let clock = Rc::clone(&self.clock);
-        self.enter(host, "load", |lua| {
+        self.enter(host, "load", None, |lua| {
             let started = clock.now();
             let chunk = lua
                 .load(source)
@@ -939,9 +1031,14 @@ impl ScriptInstance for LuauInstance {
         let name = event.name.clone();
         let data = event.data.clone();
         let label = event.name.clone();
+        // A RynthLua script's turn is as long as the host has time for it.
+        let turn_ms = (label == rynthlua::TICK)
+            .then(|| event.data.get("ms").as_f64())
+            .flatten();
         let outcome = self.enter(
             host,
             &label,
+            turn_ms,
             move |lua| -> mlua::Result<Result<Value, String>> {
                 // The two lifecycle hooks are the plugin's own globals, not handlers.
                 let hook = match name.as_str() {

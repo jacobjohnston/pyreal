@@ -175,6 +175,7 @@ pub fn frame(
     // this one.
     let width = ui.px(WIDTH).round();
     let stood = (body.x + state.dash_left).round();
+    state.script_windows = !view.script_windows.is_empty();
     let layout = crate::drawers::layout(ui, state, stood, width);
     out.shift = layout.slide - (layout.dash_left - state.dash_left);
     let origin = (stood + layout.slide, body.y.round());
@@ -1307,7 +1308,7 @@ const LAUNCHERS: [Launcher; 9] = [
 /// The window a launcher opens, where it opens one.
 const fn launcher_window(label: &str) -> Option<Window> {
     match label.as_bytes() {
-        b"Lua" => Some(Window::Plugins),
+        b"Lua" => Some(Window::Lua),
         b"Monsters" => Some(Window::Monsters),
         b"Settings" => Some(Window::Settings),
         b"Map" => Some(Window::DungeonMap),

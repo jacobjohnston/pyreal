@@ -66,6 +66,7 @@ pub mod sample_hunt;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sample_loot;
 pub mod scribe;
+pub mod script_spells;
 pub mod sell;
 pub mod server_status;
 pub mod shop;

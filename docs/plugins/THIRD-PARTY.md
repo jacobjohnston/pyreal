@@ -61,7 +61,12 @@ the meta readers, writer and commands (`core/plugin-host/src/automation/meta_edi
 (`pyreal/client/crates/horizon/src/ui/panels/find_feature/`) is a port of RynthAi's
 `FeatureSearch.cs` and `FeatureSearchWindow.cs`, and its catalogue is the author's own feature list
 (`pyreal/client/crates/horizon/features/rynth*.json`, which he gave to Pyreal), with Pyreal's
-changes in `pyreal.json` beside it. Both are under the MIT licence:
+changes in `pyreal.json` beside it. RynthLua scripts ([../rynthlua.md](../rynthlua.md)) run on a
+library over the plugin interface (`core/plugin-lua/src/rynthlua/`) that follows
+`RynthCore.Plugin.RynthLua`: the names and shapes of its API, its enumerations, its starter and
+example scripts (`pyreal/client/src/plugins/lua-examples/`, `core/plugin-lua/src/rynthlua/examples/`)
+and the names the Lua window suggests, taken from its editor definitions. The Lua window is a port
+of its own. Both are under the MIT licence:
 
 ```text
 Copyright (c) 2025 tombohar (RynthSuite)
@@ -197,6 +202,12 @@ publish; no program's code was read or copied. What is carried is described in
 
 - **Luau** (MIT, Roblox Corporation), built from source by the `luau0-src` crate.
 - **mlua** (MIT), the Rust bindings to the VM.
+
+## Fonts
+
+A RynthLua script's windows are lettered in Noto Sans (`core/plugin-lua/src/rynthlua/font/`) and the
+Lua window's editor in Fira Code, both under the SIL Open Font License 1.1. Their licences are
+beside the first (`NotoSans-OFL.txt`) and in `pyreal/client/crates/horizon/fonts/licences/`.
 
 ## UtilityBelt (AutoTrade)
 

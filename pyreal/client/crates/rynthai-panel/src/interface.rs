@@ -113,7 +113,7 @@ pub enum Window {
     /// The Items panel: the weapons and consumables the automation uses.
     Items,
     Character,
-    Plugins,
+    Lua,
     Spells,
     Quests,
     Fellowship,
@@ -403,6 +403,8 @@ pub struct View {
     pub settings: Vec<(Setting, f32)>,
     pub remote: Remote,
     pub patrol: Patrol,
+    /// The running scripts' own windows, script by script.
+    pub script_windows: Vec<ScriptWindow>,
     /// The monster the player has selected, its name, for the Ranges drawer.
     pub selected: Option<String>,
     /// The Outdoor Hunt window's status and settings.
@@ -474,6 +476,19 @@ pub enum Request {
     PopOut(bool),
     /// Summon combat pets (`true`), or no more.
     SummonPets(bool),
+    /// Show or hide a script's own window: the script, the window's number.
+    ScriptWindow(String, i64, bool),
+}
+
+/// One of a running script's own windows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptWindow {
+    pub script: String,
+    pub id: i64,
+    pub name: String,
+    pub shown: bool,
+    /// Why it stopped drawing.
+    pub error: Option<String>,
 }
 
 /// A side of the panel: where a drawer's tab stands.
@@ -493,16 +508,19 @@ pub enum Drawer {
     Remote,
     Recharge,
     Pinned,
+    /// The scripts' own windows, while a script has one.
+    Scripts,
 }
 
 impl Drawer {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Ranges,
         Self::Files,
         Self::Patrol,
         Self::Remote,
         Self::Recharge,
         Self::Pinned,
+        Self::Scripts,
     ];
 
     /// Its name in the panel's file.
@@ -515,6 +533,7 @@ impl Drawer {
             Self::Remote => "remote",
             Self::Recharge => "recharge",
             Self::Pinned => "quick",
+            Self::Scripts => "scripts",
         }
     }
 
@@ -552,6 +571,8 @@ pub struct Prefs {
     pub pinned: Vec<Setting>,
     /// Where the host last left the dashboard, in screen pixels.
     pub at: Option<(i32, i32)>,
+    /// The Lua window's size as the player left it, in RynthAi pixels.
+    pub lua: Option<(i32, i32)>,
 }
 
 impl Default for Prefs {
@@ -569,6 +590,7 @@ impl Default for Prefs {
             moved: Vec::new(),
             pinned: Vec::new(),
             at: None,
+            lua: None,
         }
     }
 }
@@ -655,6 +677,7 @@ impl Prefs {
     pub fn to_text(&self) -> String {
         let drawer = |d: Option<Drawer>| d.map_or("", Drawer::key);
         let list = |v: Vec<&str>| v.join(",");
+        let pair = |v: Option<(i32, i32)>| v.map_or_else(String::new, |(x, y)| format!("{x},{y}"));
         let lines = [
             ("minimized", self.minimized.to_string()),
             ("show-activity", self.show_activity.to_string()),
@@ -670,11 +693,8 @@ impl Prefs {
                 "pinned",
                 list(self.pinned.iter().map(|s| s.key()).collect()),
             ),
-            (
-                "at",
-                self.at
-                    .map_or_else(String::new, |(x, y)| format!("{x},{y}")),
-            ),
+            ("at", pair(self.at)),
+            ("lua", pair(self.lua)),
         ];
         lines.iter().map(|(k, v)| format!("{k} = {v}\n")).collect()
     }
@@ -686,6 +706,10 @@ impl Prefs {
         let mut p = Self::default();
         let drawer = |v: &str| Drawer::ALL.into_iter().find(|d| d.key() == v);
         let setting = |v: &str| Setting::ALL.into_iter().find(|s| s.key() == v);
+        let pair = |v: &str| {
+            v.split_once(',')
+                .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
+        };
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
@@ -712,11 +736,8 @@ impl Prefs {
                 "right" => p.right = drawer(v),
                 "moved" => p.moved = v.split(',').filter_map(drawer).collect(),
                 "pinned" => p.pinned = v.split(',').filter_map(setting).collect(),
-                "at" => {
-                    p.at = v
-                        .split_once(',')
-                        .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)));
-                }
+                "at" => p.at = pair(v),
+                "lua" => p.lua = pair(v),
                 _ => {}
             }
         }
@@ -781,6 +802,8 @@ impl Masked {
 #[derive(Debug, Default)]
 pub struct State {
     pub prefs: Prefs,
+    /// A script has a window: the drawer of them has its tab.
+    pub script_windows: bool,
     /// The open popup and where it hangs (screen pixels).
     pub popup: Option<(Popup, (f32, f32))>,
     /// How far each side's drawer is out (0 in, 1 out), and the drawer sliding on it.
@@ -898,6 +921,7 @@ mod tests {
             moved: vec![Drawer::Remote, Drawer::Pinned],
             pinned: vec![Setting::Blast, Setting::NavReach],
             at: Some((412, -3)),
+            lua: Some((430, 600)),
         };
         assert_eq!(Prefs::from_text(&p.to_text()), p);
     }

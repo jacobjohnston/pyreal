@@ -306,6 +306,12 @@ pub struct Interaction {
     extension_typed: Vec<crate::frame_hook::ExtensionCommand>,
     /// Typed lines no hook claimed, waiting for the frame hook's next step.
     player_sent: Vec<String>,
+    /// Whether typed lines wait for the frame hook's next step.
+    hold_typed: bool,
+    /// The typed lines that wait for it.
+    held_typed: Vec<crate::frame_hook::HeldLine>,
+    /// Lines that waited and go on as typed, queued again as requests.
+    released_typed: Vec<crate::frame_hook::HeldLine>,
     /// A requested combat-mode toggle awaiting the host's world borrow. The toolbar
     /// element handler cannot borrow the mutable world during UI dispatch.
     pending_combat_toggle: bool,

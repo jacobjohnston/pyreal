@@ -78,6 +78,12 @@ pub const fn def(d: Drawer) -> (Glyph, &'static str, Option<&'static str>, &'sta
             None,
             "Change pinned settings here. Right-click a setting in Settings or click + to pin it.",
         ),
+        Drawer::Scripts => (
+            Glyph::AppWindow,
+            "SCRIPT WINDOWS",
+            None,
+            "Script windows: show or hide the windows of your running scripts.",
+        ),
     }
 }
 
@@ -88,11 +94,19 @@ pub const fn width(d: Drawer) -> f32 {
         Drawer::Patrol => 290.0,
         Drawer::Ranges => 250.0,
         Drawer::Pinned => 300.0,
-        Drawer::Files => 240.0,
+        Drawer::Files | Drawer::Scripts => 240.0,
         Drawer::Remote => 216.0,
         // Two columns, so all of it fits under the panel, and the margins and gap between.
         Drawer::Recharge => RECHARGE_W[0] + RECHARGE_W[1] + COLUMN_GAP + 16.0,
     }
+}
+
+/// The drawers with a tab now: that of the scripts' windows only while there is one.
+fn here(state: &State) -> impl Iterator<Item = Drawer> {
+    let scripts = state.script_windows;
+    Drawer::ALL
+        .into_iter()
+        .filter(move |d| scripts || *d != Drawer::Scripts)
 }
 
 /// The side `d`'s tab is on now.
@@ -176,12 +190,12 @@ pub fn layout(ui: &Ui<'_, '_, '_>, state: &mut State, left: f32, width_px: f32) 
     let mut resting = true;
     for side in [Side::Left, Side::Right] {
         let i = index(side);
-        l.tabs[i] = Drawer::ALL.iter().any(|d| side_of(state, *d) == side);
+        l.tabs[i] = here(state).any(|d| side_of(state, d) == side);
         let open = match side {
             Side::Left => state.prefs.left,
             Side::Right => state.prefs.right,
         }
-        .filter(|d| side_of(state, *d) == side);
+        .filter(|d| side_of(state, *d) == side && here(state).any(|h| h == *d));
         let (t, key) = &mut state.slide[i];
         if open.is_some() && *key != open {
             *key = open;
@@ -270,7 +284,7 @@ fn tabs_area(ui: &Ui<'_, '_, '_>, state: &State, l: &Layout, side: Side, dash: R
         Side::Left => dash.x - tw + pushed,
         Side::Right => dash.right() - pushed,
     };
-    let n = Drawer::ALL.iter().filter(|d| side_of(state, **d) == side);
+    let n = here(state).filter(|d| side_of(state, *d) == side);
     let h = n.fold(0.0, |h, _| h + th + gap) - gap;
     Rect::new(x, dash.y + ui.px(TABS_TOP), tw, h.max(1.0))
 }
@@ -364,7 +378,7 @@ fn tabs(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, side: Side
     let mut c = Canvas::new();
     let mut y = top;
     let bg = Theme::a(t.bg, state.prefs.opacity.clamp(0.1, 1.0));
-    for d in Drawer::ALL {
+    for d in here(state).collect::<Vec<_>>() {
         if side_of(state, d) != side {
             continue;
         }
@@ -443,6 +457,7 @@ fn body_height(ui: &Ui<'_, '_, '_>, view: &View, state: &State, d: Drawer) -> f3
                 + n * ui.px(20.0)
         }
         Drawer::Remote => remote_height(ui, view),
+        Drawer::Scripts => script_windows_height(ui, view),
         Drawer::Recharge => RECHARGE
             .iter()
             .map(|column| {
@@ -504,6 +519,7 @@ fn panel(
         Drawer::Remote => remote(ui, view, state, out, x0, y, w),
         Drawer::Recharge => recharge(ui, view, out, x0, y),
         Drawer::Pinned => pinned(ui, view, state, out, x0, y, w),
+        Drawer::Scripts => script_windows(ui, view, out, (x0, y), w),
     }
     show(ui, state, slot::DRAWER_ART[i], &c.ops, visible);
     ui.flush_text();
@@ -1501,6 +1517,53 @@ fn patrol(
         let rf = ui.style(Face::Narrow11, t.text, 0.0);
         ui.text(rf, x0 + ui.px(4.0), y, ui.px(20.0), name);
         y += ui.px(20.0);
+    }
+}
+
+// ── Script windows ────────────────────────────────────────────────────
+
+/// The scripts' windows listed at most.
+const SCRIPT_WINDOWS: usize = 24;
+
+fn script_windows_height(ui: &Ui<'_, '_, '_>, view: &View) -> f32 {
+    let list = &view.script_windows;
+    let heads = list.chunk_by(|a, b| a.script == b.script).count();
+    let count = |n: usize| f32::from(u16::try_from(n).unwrap_or(u16::MAX));
+    count(heads) * ui.px(SECTION) + count(list.len().min(SCRIPT_WINDOWS)) * ui.px(ROW)
+}
+
+/// Each running script's windows under its name, ticked while shown.
+fn script_windows(
+    ui: &mut Ui<'_, '_, '_>,
+    view: &View,
+    out: &mut Output,
+    (x0, mut y): (f32, f32),
+    w: f32,
+) {
+    let mut last = None;
+    for s in view.script_windows.iter().take(SCRIPT_WINDOWS) {
+        if last != Some(&s.script) {
+            let style = ui.style(Face::Narrow10, ui.t.dim, 0.0);
+            let shown = ui.p.fit(&style, &s.script, w);
+            ui.text(style, x0, y, ui.px(SECTION), &shown);
+            y += ui.px(SECTION);
+            last = Some(&s.script);
+        }
+        let at = Rect::new(x0 + ui.px(4.0), y, w - ui.px(4.0), ui.px(ROW));
+        let name = format!("script window {} {}", s.script, s.id);
+        if let Some(on) =
+            crate::flat::check(ui, &name, at, &s.name, s.shown, crate::flat::Look::Plain)
+        {
+            let ask = Request::ScriptWindow(s.script.clone(), s.id, on);
+            out.requests.push(ask);
+        }
+        if let (Some(why), true) = (&s.error, ui.ctx.over_quiet(&at)) {
+            ui.tip(
+                &s.name,
+                &[why, "Hide it and show it again to draw it again."],
+            );
+        }
+        y += ui.px(ROW);
     }
 }
 

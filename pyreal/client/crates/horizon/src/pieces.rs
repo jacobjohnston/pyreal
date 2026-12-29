@@ -40,6 +40,7 @@ files!(
     "font-3.png",
     "font-4.png",
     "font-5.png",
+    "font-6.png",
     "map-places-launch.tsv",
     "map-places-infiltration.tsv",
     "map-places-eor.tsv",

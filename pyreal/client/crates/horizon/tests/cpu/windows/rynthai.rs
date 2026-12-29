@@ -1183,20 +1183,55 @@ fn a_launcher_opens_the_rynthai_settings_window() {
 }
 
 #[test]
-fn the_lua_launcher_opens_the_plugin_panel() {
+fn the_lua_launcher_opens_the_lua_window() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     open(&mut h, &state);
-    let _ = h.ui.windows.automation.take_requests();
     let r = control(&h, "launcher Lua");
     click(&mut h, &state, r);
-    let asked = h.ui.windows.automation.take_requests();
-    assert!(
-        asked
-            .iter()
-            .any(|a| matches!(a, AutomationRequest::PluginPanel)),
-        "{asked:?}"
-    );
+    assert!(h.ui.windows.is_open(WindowId::Lua));
+}
+
+#[test]
+fn the_scripts_windows_have_a_tab_only_while_a_script_has_one() {
+    use pyreal_horizon::ui::panels::lua_window::{LuaRequest, ScriptWindow};
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let has = |h: &Harness, name: &str| {
+        let of = &h.ui.windows.rynthai.state.controls;
+        of.iter().any(|(n, _)| n == name)
+    };
+    assert!(!has(&h, "tab scripts"));
+    let window = |id: i64, name: &str| ScriptWindow {
+        script: "xp-tracker".into(),
+        id,
+        name: name.into(),
+        shown: id == 1,
+        error: None,
+    };
+    h.ui.windows.lua.windows = vec![window(1, "XP Tracker"), window(2, "Second")];
+    h.frame(&state);
+    let r = control(&h, "tab scripts");
+    click(&mut h, &state, r);
+    for _ in 0..30 {
+        h.frame(&state);
+    }
+    let r = control(&h, "script window xp-tracker 2");
+    click(&mut h, &state, r);
+    let script = "xp-tracker".to_owned();
+    let asked = LuaRequest::ShowWindow {
+        script,
+        id: 2,
+        on: true,
+    };
+    assert_eq!(h.ui.windows.lua.take_requests(), [asked]);
+    // Its last window gone, the tab and its drawer go too.
+    h.ui.windows.lua.windows.clear();
+    for _ in 0..30 {
+        h.frame(&state);
+    }
+    assert!(!has(&h, "tab scripts") && !has(&h, "script window xp-tracker 2"));
 }
 
 #[test]

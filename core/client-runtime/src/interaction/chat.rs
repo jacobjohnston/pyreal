@@ -18,6 +18,27 @@ impl Interaction {
         std::mem::take(&mut self.player_sent)
     }
 
+    /// Whether typed lines wait for the frame hook to read them first.
+    pub fn set_hold_typed(&mut self, hold: bool) {
+        self.hold_typed = hold;
+    }
+
+    /// The lines typed since the last call that wait for the frame hook.
+    pub fn take_held_typed(&mut self) -> Vec<crate::frame_hook::HeldLine> {
+        std::mem::take(&mut self.held_typed)
+    }
+
+    /// Send on lines that waited, as the player typed them.
+    pub fn release_typed(&mut self, lines: Vec<crate::frame_hook::HeldLine>) {
+        let requests = lines.iter().map(|l| UiRequest::ChatLine {
+            text: l.text.clone(),
+            window: l.window,
+        });
+        let requests = requests.collect();
+        self.released_typed.extend(lines);
+        self.queue(Vec::new(), requests);
+    }
+
     /// The client's own command table.
     #[must_use]
     pub fn command_table(&self) -> &pyreal_client_model::cmd::CommandInterp {

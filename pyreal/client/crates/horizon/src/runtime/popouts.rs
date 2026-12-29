@@ -3,12 +3,15 @@
 //! windows there are to be and what they show ([`crate::ui::panels::popout`]).
 
 use pyreal_client_contract::overlay::{PopoutPicture, PreviewSpace};
-use pyreal_client_contract::window::{PopoutRequest, PopoutWindow};
+use pyreal_client_contract::window::{PopoutEvent, PopoutRequest, PopoutWindow};
 use pyreal_client_runtime::shell::Shell;
 
 use super::{Cx, HorizonFrontEnd};
 use crate::draw::Rect;
 use crate::ui::panels::{popout, WindowId};
+
+/// The first of the numbers the scripts' windows go by, over every panel's.
+pub const SCRIPT_PANES: u32 = 0x1_0000;
 
 /// The window the host has for popped-out panel `id`, if it has opened it.
 fn hosted(windows: &[PopoutWindow], id: WindowId) -> Option<&PopoutWindow> {
@@ -26,12 +29,19 @@ impl HorizonFrontEnd {
         }
         // A window nothing can be drawn on puts its panel back in the game's.
         for n in cx.take_popout_failures() {
+            if n >= SCRIPT_PANES {
+                self.script_pane_events.push((n, PopoutEvent::Refused));
+            }
             if let Some(id) = popout::panel_of(n) {
                 self.ui.windows.dock(id);
             }
         }
         for (n, event) in cx.take_popout_events() {
-            self.ui.popout_heard(n, event, time_ms);
+            if n >= SCRIPT_PANES {
+                self.script_pane_events.push((n, event));
+            } else {
+                self.ui.popout_heard(n, event, time_ms);
+            }
         }
         let windows = cx.popouts();
         for (id, pane) in &mut self.ui.panes.by_id {
@@ -94,6 +104,22 @@ impl HorizonFrontEnd {
                     items,
                 });
             }
+        }
+        let lua = &mut self.ui.windows.lua;
+        let lists = std::mem::take(&mut lua.pane_lists);
+        for (pane, list) in std::mem::take(&mut lua.panes).into_iter().zip(&lists) {
+            wanted.push(pane.request);
+            let Some(window) = pane.window else {
+                continue;
+            };
+            let mut items = pane.under;
+            let present = cx.present_mut();
+            let strip = self
+                .overlay
+                .compose_popout(present, &art, list, window.size, &[]);
+            items.extend(strip);
+            items.extend(pane.over);
+            pictures.push(PopoutPicture { window, items });
         }
         cx.set_popouts(&wanted, pictures);
     }

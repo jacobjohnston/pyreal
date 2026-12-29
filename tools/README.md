@@ -257,3 +257,13 @@ It also writes `crafting-<era>.tsv` beside them: the type of crafting each item 
 era's recipes, such as cooking, which tooltips tell as a rumor. Which recipes count is said at the
 top of `turn-in-lists/src/crafting.rs`. The words of the rumors are in
 `pyreal/client/crates/horizon/src/ui/item_notes/crafting.rs`.
+
+## `lua-names`: the names the Lua window suggests
+
+Reads RynthLua's editor definitions (`rynthlua.d.lua` in RynthSuite) and writes the list the Lua
+window's editor suggests from, `pyreal/client/crates/horizon/src/ui/panels/lua_window/names.tsv`.
+
+## `code-font`: the editor's font
+
+Draws Horizon's `Code` family from Fira Code: a page of glyphs and its rows of `fonts.json`. It
+needs macOS.

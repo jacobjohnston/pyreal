@@ -169,7 +169,7 @@ pub struct CombatTracker {
 }
 
 /// A message's type, its body and where the body starts in the blob.
-fn typed(m: &WireMessage) -> Option<(u32, &[u8], usize)> {
+pub(crate) fn typed(m: &WireMessage) -> Option<(u32, &[u8], usize)> {
     let at = |i: usize| -> Option<u32> {
         Some(u32::from_le_bytes(m.blob.get(i..i + 4)?.try_into().ok()?))
     };
@@ -182,7 +182,7 @@ fn typed(m: &WireMessage) -> Option<(u32, &[u8], usize)> {
     Some((mtype, &m.blob[origin..], origin))
 }
 
-fn read<M: Message>(body: &[u8], origin: usize) -> Option<M> {
+pub(crate) fn read<M: Message>(body: &[u8], origin: usize) -> Option<M> {
     M::read(&mut Reader::with_origin(body, origin)).ok()
 }
 

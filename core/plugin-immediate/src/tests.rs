@@ -237,6 +237,7 @@ fn a_command_is_one_clipped_batch_in_clip_space_at_the_screens_scale() {
         width: 400,
         height: 200,
         scale: 2.0,
+        origin: (0.0, 0.0),
     };
     let items = lower::frame(&f, screen, &key);
     assert_eq!(items.len(), 1);
@@ -305,6 +306,7 @@ fn a_clip_is_cut_to_its_window_and_a_command_that_cannot_draw_draws_nothing() {
         width: 160,
         height: 120,
         scale: 1.0,
+        origin: (0.0, 0.0),
     };
     let items = lower::frame(&f, screen, &key);
     assert_eq!(items.len(), 1);
@@ -340,6 +342,7 @@ fn triangles_of_either_winding_are_lowered_facing_front() {
         width: 400,
         height: 200,
         scale: 1.0,
+        origin: (0.0, 0.0),
     };
     for indices in [[0, 1, 2, 0, 2, 3], [0, 2, 1, 0, 3, 2]] {
         let mut data = Vec::new();
@@ -434,6 +437,9 @@ mod routing {
             },
             cursor: crate::Cursor::Hand,
             text_rect: None,
+            solid: None,
+            out: false,
+            away: false,
             lists: Vec::new(),
         }
     }

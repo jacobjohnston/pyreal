@@ -4550,6 +4550,40 @@ fn draw_the_pack_search_and_item_marks_for_a_person_to_look_at() {
     h.ui.windows.hold_keep(&state, (0.0, 0.0), &mut drop);
     settle(&mut h, &state);
     write(&dir.join("marks-keep-question.png"), &h, &art);
+    // A piece of an equipment set put on the sell list, and one marked Keep too.
+    {
+        use pyreal_horizon::ui::panels::equipment_sets::{Choice, EquipmentSet, SetSlot};
+        h.ui.windows.keep_asked.clear();
+        for (n, id) in [0x8000_0401, 0x8000_0400]
+            .into_iter()
+            .map(ObjectId)
+            .enumerate()
+        {
+            let it = pyreal_horizon::ui::panels::marks::carried(&state)
+                .find(|i| i.id == id)
+                .cloned()
+                .expect("carried");
+            h.ui.windows.equipment_sets.sets = vec![EquipmentSet {
+                id: 1,
+                name: "Tank".into(),
+                slots: vec![SetSlot {
+                    location: pyreal_rules::slots::loc::MELEE_WEAPON,
+                    choice: Choice::Wear,
+                    item: Some(id),
+                    name: it.name,
+                }],
+            }];
+            let mut sell = vec![pyreal_client_contract::UiRequest::VendorAddToSell { item: id }];
+            h.ui.windows.hold_keep(&state, (0.0, 0.0), &mut sell);
+            settle(&mut h, &state);
+            write(
+                &dir.join(["marks-set-question.png", "marks-keep-set-question.png"][n]),
+                &h,
+                &art,
+            );
+            h.ui.windows.keep_asked.clear();
+        }
+    }
 
     state.shop = Some(ShopView {
         open: true,
@@ -7490,6 +7524,15 @@ fn draw_the_target_bar_s_debuffs_for_a_person_to_look_at() {
         pyreal_horizon::pieces::Pieces::built_in(),
     )));
     art.set_ac_store(Arc::new(store));
+    // `PYREAL_SPELLS`, comma separated, in place of the list.
+    let named = env("PYREAL_SPELLS");
+    let spells: Vec<&str> = named
+        .as_deref()
+        .map_or_else(|| SPELLS.to_vec(), |s| s.split(',').collect());
+    let counts = match &named {
+        Some(_) => vec![(spells.len(), false)],
+        None => vec![(0, false), (4, false), (SPELLS.len(), false), (4, true)],
+    };
     let steps: Vec<f32> = env("PYREAL_UI_SCALE")
         .and_then(|v| v.parse().ok())
         .map_or_else(|| vec![1.0, 1.5, 2.0], |s| vec![s]);
@@ -7507,7 +7550,7 @@ fn draw_the_target_bar_s_debuffs_for_a_person_to_look_at() {
         state.new_chat.clear();
     };
     for step in steps {
-        for (count, tip) in [(0, false), (4, false), (SPELLS.len(), false), (4, true)] {
+        for &(count, tip) in &counts {
             let mut h = Harness {
                 ui: HorizonUi::new(Arc::clone(&art), Default::default()),
                 list: DrawList::default(),
@@ -7545,9 +7588,10 @@ fn draw_the_target_bar_s_debuffs_for_a_person_to_look_at() {
             h.move_to(-100.0, -100.0);
             settle(&mut h, &state);
             // Half cast a minute and a half before the rest, so the timers differ.
-            let (early, late) = SPELLS[..count].split_at(count / 2);
+            let (early, late) = spells[..count].split_at(count / 2);
             cast(&mut h, &mut state, early);
-            for _ in 0..5400 {
+            let apart = if named.is_some() { 300 } else { 5400 };
+            for _ in 0..apart {
                 h.frame(&state);
             }
             cast(&mut h, &mut state, late);
@@ -8127,6 +8171,278 @@ fn draw_the_sense_window_for_a_person_to_look_at() {
             .find(|(id, _)| *id == WindowId::Journal)
             .map(|(_, r)| r);
     write_part(&dir.join("sense.png"), &h, &art, window);
+}
+
+/// Not a claim: the Meta window's Source view, its text in One Dark, in Pyreal's own color scheme
+/// and a blue one, into `<PYREAL_UI_SHOTS>/meta-source-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_meta_source_view_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::panels::automation::{MetaEditView, MetasView};
+    use pyreal_horizon::ui::scheme::ColourScheme;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let source = "~~ Turns in at the camp, then goes back to the hunt.\n\
+        STATE: {Default}\n\
+        \tIF:\tAny\n\
+        \t\t\tMainSlotsLE 5\n\
+        \t\t\tItemCountLE 10 {Healing Kit}\n\
+        \t\tDO:\tAll\n\
+        \t\t\t\tChat {/f Heading back to town}\n\
+        \t\t\t\tSetState {Bank}\n\
+        \tIF:\tSecsInStateGE 600\n\
+        \t\tDO:\tCallState {Check} {Default}\n\
+        \n\
+        STATE: {Bank}\n\
+        \tIF:\tAlways\n\
+        \t\tDO:\tEmbedNav nav1 {To the bank}\n";
+    let state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        ..GameState::default()
+    };
+    for (scheme, file) in [
+        (ColourScheme::Horizon, "horizon"),
+        (ColourScheme::EmpyreanBlue, "blue"),
+    ] {
+        let art = Arc::new(
+            Art::new(Arc::new(pyreal_horizon::pieces::Pieces::built_in()))
+                .with_scheme(scheme.scheme()),
+        );
+        let mut h = Harness {
+            ui: HorizonUi::new(
+                Arc::clone(&art),
+                pyreal_horizon::options::HorizonOptions {
+                    colour_scheme: scheme,
+                    ..Default::default()
+                },
+            ),
+            list: DrawList::default(),
+            input: InputFrame::default(),
+            screen: (W as f32, H as f32),
+        };
+        h.ui.windows.automation.view.metas = Some(MetasView {
+            on: true,
+            edit: Some(MetaEditView {
+                source_text: source.into(),
+                ..MetaEditView::default()
+            }),
+            ..MetasView::default()
+        });
+        h.frame(&state);
+        h.ui.windows.open_by_name("meta");
+        for _ in 0..30 {
+            h.frame(&state);
+        }
+        let (_, r) =
+            h.ui.windows
+                .meta_controls
+                .iter()
+                .find(|(n, _)| n == "mode source")
+                .cloned()
+                .expect("the Source button");
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        h.frame(&state);
+        h.press();
+        h.frame(&state);
+        h.release();
+        for _ in 0..5 {
+            h.frame(&state);
+        }
+        let window =
+            h.ui.windows
+                .rects(1.0)
+                .into_iter()
+                .find(|(id, _)| *id == WindowId::Meta)
+                .map(|(_, r)| r);
+        write_part(
+            &dir.join(format!("meta-source-{file}.png")),
+            &h,
+            &art,
+            window,
+        );
+    }
+}
+
+/// Not a claim: RynthLua's window, each of its tabs, its list, its question and its smallest size,
+/// into `<PYREAL_UI_SHOTS>/lua-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_lua_window_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::panels::lua_window::{LuaConsole, LuaQuestion};
+    use pyreal_horizon::ui::panels::WindowId;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = panes::common::in_world();
+    let abilities = pyreal_lua_abilities();
+    for shot in [
+        "scripts", "error", "auto", "editor", "suggest", "ask", "small", "corner",
+    ] {
+        let mut h = Harness::with_built_in_art();
+        let art = Arc::clone(&h.ui.art);
+        let mut view = panes::lua::view();
+        view.abilities.clone_from(&abilities);
+        h.ui.windows.lua.view = view;
+        h.frame(&state);
+        h.ui.windows.open_by_name("lua");
+        if shot == "small" {
+            h.ui.windows.rynthai.state.prefs.lua = Some((380, 360));
+        }
+        for _ in 0..30 {
+            h.frame(&state);
+        }
+        let click = |h: &mut Harness, name: &str| {
+            let of = &h.ui.windows.lua.controls;
+            let r = of.iter().find(|(n, _)| n == name).expect(name).1;
+            h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            h.frame(&state);
+            h.press();
+            h.frame(&state);
+            h.release();
+            h.frame(&state);
+        };
+        let lines: &[&str] = if shot == "error" {
+            &[
+                "--- running portal-log ---",
+                "1  Holtburg",
+                "error: portal-log:5: attempt to index nil with number",
+                "--- finished ---",
+            ]
+        } else {
+            &[
+                "--- running Example - Tells ---",
+                "Listening for tells. Press Stop to end.",
+                "14:02  Someone tells you, \"group is at the crossroads\"",
+                "14:05  Someone tells you, \"two spots left\"",
+            ]
+        };
+        let name = if shot == "error" {
+            "portal-log"
+        } else {
+            "Example - Tells"
+        };
+        click(&mut h, &format!("script {name}"));
+        let console = LuaConsole {
+            name: name.into(),
+            seq: 1,
+            lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+        };
+        h.ui.windows.lua.view.console = Some(Arc::new(console));
+        match shot {
+            "auto" => click(&mut h, "auto portal-log"),
+            "editor" | "suggest" => {
+                click(&mut h, "script portal-log");
+                click(&mut h, "open");
+                let text = "local seen = {}\n\n-- Writes down each portal as you use it.\n\
+                    on(\"portal\", function(dest)\n  seen[#seen + 1] = dest\n  \
+                    print(#seen .. \"  \" .. dest)\nend)\n\nwhile true do\n  sleep(60000)\n  \
+                    print(#seen .. \" portals so far\", me.health > 0.5)\nend\n";
+                h.ui.windows.lua.loaded("portal-log", Some(text.into()));
+                h.frame(&state);
+                if shot == "suggest" {
+                    h.input.chars = "local who = game.C".chars().collect();
+                    h.frame(&state);
+                }
+            }
+            "ask" => {
+                h.ui.windows.lua.view.question = Some(LuaQuestion {
+                    name: "portal-log".into(),
+                    ..LuaQuestion::default()
+                });
+            }
+            _ => {}
+        }
+        for _ in 0..5 {
+            h.frame(&state);
+        }
+        let window = h.ui.windows.rects(1.0);
+        let window = window
+            .into_iter()
+            .find(|(id, _)| *id == WindowId::Lua)
+            .map(|(_, r)| r);
+        if let Some(r) = window.filter(|_| shot == "corner") {
+            h.move_to(r.right() - 6.0, r.bottom() - 6.0);
+            h.frame(&state);
+        }
+        write_part(&dir.join(format!("lua-{shot}.png")), &h, &art, window);
+    }
+}
+
+/// Not a claim: a script window's strip, and the dashboard's tab of the scripts' windows, into
+/// `<PYREAL_UI_SHOTS>/script-strip.png` and `script-tab.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_scripts_windows_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::panels::lua_window::ScriptWindow;
+    use pyreal_horizon::ui::panels::WindowId;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = panes::common::in_world();
+    let mut h = Harness::with_built_in_art();
+    let art = Arc::clone(&h.ui.art);
+    let window = |script: &str, id, name: &str, shown| ScriptWindow {
+        script: script.into(),
+        id,
+        name: name.into(),
+        shown,
+        error: None,
+    };
+    h.ui.windows.lua.windows = vec![
+        window("hud-demo", 1, "Tracker demo", false),
+        window("xp-tracker", 1, "XP Tracker", true),
+    ];
+    h.frame(&state);
+    h.ui.windows.open_by_name("rynthai");
+    for _ in 0..30 {
+        h.frame(&state);
+    }
+    let of = &h.ui.windows.rynthai.state.controls;
+    let r = of
+        .iter()
+        .find(|(n, _)| n == "tab scripts")
+        .expect("the tab")
+        .1;
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.move_to(2.0, 2.0);
+    for _ in 0..40 {
+        h.frame(&state);
+    }
+    let whole = h.ui.windows.rects(1.0).into_iter();
+    let whole = whole
+        .filter(|(id, _)| *id == WindowId::RynthAi)
+        .map(|(_, r)| r)
+        .next();
+    write_part(&dir.join("script-tab.png"), &h, &art, whole);
+    h.ui.windows.lua.strips = vec![panes::lua::strip()];
+    h.frame(&state);
+    h.list = std::mem::take(&mut h.ui.windows.lua.strip_lists).remove(0);
+    let r = panes::lua::strip().rect;
+    let around = pyreal_horizon::draw::Rect::new(r.x - 8.0, r.y - 8.0, r.w + 16.0, r.h + 16.0);
+    write_part(&dir.join("script-strip.png"), &h, &art, Some(around));
+}
+
+/// What a script may be let do, in the host's words.
+fn pyreal_lua_abilities() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("act", "Act for you: move, fight, cast and use items"),
+        ("talk", "Talk to other players"),
+        ("items", "Give, drop, salvage, sell, buy or trade items"),
+        ("social", "Change your house, allegiance or fellowship"),
+        ("logout", "Log out"),
+    ]
 }
 
 /// Not a claim: Sense's marks over the world, a soldier ringed in view, a golem to the right and
@@ -12320,6 +12636,102 @@ fn draw_the_plugins_screen_for_a_person_to_look_at() {
     }
 }
 
+/// The Data Files screen on a first run, while it scans, and with every set, some and odd ones
+/// found, into `<PYREAL_UI_SHOTS>/data-files-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_data_files_screen_for_a_person_to_look_at() {
+    use pyreal_horizon::front_door::{DatsMark as Mark, DatsRow, DatsView};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let row = |mark, place: &str, note: &str| DatsRow {
+        mark,
+        place: (!place.is_empty()).then(|| place.to_owned()),
+        note: (!note.is_empty()).then(|| note.to_owned()),
+    };
+    let own = "ClassicDereth (2005)/Classic Dereth - Portal and Cell 1.0";
+    let missing = || row(Mark::Missing, "", "");
+    let eor = || row(Mark::Found, "End of Retail", "");
+    let found = [
+        eor(),
+        row(Mark::Found, "2005", ""),
+        row(Mark::Found, own, ""),
+        row(Mark::Found, "1999", ""),
+    ];
+    let odd = [
+        row(
+            Mark::Found,
+            "End of Retail (2 copies found, using this one)",
+            "",
+        ),
+        row(
+            Mark::Modified,
+            "2005",
+            "These files have been changed. Some servers may refuse them.",
+        ),
+        row(
+            Mark::WrongVersion,
+            "ClassicDereth",
+            "This is version 1.1. Seedsow and Snowreap use version 1.0.",
+        ),
+        missing(),
+    ];
+    let looking = [
+        eor(),
+        row(Mark::Found, "2005", ""),
+        row(Mark::Checking, own, ""),
+        row(Mark::Looking, "", ""),
+    ];
+    for (name, sets, ready, scanning, folder) in [
+        ("first", Default::default(), false, None, None),
+        (
+            "scanning",
+            looking,
+            true,
+            Some((6, 10)),
+            Some("/Games/Data"),
+        ),
+        ("all", found, true, None, Some("/Games/Data")),
+        (
+            "some",
+            [eor(), missing(), missing(), missing()],
+            true,
+            None,
+            Some("/Games/Data"),
+        ),
+        (
+            "none",
+            [missing(), missing(), missing(), missing()],
+            false,
+            None,
+            Some("/Games/Data"),
+        ),
+        ("odd", odd, true, None, Some("/Games/Data")),
+    ] {
+        let mut h = Harness::with_built_in_art();
+        h.screen = (1280.0, 800.0);
+        let mut view = crate::screens::sign_in::view(Vec::new());
+        view.can_browse = true;
+        view.dats = DatsView {
+            folder: folder.map(str::to_owned),
+            ready,
+            scanning,
+            scanned: true,
+            sets,
+            ..DatsView::default()
+        };
+        h.ui.front_door = Some(view);
+        h.ui.worlds.dats_open = true;
+        let art = Arc::clone(&h.ui.art);
+        h.move_to(4.0, 4.0);
+        settle(&mut h, &GameState::default());
+        write(&dir.join(format!("data-files-{name}.png")), &h, &art);
+    }
+}
+
 /// The sign-in for a world with three accounts kept, with their list closed and open, and the
 /// question its minus asks, into `<PYREAL_UI_SHOTS>/sign-in-{accounts,accounts-open,remove-account}.png`.
 #[test]
@@ -15235,8 +15647,8 @@ fn draw_every_menu_of_the_menu_bar_for_a_person_to_look_at() {
 
 /// The Components tab as the game's view lists a mage's components, over the data files at
 /// `PYREAL_MAP_DATS`: every scarab, a few tapers, herbs and peas, in the order the tab draws
-/// them. A few have a Warn At count, so the Tracked Components box starts ticked: writes
-/// `components-tracked.png`; then, the box cleared, `components-world.png`,
+/// them. A few have a Warn At count, so the Show All Components box starts clear: writes
+/// `components-tracked.png`; then, the box ticked, `components-world.png`,
 /// `components-world-herbs.png` a little down and `components-world-foot.png`.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder and PYREAL_MAP_DATS to the data files"]
@@ -15364,7 +15776,7 @@ fn draw_the_components_tab_in_order_for_a_person_to_look_at() {
         book.h + 40.0,
     ));
     write_part(&dir.join("components-tracked.png"), &h, &art, around);
-    // The box cleared: the world's components, at 0 for none carried.
+    // The box ticked: the world's components, at 0 for none carried.
     let ((_, wh), _) = WindowId::Actions.geometry();
     let body = pyreal_horizon::draw::Rect::new(
         book.x + 12.0,
@@ -15381,7 +15793,7 @@ fn draw_the_components_tab_in_order_for_a_person_to_look_at() {
     assert_eq!(
         h.ui.windows.component_watch.tracked_choice(),
         Some(false),
-        "the box cleared"
+        "the box ticked"
     );
     h.move_to(1.0, 1.0);
     settle(&mut h, &state);

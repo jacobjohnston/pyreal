@@ -169,7 +169,7 @@ impl Router {
             f.windows
                 .iter()
                 .rev()
-                .find(|w| w.captures.pointer && w.drawn_at(x, y, textures))
+                .find(|w| w.captures.pointer && !w.away && w.drawn_at(x, y, textures))
                 .map(|w| Target {
                     plugin: p.clone(),
                     window: w.id,
@@ -199,6 +199,18 @@ impl Router {
         }
         self.focus = to;
         self.escaped = false;
+    }
+
+    /// Where the pointer was last, in logical pixels.
+    #[must_use]
+    pub fn at(&self) -> (f32, f32) {
+        self.at
+    }
+
+    /// The window under the pointer.
+    #[must_use]
+    pub fn hover(&self) -> Option<&Target> {
+        self.hover.as_ref()
     }
 
     /// The window a press holds the pointer for, while a button is down.

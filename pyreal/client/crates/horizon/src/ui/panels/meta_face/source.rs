@@ -4,7 +4,7 @@
 //! the host's answer. Edits not applied stay through a change of view, and Revert loads the meta's
 //! text again.
 
-use pyreal_rynthai_panel::code::{CodeEditor, CodeLook, Span};
+use pyreal_rynthai_panel::code::{one_dark, CodeEditor, CodeLook, Span};
 use pyreal_rynthai_panel::flat::{self, Look};
 use pyreal_rynthai_panel::glyphs::Glyph;
 use pyreal_rynthai_panel::ui::{Face, Ui};
@@ -43,15 +43,15 @@ fn kind_colour(pal: &Pal, kind: SuggestionKind) -> Argb {
     }
 }
 
-/// The source text's colours by kind, from the theme: keywords in the accent, conditions in the
-/// highlight, actions and the rest in the words' colour, numbers and braces muted, notes faint.
-fn tone_colour(pal: &Pal, tone: SourceTone) -> Argb {
+/// The source text's One Dark colours by kind.
+const fn tone_colour(tone: SourceTone) -> Argb {
     match tone {
-        SourceTone::Struct => pal.teal,
-        SourceTone::Condition => pal.amber,
-        SourceTone::Action => pal.text_dim,
-        SourceTone::Number | SourceTone::Brace => pal.mute,
-        SourceTone::Comment => pal.faint,
+        SourceTone::Struct => one_dark::PURPLE,
+        SourceTone::Condition => one_dark::YELLOW,
+        SourceTone::Action => one_dark::BLUE,
+        SourceTone::Number => one_dark::ORANGE,
+        SourceTone::Brace => one_dark::CYAN,
+        SourceTone::Comment => one_dark::COMMENT,
     }
 }
 
@@ -149,10 +149,10 @@ impl MetaFace {
         let buttons_h = ui.px(26.0);
         let editor_h = (area.bottom() - y - buttons_h - ui.px(4.0)).max(ui.px(60.0));
         let look = CodeLook::of(&ui.t);
-        let colour = |line: &str| -> Vec<Span> {
+        let colour = |_: usize, line: &str| -> Vec<Span> {
             MetaSourceEditor::line_tokens(line)
                 .into_iter()
-                .map(|t| (t.start, t.end, tone_colour(&pal, t.tone)))
+                .map(|t| (t.start, t.end, tone_colour(t.tone)))
                 .collect()
         };
         let mut ed = self.editor.take().unwrap_or_default();

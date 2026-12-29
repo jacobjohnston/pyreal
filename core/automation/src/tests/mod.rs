@@ -25,6 +25,7 @@ mod random;
 mod report;
 mod rewear;
 mod route_points;
+mod script_spells;
 mod sell;
 mod server_status;
 mod shop_window;

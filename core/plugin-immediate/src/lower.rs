@@ -17,6 +17,8 @@ pub struct Screen {
     pub width: u32,
     pub height: u32,
     pub scale: f32,
+    /// The logical point at its upper left corner.
+    pub origin: (f32, f32),
 }
 
 impl Screen {
@@ -42,10 +44,11 @@ const LINEAR: OverlaySampler = OverlaySampler {
 /// when nothing is left of it.
 fn clip_pixels(clip: [f32; 4], window: &Window, screen: Screen) -> Option<Viewport> {
     let r = window.rect;
-    let x0 = clip[0].max(r.x) * screen.scale;
-    let y0 = clip[1].max(r.y) * screen.scale;
-    let x1 = clip[2].min(r.x + r.w) * screen.scale;
-    let y1 = clip[3].min(r.y + r.h) * screen.scale;
+    let (ox, oy) = screen.origin;
+    let x0 = (clip[0].max(r.x) - ox) * screen.scale;
+    let y0 = (clip[1].max(r.y) - oy) * screen.scale;
+    let x1 = (clip[2].min(r.x + r.w) - ox) * screen.scale;
+    let y1 = (clip[3].min(r.y + r.h) - oy) * screen.scale;
     #[allow(clippy::cast_precision_loss)] // screen sizes
     let (sw, sh) = (screen.width as f32, screen.height as f32);
     let (x0, y0) = (x0.floor().clamp(0.0, sw), y0.floor().clamp(0.0, sh));
@@ -90,6 +93,7 @@ pub fn window(
 ) -> Vec<OverlayItem> {
     #[allow(clippy::cast_precision_loss)] // screen sizes
     let (sw, sh) = (screen.width as f32, screen.height as f32);
+    let (ox, oy) = screen.origin;
     let mut out = Vec::new();
     for list in &window.lists {
         for cmd in &list.commands {
@@ -106,8 +110,8 @@ pub fn window(
                     let v = list.vertices[(i + cmd.base) as usize];
                     OverlayVertex {
                         position: [
-                            v.x * screen.scale / sw * 2.0 - 1.0,
-                            1.0 - v.y * screen.scale / sh * 2.0,
+                            (v.x - ox) * screen.scale / sw * 2.0 - 1.0,
+                            1.0 - (v.y - oy) * screen.scale / sh * 2.0,
                             0.0,
                         ],
                         color: packed(v.rgba),

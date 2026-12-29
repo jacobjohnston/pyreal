@@ -16,6 +16,7 @@ use super::{
     VitalSpell, HEALING, STAMINA_FLOOR,
 };
 use crate::character::{Character, School, Stance};
+use crate::script_spells::{Kind, Outcome as Asked};
 
 /// The four self spells the vitals step casts, by family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1181,6 +1182,89 @@ impl AutoHeal {
         Err([kit_why.text, spell_why, potion_why])
     }
 
+    /// The heal a script that holds the heals chose, or the wait for it; `None` where Auto-Heal
+    /// chooses. It goes before kits, as RynthAi's `TryScriptHeal`; the emergency heals before it.
+    fn script_heal(&mut self, x: &Ctx<'_>, line: u32) -> Option<Got> {
+        self.script_heal = None;
+        let owner = self.scripts.owner(Kind::Heal)?;
+        let ask = self
+            .scripts
+            .ask(Kind::Heal, Some(x.c), line, x.in_combat, x.now);
+        let pick = match ask {
+            Asked::Wait => {
+                return Some(Got::Wait(format!(
+                    "Waiting for {owner} to choose the heal."
+                )));
+            }
+            Asked::Own { late } => {
+                if late {
+                    self.note_once(format!(
+                        "{owner} did not choose a heal in time, so Auto-Heal chose."
+                    ));
+                }
+                return None;
+            }
+            Asked::Cast(p) => p,
+        };
+        let target = Some(pick.target).filter(|t| *t != 0 && *t != x.c.id);
+        match self.script_choice(x, pick.spell, target) {
+            Ok(choice) => {
+                self.script_heal = Some((pick.spell, target));
+                Some(Got::Do(choice))
+            }
+            Err(why) => {
+                self.scripts.rejected(Kind::Heal);
+                self.note_once(format!(
+                    "{owner}'s heal was not cast: {why}. Auto-Heal chose."
+                ));
+                None
+            }
+        }
+    }
+
+    /// The cast of a script's heal, or why it can't be cast.
+    fn script_choice(
+        &self,
+        x: &Ctx<'_>,
+        spell: u32,
+        target: Option<u32>,
+    ) -> Result<Choice, String> {
+        let c = x.c;
+        let Some((name, mana)) = self.scripts.known(spell, c) else {
+            return Err(format!("spell {spell} isn't known"));
+        };
+        if let Some((_, why)) = self.set_aside.get(&name).or(self.hold_casting.as_ref()) {
+            return Err(plain(why));
+        }
+        // A heal at a monster would heal the monster, unless it takes the health from it.
+        if let Some(t) = target {
+            if !self.scripts.drains(spell) {
+                return Err(format!("{name} at a monster is not a drain"));
+            }
+            if !self.scripts.may_target(t) {
+                return Err("its target is not a monster that may be fought, or yourself".into());
+            }
+        }
+        if c.mana.1 > 0 && mana > c.mana.0 {
+            return Err(format!("there is not enough mana for {name}"));
+        }
+        if c.caster.is_none() && x.hold.is_none() {
+            return Err("it needs a wand, staff or orb, and none is held or carried".into());
+        }
+        if x.no_stance_change() {
+            return Err("combat has the turn because no heal landed".into());
+        }
+        Ok(Choice {
+            method: Method::Spells,
+            what: name,
+            chance: 1.0,
+            act: Act::Cast(spell),
+            casts_left: None,
+            swap: if c.caster.is_some() { None } else { x.hold },
+            mana,
+        })
+    }
+
     /// The highest heal line set: Heal At in a fight, Emergency Heal At and Stamina To Health At.
     fn heal_line_before_stamina(s: &HealSettings, in_combat: bool) -> u32 {
         (if in_combat { s.health_below } else { 0 })
@@ -1372,6 +1456,9 @@ impl AutoHeal {
             }
         }
         if !held(self, Vital::Health) && hp < hp_line {
+            if let Some(g) = self.script_heal(x, hp_line) {
+                return Some(outcome(Vital::Health, g));
+            }
             // In a fight with a Drain Health to cast, the drain tops health off over Heal At.
             let drains = self.drain.as_ref().is_some_and(|d| d.drains(x.now));
             if drains && hp >= s.health_below && hp > s.health_emergency_below {

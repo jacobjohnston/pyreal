@@ -147,7 +147,10 @@ impl<S: Shell> App<S> {
 
     /// Run the installed frame hook, and apply what it asked for.
     pub(super) fn run_frame_hook(&mut self, screen: Option<&crate::frame_hook::ScreenFacts>) {
+        let held = self.interaction.take_held_typed();
         let Some(mut hook) = self.frame_hook.take() else {
+            self.interaction.set_hold_typed(false);
+            self.interaction.release_typed(held);
             return;
         };
         let chat = std::mem::take(&mut self.hook_chat);
@@ -218,6 +221,7 @@ impl<S: Shell> App<S> {
                 &typed,
             )
             .with_sent(&sent)
+            .with_held(&held)
             .with_outcomes(&outcomes)
             .with_locked(&locked)
             .with_effects(&effects)
@@ -315,6 +319,10 @@ impl<S: Shell> App<S> {
         if !requests.is_empty() {
             self.interaction.queue_marked_on_behalf(requests);
         }
+        self.interaction.set_hold_typed(output.hold_typed);
+        let on = held.into_iter().enumerate();
+        let on = on.filter(|(i, _)| !output.eaten.contains(i));
+        self.interaction.release_typed(on.map(|(_, l)| l).collect());
         if let Some(verbs) = output.verbs {
             self.interaction.set_extension_verbs(verbs);
         }

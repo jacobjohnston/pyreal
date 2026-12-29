@@ -29,6 +29,7 @@ use crate::command::Command;
 use crate::components;
 use crate::follow::Party;
 use crate::levels::SpellLevels;
+use crate::script_spells::{Kind, ScriptSpells};
 use crate::world::Place;
 
 /// The Healing skill, as the skill table numbers it.
@@ -1640,6 +1641,10 @@ pub struct AutoHeal {
     last_look: Option<Duration>,
     /// Auto-Combat's Drain Health, which tops health off in a fight.
     drain: Option<Box<dyn FightDrain>>,
+    /// The scripts that choose the heal.
+    scripts: ScriptSpells,
+    /// The heal a script chose: its spell, and the monster it drains.
+    script_heal: Option<(u32, Option<u32>)>,
     /// The last look left health's top-off to the drain.
     drain_tops_off: bool,
     /// Recovery Retry's run of mana refusals under way.
@@ -1717,6 +1722,8 @@ impl AutoHeal {
             report: Report::default(),
             last_look: None,
             drain: None,
+            scripts: ScriptSpells::default(),
+            script_heal: None,
             drain_tops_off: false,
             recovery: None,
             party: None,
@@ -1738,6 +1745,13 @@ impl AutoHeal {
     #[must_use]
     pub fn with_drain(mut self, drain: Box<dyn FightDrain>) -> Self {
         self.drain = Some(drain);
+        self
+    }
+
+    /// A script that holds the heals is asked for the spell first.
+    #[must_use]
+    pub fn with_scripts(mut self, scripts: ScriptSpells) -> Self {
+        self.scripts = scripts;
         self
     }
 
@@ -2973,13 +2987,16 @@ impl AutoHeal {
                 }
                 self.vit.last_cast = Some(now);
                 self.sent_restore(vital, choice, before, restam);
+                let script = self.script_heal.filter(|(sp, _)| *sp == spell);
+                let target = script.and_then(|(_, t)| t);
+                if script.is_some() {
+                    let at = target.unwrap_or(c.id);
+                    self.scripts.sent(Kind::Heal, spell, at, now);
+                }
                 Step::Act(command(
                     ActionKind::Cast,
                     AutoDomain::Heal,
-                    Command::Cast {
-                        spell,
-                        target: None,
-                    },
+                    Command::Cast { spell, target },
                     &what,
                 ))
             }
@@ -3369,6 +3386,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
             .last_look
             .is_none_or(|t| now.saturating_sub(t) >= Duration::from_secs(1))
             || self.newly_low(&c)
+            || self.scripts.open(Kind::Heal)
         {
             self.look(&c, now);
         }
@@ -3615,6 +3633,14 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
         let Some(sent) = self.sent.take() else {
             return After::More;
         };
+        if let Sent::Restore { choice, .. } = &sent {
+            if self
+                .script_heal
+                .is_some_and(|(sp, _)| choice.act == Act::Cast(sp))
+            {
+                self.scripts.settled(Kind::Heal, answer);
+            }
+        }
         // It goes again once the player or the activity it gave way to is done.
         if answer.gave_way() {
             return After::More;

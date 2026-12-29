@@ -32,6 +32,8 @@ pub enum Glyph {
     Ruler,
     Files,
     SquaresFour,
+    /// A window with its title bar: a script's own window.
+    AppWindow,
     Sliders,
     X,
     Plus,
@@ -282,6 +284,11 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             rect(c, 9.0, 2.0, 14.0, 7.0, 0.8);
             rect(c, 2.0, 9.0, 7.0, 14.0, 0.8);
             rect(c, 9.0, 9.0, 14.0, 14.0, 0.8);
+        }
+        Glyph::AppWindow => {
+            rect(c, 1.5, 2.5, 14.5, 13.5, 1.0);
+            dot(c, 4.0, 5.2, 0.8);
+            dot(c, 6.8, 5.2, 0.8);
         }
         Glyph::Sliders => {
             for (y, x) in [(4.0, 10.0), (8.0, 5.0), (12.0, 11.5)] {

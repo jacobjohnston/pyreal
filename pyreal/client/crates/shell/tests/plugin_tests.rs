@@ -1275,3 +1275,233 @@ fn a_door_the_server_opens_by_its_motion_is_open_to_a_plugin_while_its_body_is()
     assert_eq!(read(&mut c), "open\tfalse", "shut as its body is");
     c.finish();
 }
+
+/// A desktop that makes each window asked for, `2` of its pixels to one of the game's.
+#[derive(Debug, Default)]
+struct Desktop {
+    wanted: std::sync::Mutex<Vec<pyreal_client_contract::window::PopoutRequest>>,
+    events: std::sync::Mutex<Vec<(u32, pyreal_client_contract::window::PopoutEvent)>>,
+}
+
+/// The game's window on it.
+#[derive(Debug)]
+struct OnDesktop(std::sync::Arc<Desktop>);
+
+/// A window nothing can be drawn on.
+#[derive(Debug)]
+struct Nowhere;
+
+mod desktop {
+    use super::{Nowhere, OnDesktop};
+    use pyreal_client_contract::window::{
+        PopoutEvent, PopoutRequest, PopoutWindow, RawDisplayHandle, RawWindowHandle, ScreenMetrics,
+        WindowHandles,
+    };
+    use raw_window_handle::{
+        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WebDisplayHandle,
+        WebWindowHandle, WindowHandle,
+    };
+    use std::sync::Arc;
+
+    impl HasWindowHandle for Nowhere {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            Err(HandleError::Unavailable)
+        }
+    }
+
+    impl HasDisplayHandle for Nowhere {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            Err(HandleError::Unavailable)
+        }
+    }
+
+    impl pyreal_client_runtime::platform::window::WindowHost for OnDesktop {
+        fn client_size(&self) -> (u32, u32) {
+            (800, 600)
+        }
+
+        fn screen_metrics(&self, _: (i32, i32, i32)) -> ScreenMetrics {
+            pyreal_client_runtime::platform::window::headless_screen_metrics()
+        }
+
+        fn offers_popouts(&self) -> bool {
+            true
+        }
+
+        fn set_popouts(&self, wanted: &[PopoutRequest]) {
+            *self.0.wanted.lock().unwrap() = wanted.to_vec();
+        }
+
+        fn popouts(&self) -> Vec<PopoutWindow> {
+            let wanted = self.0.wanted.lock().unwrap();
+            let made = wanted.iter().map(|w| PopoutWindow {
+                id: w.id,
+                handles: WindowHandles {
+                    display: RawDisplayHandle::Web(WebDisplayHandle::new()),
+                    window: RawWindowHandle::Web(WebWindowHandle::new(1)),
+                },
+                target: Arc::new(Nowhere),
+                size: (w.size.0 * 2, w.size.1 * 2),
+                pixels_per_unit: 2.0,
+                shown: true,
+                at: Some((40, 50)),
+                origin: None,
+                screen: None,
+                in_front: false,
+            });
+            made.collect()
+        }
+
+        fn take_popout_events(&self) -> Vec<(u32, PopoutEvent)> {
+            std::mem::take(&mut self.0.events.lock().unwrap())
+        }
+    }
+}
+
+/// A RynthLua script's window goes out of the game's by its strip's button: a press where its
+/// button is drawn there reaches the script, a list opened over its edge makes room for itself,
+/// its strip moves it, and the window system's close takes it away.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_scripts_window_works_in_a_window_of_its_own() {
+    use pyreal_client_contract::window::PopoutEvent;
+    use pyreal_plugin_host::scripts::{MemoryScripts, ScriptAsk};
+    const SCRIPT: &str = r#"
+local views, ImGui = require("views"), require("imgui")
+local h = views.Huds.CreateHud("Out")
+h.DefaultSize = {200, 90}
+h.Visible = true
+local n = 0
+h.OnRender.Add(function()
+  if ImGui.Button("Go", {80, 20}) then print("pressed") end
+  _, n = ImGui.Combo("Kind", n, {"a", "b", "c", "d", "e", "f"})
+end)
+"#;
+    let config = HostConfig::new(
+        "dereth-desktop",
+        vec![
+            pyreal_plugin_api::HostCapability::Core,
+            pyreal_plugin_api::HostCapability::UiImmediate,
+        ],
+    );
+    let host = PluginHost::new(
+        config,
+        Box::new(pyreal_plugin_lua::LuauEngine),
+        Box::new(pyreal_plugin_host::StaticSource { packages: vec![] }),
+        Box::new(MemoryStorage::default()),
+    )
+    .with_scripts(
+        Box::new(pyreal_plugin_lua::RynthLuaEngine),
+        Box::new(MemoryScripts::default().with("out", SCRIPT)),
+        Box::new(pyreal_plugin_host::storage::MemoryFiles::default()),
+    );
+    let mut c = Client::new("script-popout");
+    let desktop = std::sync::Arc::new(Desktop::default());
+    c.app.window = Box::new(OnDesktop(std::sync::Arc::clone(&desktop)));
+    let ui = c.shell.horizon.ui.as_mut().expect("Horizon");
+    ui.ui.options.allow_popouts = true;
+    c.install(host);
+    c.frames(2);
+    c.host().script_ask(ScriptAsk::Start("out".into()));
+    c.frames(2);
+    c.host().script_ask(ScriptAsk::Allow(Default::default()));
+    c.shell
+        .horizon
+        .ui
+        .as_mut()
+        .unwrap()
+        .ui
+        .windows
+        .close(pyreal_horizon::ui::panels::WindowId::Lua);
+    // A script's clock is the wall's.
+    let wait = |c: &mut Client, done: &dyn Fn(&mut Client) -> bool| {
+        let began = std::time::Instant::now();
+        while !done(c) {
+            assert!(
+                began.elapsed().as_secs() < 5,
+                "{:?}",
+                c.host().script_strips()
+            );
+            c.frame();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    wait(&mut c, &|c| !c.host().script_strips().is_empty());
+    let strip = c.host().script_strips()[0].clone();
+    let pop = strip.pop.expect("windows go out here");
+    let middle = |r: pyreal_plugin_host::immediate::Rect| {
+        (f64::from(r.x + r.w / 2.0), f64::from(r.y + r.h / 2.0))
+    };
+    c.click(middle(pop));
+    c.frames(3);
+    let wanted = || desktop.wanted.lock().unwrap().clone();
+    let w = wanted();
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!((w[0].title.as_str(), w[0].size), ("Out", (200, 90)));
+
+    // The game's window has nothing there now; its own does, at its own scale.
+    let id = w[0].id;
+    let tell = |c: &mut Client, events: &[PopoutEvent]| {
+        for e in events {
+            desktop.events.lock().unwrap().push((id, *e));
+            c.frames(2);
+        }
+    };
+    let press = |c: &mut Client, x: f64, y: f64| {
+        let button = |pressed| PopoutEvent::Button { button: 0, pressed };
+        let to = PopoutEvent::PointerMoved { x, y };
+        tell(c, &[to, button(true), button(false)]);
+    };
+    let (gx, gy) = (
+        f64::from(strip.rect.x) + 40.0,
+        f64::from(strip.rect.y) + 42.0,
+    );
+    c.click((gx, gy));
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    c.frames(5);
+    let said = |c: &mut Client| {
+        let console = c.host().script_console("out").expect("it runs");
+        console.lines().filter(|l| *l == "pressed").count()
+    };
+    assert_eq!(said(&mut c), 0);
+    press(&mut c, 80.0, 84.0);
+    wait(&mut c, &|c| said(c) == 1);
+
+    // Its list opens past its lower edge, and the window grows to show it.
+    press(&mut c, 80.0, 144.0);
+    wait(&mut c, &|_| wanted()[0].size.1 > 100);
+    press(&mut c, 380.0, 60.0);
+    wait(&mut c, &|_| wanted()[0].size == (200, 90));
+
+    // Its strip holds the window; where it stands is kept.
+    let to = PopoutEvent::PointerMoved { x: 40.0, y: 20.0 };
+    desktop.events.lock().unwrap().extend([
+        (id, to),
+        (
+            id,
+            PopoutEvent::Button {
+                button: 0,
+                pressed: true,
+            },
+        ),
+    ]);
+    let mut held = false;
+    for _ in 0..3 {
+        c.frame();
+        held |= wanted()[0].moving;
+    }
+    assert!(held);
+    assert_eq!(wanted()[0].at, Some((40, 50)));
+    tell(
+        &mut c,
+        &[PopoutEvent::Button {
+            button: 0,
+            pressed: false,
+        }],
+    );
+
+    tell(&mut c, &[PopoutEvent::CloseRequested]);
+    c.frames(3);
+    assert!(wanted().is_empty() && c.host().script_strips().is_empty());
+    c.finish();
+}
