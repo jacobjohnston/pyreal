@@ -62,13 +62,32 @@ fn lamp_retail(l: Lamp) -> vec3<f32> {
     return l.colour / top * MAGIC_INTENSITY * l.intensity;
 }
 
-// The most lamps a cluster holds.
-const CLUSTER_MOST: u32 = 48u;
+// The clusters' lamp lists (`renderer::cluster_bytes`), after what each lamp gives off this frame.
+struct ClusterLamps {
+    now: array<LampNow, 1024>,
+    lists: array<u32>,
+}
 
-// Where lamp `i`'s words of this frame lie in the clusters' lamp lists: after the last list, six a
-// lamp (`renderer::LAMP_NOW_WORDS`).
-fn lamp_now_at(i: u32) -> u32 {
-    return frame.cluster.x * frame.cluster.y * frame.cluster.z * CLUSTER_MOST + i * 6u;
+// What the cluster build works out for a lamp each frame. Outdoors under the physical light, all
+// `outdoor_lamps` lights by; any other's: its sway in `place`, a reach of nothing
+// (`LAMP_ELSEWHERE`), and in `light` what its flicker multiplies its colour by.
+struct LampNow {
+    // Where it is, and one over its reach squared (below nought for a beam's).
+    place: vec4<f32>,
+    // Its light before distance and facing, and bits: 0-7 its shadow's slot, 8 magic.
+    light: vec4<f32>,
+    // Its glass and flame's colour and radius.
+    glow: vec4<f32>,
+}
+const LAMP_ELSEWHERE: f32 = 1e30;
+
+// How far from its place `l` lights anything this frame: outdoors under the physical light, where
+// `outdoor_lamp` ends.
+fn lamp_lit_reach(l: Lamp) -> f32 {
+    if (!has(F_PHYSICAL) || (l.flags & 256u) != 0u) {
+        return lamp_reach(l);
+    }
+    return outdoor_reach(l) + lamp_reach(l) - l.range;
 }
 
 // A room's whole light (retail's one) for its lamps, scene units (`renderer::room_lamp_scale`).
@@ -165,32 +184,49 @@ fn outdoor_colour(l: Lamp) -> vec3<f32> {
     return toward(retail.rgb / top, LAMPLIGHT, 0.75);
 }
 
-// An outdoor lamp's light `d` metres off, before its gain, flicker and the face it falls on.
-fn outdoor_lamp(l: Lamp, d: f32) -> vec3<f32> {
-    let retail = lamp_retail(l);
-    let top = max(max(retail.r, max(retail.g, retail.b)), 1e-4);
+// How far an outdoor lamp's light goes, metres.
+fn outdoor_reach(l: Lamp) -> f32 {
     let falloff = l.range / 1.5;
-    let colour = outdoor_colour(l);
-    var bright = clamp(top / 100.0, 0.3, 1.0);
     var reach = clamp(falloff * 2.0, 5.0, 16.0);
     if ((l.flags & 2048u) != 0u) {
-        bright = 0.9 * outdoor_share(l);
         reach = clamp(falloff * 1.5, 4.0, 10.0);
     } else if ((l.flags & 255u) == 2u) {
-        bright = 0.18;
         reach = 4.0;
+    } else if ((l.flags & 8192u) != 0u) {
+        reach = clamp(falloff, 4.0, 8.0);
+    } else if ((l.flags & 32768u) != 0u) {
+        reach = clamp(falloff, 4.0, 10.0);
+    } else if (magic(l)) {
+        reach = clamp(falloff, 3.0, 6.0);
+    }
+    if ((l.flags & 16384u) != 0u) {
+        reach = clamp(falloff, 4.0, 16.0);
+    }
+    if ((l.flags & LAMP_BEAM) != 0u) {
+        reach = clamp(falloff, 1.5, 3.0);
+    }
+    return min(reach, l.range);
+}
+
+// An outdoor lamp's light before its distance, gain, flicker and the face it falls on.
+fn outdoor_light(l: Lamp) -> vec3<f32> {
+    let retail = lamp_retail(l);
+    let top = max(max(retail.r, max(retail.g, retail.b)), 1e-4);
+    let colour = outdoor_colour(l);
+    var bright = clamp(top / 100.0, 0.3, 1.0);
+    if ((l.flags & 2048u) != 0u) {
+        bright = 0.9 * outdoor_share(l);
+    } else if ((l.flags & 255u) == 2u) {
+        bright = 0.18;
     } else if ((l.flags & 8192u) != 0u) {
         // An acid body's glow washes the ground round it.
         bright = ACID_LAMP;
-        reach = clamp(falloff, 4.0, 8.0);
     } else if ((l.flags & 32768u) != 0u) {
         // A portal washes the ground round it in its colour.
         bright = PORTAL_LAMP;
-        reach = clamp(falloff, 4.0, 10.0);
     } else if (magic(l)) {
         // A soft glow round it, as neither retail nor the old renderer lit the ground with one.
         bright = 0.25;
-        reach = clamp(falloff, 3.0, 6.0);
     } else if ((l.flags & LAMP_COLOURED) != 0u) {
         // As bright as its lumens up to a pack lamp's, and by how much of it shows.
         let candela = max(l.colour.r, max(l.colour.g, l.colour.b));
@@ -199,20 +235,28 @@ fn outdoor_lamp(l: Lamp, d: f32) -> vec3<f32> {
     if ((l.flags & 16384u) != 0u) {
         // A strike of lightning: as bright as its flash, for a moment.
         bright = top / LIGHTNING_UNITS * LIGHTNING_GAIN;
-        reach = clamp(falloff, 4.0, 16.0);
     }
     if ((l.flags & LAMP_BEAM) != 0u) {
         // A beam's light, a strip along it as bright as the beam is.
         bright = BEAM_LAMP * l.intensity;
-        reach = clamp(falloff, 1.5, 3.0);
     }
     if ((l.flags & 65536u) != 0u) {
         bright *= HELD_SHARE;
     }
-    reach = min(reach, l.range);
-    let x = d / reach;
-    let window = clamp(1.0 - x * x * x * x, 0.0, 1.0);
-    return colour * bright * (window * window / (d * d + OUTDOOR_CORE * OUTDOOR_CORE));
+    return colour * bright;
+}
+
+// What distance leaves of an outdoor lamp's light: `d2` the metres squared, `x2` those over its
+// reach squared.
+fn outdoor_far(d2: f32, x2: f32) -> f32 {
+    let window = clamp(1.0 - x2 * x2, 0.0, 1.0);
+    return window * window / (d2 + OUTDOOR_CORE * OUTDOOR_CORE);
+}
+
+// An outdoor lamp's light `d` metres off, before its gain, flicker and the face it falls on.
+fn outdoor_lamp(l: Lamp, d: f32) -> vec3<f32> {
+    let x = d / outdoor_reach(l);
+    return outdoor_light(l) * outdoor_far(d * d, x * x);
 }
 
 // How much of a lamp's outdoor light it gives: a vent's (`lamps::LampKind::Vent`) its intensity.

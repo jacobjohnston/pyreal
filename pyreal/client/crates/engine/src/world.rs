@@ -4373,8 +4373,9 @@ impl AssetLoader {
         let at = at_block * frame_affine(&d.cell.frame);
         let cell = room_cell(d, origin);
         let volume = cell.volume.clone();
+        let cuts = !cell.open_to_the_land();
         let slot = engine.cells.add(cell);
-        if let Some(v) = &volume {
+        if let Some(v) = volume.as_ref().filter(|_| cuts) {
             let mut words = Vec::new();
             v.write(f32::INFINITY, &mut words);
             if let Ok(first) = engine.scene.add_cut_volume(&engine.gpu, &words) {
@@ -4921,6 +4922,7 @@ pub fn room_cell(d: &DecodedCell, origin: Vec3) -> Cell {
         portals,
         volume,
         seen_outside: d.cell.flags & 1 != 0,
+        cellar: false,
         reach: f32::INFINITY,
         lit_above: 0.0,
     }

@@ -347,7 +347,7 @@ pub fn source() -> String {
         include_str!("shaders/face.wgsl"),
         include_str!("shaders/preview.wgsl"),
         flicker_defs(),
-        cut(lamps, "struct Lamp {", "// The most lamps"),
+        cut(lamps, "struct Lamp {", "// The clusters' lamp lists"),
         cut(lamps, "const LAMPLIGHT", "// The outdoor lamps' gain"),
         cut(particles, "const GLOW_BALL", "\n\n"),
         cut(particles, "fn glow_seen(", "")

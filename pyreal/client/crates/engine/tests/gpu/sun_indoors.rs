@@ -94,6 +94,66 @@ fn the_sun_changes_nothing_in_a_sealed_dungeon() {
     }
 }
 
+/// The room under Bandit Castle's keep is lit alike at noon and at midnight, and the picture keeps
+/// its brightness as the eye goes down the stairs to it and up again. The Retail Look goes by the
+/// dat, which says it sees outside.
+#[test]
+fn a_cellar_is_lit_as_underground_and_the_eye_is_carried_into_it() {
+    const CELLAR: u32 = 0xBDD2_0128;
+    const ABOVE: u32 = 0xBDD2_012B;
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let area = Area {
+        center: 0xBDD2,
+        radius: 0,
+    };
+    let mut engine = super::light::loaded(&store, &region, area);
+    let noon = SkyLight::at(&region, 0, 0.5);
+    let night = SkyLight::at(&region, 0, 0.0);
+    let camera = in_room(&engine, CELLAR, 0.6);
+    hold_exposure(&mut engine, &camera, &noon);
+    let a = draw(&mut engine, &camera, &noon, 4);
+    let b = draw(&mut engine, &camera, &night, 4);
+    let lit = changes(&a, &b).filter(|&d| d > 24).count();
+    assert_eq!(lit, 0, "pixels the time of day changed");
+
+    let eye = |z: f32, cell: u32| Camera {
+        position: Vec3::new(148.5, 91.0, z),
+        yaw: 3.8,
+        pitch: -0.2,
+        far: 300.0,
+        cell: Some(cell),
+        ..Camera::default()
+    };
+    let (above, below) = (eye(190.1, ABOVE), eye(189.7, CELLAR));
+    engine.renderer.exposure = Exposure::Auto { compensation: 0.0 };
+    for (name, light) in [("noon", &noon), ("midnight", &night)] {
+        for (from, to) in [(&above, &below), (&below, &above)] {
+            engine.renderer.frame_seconds = Some(0.5);
+            draw(&mut engine, from, light, 24);
+            let seen = |engine: &Engine| {
+                let s = engine.renderer.post.read_state(&engine.gpu);
+                s.exposure * pyreal_primitives::num::math::powf(2.0, s.mean_log2)
+            };
+            let before = seen(&engine);
+            engine.renderer.frame_seconds = Some(1.0 / 60.0);
+            draw(&mut engine, to, light, 1);
+            let jump = seen(&engine) / before;
+            assert!(
+                (0.25..4.0).contains(&jump),
+                "{name}, {:?} to {:?}: {jump} times as bright",
+                from.cell,
+                to.cell
+            );
+        }
+    }
+
+    let slot = engine.cells.slot_of(CELLAR).expect("the cellar");
+    assert!(!engine.room_open_to_sky(slot));
+    engine.renderer.calibration = Calibration::Retail;
+    assert!(engine.room_open_to_sky(slot));
+}
+
 /// The sun on the land outside brings a closed corner of a house next to nothing through its walls.
 #[test]
 fn a_houses_walls_keep_the_suns_bounce_out() {

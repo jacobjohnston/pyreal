@@ -23,6 +23,7 @@ fn room(id: u32, (x0, x1): (f32, f32), (y0, y1): (f32, f32), portals: Vec<Portal
             center: Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, 1.5),
         }),
         seen_outside: true,
+        cellar: false,
         reach: f32::INFINITY,
         lit_above: 0.0,
     }
@@ -376,4 +377,98 @@ fn what_a_rolling_ball_throws_is_seen_in_the_room_it_flies_into() {
     rehome(&mut t, &g);
     let cells: Vec<u32> = t.embers.iter().map(|e| e.cell).collect();
     assert_eq!(cells, vec![a, b, a]);
+}
+
+/// A room whose floor is an opening to the outside has the land for its floor. A door to the
+/// outside, a trapdoor to a room below and an opening in the ceiling leave it a floor of its own.
+#[test]
+fn a_room_with_no_floor_of_its_own_is_open_to_the_land() {
+    let inside = Vec3::new(2.0, 2.0, 1.5);
+    let level = |z: f32, to: Option<u32>| {
+        Portal::new(
+            vec![
+                Vec3::new(0.0, 0.0, z),
+                Vec3::new(4.0, 0.0, z),
+                Vec3::new(4.0, 4.0, z),
+                Vec3::new(0.0, 4.0, z),
+            ],
+            inside,
+            to,
+        )
+    };
+    let open = |p: Portal| {
+        room(
+            0x0100,
+            (0.0, 4.0),
+            (0.0, 4.0),
+            vec![door(4.0, inside, None), p],
+        )
+        .open_to_the_land()
+    };
+    assert!(open(level(0.0, None)));
+    assert!(!open(level(0.0, Some(0x0101))));
+    assert!(!open(level(3.0, None)));
+    assert!(!open(door(0.0, inside, None)));
+}
+
+/// A room under a floor opening of the house is a cellar, and so is the room beside it: daylight
+/// only comes down to them. A loft over the house, a room with a way out of its own and rooms no
+/// way leads to from outside are not.
+#[test]
+fn rooms_daylight_only_comes_down_to_are_cellars() {
+    let hatch = |inside_z: f32, to: u32| {
+        let z = 0.0;
+        Portal::new(
+            vec![
+                Vec3::new(0.0, 0.0, z),
+                Vec3::new(1.0, 0.0, z),
+                Vec3::new(1.0, 1.0, z),
+                Vec3::new(0.0, 1.0, z),
+            ],
+            Vec3::new(2.0, 2.0, inside_z),
+            Some(to),
+        )
+    };
+    let inside = Vec3::new(2.0, 2.0, 1.5);
+    let out = || door(0.0, inside, None);
+    let cellars = |rooms: Vec<(u32, Vec<Portal>)>| {
+        let mut g = CellGraph::default();
+        for (id, portals) in rooms {
+            g.add(room(id, (0.0, 4.0), (0.0, 4.0), portals));
+        }
+        g.link();
+        g.cells()
+            .iter()
+            .filter(|c| c.cellar && !c.open_to_sky())
+            .map(|c| c.id)
+            .collect::<Vec<u32>>()
+    };
+    let below = |way_out: Option<Portal>| {
+        vec![
+            (0x0100, vec![out(), hatch(1.5, 0x0101)]),
+            (
+                0x0101,
+                vec![hatch(-1.5, 0x0100), door(4.0, inside, Some(0x0102))],
+            ),
+            (
+                0x0102,
+                [door(4.0, inside, Some(0x0101))]
+                    .into_iter()
+                    .chain(way_out)
+                    .collect(),
+            ),
+        ]
+    };
+    assert_eq!(cellars(below(None)), [0x0101, 0x0102]);
+    assert_eq!(cellars(below(Some(out()))), [0u32; 0]);
+    let loft = vec![
+        (0x0100, vec![out(), hatch(-1.5, 0x0101)]),
+        (0x0101, vec![hatch(1.5, 0x0100)]),
+    ];
+    assert_eq!(cellars(loft), [0u32; 0]);
+    let shut = vec![
+        (0x0100, vec![hatch(1.5, 0x0101)]),
+        (0x0101, vec![hatch(-1.5, 0x0100)]),
+    ];
+    assert_eq!(cellars(shut), [0u32; 0]);
 }

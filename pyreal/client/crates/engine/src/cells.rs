@@ -4,15 +4,19 @@
 //! A cell's cell BSP is a chain of planes whose positive half-spaces meet in the room's convex
 //! volume (`pyreal_physics::geom::bsp`). That volume serves three things here: finding the cell
 //! a camera stands in, cutting the ground (the terrain shader discards whatever lies inside a
-//! volume, so no ground passes through a floor or fills a cellar's stairwell), and nothing else:
-//! drawing order is the depth buffer's.
+//! volume, so no ground passes through a floor or fills a cellar's stairwell; a room whose floor
+//! opens to the outside has the land for one and cuts none), and nothing else: drawing order is
+//! the depth buffer's.
+//!
+//! A room daylight only comes down to, through the floors over it, is a cellar ([`Cell::cellar`]):
+//! lit as a room sealed from the sky, though the dat says it sees outside.
 //!
 //! Every placed instance carries a cell slot: [`OUTSIDE`] for the ground, scenery, statics and
 //! buildings' shells, the cell's own slot for its room and furniture. Each frame the walk gives
 //! each slot a screen rectangle (empty when unseen); the cull pass tests an instance against its
 //! slot's rectangle as well as the frustum, so visibility narrows the draw list and never orders it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{Mat4, Vec3, Vec4, Vec4Swizzles};
 
@@ -30,6 +34,8 @@ pub const FULL: Rect = [-1.0, -1.0, 1.0, 1.0];
 const SIDE_TOLERANCE: f32 = 0.05;
 /// Within this distance of a portal's plane, and over its opening, the eye sees through it whole.
 const IN_DOORWAY: f32 = 0.3;
+/// A portal's plane faces up into its room at least this much where it is an opening in the floor.
+const LEVEL: f32 = 0.7;
 /// Pops before the walk stops growing rectangles.
 const WALK_LIMIT: usize = 20_000;
 
@@ -213,11 +219,30 @@ pub struct Cell {
     /// Its room's volume; `None` when its cell BSP is empty.
     pub volume: Option<Volume>,
     pub seen_outside: bool,
+    /// Whether daylight only comes down to it, through floors ([`CellGraph::link_slots`]).
+    pub cellar: bool,
     /// How far (in degrade metres) retail draws its building's shell: past it the room is not
     /// looked into from outdoors, judged at [`crate::renderer::ROOM_BIAS`].
     pub reach: f32,
     /// Metres above its volume its lamps still light: a pack's model rising over the room.
     pub lit_above: f32,
+}
+
+impl Cell {
+    /// Whether the sky lights it.
+    #[must_use]
+    pub fn open_to_sky(&self) -> bool {
+        self.seen_outside && !self.cellar
+    }
+
+    /// Whether its floor is an opening to the outside, the land lying in it (the room under a
+    /// bridge's arch): such a room does not cut the ground.
+    #[must_use]
+    pub fn open_to_the_land(&self) -> bool {
+        self.portals
+            .iter()
+            .any(|p| p.to_id.is_none() && p.plane.z > LEVEL)
+    }
 }
 
 /// What the walk decided for one frame.
@@ -475,6 +500,8 @@ impl CellGraph {
                 p.to = p.to_id.and_then(|id| self.by_id.get(&id).copied());
             }
         }
+        let slots: Vec<u32> = (1..).take(self.cells.len()).collect();
+        self.find_cellars(&slots);
         self.link_spills(None);
     }
 
@@ -492,7 +519,47 @@ impl CellGraph {
                 p.to = p.to_id.and_then(|id| self.by_id.get(&id).copied());
             }
         }
+        self.find_cellars(slots);
         self.link_spills(Some(slots));
+    }
+
+    /// Marks the rooms of `slots` that lead outside only up through a floor: those reached from the
+    /// rooms with openings to the outside, though not without going down through one.
+    fn find_cellars(&mut self, slots: &[u32]) {
+        let ways_out: Vec<u32> = slots
+            .iter()
+            .copied()
+            .filter(|&s| {
+                self.cell(s)
+                    .is_some_and(|c| c.portals.iter().any(|p| p.to_id.is_none()))
+            })
+            .collect();
+        let day = self.spread(&ways_out, false);
+        let any = self.spread(&ways_out, true);
+        for &slot in slots {
+            if let Some(Some(c)) = self.cells.get_mut((slot as usize).wrapping_sub(1)) {
+                c.cellar = any.contains(&slot) && !day.contains(&slot);
+            }
+        }
+    }
+
+    /// The rooms reached through portals from `from`, itself included; down through floors too
+    /// when `down`.
+    fn spread(&self, from: &[u32], down: bool) -> HashSet<u32> {
+        // ORDER-OK: asked for its rooms, never iterated.
+        let mut reached: HashSet<u32> = from.iter().copied().collect();
+        let mut open = from.to_vec();
+        while let Some(cell) = open.pop().map(|s| self.cell(s)) {
+            for p in cell.iter().flat_map(|c| &c.portals) {
+                let Some(next) = p.to.filter(|_| down || p.plane.z <= LEVEL) else {
+                    continue;
+                };
+                if reached.insert(next) {
+                    open.push(next);
+                }
+            }
+        }
+        reached
     }
 
     /// Moves every cell by `delta`.

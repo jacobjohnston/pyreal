@@ -303,6 +303,51 @@ fn the_ground_stays_whole_over_a_hall_no_portal_shows() {
     assert_eq!(cut, whole, "the ground over the hall is cut away");
 }
 
+/// Under a bridge at Bandit Castle, from a report's camera: the space in its arch is a room whose
+/// floor is an opening onto the land, so the land there is drawn whole, cut or not.
+#[test]
+fn the_ground_stays_whole_under_a_bridges_arch() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = engine();
+    let mut loader = AssetLoader::default();
+    let area = Area {
+        center: 0xBDD2,
+        radius: 0,
+    };
+    load_area(&mut engine, &mut loader, &store, &region, area);
+    let terrain = loader
+        .terrain_material(&mut engine)
+        .expect("the ground's material");
+    let camera = Camera {
+        position: Vec3::new(165.934_28, 94.655_525, 189.924_12),
+        yaw: -5.428_186,
+        pitch: -0.415,
+        far: 300.0,
+        cell: Some(0xBDD2_0034),
+        ..Camera::default()
+    };
+    let light = SkyLight::at(&region, 0, 0.5);
+    let ground = |engine: &Engine| {
+        words(engine, engine.renderer.ids_texture())
+            .iter()
+            .filter(|&&m| m == terrain)
+            .count()
+    };
+    engine.renderer.cut_ground = false;
+    engine
+        .render_to_rgba(&camera, &light, (128, 128))
+        .expect("a frame");
+    let whole = ground(&engine);
+    engine.renderer.cut_ground = true;
+    engine
+        .render_to_rgba(&camera, &light, (128, 128))
+        .expect("a frame");
+    let cut = ground(&engine);
+    assert!(whole > 4000, "the yard fills the frame's foot: {whole}");
+    assert_eq!(cut, whole, "the ground under the arch is cut away");
+}
+
 /// The training dungeon at 0x019E, from the room a report stood in: walls cover the whole frame,
 /// the sky is never drawn, and the portal walk keeps most of the dungeon's rooms out of the draw.
 #[test]

@@ -21,3 +21,16 @@ fn every_pixel_has_its_cluster_at_5k_and_6k() {
         );
     }
 }
+
+/// The shaders' lamp table is as long as the lamps a frame draws, a bit of a cluster's each.
+#[test]
+fn the_shaders_hold_every_lamp_of_a_frame() {
+    let most = pyreal_engine::lamps::MAX_FRAME_LAMPS;
+    let wgsl = pyreal_engine::renderer::source::clusters();
+    for held in [
+        format!("now: array<LampNow, {most}>"),
+        format!("found: array<atomic<u32>, {}>", most / 32),
+    ] {
+        assert!(wgsl.contains(&held), "{held}");
+    }
+}

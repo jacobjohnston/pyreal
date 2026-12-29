@@ -18,6 +18,9 @@ struct ExposureParams {
     // brightness may be once exposed; z: the mean log2 light over which the key rises; w: the
     // share of each stop past it the key keeps.
     guard: vec4<f32>,
+    // x: how many times the exposure in force is taken as the eye walks into or out of a room
+    // sealed from the sky.
+    carry: vec4<f32>,
 }
 
 // The most stops bright ground raises the key.
@@ -74,6 +77,15 @@ fn build_histogram(@builtin(global_invocation_id) gid: vec3<u32>,
     }
     workgroupBarrier();
     atomicAdd(&histogram[li], atomicLoad(&bins[li]));
+}
+
+// The eye steps from one scale of light to another: its exposure steps with it, and it adapts from
+// there.
+@compute @workgroup_size(1)
+fn carry() {
+    if (ep.rate.w <= 0.0) {
+        state[0] *= ep.carry.x;
+    }
 }
 
 var<workgroup> counts: array<u32, 256>;

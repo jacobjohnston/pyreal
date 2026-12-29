@@ -291,6 +291,7 @@ fn a_card_in_a_room_is_lit_as_its_shape() {
             center: Vec3::ZERO,
         }),
         seen_outside: false,
+        cellar: false,
         reach: f32::MAX,
         lit_above: 0.0,
     });

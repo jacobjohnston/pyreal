@@ -4,7 +4,7 @@
 
 @group(3) @binding(2) var<storage, read> lamps: array<Lamp>;
 @group(3) @binding(3) var<storage, read> cluster_counts: array<u32>;
-@group(3) @binding(4) var<storage, read> cluster_lamps: array<u32>;
+@group(3) @binding(4) var<storage, read> cluster_lamps: ClusterLamps;
 // The nearest shadowed lamps' visibility, one channel a slot.
 @group(3) @binding(5) var lamp_shadow: texture_2d<f32>;
 
@@ -19,25 +19,21 @@ struct LampLight {
 // How brightly a lamp's glowing part shows, in multiples of its surface's colour on screen.
 const LAMP_GLOW: f32 = 1.5;
 
-// What the cluster build worked out for lamp `i` this frame (`clusters.wgsl`): from 0 how far its
-// light has swayed, from 3 what its flicker multiplies its colour by.
-fn lamp_now(i: u32, from_word: u32) -> vec3<f32> {
-    let at = lamp_now_at(i) + from_word;
-    return bitcast<vec3<f32>>(vec3<u32>(cluster_lamps[at], cluster_lamps[at + 1u], cluster_lamps[at + 2u]));
-}
-
-// The cluster holding target pixel `px` at view distance `depth`, or none past the last slice.
-fn cluster_of(px: vec2<f32>, depth: f32) -> u32 {
+// Where the lamps lighting target pixel `px` at view distance `depth` begin in the clusters' lists,
+// and how many they are: `CLUSTER_NONE` past the last slice.
+const CLUSTER_NONE: vec2<u32> = vec2<u32>(0xFFFFFFFFu, 0u);
+fn cluster_of(px: vec2<f32>, depth: f32) -> vec2<u32> {
     let n = frame.cluster_z.x;
     let f = frame.cluster_z.y;
     if (depth >= f || frame.cluster.w == 0u) {
-        return 0xFFFFFFFFu;
+        return CLUSTER_NONE;
     }
     let s = u32(clamp(floor(log(max(depth, n) / n) / log(f / n) * f32(frame.cluster.z)), 0.0,
                       f32(frame.cluster.z - 1u)));
     let tile = vec2<u32>(px / f32(frame.lists.y));
     let t = min(tile, frame.cluster.xy - 1u);
-    return t.x + t.y * frame.cluster.x + s * frame.cluster.x * frame.cluster.y;
+    let c = t.x + t.y * frame.cluster.x + s * frame.cluster.x * frame.cluster.y;
+    return vec2<u32>(cluster_counts[1u + c * 2u], cluster_counts[2u + c * 2u]);
 }
 
 // A lamp's light as the client lights a room, unshadowed and steady, in its own colour space:
@@ -109,12 +105,8 @@ const LAMP_WET_LEAST: f32 = 0.01;
 fn lamp_within(own: u32, depth: f32, px: vec2<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let cluster = cluster_of(px, depth);
-    if (cluster == 0xFFFFFFFFu) {
-        return sum;
-    }
-    let count = cluster_counts[cluster];
-    for (var k = 0u; k < count; k++) {
-        let l = lamps[cluster_lamps[cluster * CLUSTER_MOST + k]];
+    for (var k = 0u; k < cluster.y; k++) {
+        let l = lamps[cluster_lamps.lists[cluster.x + k]];
         if ((l.object & 0xFFFFFFu) != own) {
             continue;
         }
@@ -125,6 +117,79 @@ fn lamp_within(own: u32, depth: f32, px: vec2<f32>) -> vec3<f32> {
     return sum;
 }
 
+// `lamp_light` outdoors under the physical light: the sum of the client's lamp light (its colour over
+// the distance), and what a wet surface mirrors of it, from each lamp's words of this frame alone.
+fn outdoor_lamps(cluster: vec2<u32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32,
+                 f0: vec3<f32>, bits: u32, shadow: vec4<f32>) -> LampLight {
+    var out: LampLight;
+    out.glow = vec3<f32>(0.0);
+    let foliage = (bits & G_FOLIAGE) != 0u;
+    // A volume takes a lamp from every side, and neither magic light nor one within it (a
+    // creature's own).
+    let hollow = (bits & G_VOLUME) != 0u;
+    let volume = (bits & (G_VOLUME | G_VOLUME_LIT)) != 0u;
+    // A blade of grass takes it as the ground under it does, with no gain of its own, and no more
+    // of it than the ground's darker face would.
+    let face = select(n, vec3<f32>(0.0, 0.0, 1.0), foliage);
+    let share = select(1.0, 0.45, foliage);
+    var outdoors = vec3<f32>(0.0);
+    var mirrored = vec3<f32>(0.0);
+    for (var k = 0u; k < cluster.y; k++) {
+        let at = cluster_lamps.lists[cluster.x + k];
+        let place = cluster_lamps.now[at].place;
+        var to = place.xyz - world;
+        var d2 = max(dot(to, to), 1e-4);
+        if (place.w < 0.0) {
+            // A beam's, from its rod's nearest point.
+            to = lamp_at(lamps[at], world) - world;
+            d2 = max(dot(to, to), 1e-4);
+        }
+        // Past its reach, as a room's lamp always is here.
+        let x2 = d2 * abs(place.w);
+        if (x2 >= 1.0) {
+            continue;
+        }
+        let light = cluster_lamps.now[at].light;
+        let marks = u32(light.w);
+        let d = sqrt(d2);
+        let dir = to / d;
+        var took = clamp((dot(face, dir) + 0.1) / 1.1, 0.0, 1.0);
+        if (hollow) {
+            if ((marks & 256u) != 0u) {
+                continue;
+            }
+            took = smoothstep(0.5, 2.0, d);
+        } else if (volume) {
+            took = 1.0;
+        }
+        var vis = 1.0;
+        let slot = marks & 255u;
+        if (slot < 4u) {
+            vis = shadow[slot];
+        }
+        let e = light.rgb * (outdoor_far(d2, x2) * vis);
+        outdoors += e * took;
+        if (lamp_wet > LAMP_WET_LEAST) {
+            let fdl = dot(lamp_film_n, dir);
+            if (fdl > 0.0) {
+                mirrored += ggx(lamp_film_n, v, dir, lamp_rough(rough, d), f0) * fdl * e;
+            }
+        }
+        // Its glass and flame.
+        if (d < 0.5) {
+            let glow = cluster_lamps.now[at].glow;
+            if (d < glow.w) {
+                let g = 1.0 - d / glow.w;
+                out.glow = max(out.glow, glow.rgb * g * g * (3.0 - 2.0 * g));
+            }
+        }
+    }
+    let scale = outdoor_lamp_scale();
+    out.diffuse = outdoors * share * scale;
+    out.specular = mirrored * lamp_wet * scale;
+    return out;
+}
+
 fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3<f32>,
               bits: u32, depth: f32, px: vec2<f32>, traced: bool) -> LampLight {
     var out: LampLight;
@@ -132,33 +197,31 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
     out.specular = vec3<f32>(0.0);
     out.glow = vec3<f32>(0.0);
     let cluster = cluster_of(px, depth);
-    if (cluster == 0xFFFFFFFFu) {
+    if (cluster.x == CLUSTER_NONE.x) {
         return out;
     }
     let indoor = (bits & G_INDOOR) != 0u;
     let foliage = (bits & G_FOLIAGE) != 0u;
-    let count = cluster_counts[cluster];
     var shadow = vec4<f32>(1.0);
     if (traced && has(F_LAMP_RAYS)) {
         shadow = half_size(lamp_shadow, px);
+    }
+    if (has(F_PHYSICAL) && !indoor) {
+        return outdoor_lamps(cluster, world, n, v, rough, f0, bits, shadow);
     }
     // Retail's sum of a room's lamps (each its colour over the distance), as the physical light's
     // floor indoors.
     var summed = vec3<f32>(0.0);
     // Magic lights' share of it, whitened by retail's clamp rather than held to their hue.
     var magic_summed = vec3<f32>(0.0);
-    // Outdoors, the same sum of the client's lamp light (its colour over the distance), and what
-    // a wet surface mirrors of it.
-    var outdoors = vec3<f32>(0.0);
-    var mirrored = vec3<f32>(0.0);
-    for (var k = 0u; k < count; k++) {
-        let at = cluster_lamps[cluster * CLUSTER_MOST + k];
+    for (var k = 0u; k < cluster.y; k++) {
+        let at = cluster_lamps.lists[cluster.x + k];
         let l = lamps[at];
         // A lamp in a room lights the rooms; one outdoors, the outdoors.
         if (((l.flags & 256u) != 0u) != indoor) {
             continue;
         }
-        let to = lamp_at(l, world) + lamp_now(at, 0u) - world;
+        let to = lamp_at(l, world) + cluster_lamps.now[at].place.xyz - world;
         let d2 = max(dot(to, to), 1e-4);
         let d = sqrt(d2);
         if (d >= l.range || !lamp_reaches(l, world)) {
@@ -181,7 +244,7 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
         } else if (volume) {
             lit = 1.0;
         }
-        let flame = lamp_now(at, 3u);
+        let flame = cluster_lamps.now[at].light.xyz;
         // Lamps alike in one place (a fixture placed twice) are one record, counted for each.
         let copies = lamp_copies(l);
         var vis = 1.0;
@@ -189,27 +252,7 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
         if (slot < 4u) {
             vis *= shadow[slot];
         }
-        if (has(F_PHYSICAL) && !indoor) {
-            // A blade of grass takes it as the ground under it does, with no gain of its own.
-            let face = select(n, vec3<f32>(0.0, 0.0, 1.0), foliage);
-            let took = select(clamp((dot(face, dir) + 0.1) / 1.1, 0.0, 1.0), lit, volume);
-            // Grass over the ground takes no more of it than the ground's darker face would.
-            let share = select(1.0, 0.45, foliage);
-            let hour = hour_share(l);
-            outdoors += outdoor_lamp(l, d) * flame * took * vis * share * copies * hour;
-            if (lamp_wet > LAMP_WET_LEAST) {
-                let fdl = dot(lamp_film_n, dir);
-                if (fdl > 0.0) {
-                    mirrored += ggx(lamp_film_n, v, dir, lamp_rough(rough, d), f0) * fdl * outdoor_lamp(l, d) * flame * vis * copies * hour;
-                }
-            }
-            // Its glass and flame, a hand round it (render-hifi's glowing part).
-            let part = select(0.5, 0.35, (l.flags & 2048u) != 0u) * select(1.0, 0.0, (l.flags & 255u) == 2u);
-            if (d < part) {
-                let g = 1.0 - d / part;
-                out.glow = max(out.glow, outdoor_colour(l) * flame * g * g * (3.0 - 2.0 * g) * outdoor_share(l));
-            }
-        } else if (has(F_PHYSICAL)) {
+        if (has(F_PHYSICAL)) {
             // Its colour in retail's colour space, its brightest channel one.
             let retail = lamp_retail(l);
             let top = max(max(retail.r, max(retail.g, retail.b)), 1e-4);
@@ -241,10 +284,6 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
         } else {
             out.diffuse += retail_lamp(l, n, to, d, lamp_through(l, world, n, to)) * copies;
         }
-    }
-    if (!indoor && has(F_PHYSICAL)) {
-        out.diffuse += outdoors * outdoor_lamp_scale();
-        out.specular += mirrored * lamp_wet * outdoor_lamp_scale();
     }
     if (indoor && has(F_PHYSICAL)) {
         out.diffuse = max(out.diffuse, room_floor(summed, magic_summed));

@@ -2077,7 +2077,12 @@ impl SceneRenderer {
         self.work.sync_ms += pyreal_engine::frame_work::ms_since(t);
         let retail =
             self.engine.renderer.calibration == pyreal_engine::renderer::Calibration::Retail;
-        let open_to_sky = ws.viewer_cell().is_none_or(|c| ws.cell_seen_outside(c));
+        let open_to_sky = ws.viewer_cell().is_none_or(|c| {
+            self.engine.cells.slot_of(c.0).map_or_else(
+                || ws.cell_seen_outside(c),
+                |slot| self.engine.room_open_to_sky(slot),
+            )
+        });
         let light = crate::bridge::light(&bridge.region, ws, retail);
         let light = floor_ambient(light, open_to_sky, &self.look);
         let downfall = crate::bridge::fall(ws);

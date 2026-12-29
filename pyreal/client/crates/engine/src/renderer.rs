@@ -928,6 +928,22 @@ pub fn indoor_physical(light: &SkyLight, open_to_sky: bool, lamps_lit: bool) -> 
     }
 }
 
+/// The light a room takes from no lamp, luma in scene units: what the eye's exposure is carried by
+/// from a room open to the sky into a sealed one, and back.
+#[must_use]
+pub fn rooms_luma(
+    light: &SkyLight,
+    open_to_sky: bool,
+    rooms: Option<(pyreal_assets::art_pack::RoomLight, f32)>,
+) -> f32 {
+    crate::ambience::luma(if open_to_sky {
+        indoor_physical(light, true, true)
+    } else {
+        let l = floored_room(crate::ambience::room_words(rooms)[0][0], light.floor);
+        glam::Vec3::new(linear(l.x), linear(l.y), linear(l.z)) * ROOM_LUX / crate::sky::SCENE_LUX
+    })
+}
+
 fn linear(v: f32) -> f32 {
     pyreal_primitives::num::math::powf(v.clamp(0.0, 1.0), 2.2)
 }
@@ -1027,18 +1043,22 @@ pub fn cluster_tiles_for(width: u32, height: u32) -> (u32, u32) {
     )
 }
 
-/// The cluster buffers' bytes for `tiles` tiles: a count and the lamp list of each cluster, and
-/// after the lists what each lamp gives off this frame.
+/// The cluster buffers' bytes for `tiles` tiles: how much of the lists is taken, then where each
+/// cluster's lamps begin and their number; and what each lamp gives off this frame, then the
+/// lists, each cluster taking what its lamps need of [`CLUSTER_SHARE`] a cluster.
 #[must_use]
 pub fn cluster_bytes(tiles: u32) -> (u64, u64) {
     let clusters = u64::from(tiles) * u64::from(CLUSTER_SLICES);
-    let now = crate::lamps::MAX_FRAME_LAMPS as u64 * LAMP_NOW_WORDS;
-    (clusters * 4, (clusters * CLUSTER_MOST + now) * 4)
+    let lists = (clusters * CLUSTER_SHARE).max(if tiles > 1 { CLUSTER_LEAST } else { 0 });
+    let now = crate::lamps::MAX_FRAME_LAMPS as u64 * LAMP_NOW_SIZE;
+    ((clusters * 2 + 1) * 4, now + lists * 4)
 }
-/// The words the cluster build writes for each lamp: its sway, and its flicker's colour.
-const LAMP_NOW_WORDS: u64 = 6;
-/// The most lamps a cluster holds (`CLUSTER_MOST` in the shaders).
-pub const CLUSTER_MOST: u64 = 48;
+/// What the cluster build writes for each lamp, bytes (`LampNow` in the shaders).
+const LAMP_NOW_SIZE: u64 = 48;
+/// The lists' room, lamps a cluster of the whole view: a crowd fills a few slices with hundreds.
+pub const CLUSTER_SHARE: u64 = 48;
+/// The least room of the lists, lamps: a small window shows as great a crowd.
+const CLUSTER_LEAST: u64 = 1 << 19;
 /// Where the clusters' first slice ends, metres.
 pub const CLUSTER_NEAR: f32 = 0.5;
 /// How near the eye a lamp's light must reach for its shadows to be ray traced, metres.
@@ -1705,6 +1725,9 @@ pub struct Renderer {
     last_time: Option<f32>,
     /// The frames left that the exposure snaps to its target, after the time was set.
     time_cut: u32,
+    /// Whether the eye was sealed from the sky last frame, and the light its rooms took
+    /// ([`rooms_luma`]).
+    last_rooms: Option<(bool, f32)>,
     /// The exposure, bloom and tone map's resources.
     pub post: crate::post::Post,
     /// The sky's tables and the air's constants.
@@ -4804,6 +4827,7 @@ impl Renderer {
             last_clock: None,
             last_time: None,
             time_cut: 0,
+            last_rooms: None,
             post,
             atmosphere,
             shadows: true,
@@ -6153,6 +6177,8 @@ impl Renderer {
         };
         self.lamps_lit = lamp_count;
         self.cluster_tiles = tiles;
+        // None of the lists is taken yet.
+        gpu.queue.write_buffer(&self.cluster_counts, 0, &[0; 4]);
         self.lamps_drawn.clear();
         self.lamps_drawn
             .extend_from_slice(&view.lamps[..lamp_count]);
@@ -6919,7 +6945,14 @@ impl Renderer {
         } else {
             f32::MAX
         };
-        self.post.prepare(gpu, &mut enc, exposure, most, dt);
+        let light_in = rooms_luma(light, !view.sealed, self.rooms);
+        let carry = self
+            .last_rooms
+            .replace((view.sealed, light_in))
+            .filter(|&(sealed, _)| sealed != view.sealed && !self.post.snap)
+            .map(|(_, before)| before / light_in.max(1e-9));
+        self.post
+            .prepare(gpu, &mut enc, &self.frame_group, exposure, most, carry, dt);
         let wants_bounce = physical && self.bounce && self.probe_pipeline.is_some();
         let rays_ready = (features & flags::LAMP_RAYS != 0 || wants_bounce)
             && self
@@ -8178,7 +8211,8 @@ impl Renderer {
                 };
                 if object
                     && (d.pipeline == PipelineKind::Ice
-                        || pools_on && d.pipeline == PipelineKind::Pool)
+                        || pools_on && d.pipeline == PipelineKind::Pool
+                        || scene.is_pick_only(sorted[i - 1].0))
                 {
                     continue;
                 }
@@ -8638,15 +8672,15 @@ impl Renderer {
                 .map(|c| u32::from_le_bytes(*c))
                 .collect()
         };
-        let counts = words(gpu.read_buffer(&self.cluster_counts, 0, n * 4));
-        let all = words(gpu.read_buffer(&self.cluster_lamps, 0, n * 4 * CLUSTER_MOST));
-        let most = usize::try_from(CLUSTER_MOST).unwrap_or(48);
-        let lists = counts
+        let spans = words(gpu.read_buffer(&self.cluster_counts, 0, (n * 2 + 1) * 4));
+        let now = crate::lamps::MAX_FRAME_LAMPS as u64 * LAMP_NOW_SIZE;
+        let all = words(gpu.read_buffer(&self.cluster_lamps, now, self.cluster_lamps.size() - now));
+        spans[1..]
+            .as_chunks::<2>()
+            .0
             .iter()
-            .enumerate()
-            .map(|(c, &k)| all[c * most..c * most + k as usize].to_vec())
-            .collect();
-        (counts, lists)
+            .map(|&[at, k]| (k, all[at as usize..(at + k) as usize].to_vec()))
+            .unzip()
     }
 
     /// The object and depth under output pixel `at`, read into a fresh readback buffer by a
@@ -8849,7 +8883,9 @@ fn cluster_buffers(device: &wgpu::Device, tiles: u32) -> (wgpu::Buffer, wgpu::Bu
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
     };

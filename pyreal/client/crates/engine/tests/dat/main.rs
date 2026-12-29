@@ -36,7 +36,7 @@ use pyreal_engine::asset::mesh::gfxobj_mesh;
 use pyreal_engine::asset::object::{degrade_chain, object_affine, object_parts};
 use pyreal_engine::asset::texture::{PaletteSwap, PixelLayout, TextureSource};
 use pyreal_engine::camera::Camera;
-use pyreal_engine::cells::{self, CellGraph};
+use pyreal_engine::cells::{self, Cell, CellGraph};
 use pyreal_engine::terrain::{build_block, build_ring_block, GroundTextures};
 use pyreal_engine::world::{ground_height, room_cell};
 use pyreal_primitives::num::math::atan2f;
@@ -438,6 +438,42 @@ fn the_ground_passes_through_some_holtburg_rooms() {
         })
         .count();
     assert!(through > 0, "no room has the ground inside it");
+}
+
+/// The spaces under Bandit Castle's three bridges and in its gatehouse's passage have no floor of
+/// their own: the land is it, level with the opening. No room of Holtburg's is like them.
+#[test]
+fn bandit_castles_arches_are_open_to_the_land() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = load_region(&store).expect("the region");
+    let g = rooms(&store, 0xBDD2);
+    let open: Vec<&Cell> = g
+        .cells()
+        .iter()
+        .copied()
+        .filter(|c| c.open_to_the_land())
+        .collect();
+    let ids: Vec<u32> = open.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [0xBDD2_0106, 0xBDD2_010D, 0xBDD2_010E, 0xBDD2_0123]);
+    for c in open {
+        let v = c.volume.as_ref().expect("a volume");
+        let z = ground_height(&store, &region, 0xBDD2, v.center.x, v.center.y).expect("land");
+        assert!((z - v.min.z).abs() < 0.01, "{:#X}: {z}", c.id);
+    }
+    let holtburg = rooms(&store, 0xA9B4);
+    assert!(!holtburg.cells().iter().any(|c| c.open_to_the_land()));
+}
+
+/// The keep of Bandit Castle is entered a floor up: the room under it and the two stairwells down
+/// to it are cellars, though the dat says they see outside. No other room there is one.
+#[test]
+fn the_room_under_bandit_castles_keep_is_a_cellar() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let g = rooms(&store, 0xBDD2);
+    let cellars: Vec<&Cell> = g.cells().iter().copied().filter(|c| c.cellar).collect();
+    let ids: Vec<u32> = cellars.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [0xBDD2_0128, 0xBDD2_0129, 0xBDD2_012A]);
+    assert!(cellars.iter().all(|c| c.seen_outside && !c.open_to_sky()));
 }
 
 /// Every 16th graphics object with degrade levels: its chain of coarser levels switches at

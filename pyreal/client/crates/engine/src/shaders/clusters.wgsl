@@ -1,13 +1,18 @@
 // The light clusters: the view cut into tiles across and depth slices along (logarithmic), and
-// for each cluster the frame's lamps whose reach touches its box, in view space. One workgroup a
-// cluster; its invocations share the lamps between them. The first cluster's also work out each
-// lamp's sway and flicker, which every pixel it lights then reads.
+// for each cluster the frame's lamps whose light touches its box, in view space. One workgroup a
+// cluster; its invocations share the lamps between them. Each cluster takes as much of the lists as
+// its lamps need, so none is left out: neighbours holding different ones show as squares of light.
+// The first cluster's also work out what each lamp gives off this frame, which every pixel it
+// lights then reads.
 
 @group(1) @binding(0) var<storage, read> lamps: array<Lamp>;
-@group(1) @binding(1) var<storage, read_write> cluster_counts: array<u32>;
-@group(1) @binding(2) var<storage, read_write> cluster_lamps: array<u32>;
+@group(1) @binding(1) var<storage, read_write> cluster_counts: array<atomic<u32>>;
+@group(1) @binding(2) var<storage, read_write> cluster_lamps: ClusterLamps;
 
-var<workgroup> found: atomic<u32>;
+// The lamps touching the cluster, a bit each (`lamps::MAX_FRAME_LAMPS`), and where each word of
+// them begins in the lists.
+var<workgroup> found: array<atomic<u32>, 32>;
+var<workgroup> begins: array<u32, 33>;
 
 // The view distance slice `k` of the clusters begins at.
 fn slice_start(k: u32) -> f32 {
@@ -33,12 +38,32 @@ fn room_flicker(l: Lamp) -> vec3<f32> {
     return flicker(kind, l.slot >> 8u, l.range);
 }
 
+// What lamp `l` gives off this frame.
+fn given_off(l: Lamp) -> LampNow {
+    let flame = room_flicker(l);
+    if (!has(F_PHYSICAL) || (l.flags & 256u) != 0u) {
+        return LampNow(vec4<f32>(lamp_sway(l, frame.sun_light.w), LAMP_ELSEWHERE), vec4<f32>(flame, 0.0),
+                       vec4<f32>(0.0));
+    }
+    let reach = outdoor_reach(l);
+    let beam = (l.flags & LAMP_BEAM) != 0u;
+    let bits = (l.slot & 255u) | select(0u, 256u, magic(l));
+    // Its glass and flame, a hand round it (render-hifi's glowing part).
+    let part = select(0.5, 0.35, (l.flags & 2048u) != 0u) * select(1.0, 0.0, (l.flags & 255u) == 2u);
+    // The bits as a number: bitcast ones may be a NaN's.
+    return LampNow(vec4<f32>(l.position, select(1.0, -1.0, beam) / (reach * reach)),
+                   vec4<f32>(outdoor_light(l) * flame * lamp_copies(l) * hour_share(l), f32(bits)),
+                   vec4<f32>(outdoor_colour(l) * flame * outdoor_share(l), part));
+}
+
 @compute @workgroup_size(64)
 fn build(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let tiles = frame.cluster.xy;
     let cluster = wg.x + wg.y * tiles.x + wg.z * tiles.x * tiles.y;
-    if (li == 0u) {
-        atomicStore(&found, 0u);
+    let count = frame.cluster.w;
+    let words = min((count + 31u) >> 5u, 32u);
+    if (li < words) {
+        atomicStore(&found[li], 0u);
     }
     let tile = f32(frame.lists.y);
     let p0 = vec2<f32>(wg.xy) * tile;
@@ -54,30 +79,41 @@ fn build(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
         hi = max(hi, q);
     }
     workgroupBarrier();
-    let count = frame.cluster.w;
     for (var i = li; i < count; i += 64u) {
         let l = lamps[i];
         if (cluster == 0u) {
-            let sway = bitcast<vec3<u32>>(lamp_sway(l, frame.sun_light.w));
-            let flame = bitcast<vec3<u32>>(room_flicker(l));
-            let at = lamp_now_at(i);
-            for (var j = 0u; j < 3u; j++) {
-                cluster_lamps[at + j] = sway[j];
-                cluster_lamps[at + 3u + j] = flame[j];
-            }
+            cluster_lamps.now[i] = given_off(l);
         }
         let c = (frame.view * vec4<f32>(l.position, 1.0)).xyz;
         let d = max(max(lo - c, c - hi), vec3<f32>(0.0));
-        let r = lamp_reach(l);
+        let r = lamp_lit_reach(l);
         if (dot(d, d) <= r * r) {
-            let k = atomicAdd(&found, 1u);
-            if (k < CLUSTER_MOST) {
-                cluster_lamps[cluster * CLUSTER_MOST + k] = i;
-            }
+            atomicOr(&found[i >> 5u], 1u << (i & 31u));
         }
     }
     workgroupBarrier();
     if (li == 0u) {
-        cluster_counts[cluster] = min(atomicLoad(&found), CLUSTER_MOST);
+        var n = 0u;
+        for (var w = 0u; w < words; w++) {
+            begins[w] = n;
+            n += countOneBits(atomicLoad(&found[w]));
+        }
+        // The lists' room is the buffer's; past its end a cluster keeps its nearest lamps.
+        let room = arrayLength(&cluster_lamps.lists);
+        let at = min(atomicAdd(&cluster_counts[0], n), room);
+        begins[32] = at;
+        atomicStore(&cluster_counts[1u + cluster * 2u], at);
+        atomicStore(&cluster_counts[2u + cluster * 2u], min(n, room - at));
+    }
+    workgroupBarrier();
+    if (li < words) {
+        // In the lamps' own order, nearest first.
+        var bits = atomicLoad(&found[li]);
+        var at = begins[32] + begins[li];
+        while (bits != 0u && at < arrayLength(&cluster_lamps.lists)) {
+            cluster_lamps.lists[at] = li * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            at++;
+        }
     }
 }

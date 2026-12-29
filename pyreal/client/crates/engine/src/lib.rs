@@ -531,6 +531,16 @@ impl Engine {
         self.render_with(camera, light, output, size, None)
     }
 
+    /// Whether the room in cell slot `slot` is lit by the sky: a cellar is not, but in the Retail
+    /// Look, which goes by the dat's word alone.
+    #[must_use]
+    pub fn room_open_to_sky(&self, slot: u32) -> bool {
+        let retail = self.renderer.calibration == renderer::Calibration::Retail;
+        self.cells
+            .cell(slot)
+            .is_some_and(|c| c.open_to_sky() || retail && c.seen_outside)
+    }
+
     /// [`Self::render`] with the interface's picture `overlay` (already finished as
     /// [`Renderer::ui`]), whose triangles standing in the world are drawn against its depth.
     ///
@@ -615,7 +625,7 @@ impl Engine {
         let open_to_sky = self
             .visibility
             .eye_cell
-            .is_none_or(|s| self.cells.cell(s).is_some_and(|c| c.seen_outside));
+            .is_none_or(|s| self.room_open_to_sky(s));
         // The ambience the eye stands in, outdoors or seeing out: its light and its fog.
         let now = self.land.as_ref().filter(|_| open_to_sky).and_then(|l| {
             #[allow(clippy::cast_precision_loss)] // world vertex coordinates

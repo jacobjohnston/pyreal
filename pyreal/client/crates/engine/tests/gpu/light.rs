@@ -862,62 +862,35 @@ fn occlusion_leaves_no_band_at_the_edges() {
     }
 }
 
-/// The clusters hold exactly the lamps whose reach touches their boxes: a field of lamps of many
-/// reaches in front of the eye, each cluster's list against the boxes worked out here.
-#[test]
-fn cluster_lists_hold_the_lamps_that_touch_them() {
+/// A steady white lamp at `p` outdoors.
+fn lamp_at(p: Vec3, range: f32) -> pyreal_engine::lamps::Lamp {
     use pyreal_engine::lamps::{Flicker, Lamp, LampKind};
-    use pyreal_engine::renderer::{CLUSTER_NEAR, CLUSTER_SLICES, CLUSTER_TILE};
-    let store = pyreal_dat::testing::open_store_or_fail();
-    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
-    let mut engine = loaded(
-        &store,
-        &region,
-        Area {
-            center: 0xA9B4,
-            radius: 0,
-        },
-    );
-    let camera = holtburg_eye(&store, &region);
-    engine.lamps.clear();
-    let mut seed = 12345u32;
-    let mut rnd = || {
-        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        #[allow(clippy::cast_precision_loss)]
-        let r = (seed >> 8) as f32 / (1u32 << 24) as f32;
-        r
-    };
-    for _ in 0..400 {
-        let p = camera.position
-            + camera.forward() * (2.0 + rnd() * 120.0)
-            + camera.right() * (rnd() - 0.5) * 140.0
-            + Vec3::Z * (rnd() - 0.5) * 20.0;
-        engine.lamps.push(Lamp {
-            copies: 1,
-            position: p,
-            colour: Vec3::ONE,
-            candela: 0.01,
-            range: 0.5 + rnd() * 12.0,
-            retail: glam::Vec4::ONE,
-            intensity: 1.0,
-            client: None,
-            flicker: Flicker::Steady,
-            shadows: false,
-            cell: 0,
-            kind: LampKind::Authored,
-            object: 0,
-            flash: false,
-            held: false,
-            seed: 0,
-            line: Vec3::ZERO,
-        });
+    Lamp {
+        copies: 1,
+        position: p,
+        colour: Vec3::ONE,
+        candela: 0.01,
+        range,
+        retail: glam::Vec4::ONE,
+        intensity: 1.0,
+        client: None,
+        flicker: Flicker::Steady,
+        shadows: false,
+        cell: 0,
+        kind: LampKind::Authored,
+        object: 0,
+        flash: false,
+        held: false,
+        seed: 0,
+        line: Vec3::ZERO,
     }
-    let size = (320u32, 180u32);
-    engine
-        .render_to_rgba(&camera, &SkyLight::at(&region, 0, 0.5), size)
-        .expect("a frame");
+}
+
+/// Holds every cluster's list of the last frame (`size`, seen from `camera`) to the lamps whose
+/// reach touches its box, worked out here: how many touches were checked, and the longest list.
+fn check_clusters(engine: &Engine, camera: &Camera, size: (u32, u32)) -> (usize, u32) {
+    use pyreal_engine::renderer::{CLUSTER_NEAR, CLUSTER_SLICES, CLUSTER_TILE};
     let lamps = engine.renderer.lamps_drawn.clone();
-    assert!(lamps.len() > 100, "{} lamps drawn", lamps.len());
     let (counts, lists) = engine.renderer.read_clusters(&engine.gpu);
     let tiles = engine.renderer.cluster_tiles;
     #[allow(clippy::cast_precision_loss)]
@@ -934,7 +907,7 @@ fn cluster_lists_hold_the_lamps_that_touch_them() {
                 k as f32 / CLUSTER_SLICES as f32,
             )
     };
-    let (mut checked, mut touched) = (0, 0);
+    let mut touched = 0;
     for z in 0..CLUSTER_SLICES {
         for y in 0..tiles.1 {
             for x in 0..tiles.0 {
@@ -955,6 +928,10 @@ fn cluster_lists_hold_the_lamps_that_touch_them() {
                     hi = hi.max(q);
                 }
                 let listed = &lists[c];
+                assert!(
+                    listed.is_sorted(),
+                    "cluster {c} lists its lamps nearest first"
+                );
                 for (i, l) in lamps.iter().enumerate() {
                     let v = view.transform_point3(l.position);
                     let gap = (lo - v).max(v - hi).max(Vec3::ZERO).length();
@@ -964,21 +941,69 @@ fn cluster_lists_hold_the_lamps_that_touch_them() {
                     }
                     let touches = gap < l.range;
                     let has = listed.contains(&u32::try_from(i).expect("an index"));
-                    if counts[c] < 48 {
-                        assert_eq!(touches, has, "cluster {c} and lamp {i}");
-                    } else if has {
-                        assert!(
-                            touches,
-                            "cluster {c} lists lamp {i}, which does not touch it"
-                        );
-                    }
-                    checked += 1;
+                    assert_eq!(touches, has, "cluster {c} and lamp {i}");
                     touched += usize::from(touches);
                 }
             }
         }
     }
-    assert!(touched > 200 && checked > touched, "{touched} of {checked}");
+    (touched, counts.iter().copied().max().unwrap_or(0))
+}
+
+/// The clusters hold exactly the lamps whose reach touches their boxes, however many: a field of
+/// lamps of many reaches in front of the eye, then a crowd of hundreds in one spot. A cluster once
+/// held 48 at most, whichever came first, and a crowd's ground was lit in squares.
+#[test]
+fn cluster_lists_hold_the_lamps_that_touch_them() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = loaded(
+        &store,
+        &region,
+        Area {
+            center: 0xA9B4,
+            radius: 0,
+        },
+    );
+    let camera = holtburg_eye(&store, &region);
+    let light = SkyLight::at(&region, 0, 0.5);
+    let size = (320u32, 180u32);
+    let mut seed = 12345u32;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        #[allow(clippy::cast_precision_loss)]
+        let r = (seed >> 8) as f32 / (1u32 << 24) as f32;
+        r
+    };
+    engine.lamps.clear();
+    for _ in 0..400 {
+        let p = camera.position
+            + camera.forward() * (2.0 + rnd() * 120.0)
+            + camera.right() * (rnd() - 0.5) * 140.0
+            + Vec3::Z * (rnd() - 0.5) * 20.0;
+        engine.lamps.push(lamp_at(p, 0.5 + rnd() * 12.0));
+    }
+    engine
+        .render_to_rgba(&camera, &light, size)
+        .expect("a frame");
+    let drawn = engine.renderer.lamps_drawn.len();
+    assert!(drawn > 100, "{drawn} lamps drawn");
+    let (touched, _) = check_clusters(&engine, &camera, size);
+    assert!(touched > 200, "{touched} touches");
+
+    engine.lamps.clear();
+    for _ in 0..300 {
+        let p = camera.position
+            + camera.forward() * (9.0 + rnd() * 4.0)
+            + camera.right() * (rnd() - 0.5) * 6.0
+            + Vec3::Z * (rnd() - 0.5) * 2.0;
+        engine.lamps.push(lamp_at(p, 9.0 + rnd() * 6.0));
+    }
+    engine
+        .render_to_rgba(&camera, &light, size)
+        .expect("a frame");
+    let (_, longest) = check_clusters(&engine, &camera, size);
+    assert!(longest > 250, "the longest list holds {longest}");
 }
 
 /// Noon in Holtburg under the physical light, the eye adapted, is about as bright as the client's

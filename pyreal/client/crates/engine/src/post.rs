@@ -119,6 +119,7 @@ pub struct Post {
     layout: wgpu::BindGroupLayout,
     histogram_pipeline: wgpu::ComputePipeline,
     average_pipeline: wgpu::ComputePipeline,
+    carry_pipeline: wgpu::ComputePipeline,
     bloom_layout: wgpu::BindGroupLayout,
     bloom_first: wgpu::ComputePipeline,
     bloom_down: wgpu::ComputePipeline,
@@ -160,7 +161,7 @@ impl Post {
         let one = f32_bytes(&[1.0, 0.0, 1.0, 0.0]);
         gpu.queue.write_buffer(&pre, 0, &one);
         gpu.queue.write_buffer(&state, 0, &one);
-        let params = buffer("exposure params", 80, U::UNIFORM | U::COPY_DST);
+        let params = buffer("exposure params", 96, U::UNIFORM | U::COPY_DST);
         let histogram = buffer("exposure histogram", 256 * 4, U::STORAGE | U::COPY_DST);
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -214,6 +215,7 @@ impl Post {
         };
         let histogram_pipeline = compute("build_histogram", &pipeline_layout, &module);
         let average_pipeline = compute("average", &pipeline_layout, &module);
+        let carry_pipeline = compute("carry", &pipeline_layout, &module);
         let bloom_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bloom"),
             entries: &[
@@ -271,6 +273,7 @@ impl Post {
             histogram,
             histogram_pipeline,
             average_pipeline,
+            carry_pipeline,
             bloom_first: compute("down_first", &bloom_pipeline_layout, &bloom_module),
             bloom_down: compute("down", &bloom_pipeline_layout, &bloom_module),
             bloom_up: compute("up", &bloom_pipeline_layout, &bloom_module),
@@ -435,13 +438,17 @@ impl Post {
 
     /// Writes this frame's exposure parameters: `exposure` as asked, at most `most`, `dt`
     /// seconds since the last frame. Before the frame's passes: last frame's exposure becomes
-    /// this frame's pre-exposure.
+    /// this frame's pre-exposure, `carry` times it where the eye crossed into another scale of
+    /// light; `frame` is group 0.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         gpu: &Gpu,
         enc: &mut wgpu::CommandEncoder,
+        frame: &wgpu::BindGroup,
         exposure: Exposure,
         most: f32,
+        carry: Option<f32>,
         dt: f32,
     ) {
         let Some(b) = self.bloom.as_ref() else {
@@ -477,8 +484,22 @@ impl Post {
             GUARD.1,
             BRIGHT_KEY.0,
             BRIGHT_KEY.1,
+            carry.unwrap_or(1.0),
+            0.0,
+            0.0,
+            0.0,
         ]);
         gpu.queue.write_buffer(&self.params, 0, &p);
+        if let (Some(_), Some(group)) = (carry, self.group.as_ref()) {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("exposure carry"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, frame, &[]);
+            pass.set_bind_group(1, group, &[]);
+            pass.set_pipeline(&self.carry_pipeline);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
         enc.copy_buffer_to_buffer(&self.state, 0, &self.pre, 0, 4);
     }
 
