@@ -1441,6 +1441,7 @@ impl Hud {
             .is_some_and(|d| d.active && d.spell.is_some());
         element!("stance", self.stance_gauge(p, ctx, state, windows, out));
         self.drop_slots.clear();
+        self.cross_sets(state, out);
         // In gamepad mode the cross hotbars stand where the shortcut bar would.
         if ctx.input.pad.mode.is_some() {
             let on_top = self.layout.on_top("hotbars");

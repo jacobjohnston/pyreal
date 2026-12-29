@@ -502,6 +502,7 @@ fn a_keep_item_the_horizon_interface_drops_on_the_world_is_picked_on_yes_where_i
                 item: pyreal_primitives::ObjectId(0x8000_0042),
                 target: pyreal_client_contract::view::DropTarget::World,
             },
+            title: "Keep",
             text: "Ivory Long Sword is marked Keep. Do you still want to give or drop it?".into(),
             at: (412.0, 233.0),
         });
@@ -2645,6 +2646,115 @@ fn turning_inverted_camera_keys_on_turns_the_arrows_round_keeps_a_rebound_one_an
         c.shell.shared.input.as_ref().expect("input"),
         &down
     ));
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// Keyboard settings stay on this computer: no change to them is a request to the server or a
+/// change to the settings saved there, and what the server holds about the keyboard is not read.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn no_keyboard_setting_goes_to_the_server_or_comes_from_it() {
+    use pyreal_client_contract::{PlayerOption, UiRequest};
+    use pyreal_client_model::Request;
+    use pyreal_horizon::options::KeyLayout;
+    use pyreal_horizon::ui::game::KeyRequest;
+    use pyreal_protocol::property::{BaseProperty, BasePropertyValue, PackObjPropertyCollection};
+    /// `UI_Keyboard_KeymapFilename`, retail's one text property about the keyboard.
+    const KEYMAP_FILENAME: u32 = 0x1000_0020;
+    let state = std::env::temp_dir().join(format!("pyreal-keys-local-{}", std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();
+    let mut c = Client::new(&state);
+    let keys = |c: &Client| {
+        let input = c.shell.shared.input.as_ref().expect("input");
+        (
+            input.manager.keymap.to_keymap_text(),
+            input.horizon_layout(),
+        )
+    };
+    let before = keys(&c);
+    let mut gameplay = PackObjPropertyCollection::default();
+    gameplay.properties.entries.push((
+        KEYMAP_FILENAME,
+        BaseProperty {
+            name: KEYMAP_FILENAME,
+            value: Some(BasePropertyValue::String("dereth-modern.keymap".into())),
+        },
+    ));
+    c.app
+        .objects
+        .world
+        .player_system
+        .apply_player_module(&pyreal_protocol::login::PlayerModule {
+            gameplay_options: Some(gameplay),
+            ..Default::default()
+        });
+    let module = c.app.objects.world.player_system.client_packed_module();
+    assert!(module.is_some());
+
+    /// A few frames, and every request the client made to the server in them.
+    fn sent(c: &mut Client) -> Vec<Request> {
+        let mut all = Vec::new();
+        for _ in 0..3 {
+            c.frame();
+            all.extend(c.app.interaction.last_sent.iter().cloned());
+        }
+        all
+    }
+    assert!(sent(&mut c).is_empty(), "nothing goes on its own");
+    assert!(keys(&c) == before, "the server's keyboard text is not read");
+
+    type Change = fn(&mut Client);
+    let changes: [(&str, Change); 7] = [
+        ("a rebound key", |c| {
+            jump_on_y(c.shell.shared.input.as_mut().expect("input"));
+        }),
+        ("the Classic layout", |c| {
+            let ui = c.shell.horizon.ui.as_mut().expect("up");
+            ui.ui.options.key_layout = Some(KeyLayout::Classic);
+        }),
+        ("the layout's defaults", |c| {
+            let ui = c.shell.horizon.ui.as_mut().expect("up");
+            ui.key_requests.push(KeyRequest::RestoreDefaults);
+        }),
+        ("the Modern layout", |c| {
+            let ui = c.shell.horizon.ui.as_mut().expect("up");
+            ui.ui.options.key_layout = Some(KeyLayout::Modern);
+        }),
+        ("Inverted Camera Keys", |c| {
+            let ui = c.shell.horizon.ui.as_mut().expect("up");
+            ui.ui.options.inverted_camera_keys = true;
+        }),
+        ("the mouse-turning keys", |c| {
+            let ui = c.shell.horizon.ui.as_mut().expect("up");
+            ui.key_requests.push(KeyRequest::MouseTurningKeys);
+        }),
+        ("a RynthSuite hotkey", |c| {
+            let ui = c.shell.horizon.ui.as_mut().expect("up");
+            ui.ui.windows.hotkeys.command("add F5 macro", None);
+            assert_eq!(ui.ui.windows.hotkeys.bindings().len(), 1);
+        }),
+    ];
+    for (what, change) in changes {
+        change(&mut c);
+        let went = sent(&mut c);
+        assert!(went.is_empty(), "{what} sent {went:?}");
+        let player = &c.app.objects.world.player_system;
+        assert!(!player.is_dirty(), "{what} waits to be saved");
+        assert_eq!(player.client_packed_module(), module, "{what}");
+    }
+    assert!(keys(&c) != before, "the changes were made");
+    assert!(state
+        .join(crate::input::horizon_scheme::HORIZON_KEYMAP_FILE)
+        .is_file());
+    assert!(state.join(pyreal_horizon::ui::hotkeys::FILE_NAME).is_file());
+
+    // An option of the character's own does go, so the frames above would have shown a request.
+    c.app.submit_requests(vec![UiRequest::SetPlayerOption(
+        PlayerOption::IgnoreAllegianceRequests,
+        true,
+    )]);
+    assert!(!sent(&mut c).is_empty(), "a shared option is sent");
     c.finish();
     let _ = std::fs::remove_dir_all(&state);
 }

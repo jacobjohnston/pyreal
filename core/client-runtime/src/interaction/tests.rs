@@ -1058,6 +1058,11 @@ fn hover_cannot_replace_pending_click_and_hidden_or_absent_answers_complete_with
         Some(ObjectId(99)),
         "positive hover remains non-selecting"
     );
+    // It stands as the last found while the next hover's pick is under way.
+    inter.note_pointer_over_game_view(true);
+    inter.dispatch_ui_hover((110, 100), None, (800, 600), &mut game, ServerTime(4.0));
+    assert_eq!(inter.pick.click_object(), (ObjectId(0), -1));
+    assert_eq!(inter.last_found(), Some(target));
 }
 
 #[test]
@@ -1952,152 +1957,94 @@ fn sent_and_read_back(game: &pyreal_client_model::World) -> pyreal_protocol::log
         .module
 }
 
-fn string_of(m: &pyreal_protocol::login::PlayerModule, id: u32) -> Option<String> {
-    m.gameplay_options
-        .as_ref()?
-        .properties
-        .entries
-        .iter()
-        .find(|(k, _)| *k == id)
-        .and_then(|(_, p)| match &p.value {
-            Some(pyreal_protocol::property::BasePropertyValue::String(s)) => Some(s.clone()),
-            _ => None,
-        })
-}
-
-#[test]
-fn an_interface_text_property_rides_in_the_module_sent_and_only_under_a_text_typed_id() {
-    use pyreal_protocol::login::player_module_flags as f;
-    use pyreal_protocol::property::{property_type, BasePropertyType};
-    // The id is one the game's property table types as text.
-    assert_eq!(property_type(0xE5), Some(BasePropertyType::String));
-    let mut game = module_world();
-    let mut inter = Interaction::new();
-    inter.queue(
-        Vec::new(),
-        vec![
-            UiRequest::SetPlayerModuleString {
-                property: 0xE5,
-                value: "dxhb1;1;i5000000a,,s3e".into(),
-            },
-            // A float-typed id is refused.
-            UiRequest::SetPlayerModuleString {
-                property: 0x1000_0080,
-                value: "no".into(),
-            },
-        ],
-    );
-    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
-    assert!(game.player_system.is_dirty());
-    let back = sent_and_read_back(&game);
-    assert_ne!(back.option_flags & f::GAMEPLAY_OPTIONS, 0);
-    assert_eq!(
-        string_of(&back, 0xE5).as_deref(),
-        Some("dxhb1;1;i5000000a,,s3e")
-    );
-    assert_eq!(string_of(&back, 0x1000_0080), None);
-    assert_eq!(
-        game.player_system.gameplay_option_strings(),
-        Some(vec![(0xE5, "dxhb1;1;i5000000a,,s3e".to_owned())])
-    );
-    // The server's module, read at login, gives the property back as it was sent.
-    let mut next = pyreal_client_model::World::new();
-    next.player_system.apply_player_module(&back);
-    assert_eq!(
-        next.player_system.gameplay_option_strings(),
-        Some(vec![(0xE5, "dxhb1;1;i5000000a,,s3e".to_owned())])
-    );
-}
-
-#[test]
-fn the_classic_window_layout_and_an_interface_text_property_keep_each_other() {
-    let mut game = module_world();
-    // The other interface's window placement first, then the text property.
-    assert!(game
-        .player_system
-        .set_chat_window_option(1, 0x1000_0086, 120, ServerTime(1.0)));
-    assert!(game.player_system.set_gameplay_option_string(
-        0xE5,
-        "dxhb1;1;".into(),
-        ServerTime(1.0)
-    ));
-    // And the other way round: a later placement change keeps the text.
-    assert!(game
-        .player_system
-        .set_chat_window_option(2, 0x1000_0087, 40, ServerTime(2.0)));
-    let back = sent_and_read_back(&game);
-    assert_eq!(string_of(&back, 0xE5).as_deref(), Some("dxhb1;1;"));
-    let layout = back
-        .gameplay_options
-        .as_ref()
-        .unwrap()
-        .properties
-        .entries
-        .iter()
-        .any(|(k, _)| *k == 0x1000_008C);
-    assert!(layout, "the window layout is still there");
-    // A module read back from the server and changed by the other interface again keeps it too.
-    let mut next = pyreal_client_model::World::new();
-    next.player_system.apply_player_module(&back);
-    assert!(next
-        .player_system
-        .set_chat_window_option(1, 0x1000_0086, 200, ServerTime(3.0)));
-    let again = sent_and_read_back(&next);
-    assert_eq!(string_of(&again, 0xE5).as_deref(), Some("dxhb1;1;"));
-}
-
 #[test]
 fn with_no_generic_qualities_from_the_server_the_module_sent_carries_none() {
     use pyreal_protocol::login::player_module_flags as f;
     let mut game = module_world();
     game.player_system
-        .set_gameplay_option_string(0xE5, "dxhb1;1;".into(), ServerTime(1.0));
+        .set_chat_window_option(1, 0x1000_0086, 120, ServerTime(1.0));
     let packed = game.player_system.client_packed_module().unwrap();
     assert!(packed.generic_qualities.is_none());
     assert_eq!(packed.option_flags & f::GENERIC_QUALITIES_DATA, 0);
     assert!(sent_and_read_back(&game).generic_qualities.is_none());
 }
 
-#[test]
-fn an_interface_text_property_goes_to_the_server_a_few_seconds_after_the_last_change_once_in_the_world(
-) {
-    let mut game = module_world();
-    let mut inter = Interaction::new();
-    let set = |inter: &mut Interaction, game: &mut pyreal_client_model::World, at: f64| {
-        inter.queue(
-            Vec::new(),
-            vec![UiRequest::SetPlayerModuleString {
-                property: 0xE5,
-                value: format!("dxhb1;{at};"),
-            }],
-        );
-        inter.run_ui_requests(game, false, ServerTime(at));
+/// `came` with a text of an interface's own under `0xE5`, its place among the entries first.
+fn with_an_interface_text(
+    mut came: pyreal_protocol::login::PlayerModule,
+) -> pyreal_protocol::login::PlayerModule {
+    use pyreal_protocol::property::{BaseProperty, BasePropertyValue};
+    let text = BaseProperty {
+        name: 0xE5,
+        value: Some(BasePropertyValue::String("dxhb1;1;".into())),
     };
-    set(&mut inter, &mut game, 10.0);
-    set(&mut inter, &mut game, 11.0);
+    came.gameplay_options
+        .get_or_insert_with(Default::default)
+        .properties
+        .entries
+        .insert(0, (0xE5, text));
+    came
+}
+
+#[test]
+fn an_interface_s_text_is_removed_from_the_module_alone_and_the_module_sent_once_in_the_world() {
+    let came = retail_module();
+    let mut game = pyreal_client_model::World::new();
+    game.player_system
+        .apply_player_module(&with_an_interface_text(came.clone()));
+    let mut inter = Interaction::new();
+    // A property that is there and is not text, and one that is not there, are left.
+    let remove = |property| UiRequest::RemovePlayerModuleString { property };
+    inter.queue(Vec::new(), vec![remove(0x1000_0011), remove(0xE6)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert!(!game.player_system.is_dirty());
+    inter.queue(Vec::new(), vec![remove(0xE5)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(10.0));
+    assert_eq!(
+        sent_and_read_back(&game).gameplay_options,
+        came.gameplay_options
+    );
     let sent = |inter: &Interaction| inter.stats.player_modules_sent;
-    // Not yet in the world: held, however long.
     inter.run_player_module_use_time(&mut game, ServerTime(30.0));
     assert_eq!(
         sent(&inter),
         0,
-        "never before the character has entered the world"
+        "never before the character is in the world"
     );
     game.player_system.login_complete_sent = true;
-    set(&mut inter, &mut game, 40.0);
-    inter.run_player_module_use_time(&mut game, ServerTime(42.0));
-    assert_eq!(sent(&inter), 0, "a change two seconds ago waits");
-    set(&mut inter, &mut game, 42.0);
-    inter.run_player_module_use_time(&mut game, ServerTime(44.5));
-    assert_eq!(sent(&inter), 0, "the wait starts again at each change");
-    inter.run_player_module_use_time(&mut game, ServerTime(45.0));
-    assert_eq!(sent(&inter), 1, "one save for the run of changes");
+    inter.run_player_module_use_time(&mut game, ServerTime(31.0));
+    inter.run_player_module_use_time(&mut game, ServerTime(60.0));
+    assert_eq!(sent(&inter), 1, "one save");
     assert!(matches!(
         inter.pending_requests(),
         [Request::CharacterOptionsEvent(_)]
     ));
-    inter.run_player_module_use_time(&mut game, ServerTime(60.0));
-    assert_eq!(sent(&inter), 1, "and only one");
+}
+
+/// ACE keeps the gameplay options it has where a module carries none, so emptied ones are sent.
+#[test]
+fn gameplay_options_a_removal_empties_are_sent_empty_and_not_after_the_next_login() {
+    use pyreal_protocol::login::player_module_flags as f;
+    let mut game = pyreal_client_model::World::new();
+    game.player_system
+        .apply_player_module(&with_an_interface_text(Default::default()));
+    assert!(game
+        .player_system
+        .remove_gameplay_option_string(0xE5, ServerTime(1.0)));
+    let back = sent_and_read_back(&game);
+    assert_ne!(back.option_flags & f::GAMEPLAY_OPTIONS, 0);
+    assert!(back
+        .gameplay_options
+        .as_ref()
+        .unwrap()
+        .properties
+        .entries
+        .is_empty());
+    game.player_system.apply_player_module(&back);
+    assert_eq!(
+        sent_and_read_back(&game).option_flags & f::GAMEPLAY_OPTIONS,
+        0
+    );
 }
 
 #[test]
@@ -2228,6 +2175,37 @@ fn a_typed_line_no_hook_claims_is_handed_to_the_hook_as_sent_and_a_line_on_behal
     assert_eq!(inter.take_player_sent(), ["/myquests"]);
     assert_eq!(inter.take_extension_commands().len(), 1, "the claimed line");
     assert!(inter.take_player_sent().is_empty(), "taken once");
+}
+
+#[test]
+fn a_typed_line_waits_for_a_hook_that_asks_and_then_goes_on_as_typed() {
+    let mut game = pyreal_client_model::World::new();
+    let mut inter = Interaction::new();
+    let line = |text: &str| UiRequest::ChatLine {
+        window: 1,
+        text: text.into(),
+    };
+    inter.set_extension_verbs(vec!["plugin".to_owned()]);
+    inter.set_hold_typed(true);
+    let behalf = UiRequest::ChatLineOnBehalf {
+        window: 1,
+        text: "/myquests".into(),
+    };
+    let lines = vec![line("/plugin list"), line("/myquests"), behalf];
+    inter.queue(Vec::new(), lines);
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert_eq!(inter.take_extension_commands().len(), 1, "never waits");
+    assert_eq!(inter.take_pending_requests().len(), 1, "the one on behalf");
+    let held = inter.take_held_typed();
+    assert_eq!(held.len(), 1);
+    assert!(inter.take_player_sent().is_empty());
+    inter.release_typed(held);
+    inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+    assert!(inter.take_held_typed().is_empty(), "it waits once");
+    assert_eq!(inter.take_player_sent(), ["/myquests"]);
+    assert_eq!(inter.take_pending_requests().len(), 1);
+    let history = game.chat.entries[&1].history();
+    assert_eq!(history, ["/plugin list", "/myquests"], "kept once");
 }
 
 #[test]
@@ -2925,4 +2903,116 @@ fn an_item_that_left_the_world_is_not_asked_for() {
             assert_eq!(game.request_lock.is_idle(), !there);
         }
     }
+}
+
+/// A recorded retail `0x01A1` body (`long-solo-play` blob 4426), with the sections retail can add
+/// and the recording lacks: shortcuts, desired components, the generic qualities, option bits this
+/// build does not model, and another client's own gameplay options.
+fn retail_module() -> pyreal_protocol::login::PlayerModule {
+    use pyreal_protocol::archive::PackedHash;
+    use pyreal_protocol::login::{GenericQualitiesData, PlayerModule, ShortCutData};
+    use pyreal_protocol::property::{BaseProperty, BasePropertyValue};
+    const RECORDED: &str = concat!(
+        "600600004aa5c450070000001800000023000000e70500001b0000000600000019000000",
+        "1200000000000000000000000000000000000000000000000000000000000000ff3f0000008794020200000000018c00",
+        "00108c000010110000008b00001000008b00001000008b00001000008b00001000008b00001000008b00001000048600",
+        "0010860000101c0000008700001087000010070100008800001088000010620200008900001089000010780000008b00",
+        "001000008b00001000048600001086000010000000008700001087000010f401000088000010880000109a0100008900",
+        "001089000010640000008b00001000028600001086000010e80100008700001087000010810000008b00001000008b00",
+        "001000008b00001000008b00001000018a0000108a000010008b00001000008b00001000008b00001000008b00001000",
+        "00000000",
+    );
+    let bytes: Vec<u8> = (0..RECORDED.len() / 2)
+        .map(|i| u8::from_str_radix(&RECORDED[i * 2..i * 2 + 2], 16).unwrap())
+        .collect();
+    let mut m = PlayerModule::read(&mut pyreal_protocol::Reader::new(&bytes)).unwrap();
+    m.options |= 0x8000_0000;
+    m.options2 |= 0x8000_0000;
+    m.shortcuts = Some(
+        [(0, 0x8000_1234), (17, 0x8000_5678)]
+            .map(|(index, id)| ShortCutData {
+                index,
+                object_id: ObjectId(id),
+                spell_id: 0,
+            })
+            .to_vec(),
+    );
+    m.desired_comps = Some(PackedHash {
+        table_size: 0x100,
+        entries: vec![(0x2B1, 50), (0x2B9, 120)],
+    });
+    m.generic_qualities = Some(GenericQualitiesData {
+        flags: 0x1,
+        option_ints: Some(PackedHash {
+            table_size: 0x40,
+            entries: vec![(3, 9)],
+        }),
+        option_bools: None,
+        option_floats: None,
+        option_strings: None,
+    });
+    let theirs = [
+        (0x1000_0011, BasePropertyValue::Bool(true)),
+        (0x1000_0015, BasePropertyValue::Integer(-7)),
+        (KEYMAP_FILENAME, BasePropertyValue::String("theirs".into())),
+    ];
+    let options = m.gameplay_options.as_mut().unwrap();
+    options.properties.entries.extend(theirs.map(|(id, value)| {
+        (
+            id,
+            BaseProperty {
+                name: id,
+                value: Some(value),
+            },
+        )
+    }));
+    m
+}
+
+/// `UI_Keyboard_KeymapFilename`, retail's one text property about the keyboard.
+const KEYMAP_FILENAME: u32 = 0x1000_0020;
+
+#[test]
+fn another_client_s_module_goes_back_as_it_came_apart_from_the_player_s_own_changes() {
+    use pyreal_protocol::login::{player_module_flags as f, ShortCutData};
+    let came = retail_module();
+    let mut game = pyreal_client_model::World::new();
+    game.player_system.apply_player_module(&came);
+    // With nothing changed: every section as it came, under the flags retail packs.
+    let mut expected = came;
+    expected.option_flags = 0x0660 | f::SHORTCUT | f::DESIRED_COMPS | f::GENERIC_QUALITIES_DATA;
+    assert_eq!(sent_and_read_back(&game), expected);
+
+    // One change of each kind.
+    let added = ShortCutData {
+        index: 4,
+        object_id: ObjectId(0x8000_9ABC),
+        spell_id: 0,
+    };
+    let mut inter = Interaction::new();
+    inter.queue(
+        Vec::new(),
+        vec![UiRequest::SetSpellbookFilter { mask: 0x0F }],
+    );
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    let player = &mut game.player_system;
+    assert!(player.add_shortcut(added));
+    assert!(player.add_spell_favorite(0x77, 0, 7));
+    assert!(player.set_desired_comp_level(0x2B1, 75));
+    assert!(player.set_desired_comp_level(0x2C0, 10));
+
+    expected.spell_filters = 0x0F;
+    expected.shortcuts.as_mut().unwrap().insert(1, added);
+    expected.spell_bars[7] = vec![0x77];
+    let comps = &mut expected.desired_comps.as_mut().unwrap().entries;
+    comps[0].1 = 75;
+    comps.push((0x2C0, 10));
+    assert_eq!(sent_and_read_back(&game), expected);
+
+    // The amounts cleared: the section goes, and the rest stands.
+    game.player_system.clear_desired_comps();
+    let back = sent_and_read_back(&game);
+    assert_eq!(back.desired_comps, None);
+    assert_eq!(back.option_flags & f::DESIRED_COMPS, 0);
+    assert_eq!(back.generic_qualities, expected.generic_qualities);
 }

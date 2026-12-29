@@ -11,11 +11,10 @@
 //! power, attack low, medium or high). It is bound by a drop on it with the mouse, or by the
 //! bind-to-hotbar notice: the thing to bind shown, and the next slot used takes it.
 //!
-//! The sets are kept with the character on the server, as one text property of the player
-//! module's gameplay-options collection (see [`SERVER_PROPERTY`] and [`encode`]), which the
-//! server returns at login whichever client the character last played on. A copy is kept beside
-//! the other settings, in `horizon-cross-<server>-<name>.txt`: at login the server's sets win,
-//! and where the server has none yet the copy is read and sent up once.
+//! The sets are kept on this computer alone, beside the other settings, in
+//! `horizon-cross-<server>-<name>.txt`. Earlier versions kept them on the server too, among
+//! the settings every client shares (see [`SERVER_PROPERTY`]): such a copy is read where this
+//! computer has no file yet, and then removed from the server.
 
 use crate::art::AcArt as _;
 use pyreal_client_contract::UiRequest;
@@ -133,9 +132,7 @@ impl PowerAct {
     }
 }
 
-/// The player-module property the sets are kept in on the server: a text property the game's
-/// property table declares and the game's own interface never reads, so a client that does not
-/// know it keeps it and writes it back unchanged.
+/// The text property of the player module earlier versions kept the sets in on the server.
 pub const SERVER_PROPERTY: u32 = 0x0000_00E5;
 
 /// What the server's copy starts with: the format and its version. Text without it is not the
@@ -234,10 +231,10 @@ pub struct CrossBars {
     /// The character the sets were read for, and their file.
     loaded_for: Option<String>,
     path: Option<std::path::PathBuf>,
-    /// The character whose sets have been matched with the server's, and whether a change
-    /// waits to go up to it.
+    /// Whether this computer has a file of the character's sets.
+    kept: bool,
+    /// The character whose older copy on the server has been looked for.
     server_for: Option<String>,
-    to_server: bool,
 }
 
 impl CrossBars {
@@ -321,81 +318,56 @@ impl CrossBars {
         };
         let text = read(self.path.clone())
             .or_else(|| read(file(&[host, name])))
-            .or_else(|| read(file(&[name])))
-            .unwrap_or_default();
-        let (sets, set) = parse(&text);
+            .or_else(|| read(file(&[name])));
+        self.kept = text.is_some();
+        let (sets, set) = parse(&text.unwrap_or_default());
         self.sets = sets;
         self.set = set.min(MAGIC_BARS - 1);
         self.loaded_for = Some(key);
     }
 
-    /// Keep the sets: on the server soon, and in the file at once.
+    /// Keep the sets in their file.
     fn save(&mut self) {
-        self.to_server = true;
-        self.write_file();
-    }
-
-    fn write_file(&self) {
-        if let Some(path) = &self.path {
-            if let Err(e) = std::fs::write(path, to_text(&self.sets, self.set)) {
-                tracing::warn!("the cross hotbars were not kept: {e}");
-            }
+        let Some(path) = &self.path else {
+            return;
+        };
+        match std::fs::write(path, to_text(&self.sets, self.set)) {
+            Ok(()) => self.kept = true,
+            Err(e) => tracing::warn!("the cross hotbars were not kept: {e}"),
         }
     }
 
-    /// Match the sets with the server's copy, `server` (`None` until the player module has
-    /// arrived; then the property's text, if the module has it), and give what should go up to
-    /// the server now, if anything.
-    ///
-    /// The first time for a character, the server's sets win and replace those read from the
-    /// file; with none on the server, those from the file go up instead. After that every change
-    /// goes up.
-    pub fn sync_server(&mut self, server: Option<Option<&str>>) -> Option<String> {
-        let key = self.loaded_for.clone()?;
-        if self.server_for.as_deref() != Some(key.as_str()) {
-            let server = server?;
-            self.server_for = Some(key);
-            match server.and_then(decode) {
-                Some((sets, set)) => {
-                    self.sets = sets;
-                    self.set = set.min(MAGIC_BARS - 1);
-                    if self.magic() {
-                        self.shown = MAGIC + self.set;
-                    }
-                    self.to_server = false;
-                    self.write_file();
-                }
-                None => self.to_server = true,
+    /// Look once a character at the copy an earlier version kept on the server: `server` is
+    /// `None` until the player module has arrived, then the property's text, if the module has it.
+    /// The sets in it are taken where this computer has none of its own. Whether to remove it from
+    /// the server: only once this computer has a file.
+    pub fn retire_server_copy(&mut self, server: Option<Option<&str>>) -> bool {
+        if self.loaded_for.is_none() || self.server_for == self.loaded_for {
+            return false;
+        }
+        let Some(server) = server else {
+            return false;
+        };
+        self.server_for.clone_from(&self.loaded_for);
+        let Some((sets, set)) = server.and_then(decode) else {
+            return false;
+        };
+        if !self.kept {
+            self.sets = sets;
+            self.set = set.min(MAGIC_BARS - 1);
+            if self.magic() {
+                self.shown = MAGIC + self.set;
             }
+            self.save();
         }
-        if !std::mem::take(&mut self.to_server) {
-            return None;
-        }
-        Some(encode(&self.sets, self.set))
+        self.kept
     }
 }
 
-/// One bar's slots as the server's copy writes them: sixteen comma-separated slots, each
-/// `i<id>` (an item), `s<id>` (a spell), both in hex, `c<n>` (a stance control, by its place in
-/// [`PowerAct::ALL`]) or nothing.
-fn bar_text(set: &[Option<CrossBind>; SLOTS]) -> String {
-    set.iter()
-        .map(|bind| match bind {
-            None => String::new(),
-            Some(CrossBind::Item(id)) => format!("i{:x}", id.0),
-            Some(CrossBind::Spell(id)) => format!("s{id:x}"),
-            Some(CrossBind::Power(p)) => {
-                let n = PowerAct::ALL.iter().position(|a| a == p).unwrap_or(0);
-                format!("c{n}")
-            }
-            Some(CrossBind::Myself) => "m".to_owned(),
-            Some(CrossBind::Command(c)) => format!("p{}", c.text()),
-        })
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-/// [`bar_text`] read back; a slot it cannot read is left empty.
+/// One bar's slots as the server's copy has them: sixteen comma-separated slots, each `i<id>` (an
+/// item), `s<id>` (a spell), both in hex, `c<n>` (a stance control, by its place in
+/// [`PowerAct::ALL`]), `m` (the character), `p<plugin>/<verb>` (a plugin's command) or nothing. A
+/// slot it cannot read is left empty.
 fn read_bar(text: &str) -> [Option<CrossBind>; SLOTS] {
     let mut set = [None; SLOTS];
     for (slot, word) in set.iter_mut().zip(text.split(',')) {
@@ -417,19 +389,9 @@ fn read_bar(text: &str) -> [Option<CrossBind>; SLOTS] {
     set
 }
 
-/// The server's copy of `sets`, `magic` the magic bar picked:
-/// `dxhb2;<magic>;<peace>|<melee>|<missile>|<magic 1>|...|<magic 8>`, the magic bar counted
-/// from 1, each bar as [`bar_text`] writes it. Plain ASCII, under two kilobytes for full bars.
-#[must_use]
-pub fn encode(sets: &[[Option<CrossBind>; SLOTS]], magic: usize) -> String {
-    let empty = [None; SLOTS];
-    let all: Vec<String> = (0..SETS)
-        .map(|i| bar_text(sets.get(i).unwrap_or(&empty)))
-        .collect();
-    format!("{SERVER_TAG};{};{}", magic + 1, all.join("|"))
-}
-
-/// The bars and the magic bar picked in the server's copy, or `None` for text that is not one.
+/// The bars and the magic bar picked in the server's copy, or `None` for text that is not one:
+/// `dxhb2;<magic>;<peace>|<melee>|<missile>|<magic 1>|...|<magic 8>`, the magic bar counted from
+/// 1, each bar as [`read_bar`] reads it.
 /// The first version's eight sets become magic's bars and its stance set the melee and missile
 /// bars, its set shown the magic bar picked.
 #[must_use]
@@ -689,17 +651,9 @@ const FACE: [(&str, u32); 4] = [
 ];
 
 impl Hud {
-    /// The cross hotbars, in gamepad mode: both halves of the set shown, the set's number between
-    /// them, the half a trigger holds lit and named; a slot's button uses it, or binds it while the
-    /// bind-to-hotbar notice is up; RB with a button picks the set; a melee or missile stance shows
-    /// the stance set.
-    pub fn cross_bars(
-        &mut self,
-        p: &mut Painter<'_>,
-        ctx: &mut Ctx<'_>,
-        state: &GameState,
-        out: &mut Outcome,
-    ) {
+    /// The character's cross hotbars read, in gamepad mode or not, and an earlier version's copy of
+    /// them on the server removed.
+    pub fn cross_sets(&mut self, state: &GameState, out: &mut Outcome) {
         self.cross.load_for(
             self.settings_dir.as_deref(),
             &state.address,
@@ -711,12 +665,24 @@ impl Hud {
                 .find(|(id, _)| *id == SERVER_PROPERTY)
                 .map(|(_, text)| text.as_str())
         });
-        if let Some(value) = self.cross.sync_server(server) {
-            out.requests.push(UiRequest::SetPlayerModuleString {
+        if self.cross.retire_server_copy(server) {
+            out.requests.push(UiRequest::RemovePlayerModuleString {
                 property: SERVER_PROPERTY,
-                value,
             });
         }
+    }
+
+    /// The cross hotbars, in gamepad mode: both halves of the set shown, the set's number between
+    /// them, the half a trigger holds lit and named; a slot's button uses it, or binds it while the
+    /// bind-to-hotbar notice is up; RB with a button picks the set; a melee or missile stance shows
+    /// the stance set.
+    pub fn cross_bars(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        out: &mut Outcome,
+    ) {
         self.cross.follow_mode(state.combat_mode);
         if let Some(set) = ctx.input.pad.pick.take() {
             self.cross.pick(set);
@@ -1169,8 +1135,8 @@ mod tests {
         );
     }
 
-    /// A plugin's command on a slot is kept, in the file and in the server's copy, by its plugin
-    /// and its verb, and read back the same; one whose name could break the line or the list is
+    /// A plugin's command on a slot is kept in the file by its plugin and its verb, and read
+    /// back the same; one whose name could break the line or the list is
     /// not read.
     #[test]
     fn a_plugin_s_command_on_a_slot_is_kept_by_its_plugin_and_verb() {
@@ -1183,9 +1149,6 @@ mod tests {
             "{text}"
         );
         assert_eq!(parse(&text).0[PEACE][4], Some(loot));
-        let server = encode(&sets, 0);
-        assert!(server.contains(",ptest.looter/loot,"), "{server}");
-        assert_eq!(decode(&server).expect("the copy").0[PEACE][4], Some(loot));
         assert_eq!(
             PluginCommand::of("test.looter", "loot"),
             PluginCommand::of("test.looter", "LOOT")
@@ -1261,23 +1224,20 @@ mod tests {
         sets
     }
 
+    /// [`full_sets`] with magic bar 3 picked, as an earlier version kept them on the server.
+    const SERVER_COPY: &str = "dxhb2;3;i80000042,,,,,,,,,,,,,,,s3e|,,,,,,,,,c1,,c0,,c4,c3,c2|\
+        ,,,,,,,,,c1,,c0,,c4,c3,c2|||||,,,,,,,,s10|||";
+
     #[test]
-    fn the_servers_copy_reads_back_what_was_written_and_reads_the_first_version_once() {
-        let mut sets = full_sets();
-        sets[MELEE][0] = Some(CrossBind::Spell(7));
-        sets[MISSILE][9] = None;
-        let text = encode(&sets, 3);
-        assert!(text.starts_with("dxhb2;4;i80000042,"), "{text}");
-        assert!(text.is_ascii());
-        assert_eq!(decode(&text), Some((sets, 3)));
-        // Every slot of every bar bound is still short.
-        let (mut full, _) = parse("");
-        for set in &mut full {
-            for slot in set.iter_mut() {
-                *slot = Some(CrossBind::Item(ObjectId(0xFFFF_FFFF)));
-            }
-        }
-        assert!(encode(&full, 0).len() < 2000);
+    fn both_versions_of_the_servers_copy_are_read() {
+        assert_eq!(decode(SERVER_COPY), Some((full_sets(), 2)));
+        let (sets, _) = decode("dxhb2;1;m,ptest.looter/loot,zz").unwrap();
+        assert_eq!(sets[PEACE][0], Some(CrossBind::Myself));
+        assert_eq!(
+            sets[PEACE][1],
+            Some(CrossBind::Command(PluginCommand::of("test.looter", "loot")))
+        );
+        assert_eq!(sets[PEACE][2], None);
         assert_eq!(decode("something else"), None, "not the sets");
         assert_eq!(decode("dxhb3;1;"), None, "a version this does not read");
         // The first version: eight sets and the stance set.
@@ -1308,60 +1268,78 @@ mod tests {
     }
 
     #[test]
-    fn with_none_on_the_server_the_sets_from_the_file_go_up_once_and_then_each_change() {
-        let dir = scratch("up");
-        std::fs::write(
-            dir.join("horizon-cross-one_example_9000_Cora.txt"),
-            to_text(&full_sets(), 0),
-        )
-        .unwrap();
+    fn a_servers_copy_is_taken_where_this_computer_has_no_file_and_then_removed_once() {
+        let dir = scratch("down");
         let mut bars = CrossBars::default();
+        assert!(!bars.retire_server_copy(Some(Some(SERVER_COPY))), "no one");
         bars.load_for(Some(&dir), "one.example:9000", "one.example", "Cora");
-        assert_eq!(bars.sync_server(None), None, "the module has not arrived");
-        let up = bars.sync_server(Some(None)).expect("the file's sets go up");
-        assert_eq!(decode(&up), Some((full_sets(), 0)));
-        assert_eq!(bars.sync_server(Some(None)), None, "once");
-        bars.assign(1, Some(CrossBind::Spell(9)));
-        let changed = bars.sync_server(Some(Some(&up))).expect("a change goes up");
-        assert_eq!(
-            decode(&changed).unwrap().0[PEACE][1],
-            Some(CrossBind::Spell(9))
-        );
-        assert_eq!(bars.sync_server(Some(Some(&changed))), None);
+        assert!(!bars.retire_server_copy(None), "it has not arrived");
+        assert!(bars.retire_server_copy(Some(Some(SERVER_COPY))));
+        assert_eq!((&bars.sets, bars.set), (&full_sets(), 2));
+        let file =
+            std::fs::read_to_string(dir.join("horizon-cross-one_example_9000_Cora.txt")).unwrap();
+        assert_eq!(parse(&file), (full_sets(), 2), "kept before it is removed");
+        assert!(!bars.retire_server_copy(Some(Some(SERVER_COPY))), "once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_servers_sets_win_over_the_files_and_are_copied_to_it() {
-        let dir = scratch("down");
-        std::fs::write(
-            dir.join("horizon-cross-one_example_9000_Cora.txt"),
-            "bars=2\nset=1\npeace 1 spell 5\n",
-        )
-        .unwrap();
+    fn this_computers_sets_stand_over_a_servers_copy_which_goes() {
+        let dir = scratch("own");
+        let mut before = CrossBars::default();
+        before.load_for(Some(&dir), "one.example:9000", "one.example", "Cora");
+        before.assign(0, Some(CrossBind::Spell(5)));
         let mut bars = CrossBars::default();
         bars.load_for(Some(&dir), "one.example:9000", "one.example", "Cora");
-        let server = encode(&full_sets(), 2);
-        assert_eq!(
-            bars.sync_server(Some(Some(&server))),
-            None,
-            "nothing to send back"
-        );
-        assert_eq!(bars.slot(15), Some(CrossBind::Spell(0x3E)));
-        assert_eq!(bars.set, 2);
-        let file =
-            std::fs::read_to_string(dir.join("horizon-cross-one_example_9000_Cora.txt")).unwrap();
-        assert_eq!(
-            parse(&file),
-            (full_sets(), 2),
-            "the file now holds the server's"
-        );
-        // An item no longer carried keeps its slot until the player changes it.
-        assert_eq!(bars.slot(0), Some(CrossBind::Item(ObjectId(0x8000_0042))));
-        // Clearing writes empty slots rather than nothing.
-        bars.assign(0, None);
-        let cleared = bars.sync_server(Some(Some(&server))).unwrap();
-        assert!(cleared.starts_with("dxhb2;3;,"), "{cleared}");
+        assert!(bars.retire_server_copy(Some(Some(SERVER_COPY))));
+        assert_eq!(bars.slot(0), Some(CrossBind::Spell(5)));
+        assert_eq!(bars.sets, before.sets);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_hud_asks_the_server_only_to_drop_an_older_copy_and_sends_it_no_change() {
+        let dir = scratch("hud");
+        let mut hud = Hud {
+            settings_dir: Some(dir.clone()),
+            ..Hud::default()
+        };
+        let state = GameState {
+            address: "one.example:9000".into(),
+            host: "one.example".into(),
+            name: "Cora".into(),
+            player_module_strings: Some(vec![(SERVER_PROPERTY, SERVER_COPY.to_owned())]),
+            ..GameState::default()
+        };
+        let mut out = Outcome::default();
+        hud.cross_sets(&state, &mut out);
+        assert!(matches!(
+            out.requests[..],
+            [UiRequest::RemovePlayerModuleString {
+                property: SERVER_PROPERTY
+            }]
+        ));
+        hud.cross.assign(1, Some(CrossBind::Spell(9)));
+        let mut out = Outcome::default();
+        hud.cross_sets(&state, &mut out);
+        assert!(out.requests.is_empty(), "{:?}", out.requests);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_servers_copy_stays_where_it_cannot_be_kept_and_another_clients_text_always() {
+        // With no folder to keep them in, the sets are used and left on the server.
+        let mut bars = CrossBars::default();
+        bars.load_for(None, "one.example:9000", "one.example", "Cora");
+        assert!(!bars.retire_server_copy(Some(Some(SERVER_COPY))));
+        assert_eq!(bars.sets, full_sets());
+        let dir = scratch("theirs");
+        for text in [None, Some("notepad.exe"), Some("dxhb3;1;")] {
+            let mut bars = CrossBars::default();
+            bars.load_for(Some(&dir), "one.example:9000", "one.example", "Cora");
+            bars.assign(0, Some(CrossBind::Spell(5)));
+            assert!(!bars.retire_server_copy(Some(text)), "{text:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

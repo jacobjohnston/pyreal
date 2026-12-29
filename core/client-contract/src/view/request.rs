@@ -497,13 +497,11 @@ pub enum UiRequest {
     /// Query the selected item's mana with event `0x0263`: the same handler and the same two
     /// sites, on the other side of that arm's own branch.
     QueryItemMana(ObjectId),
-    /// Set a text property at the top of the player module's gameplay-options collection, which
-    /// the server keeps for the character, and send the module to the server a few seconds after
-    /// the last such change (once the character has entered the world). `property` must be one
-    /// the property table types as text; any other is ignored.
-    SetPlayerModuleString {
+    /// Remove a text property from the top of the player module's gameplay-options collection, and
+    /// send the module to the server a few seconds later (once the character has entered the
+    /// world). A property that is not there, or is not text, is ignored.
+    RemovePlayerModuleString {
         property: u32,
-        value: String,
     },
     SetPreference(&'static str, PrefValue),
     /// **Not retail.** A chat line called for the player: play the alert's chime.

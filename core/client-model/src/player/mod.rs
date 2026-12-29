@@ -135,6 +135,8 @@ pub struct PlayerSystem {
     /// The shard was told Repeat Attacks is off while the player's own option is on, to keep dual
     /// wield repeats in the main hand; saves send the bit off too.
     pub repeat_held_off: bool,
+    /// Whether a removal left the gameplay options empty, so the next saves carry them empty.
+    gameplay_options_emptied: bool,
     /// Client-side only, not persisted. It exists so the client
     /// can grey out corpses already looted this session.
     pub opened_corpses: BTreeSet<ObjectId>,
@@ -158,6 +160,7 @@ impl PlayerSystem {
             teleport_in_progress: false,
             login_complete_sent: false,
             repeat_held_off: false,
+            gameplay_options_emptied: false,
             opened_corpses: BTreeSet::new(),
             social: Social::default(),
         }
@@ -170,6 +173,7 @@ impl PlayerSystem {
     pub fn apply_player_module(&mut self, m: &PlayerModule) -> [OptionSideEffect; 4] {
         // Keep the blob itself, not only what this crate models of it.
         self.module = Some(m.clone());
+        self.gameplay_options_emptied = false;
         self.options = Options {
             options: m.options,
             options2: m.options2,
@@ -373,9 +377,10 @@ impl PlayerSystem {
         }
         // A non-zero element count — an empty bag does not set the gate, which is not the same test as
         // `is_some()`.
+        // One this session emptied goes empty: the server keeps the old one where none is sent.
         if m.gameplay_options
             .as_ref()
-            .is_some_and(|o| !o.properties.entries.is_empty())
+            .is_some_and(|o| !o.properties.entries.is_empty() || self.gameplay_options_emptied)
         {
             flags |= f::GAMEPLAY_OPTIONS;
         } else {
@@ -602,9 +607,13 @@ impl PlayerSystem {
         true
     }
 
-    /// The player module's clear-desired-components.
+    /// The player module's clear-desired-components. Mirrors into the retained blob for
+    /// [`Self::add_shortcut`]'s reason.
     pub fn clear_desired_comps(&mut self) {
         self.desired_comps.clear();
+        if let Some(m) = self.module.as_mut() {
+            m.desired_comps = None;
+        }
     }
 
     /// Return the desired component level for `wcid`, or 0 when no entry exists.
@@ -627,6 +636,9 @@ impl PlayerSystem {
     /// The two spellings agree — `0x1389` is 5001 — and both are reproduced, here and at the panel
     /// seam, because the panel's copy is what reverts the edit box.
     ///
+    /// The level goes into the retained blob too, for [`Self::add_shortcut`]'s reason; the other
+    /// entries keep their order.
+    ///
     /// Note what this does **not** reject: `/fillcomps clear` sends `(INVALID_DID, -1)` on the wire
     /// and calls [`Self::clear_desired_comps`] instead of coming through here, so the negative
     /// sentinel never meets this guard.
@@ -635,9 +647,24 @@ impl PlayerSystem {
             return false;
         }
         self.desired_comps.insert(wcid, level);
+        if let Some(m) = self.module.as_mut() {
+            let table =
+                m.desired_comps
+                    .get_or_insert_with(|| pyreal_protocol::archive::PackedHash {
+                        table_size: DESIRED_COMPS_TABLE_SIZE,
+                        entries: Vec::new(),
+                    });
+            match table.entries.iter_mut().find(|(id, _)| *id == wcid) {
+                Some((_, kept)) => *kept = level,
+                None => table.entries.push((wcid, level)),
+            }
+        }
         true
     }
 }
+
+/// The bucket count the client makes its desired-components table with.
+const DESIRED_COMPS_TABLE_SIZE: u32 = 0x100;
 
 /// The client's inclusive upper bound, expressed by the setter as
 /// `5000 < level`. The spell-component panel writes the same bound as

@@ -131,36 +131,25 @@ impl super::PlayerSystem {
         true
     }
 
-    /// Set a `String` property at the top of the gameplay-options collection, as the float
-    /// setter does: the same retained module, the same dirty flag, nothing sent. A property the
-    /// table does not type as `String` is refused.
-    pub fn set_gameplay_option_string(
-        &mut self,
-        property: u32,
-        value: String,
-        now: ServerTime,
-    ) -> bool {
-        if pyreal_protocol::property::property_type(property)
-            != Some(pyreal_protocol::property::BasePropertyType::String)
-        {
-            return false;
-        }
-        let Some(module) = self.module.as_mut() else {
+    /// Remove a `String` property from the top of the gameplay-options collection: the other
+    /// entries keep their order, the module is dirty and nothing is sent. False when it is not
+    /// there as text.
+    pub fn remove_gameplay_option_string(&mut self, property: u32, now: ServerTime) -> bool {
+        let Some(options) = self
+            .module
+            .as_mut()
+            .and_then(|m| m.gameplay_options.as_mut())
+        else {
             return false;
         };
-        let options = module.gameplay_options.get_or_insert_with(|| {
-            pyreal_protocol::property::PackObjPropertyCollection {
-                properties: PropertyCollection::default(),
-                ..Default::default()
-            }
-        });
-        set(
-            &mut options.properties,
-            BaseProperty {
-                name: property,
-                value: Some(BasePropertyValue::String(value)),
-            },
-        );
+        let entries = &mut options.properties.entries;
+        let Some(at) = entries.iter().position(|(key, p)| {
+            *key == property && matches!(p.value, Some(BasePropertyValue::String(_)))
+        }) else {
+            return false;
+        };
+        entries.remove(at);
+        self.gameplay_options_emptied = entries.is_empty();
         self.mark_dirty(now);
         true
     }

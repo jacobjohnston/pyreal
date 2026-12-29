@@ -571,11 +571,20 @@ feedback,channel: 0x1A, text},
                     if text.is_empty() {
                         continue;
                     }
-                    if player_typed {
+                    // One that waited for the hook is in the history and read already.
+                    let line = crate::frame_hook::HeldLine { text, window };
+                    let released = self.released_typed.iter().position(|l| *l == line);
+                    let released = released.filter(|_| player_typed);
+                    if let Some(i) = released {
+                        self.released_typed.remove(i);
+                    }
+                    let text = line.text;
+                    let fresh = player_typed && released.is_none();
+                    if fresh {
                         game.chat.entries.entry(window).or_default().submit(&text);
                     }
                     // `%t` and `<t>` name the selection in what the player typed; history keeps them.
-                    let text = if player_typed {
+                    let text = if fresh {
                         let target = game.selected.and_then(|id| game.weenie(id)).map(|w| {
                             w.object_name(pyreal_client_model::weenie::NameType::Appropriate)
                         });
@@ -586,9 +595,12 @@ feedback,channel: 0x1A, text},
                     // Existing narrow-message String storage is a bijective BYTE SPELLING:
                     // cp1252::encode writes these exact bytes, even when ACP is not1252.
                     // This is NOT ACP decoding to Unicode, and must not be used for display.
-                    let Some(text) =
+                    let narrow = if released.is_some() {
+                        Some(text)
+                    } else {
                         crate::frame_hook::submitted_line(&*game.chat.text_conversion, &text)
-                    else {
+                    };
+                    let Some(text) = narrow else {
                         // Explicit unsupported host/count, not guessed ANSI bytes or Say fallback.
                         self.stats.chat_commands_refused += 1;
                         self.stats.ui_requests_handled += 1;
@@ -597,13 +609,19 @@ feedback,channel: 0x1A, text},
                     // A line the player typed whose verb an installed frame hook claims goes to
                     // the hook, before the client's own interpreter would forward it to the
                     // server as speech.
-                    if let Some(c) = player_typed
+                    if let Some(c) = fresh
                         .then(|| {
                             crate::frame_hook::claim_line(&text, &self.extension_verbs, &self.chat)
                         })
                         .flatten()
                     {
                         self.extension_typed.push(c);
+                        self.stats.ui_requests_handled += 1;
+                        continue;
+                    }
+                    if fresh && self.hold_typed {
+                        let line = crate::frame_hook::HeldLine { text, window };
+                        self.held_typed.push(line);
                         self.stats.ui_requests_handled += 1;
                         continue;
                     }
@@ -1341,12 +1359,12 @@ feedback,channel: 0x1A, text},
                 // five recorded blobs byte-identically, including the stamp. `save_to_server`
                 // re-packs the module the server sent — it is not
                 // rebuilt from this crate's model of it.
-                // An interface's own setting kept in the player module: written into the same
-                // module every other save re-packs, then sent once the edits pause.
-                UiRequest::SetPlayerModuleString { property, value } => {
+                // A text an interface kept in the player module: taken out of the same module every
+                // other save re-packs, then sent a few seconds later.
+                UiRequest::RemovePlayerModuleString { property } => {
                     if game
                         .player_system
-                        .set_gameplay_option_string(property, value, now)
+                        .remove_gameplay_option_string(property, now)
                     {
                         self.module_save_at = Some(ServerTime(now.0 + MODULE_SAVE_DELAY));
                     }
