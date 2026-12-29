@@ -6,9 +6,10 @@
 //! gives the creature's level and, when it succeeds, its maximum health, so the bar can read
 //! "118 / 190". The player's own debuffs on it come from the game's "You cast ... on ..." lines,
 //! timed by the spell's duration in the data. A line names the creature only, so a debuff goes on
-//! the one the spell was last cast at under that name, else the selection of that name. The
-//! effects the player's Dirty Fighting sets off go on the body they landed on. DreamWeave sends
-//! everyone's debuffs on the creatures about, which show in place of the player's own.
+//! the one the spell was last cast at under that name, else the selection of that name. Corrosion
+//! and Corruption fly, and show only where the one they hit is sure ([`Plates::struck`]). The effects the player's Dirty Fighting sets off go on the body they
+//! landed on. DreamWeave sends everyone's debuffs on the creatures about, which show in place of
+//! the player's own.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use pyreal_primitives::ObjectId;
 
 use crate::art::AcArt as _;
 use crate::ui::awareness::{HealthBars, Settings, PLATES_FEATURE};
-use crate::ui::game::{BlipKind, GameState, Nameplate, Relation};
+use crate::ui::game::{BlipKind, CastAt, GameState, Nameplate, Relation};
 
 /// How long one that hit the player counts as an attacker, in seconds.
 pub const ATTACKER_SECONDS: f64 = 20.0;
@@ -27,6 +28,8 @@ const BENEFICIAL: u32 = 0x4;
 pub const MOST_OVER_NAME: usize = 6;
 /// How long a spell cast at a creature waits for the game's line saying it landed, in seconds.
 const CAST_SECONDS: f64 = 20.0;
+/// How long a bolt takes at most from the cast to its hit, in seconds.
+const BOLT_SECONDS: f64 = 7.0;
 
 /// What the game's assess told of a creature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -57,6 +60,18 @@ struct SpellFacts {
     category: u32,
     duration: f64,
     beneficial: bool,
+    flies: Flies,
+}
+
+/// How a spell gets to what it lands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flies {
+    /// It lands on what it was cast at.
+    Not,
+    /// One bolt, at what it was cast at: Corrosion.
+    One,
+    /// Several bolts, spread out: Corruption.
+    Several,
 }
 
 /// What a creature's bar shows this frame.
@@ -90,8 +105,8 @@ pub struct Plates {
     /// Who hit the player, by id from a world that names them, and when.
     hit_by: Vec<(ObjectId, f64)>,
     debuffs: Vec<Debuff>,
-    /// The spells cast at creatures lately: what each went at, its name and when.
-    casts: Vec<(ObjectId, String, f64)>,
+    /// The spells cast at creatures lately, and when.
+    casts: Vec<(CastAt, f64)>,
     /// The count of casts last taken from the game state.
     cast_count: u64,
     spells: Option<Arc<HashMap<String, SpellFacts>>>,
@@ -125,6 +140,7 @@ impl Plates {
                 category,
                 duration,
                 beneficial: false,
+                flies: Flies::Not,
             };
             (name.to_owned(), f)
         });
@@ -151,14 +167,18 @@ impl Plates {
             }
         }
         self.debuffs.retain(|d| d.ends > time);
-        if let Some((n, id, name)) = &state.cast_at {
-            if *n != self.cast_count {
-                self.cast_count = *n;
-                self.casts.push((*id, name.clone(), time));
+        if let Some(cast) = &state.cast_at {
+            if cast.count != self.cast_count {
+                self.cast_count = cast.count;
+                self.casts.push((cast.clone(), time));
             }
         }
-        self.casts.retain(|(_, _, at)| time - *at < CAST_SECONDS);
+        self.casts.retain(|(_, at)| time - *at < CAST_SECONDS);
         for line in crate::ui::combat_numbers::frame_lines(state) {
+            let said = crate::ui::combat_numbers::without_timestamp(line.text.trim());
+            if let Some(name) = said.strip_suffix(" resists your spell") {
+                self.bolt_resisted(name, art);
+            }
             if let Some(r) = crate::ui::combat_numbers::read(line.chat_type, &line.text) {
                 use crate::ui::combat_numbers::{Over, Side};
                 if let (Side::Incoming, Some(Over::Named(name))) = (r.hit.side, &r.by) {
@@ -168,10 +188,19 @@ impl Plates {
             }
             if let Some((spell, name)) = cast_on(&line.text) {
                 let facts = self.spell(spell, art);
-                let on = self.cast_at(name, state);
-                if let (Some(f), Some(on)) =
-                    (facts.filter(|f| !f.beneficial && f.duration > 0.0), on)
-                {
+                let Some(f) = facts.filter(|f| !f.beneficial && f.duration > 0.0) else {
+                    continue;
+                };
+                let on = match f.flies {
+                    Flies::Not => self.cast_at(spell, name, state),
+                    flies => self.struck(spell, name, flies, state, time),
+                };
+                // Under a stronger one that shows, it does nothing: the stronger one stays.
+                let under = |on| {
+                    surpassed_by(&line.text)
+                        .is_some_and(|by| self.debuffs.iter().any(|d| d.on == on && d.spell == by))
+                };
+                if let Some(on) = on.filter(|on| !under(*on)) {
                     self.put(on, spell, f, time);
                 }
             }
@@ -212,14 +241,15 @@ impl Plates {
         });
     }
 
-    /// The creature named `name` a spell just landed on: the last one cast at by that name, else
-    /// the selection when it has that name. `None` when neither is.
-    fn cast_at(&self, name: &str, state: &GameState) -> Option<ObjectId> {
-        self.casts
-            .iter()
-            .rev()
-            .find(|(_, n, _)| n == name)
-            .map(|(id, _, _)| *id)
+    /// The creature named `name` that `spell` just landed on: the last one it was cast at by that
+    /// name, else the last one anything was, else the selection when it has that name. `None` when
+    /// none is.
+    fn cast_at(&self, spell: &str, name: &str, state: &GameState) -> Option<ObjectId> {
+        let named = || self.casts.iter().rev().filter(|(c, _)| c.name == name);
+        named()
+            .find(|(c, _)| c.spell == spell)
+            .or_else(|| named().next())
+            .map(|(c, _)| c.on)
             .or_else(|| {
                 state
                     .target
@@ -227,6 +257,58 @@ impl Plates {
                     .filter(|t| t.name == name)
                     .map(|t| t.id)
             })
+    }
+
+    /// One named `name` resisted a spell: the first bolt cast at that name is in the air no more.
+    fn bolt_resisted(&mut self, name: &str, art: &crate::art::Art) {
+        let first = (0..self.casts.len()).find(|&i| {
+            let cast = &self.casts[i].0;
+            let spell = cast.spell.clone();
+            cast.name == name
+                && self
+                    .spell(&spell, art)
+                    .is_some_and(|f| f.flies != Flies::Not)
+        });
+        if let Some(i) = first {
+            self.casts.remove(i);
+        }
+    }
+
+    /// The creature named `name` that a bolt of `spell` just hit. A bolt cast at a creature passes
+    /// through every other, so a single one hit what it was cast at; the outer bolts of a spread
+    /// hit whatever they meet, so it is known only with one of that name about. `None` where it may
+    /// have been another.
+    fn struck(
+        &mut self,
+        spell: &str,
+        name: &str,
+        flies: Flies,
+        state: &GameState,
+        time: f64,
+    ) -> Option<ObjectId> {
+        let one = |mut ids: Vec<ObjectId>| {
+            ids.sort_unstable();
+            ids.dedup();
+            <[ObjectId; 1]>::try_from(ids).ok().map(|[id]| id)
+        };
+        let aimed: Vec<ObjectId> = self
+            .casts
+            .iter()
+            .filter(|(c, at)| c.name == name && c.spell == spell && time - *at < BOLT_SECONDS)
+            .map(|(c, _)| c.on)
+            .collect();
+        let on = if flies == Flies::One && !aimed.is_empty() {
+            one(aimed)
+        } else {
+            let about = state.targets.iter().chain(&state.blips);
+            let about = about.filter(|b| b.name == name).map(|b| b.id);
+            let selected = state.target.iter().filter(|t| t.name == name);
+            one(about.chain(selected.map(|t| t.id)).chain(aimed).collect())
+        }?;
+        // The next line is another bolt's.
+        self.casts
+            .retain(|(c, _)| !(c.on == on && c.spell == spell));
+        Some(on)
     }
 
     /// The facts of the spell named `name`, from the data's spell table, read once.
@@ -409,6 +491,13 @@ fn monster(plate: &Nameplate, state: &GameState) -> bool {
     plate.kind == BlipKind::Creature && !state.pets_near.contains_key(&plate.id)
 }
 
+/// The stronger spell already there, in the game's line for one that landed under it: "You cast
+/// Corrosion V on Drudge Ravener, but it is surpassed by Corrosion VII".
+fn surpassed_by(text: &str) -> Option<&str> {
+    let (_, by) = text.trim().rsplit_once(", but it is surpassed by ")?;
+    Some(by.trim_end_matches(['.', '!']))
+}
+
 /// The spell and its target in the game's line for a spell the player cast on someone:
 /// "You cast Imperil Other VI on Drudge Ravener" and what may follow after a comma.
 #[must_use]
@@ -440,8 +529,13 @@ fn spell_facts<K: Eq + std::hash::Hash>(
                 let facts = SpellFacts {
                     icon: s.icon,
                     category: s.category,
-                    duration: s.duration.map_or(0.0, |d| d.0),
+                    duration: s.lasts().unwrap_or(0.0),
                     beneficial: s.bitfield & BENEFICIAL != 0,
+                    flies: match s.is_enchantment_bolt() {
+                        false => Flies::Not,
+                        true if s.description.starts_with("Sends a bolt ") => Flies::One,
+                        true => Flies::Several,
+                    },
                 };
                 (key(*id, &s.name), (s.name.clone(), facts))
             })
@@ -492,6 +586,7 @@ mod tests {
             category: 2,
             duration: 60.0,
             beneficial: false,
+            flies: Flies::Not,
         };
         Plates {
             spells: Some(Arc::new(HashMap::from([(
@@ -508,6 +603,16 @@ mod tests {
             name: "Drudge Ravener".into(),
             relation: Relation::Engaged,
             ..Target::default()
+        }
+    }
+
+    /// The player's `count`th cast: `spell` at the Drudge Ravener `on`.
+    fn cast(count: u64, on: u32, spell: &str) -> CastAt {
+        CastAt {
+            count,
+            on: ObjectId(on),
+            name: "Drudge Ravener".into(),
+            spell: spell.into(),
         }
     }
 
@@ -543,7 +648,7 @@ mod tests {
         let mut plates = knowing_imperil();
         let mut state = GameState {
             target: Some(drudge(7)),
-            cast_at: Some((1, ObjectId(7), "Drudge Ravener".into())),
+            cast_at: Some(cast(1, 7, "Imperil Other VI")),
             ..GameState::default()
         };
         plates.follow(&state, 1.0, &art);
@@ -558,7 +663,7 @@ mod tests {
         let mut plates = knowing_imperil();
         let mut state = GameState {
             target: Some(drudge(7)),
-            cast_at: Some((1, ObjectId(7), "Drudge Ravener".into())),
+            cast_at: Some(cast(1, 7, "Imperil Other VI")),
             ..GameState::default()
         };
         plates.follow(&state, 1.0, &art);
@@ -568,7 +673,7 @@ mod tests {
         assert_eq!(icons(&plates, &state), [1, 0]);
         // Cast at the other next, it has its own; the first keeps its.
         state.new_chat.clear();
-        state.cast_at = Some((2, ObjectId(8), "Drudge Ravener".into()));
+        state.cast_at = Some(cast(2, 8, "Imperil Other VI"));
         plates.follow(&state, 2.5, &art);
         state.new_chat = landed();
         plates.follow(&state, 2.6, &art);
@@ -593,6 +698,223 @@ mod tests {
         assert_eq!(icons(&plates, &state), [0, 0]);
     }
 
+    /// Plates that know Corrosion V and VII, Corruption V and Destructive Curse V.
+    fn knowing_void() -> Plates {
+        let facts = |category, duration, flies| SpellFacts {
+            icon: 0x0600_1234,
+            category,
+            duration,
+            beneficial: false,
+            flies,
+        };
+        Plates {
+            spells: Some(Arc::new(HashMap::from([
+                ("Corrosion V".to_owned(), facts(637, 15.0, Flies::One)),
+                ("Corrosion VII".to_owned(), facts(637, 15.0, Flies::One)),
+                ("Corruption V".to_owned(), facts(638, 30.0, Flies::Several)),
+                (
+                    "Destructive Curse V".to_owned(),
+                    facts(636, 30.0, Flies::Not),
+                ),
+            ]))),
+            ..Plates::default()
+        }
+    }
+
+    /// A world of these Drudge Raveners, 7 selected.
+    fn raveners(ids: &[u32]) -> GameState {
+        GameState {
+            target: Some(drudge(7)),
+            targets: ids
+                .iter()
+                .map(|&id| crate::ui::game::Blip {
+                    id: ObjectId(id),
+                    dx: 0.0,
+                    dy: 10.0,
+                    kind: BlipKind::Creature,
+                    colour: 0,
+                    shape: 0,
+                    name: "Drudge Ravener".into(),
+                })
+                .collect(),
+            ..GameState::default()
+        }
+    }
+
+    /// The game's lines, one frame.
+    fn say(plates: &mut Plates, state: &mut GameState, time: f64, lines: &[&str]) {
+        state.new_chat = lines
+            .iter()
+            .map(|l| ChatLine {
+                text: (*l).into(),
+                ..landed().remove(0)
+            })
+            .collect();
+        plates.follow(state, time, &crate::art::Art::empty());
+        state.new_chat.clear();
+    }
+
+    /// Each debuff on `id` at `time`, with its whole seconds left.
+    fn on(plates: &Plates, state: &GameState, id: u32, time: f64) -> Vec<(String, f64)> {
+        plates
+            .debuffs_on(ObjectId(id), state, Settings::default(), time)
+            .into_iter()
+            .map(|d| (d.spell, d.seconds.unwrap_or(-1.0).round()))
+            .collect()
+    }
+
+    #[test]
+    fn corrosion_shows_beside_destructive_curse_from_when_it_lands_until_it_ends() {
+        let mut plates = knowing_void();
+        let mut state = raveners(&[7]);
+        state.cast_at = Some(cast(1, 7, "Destructive Curse V"));
+        say(
+            &mut plates,
+            &mut state,
+            1.0,
+            &["You cast Destructive Curse V on Drudge Ravener"],
+        );
+        state.cast_at = Some(cast(2, 7, "Corrosion V"));
+        say(&mut plates, &mut state, 3.0, &[]);
+        let curse = |left| ("Destructive Curse V".to_owned(), left);
+        let corrosion = |left| ("Corrosion V".to_owned(), left);
+        // Still in the air, and nothing for one that is resisted.
+        say(
+            &mut plates,
+            &mut state,
+            5.0,
+            &["Drudge Ravener resists your spell"],
+        );
+        assert_eq!(on(&plates, &state, 7, 5.0), [curse(26.0)]);
+        state.cast_at = Some(cast(3, 7, "Corrosion V"));
+        say(&mut plates, &mut state, 6.0, &[]);
+        say(
+            &mut plates,
+            &mut state,
+            9.0,
+            &["You cast Corrosion V on Drudge Ravener"],
+        );
+        assert_eq!(on(&plates, &state, 7, 9.0), [curse(22.0), corrosion(15.0)]);
+        // Cast again before it ends, it starts anew, once.
+        state.cast_at = Some(cast(4, 7, "Corrosion V"));
+        say(&mut plates, &mut state, 16.0, &[]);
+        let again = "You cast Corrosion V on Drudge Ravener, refreshing Corrosion V";
+        say(&mut plates, &mut state, 19.0, &[again]);
+        assert_eq!(on(&plates, &state, 7, 19.0), [curse(12.0), corrosion(15.0)]);
+        say(&mut plates, &mut state, 34.1, &[]);
+        assert!(on(&plates, &state, 7, 34.1).is_empty());
+    }
+
+    #[test]
+    fn a_bolt_shows_only_where_the_one_it_hit_is_sure() {
+        // Which Raveners are about, whom it was cast at, and who shows it.
+        let (one, many) = ("Corrosion V", "Corruption V");
+        for (spell, about, aimed, shows) in [
+            (one, &[7][..], Some(7), Some(7)),
+            (many, &[7], Some(7), Some(7)),
+            // It passes through the others; the outer bolts of a spread may hit them.
+            (one, &[7, 8, 9], Some(8), Some(8)),
+            (many, &[7, 8, 9], Some(8), None),
+            // Cast at something of another name: the only Ravener about took an outer bolt.
+            (many, &[7], None, Some(7)),
+            (many, &[7, 8, 9], None, None),
+        ] {
+            let mut plates = knowing_void();
+            let mut state = raveners(about);
+            state.cast_at = Some(match aimed {
+                Some(id) => cast(1, id, spell),
+                None => CastAt {
+                    name: "Mosswart Mire".into(),
+                    ..cast(1, 5, spell)
+                },
+            });
+            say(&mut plates, &mut state, 1.0, &[]);
+            let line = format!("You cast {spell} on Drudge Ravener");
+            say(&mut plates, &mut state, 3.0, &[&line]);
+            let shown: Vec<u32> = [7, 8, 9]
+                .into_iter()
+                .filter(|id| !on(&plates, &state, *id, 3.0).is_empty())
+                .collect();
+            assert_eq!(
+                shown,
+                Vec::from_iter(shows),
+                "{spell} at {aimed:?} among {about:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn corrosion_cast_at_one_after_another_goes_on_each_and_shows_when_it_is_selected() {
+        let mut plates = knowing_void();
+        let mut state = raveners(&[7, 8]);
+        for (n, at, id) in [(1, 1.0, 7), (2, 4.0, 8)] {
+            state.cast_at = Some(cast(n, id, "Corrosion V"));
+            say(&mut plates, &mut state, at, &[]);
+            // Another spell cast at the other one does not draw it off.
+            state.cast_at = Some(cast(n + 10, 15 - id, "Destructive Curse V"));
+            say(&mut plates, &mut state, at + 1.0, &[]);
+            let line = "You cast Corrosion V on Drudge Ravener";
+            say(&mut plates, &mut state, at + 2.0, &[line]);
+        }
+        state.target = None;
+        let left = |id| on(&plates, &state, id, 6.0);
+        assert_eq!(left(7), [("Corrosion V".to_owned(), 12.0)]);
+        assert_eq!(left(8), [("Corrosion V".to_owned(), 15.0)]);
+        // Two in the air at two of one name: the line does not say which hit, unless the first
+        // was resisted.
+        for (resisted, shows) in [(false, 0), (true, 1)] {
+            let mut plates = knowing_void();
+            state.cast_at = Some(cast(1, 7, "Corrosion V"));
+            say(&mut plates, &mut state, 1.0, &[]);
+            if resisted {
+                let line = "Drudge Ravener resists your spell";
+                say(&mut plates, &mut state, 2.0, &[line]);
+            }
+            state.cast_at = Some(cast(2, 8, "Corrosion V"));
+            say(&mut plates, &mut state, 2.5, &[]);
+            let line = "You cast Corrosion V on Drudge Ravener";
+            say(&mut plates, &mut state, 4.0, &[line]);
+            assert!(on(&plates, &state, 7, 4.0).is_empty());
+            assert_eq!(on(&plates, &state, 8, 4.0).len(), shows);
+        }
+    }
+
+    #[test]
+    fn a_stronger_corrosion_takes_the_place_of_a_weaker_one_and_not_the_other_way() {
+        let mut plates = knowing_void();
+        let mut state = raveners(&[7]);
+        let mut n = 0;
+        let mut land = |plates: &mut Plates, time: f64, spell: &str, also: &str| {
+            n += 1;
+            state.cast_at = Some(cast(n, 7, spell));
+            let line = format!("You cast {spell} on Drudge Ravener{also}");
+            say(plates, &mut state, time, &[&line]);
+            on(plates, &state, 7, time)
+        };
+        // Under another player's, which no line told of, the player's own still shows.
+        let shown = land(
+            &mut plates,
+            1.0,
+            "Corrosion V",
+            ", but it is surpassed by Corrosion VII",
+        );
+        assert_eq!(shown, [("Corrosion V".to_owned(), 15.0)]);
+        let shown = land(
+            &mut plates,
+            2.0,
+            "Corrosion VII",
+            ", surpassing Corrosion V",
+        );
+        assert_eq!(shown, [("Corrosion VII".to_owned(), 15.0)]);
+        let shown = land(
+            &mut plates,
+            6.0,
+            "Corrosion V",
+            ", but it is surpassed by Corrosion VII",
+        );
+        assert_eq!(shown, [("Corrosion VII".to_owned(), 11.0)]);
+    }
+
     #[test]
     fn a_dirty_fighting_effect_shows_with_the_casts_and_none_show_with_health_bars_off() {
         use crate::ui::combat_numbers::Side;
@@ -604,7 +926,7 @@ mod tests {
         ]);
         let mut state = GameState {
             target: Some(drudge(7)),
-            cast_at: Some((1, ObjectId(7), "Drudge Ravener".into())),
+            cast_at: Some(cast(1, 7, "Imperil Other VI")),
             ..GameState::default()
         };
         plates.follow(&state, 1.0, &art);

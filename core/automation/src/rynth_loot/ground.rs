@@ -162,6 +162,12 @@ impl RynthLoot {
                     Some(_) => {}
                 },
                 Decision::Leave => self.ground.pass_over(id, now + LEFT),
+                Decision::Enough(line) => {
+                    if let Some(line) = line {
+                        self.say_once(line);
+                    }
+                    self.ground.pass_over(id, now + LEFT);
+                }
                 Decision::NotJudged => {
                     let since = *self.ground.asked.entry(id).or_insert(now);
                     if now.saturating_sub(since) >= APPRAISE_WAIT {

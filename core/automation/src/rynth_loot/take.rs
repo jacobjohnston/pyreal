@@ -43,6 +43,8 @@ pub(super) fn for_good(why: &str) -> bool {
 pub(super) enum Decision {
     Take(Kind),
     Leave,
+    /// A Keep # rule takes it and is at its count, with the line that says so where it is not said.
+    Enough(Option<String>),
     NeedsId,
     /// The client has not judged it yet.
     NotJudged,
@@ -117,7 +119,7 @@ impl RynthLoot {
              is left.",
             t.name
         ));
-        Decision::Leave
+        Decision::Enough(None)
     }
 
     /// A rare, then the player's marks, then a scroll to learn from, then a mana stone, then the
@@ -200,8 +202,13 @@ impl RynthLoot {
             }
             Verdict::KeepUpTo(n) => {
                 let key = j.count_key.clone().or(j.rule.clone()).unwrap_or_default();
-                if self.held(inv, &key) >= n {
-                    Decision::Leave
+                let have = self.held(inv, &key);
+                if have >= n {
+                    let rule = j.rule.as_deref().unwrap_or_default();
+                    Decision::Enough(Some(format!(
+                        "Keep # {rule:?} has {have} of {n} in your packs, so {} is left.",
+                        t.name
+                    )))
                 } else if self.uncounted(inv) {
                     Decision::NotJudged
                 } else {
@@ -304,6 +311,13 @@ impl RynthLoot {
                 }
                 Some(t) => match self.decide(inv, t, own, tap_from(c), now) {
                     Decision::Leave => self.processed(id),
+                    Decision::Enough(line) => {
+                        self.notes.extend(line);
+                        self.processed(id);
+                        if let Some(claim) = self.claim.as_mut() {
+                            claim.enough += 1;
+                        }
+                    }
                     Decision::NotJudged => keep_waiting = true,
                     Decision::NeedsId => match waiting.asked {
                         None => {

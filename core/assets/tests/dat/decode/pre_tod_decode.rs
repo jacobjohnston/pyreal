@@ -39,6 +39,16 @@ fn the_february_2005_xp_table_has_126_levels() {
     assert!(xp.level_xp.windows(2).all(|w| w[0] <= w[1]));
 }
 
+/// There is no Void Magic yet, nor any bolt that leaves an enchantment.
+#[test]
+fn the_february_2005_spells_have_no_void_magic() {
+    let t: SpellTable = read(&store(), 0x0E00_000E);
+    assert!(t
+        .spells
+        .values()
+        .all(|s| s.school != 5 && !s.is_enchantment_bolt()));
+}
+
 /// 3,737 spells in the later per-spell layout, with no spell sets; every component slot
 /// de-obfuscates to a component the component table has.
 #[test]

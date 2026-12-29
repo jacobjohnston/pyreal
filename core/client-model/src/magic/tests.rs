@@ -143,13 +143,13 @@ fn each_spell_cast_at_one_of_two_namesakes_records_which_one() {
         "an untargeted cast is at nothing"
     );
     world.free_hands_and_cast(&mut requests, 1, Some(ObjectId(7)));
-    assert_eq!(world.magic.cast_at, Some((1, ObjectId(7))));
-    world.free_hands_and_cast(&mut requests, 1, Some(ObjectId(8)));
-    assert_eq!(world.magic.cast_at, Some((2, ObjectId(8))));
+    assert_eq!(world.magic.cast_at, Some((1, ObjectId(7), 1)));
+    world.free_hands_and_cast(&mut requests, 2, Some(ObjectId(8)));
+    assert_eq!(world.magic.cast_at, Some((2, ObjectId(8), 2)));
     world.free_hands_and_cast(&mut requests, 1, Some(ObjectId(8)));
     assert_eq!(
         world.magic.cast_at,
-        Some((3, ObjectId(8))),
+        Some((3, ObjectId(8), 1)),
         "a recast counts anew"
     );
 }

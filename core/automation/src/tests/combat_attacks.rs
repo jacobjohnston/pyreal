@@ -1930,3 +1930,47 @@ fn no_kill_is_predicted_against_the_health_known_and_the_book_learns_from_spell_
     );
     assert!(g.handle.damage_book_to_keep().is_none(), "kept once");
 }
+
+/// A cast that brings no word is told in the log with where both bodies stood, and with where the
+/// server had one it had elsewhere; one that lands is not.
+#[test]
+fn a_cast_nothing_is_heard_of_is_logged_with_where_both_stood() {
+    let place = |x: f32| crate::Place {
+        cell: 0x00AE_0345,
+        x,
+        y: -20.0,
+        z: -12.0,
+    };
+    let mut mob = monster(1, "Drudge Skulker", 12.0);
+    mob.place = Some(place(82.0));
+    mob.in_sight = Some(true);
+    let mut f = Fight::new(wand(vec![]), vec![mob.clone()]);
+    f.character.mana = (100_000, 100_000);
+    f.world.obs.position = Some(place(70.0));
+    f.field.told.insert(1, place(82.1));
+    f.field.told_here = Some(place(66.0));
+    f.ghosts = vec![1];
+    on(&mut f);
+    f.run(60);
+    assert!(
+        logged(
+            &f,
+            "cast at Drudge Skulker (0x00000001), 12.0 meters off. The straight line was clear"
+        ),
+        "{:?}",
+        f.commands()
+    );
+    assert!(logged(
+        &f,
+        "You were at 0x00AE0345 [70.0 -20.0 -12.0] (the server last said 0x00AE0345 \
+         [66.0 -20.0 -12.0], 4.0 meters away) and the monster at 0x00AE0345 [82.0 -20.0 -12.0]."
+    ));
+    let mut f = Fight::new(wand(vec![]), vec![mob]);
+    f.character.mana = (100_000, 100_000);
+    f.world.obs.position = Some(place(70.0));
+    f.tough(1, 100_000);
+    on(&mut f);
+    f.run(200);
+    assert!(casts(&f).len() > 3, "{:?}", f.commands());
+    assert!(!logged(&f, "Nothing was heard of"));
+}

@@ -123,6 +123,9 @@ pub struct HookFrame<'a> {
     /// The other lines the player typed since the last step, in order, as they went to the game's
     /// own commands or were said.
     pub sent: &'a [String],
+    /// The lines the player typed since the last step that wait on this one. Each goes on as typed
+    /// after it, unless the hook eats it ([`Self::eat_line`]).
+    pub held: &'a [HeldLine],
     /// What the server said this frame about the player's own requests, in order.
     pub outcomes: &'a [Outcome],
     /// The world's name, as the server gave it at login, once known.
@@ -191,6 +194,8 @@ pub struct HookFrame<'a> {
     camera: Vec<(CameraKey, bool)>,
     light_floor: u32,
     sounds: Vec<HookSound>,
+    hold_typed: bool,
+    eaten: Vec<usize>,
 }
 
 /// A sound a hook asked to play once, decoded: one of the game's own or a file of a plugin's.
@@ -501,6 +506,10 @@ pub trait Places {
     fn player(&self) -> Option<pyreal_primitives::Position>;
     /// An object's last known position; `None` for one held in a container, or not placed.
     fn object(&self, id: pyreal_primitives::ObjectId) -> Option<pyreal_primitives::Position>;
+    /// Where the server last said an object, or the player, is; `None` where it cannot tell.
+    fn told(&self, _id: pyreal_primitives::ObjectId) -> Option<pyreal_primitives::Position> {
+        None
+    }
     /// Whether an object's latest movement update has it moving over the ground (stepping,
     /// running or moving to something, not standing or turning on the spot); `None` where none
     /// has come, or it cannot tell. It changes the moment the update arrives, ahead of the
@@ -755,6 +764,10 @@ impl Places for StreamPlaces<'_> {
 
     fn object(&self, id: pyreal_primitives::ObjectId) -> Option<pyreal_primitives::Position> {
         self.objects.presence(id).and_then(|p| p.position)
+    }
+
+    fn told(&self, id: pyreal_primitives::ObjectId) -> Option<pyreal_primitives::Position> {
+        self.objects.presence(id).and_then(|p| p.server_position)
     }
 
     fn moving(&self, id: pyreal_primitives::ObjectId) -> Option<bool> {
@@ -1205,6 +1218,10 @@ pub struct HookOutput {
     pub light_floor: u32,
     /// Sounds to play, in order.
     pub sounds: Vec<HookSound>,
+    /// Whether typed lines wait for the hook from now on.
+    pub hold_typed: bool,
+    /// Indices into [`HookFrame::held`] of lines that go nowhere.
+    pub eaten: Vec<usize>,
 }
 
 impl HookOutput {
@@ -1271,6 +1288,9 @@ impl<'a> HookFrame<'a> {
             camera: Vec::new(),
             light_floor: 0,
             sounds: Vec::new(),
+            held: &[],
+            hold_typed: false,
+            eaten: Vec::new(),
         }
     }
 
@@ -1466,6 +1486,24 @@ impl<'a> HookFrame<'a> {
         self.request_marks.push(mark);
     }
 
+    /// The same frame, with the typed lines that wait on it.
+    #[must_use]
+    pub fn with_held(mut self, held: &'a [HeldLine]) -> Self {
+        self.held = held;
+        self
+    }
+
+    /// Have the lines the player types wait for the next step ([`Self::held`]) while every step
+    /// asks for it. A claimed command never waits.
+    pub fn hold_typed(&mut self) {
+        self.hold_typed = true;
+    }
+
+    /// Line `i` of [`Self::held`] goes nowhere.
+    pub fn eat_line(&mut self, i: usize) {
+        self.eaten.push(i);
+    }
+
     /// Claim these command verbs from now on (replacing the claimed set). A verb the client's own
     /// command table has is never claimed.
     pub fn claim_verbs(&mut self, verbs: Vec<String>) {
@@ -1493,6 +1531,8 @@ impl<'a> HookFrame<'a> {
             camera: self.camera,
             light_floor: self.light_floor,
             sounds: self.sounds,
+            hold_typed: self.hold_typed,
+            eaten: self.eaten,
         }
     }
 
@@ -1695,6 +1735,15 @@ pub fn command_verb(line: &str) -> Option<(String, &str)> {
     };
     let verb = word.trim_end_matches(',').to_ascii_lowercase();
     (!verb.is_empty()).then_some((verb, args))
+}
+
+/// A line the player typed that waits for a hook to read it before it goes on
+/// ([`HookFrame::hold_typed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldLine {
+    pub text: String,
+    /// The chat window it was typed in.
+    pub window: u32,
 }
 
 /// Split a typed line into an extension command if its verb ([`command_verb`]) is claimed and is

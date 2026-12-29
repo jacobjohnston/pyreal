@@ -417,6 +417,13 @@ impl RynthLoot {
         let name = claim.name;
         let said = match claim.taken {
             0 if claim.crowded => None,
+            0 if claim.enough > 0 => Some(format!(
+                "Nothing in the {name} was taken. You already have enough of {} in it.",
+                match claim.enough {
+                    1 => "1 item".to_owned(),
+                    n => format!("{n} items"),
+                }
+            )),
             0 => Some(format!("Nothing in the {name} was wanted.")),
             1 => Some(format!("Took 1 item from the {name}.")),
             n => Some(format!("Took {n} items from the {name}.")),

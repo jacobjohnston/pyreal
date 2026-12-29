@@ -348,6 +348,8 @@ impl Fight {
             monsters,
             through_walls: std::collections::BTreeSet::new(),
             vulned: std::collections::BTreeSet::new(),
+            told: BTreeMap::new(),
+            told_here: None,
             selected: None,
             weapons: vec![
                 weapon(SWORD, "Jagged Sword", Arm::Melee, DamageType::Slash, true),

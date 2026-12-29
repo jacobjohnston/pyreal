@@ -155,6 +155,32 @@ fn the_spell_table_de_obfuscates_and_decrypts() {
     assert_ne!(spell_hash(b"Strength Other I"), 0);
 }
 
+/// Corrosion and Corruption have no duration in their records, as Destructive Curse has: their time
+/// is the one their descriptions say, at each of the eight levels. A bolt that says none has none.
+#[test]
+fn corrosion_and_corruption_last_as_long_as_their_descriptions_say() {
+    let bytes = store()
+        .read_portal(DataId(0x0E00_000E))
+        .expect("the spell table");
+    let table = pyreal_assets::SpellTable::decode_payload(DataId(0x0E00_000E), &bytes)
+        .expect("the spell table decodes");
+    for (ids, name, seconds, bolt) in [
+        (5337..=5344, "Destructive Curse", 30.0, false),
+        (5387..=5394, "Corrosion", 15.0, true),
+        (5395..=5402, "Corruption", 30.0, true),
+    ] {
+        for id in ids {
+            let s = &table.spells[&id];
+            assert!(s.name.contains(name), "{id} is {}", s.name);
+            assert_eq!(s.lasts(), Some(seconds), "{}", s.name);
+            assert_eq!(s.is_enchantment_bolt(), bolt, "{}", s.name);
+            assert_eq!(s.duration.is_none(), bolt, "{}", s.name);
+        }
+    }
+    let timed = table.spells.values().filter(|s| s.is_enchantment_bolt());
+    assert_eq!(timed.filter(|s| s.lasts().is_some()).count(), 16);
+}
+
 /// The shipped spell-set table: its header is one dword, 139 sets in the low 24 bits and a
 /// bucket-size index of 1 in the high 8, and each set's tiers are a plain list under a dword count.
 #[test]

@@ -141,6 +141,37 @@ pub struct SpellBase {
     pub mana_mod: i32,
 }
 
+/// The meta-spell type of a bolt that leaves an enchantment on what it hits.
+const ENCHANTMENT_PROJECTILE: u32 = 15;
+
+impl SpellBase {
+    /// Whether it flies and leaves an enchantment on what it hits, as Corrosion and Corruption do.
+    #[must_use]
+    pub const fn is_enchantment_bolt(&self) -> bool {
+        self.meta_spell_type == ENCHANTMENT_PROJECTILE
+    }
+
+    /// How long its enchantment lasts, in seconds: the record's duration, or for an enchantment
+    /// bolt, whose record has none, the time its description says ("... damage over 15 seconds."). A
+    /// damage over time's last tick may come up to five seconds later.
+    /// `None` where neither says.
+    #[must_use]
+    pub fn lasts(&self) -> Option<f64> {
+        if let Some((seconds, ..)) = self.duration {
+            return Some(seconds);
+        }
+        if !self.is_enchantment_bolt() {
+            return None;
+        }
+        let (_, said) = self.description.rsplit_once(" over ")?;
+        let (seconds, _) = said.split_once(" second")?;
+        seconds
+            .parse()
+            .ok()
+            .filter(|s: &f64| s.is_finite() && *s > 0.0)
+    }
+}
+
 /// How a spell record ends: in October 1999 after the recovery fields; from February 2005 on with
 /// the display order, the non-component target type and the per-target mana as well. A field a
 /// record does not carry reads as zero.

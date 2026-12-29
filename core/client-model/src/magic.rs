@@ -1309,8 +1309,8 @@ impl World {
         // A spell cast at an item changes what its answer says, with no message to tell.
         if let Some(t) = target {
             self.appraised_object_changed(t);
-            let serial = self.magic.cast_at.map_or(0, |(n, _)| n) + 1;
-            self.magic.cast_at = Some((serial, t));
+            let serial = self.magic.cast_at.map_or(0, |(n, ..)| n) + 1;
+            self.magic.cast_at = Some((serial, t, spell_id));
             self.magic.landing_on.push(t);
         }
         if let Some(on) = target.or(self.player) {
@@ -1670,9 +1670,10 @@ pub struct MagicState {
     pub casts_unanswered: u32,
     /// When the cast in progress was first seen being cast.
     pub cast_seen: Option<LocalTime>,
-    /// The last spell cast at something: a count of such casts, and what it was cast at. The
-    /// game's "You cast ... on ..." line names the creature only, so this tells which one.
-    pub cast_at: Option<(u64, ObjectId)>,
+    /// The last spell cast at something: a count of such casts, what it was cast at, and the
+    /// spell. The game's "You cast ... on ..." line names the creature only, so this tells which
+    /// one.
+    pub cast_at: Option<(u64, ObjectId, u32)>,
     /// What the casts not yet answered were cast at.
     pub landing_on: Vec<ObjectId>,
     /// The uses not yet ended: the item used, with itself and with what it was used on.

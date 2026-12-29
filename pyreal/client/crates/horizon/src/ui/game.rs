@@ -73,6 +73,16 @@ pub struct Target {
 /// one with no end.
 pub type SentDebuffs = std::collections::HashMap<ObjectId, Vec<(u32, Option<f64>)>>;
 
+/// A spell cast at something: a count of such casts, what it was cast at, that thing's name, and
+/// the spell's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CastAt {
+    pub count: u64,
+    pub on: ObjectId,
+    pub name: String,
+    pub spell: String,
+}
+
 /// An active enchantment, for the status row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Effect {
@@ -660,6 +670,8 @@ pub struct GameState {
     /// Each blip's description bits, which tell a vendor, a door, a corpse or a life stone apart
     /// for the radar's shapes.
     pub blip_bits: std::collections::HashMap<ObjectId, u32>,
+    /// The object under the pointer in the world, as last found, which a drop there lands on.
+    pub pointed: Option<ObjectId>,
     /// Each object's height over the player's, in metres, for the dungeon map's levels.
     pub heights: std::collections::HashMap<ObjectId, f32>,
     /// What the game's assess told of the creatures with a name over them.
@@ -685,9 +697,9 @@ pub struct GameState {
     >,
     /// The weenie class of each of [`Self::quest_givers`].
     pub quest_giver_wcids: std::collections::HashMap<ObjectId, u32>,
-    /// The last spell cast at something: a count of such casts, what it was cast at and its
-    /// name, so the health bars put a debuff on the one creature it went on.
-    pub cast_at: Option<(u64, ObjectId, String)>,
+    /// The last spell cast at something, so the health bars put a debuff on the one creature it
+    /// went on.
+    pub cast_at: Option<CastAt>,
     /// Everything about the player the pad can select, radar or not: doors, corpses, chests,
     /// people, creatures, things on the ground.
     pub targets: Vec<Blip>,
@@ -725,6 +737,9 @@ pub struct GameState {
     pub item_counts: Vec<(String, u32)>,
     /// The vendor the player is dealing with, while its window is open.
     pub shop: Option<pyreal_client_contract::view::ShopView>,
+    /// The rows of a player's own storage bought from since the character came in, each with the
+    /// item it brought.
+    pub bought: Vec<(ObjectId, ObjectId)>,
     /// The game asked for the vendor's buying tab (filling spell components).
     pub shop_buying: bool,
     /// The objects the vendor and trade windows list, as item tiles show them, for their

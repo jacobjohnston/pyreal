@@ -1074,6 +1074,18 @@ impl Looting {
             }
         }
         let why = profile.explain_rynth(world, &ch, item);
+        // How many are carried towards a Keep # rule that is at its count.
+        let full = match why.decided {
+            Decided::Rule(i) => match (profile.rules[i].action, profile.rules[i].per_day) {
+                (LootAction::KeepUpTo(n), None) => {
+                    let key = pyreal_automation::inventory::keep_key(&profile.rules[i].name, i);
+                    let have = self.counted_for(frame, &key);
+                    (i64::from(have) >= i64::from(n)).then_some(have)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
         let named = |i: usize| {
             format!(
                 "rule {} of {} \"{}\" ({})",
@@ -1084,7 +1096,13 @@ impl Looting {
             )
         };
         lines.push(match why.decided {
-            Decided::Rule(i) => format!("{file}: {} takes it.", named(i)),
+            Decided::Rule(i) => match full {
+                Some(have) => format!(
+                    "{file}: {} matches, but you carry {have}, so no more are taken.",
+                    named(i)
+                ),
+                None => format!("{file}: {} takes it.", named(i)),
+            },
             Decided::Appraise => {
                 format!("{file}: a rule needs its appraisal. Appraise it and ask again.")
             }
@@ -1114,6 +1132,25 @@ impl Looting {
             }
         }
         lines
+    }
+
+    /// How many units carried are judged to count towards the Keep # rule of the key `rule`, as of
+    /// the last inventory built.
+    fn counted_for(&self, frame: &HookFrame<'_>, rule: &str) -> u32 {
+        let Some(me) = frame.world.player else {
+            return 0;
+        };
+        std::iter::once(me)
+            .chain(frame.view.contained_containers(me).iter().copied())
+            .flat_map(|p| frame.view.container_contents(p).iter())
+            .filter(|id| {
+                self.verdicts
+                    .get(id)
+                    .is_some_and(|(_, j)| j.counts_for.iter().any(|r| r == rule))
+            })
+            .filter_map(|id| frame.world.weenie(*id))
+            .map(|w| u32::from(w.pwd.stack_size.unwrap_or(1)).max(1))
+            .sum()
     }
 
     /// The profile's verdict on `item`; for a Sell verdict, and for the Rynth looter's Salvage
@@ -1755,6 +1792,56 @@ mod tests {
             }
         }
         assert!(mismatches.is_empty(), "{mismatches:#?}");
+    }
+
+    /// `/ra loot why` says a Keep # rule at its count takes no more, and below it that it does.
+    #[test]
+    fn loot_why_says_when_a_keep_up_to_rule_is_at_its_count() {
+        use super::{HookFrame, Looting, RynthSettings};
+        use pyreal_client_model::{cmd::CommandInterp, World};
+
+        #[derive(Debug)]
+        struct Pack;
+        impl pyreal_client_contract::GameView for Pack {
+            fn player(&self) -> Option<ObjectId> {
+                Some(ObjectId(1))
+            }
+            fn container_contents(&self, id: ObjectId) -> &[ObjectId] {
+                if id == ObjectId(1) {
+                    &[ObjectId(3)]
+                } else {
+                    &[]
+                }
+            }
+        }
+
+        let mut world = World::new();
+        world.player = Some(ObjectId(1));
+        for (id, owner, stack) in [(3, 1, 4), (5, 2, 1)] {
+            let mut item = Weenie::new(ObjectId(id));
+            item.valid = true;
+            item.pwd.name = "Opal".into();
+            item.pwd.wcid = 77;
+            item.pwd.obj_type = item_type::GEM;
+            item.pwd.stack_size = Some(stack);
+            item.pwd.container_id = Some(ObjectId(owner));
+            world.tables.weenies.insert(ObjectId(id), item);
+        }
+        let table = CommandInterp::new();
+        let frame = HookFrame::new(&Pack, &world, &table, 1.0, 1.0, &[], &[]);
+        for (most, wanted) in [
+            (4, "matches, but you carry 4, so no more are taken."),
+            (5, "takes it."),
+        ] {
+            let mut loot = Looting::new();
+            let profile =
+                format!("UTL\r\n1\r\n1\r\nOpals\r\n\r\n0;10;1\r\n{most}\r\n9\r\n^Opal$\r\n1\r\n");
+            loot.set_profile("Opals.utl", Some(&profile));
+            assert!(loot.profile_error.is_none(), "{:?}", loot.profile_error);
+            let _ = loot.build(&frame);
+            let why = loot.why(&frame, &RynthSettings::default(), &[], ObjectId(5));
+            assert!(why.iter().any(|l| l.ends_with(wanted)), "{most}: {why:?}");
+        }
     }
 
     #[test]

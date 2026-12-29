@@ -204,6 +204,8 @@ struct Claim {
     wanted: BTreeMap<u32, String>,
     /// Something wanted was left on it, with a word of its own.
     crowded: bool,
+    /// Items left because their Keep # rule is at its count.
+    enough: u32,
 }
 
 impl Claim {
@@ -232,6 +234,7 @@ impl Claim {
             taken: 0,
             wanted: BTreeMap::new(),
             crowded: false,
+            enough: 0,
         }
     }
 }

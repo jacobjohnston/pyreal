@@ -906,6 +906,35 @@ fn keep_up_to_counts_the_items_that_meet_the_rule() {
 }
 
 #[test]
+fn a_corpse_left_at_a_keep_up_to_count_says_so() {
+    let mut inv = inventory(20);
+    let glyph = |id, name, to| judged(thing(id, name, to), Verdict::KeepUpTo(50), "Components");
+    let mut had = glyph(0x5000_0100, "Quill of Infliction", ME);
+    had.stack = 50;
+    if let Some(j) = had.judged.as_mut() {
+        j.counts_for = vec!["Components".to_owned()];
+    }
+    put(&mut inv, had);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![glyph(SWORD, "Glyph of Creature Enchantment", CORPSE)],
+    );
+    let mut e = errands(inv);
+    e.run(80);
+    assert!(taken(&e).is_empty());
+    let said = notes(&e);
+    for line in [
+        "Keep # \"Components\" has 50 of 50 in your packs, so Glyph of Creature Enchantment is left.",
+        "Nothing in the Corpse of Drudge (#1) was taken. You already have enough of 1 item in it.",
+    ] {
+        let times = said.iter().filter(|n| n.contains(line)).count();
+        assert_eq!(times, 1, "{line}: {said:?}");
+    }
+    assert!(!said.iter().any(|n| n.contains("was wanted")), "{said:?}");
+}
+
+#[test]
 fn keep_up_to_leaves_out_a_stack_only_the_whole_of_which_meets_the_rule() {
     let mut inv = inventory(20);
     let pricey = |id, to| judged(thing(id, "Pyreal", to), Verdict::KeepUpTo(5), "Pricey");

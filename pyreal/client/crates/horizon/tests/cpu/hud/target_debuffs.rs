@@ -1,6 +1,8 @@
 //! The player's own debuffs on the selection under the target bar: the ones its nameplate shows,
 //! with their timers, a tooltip each, in rows that fit the bar at every interface scale.
 
+use std::sync::Arc;
+
 use pyreal_client_model::chat::text_type;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::awareness::{HealthBars, Settings, PLATES_FEATURE};
@@ -445,4 +447,52 @@ fn a_world_s_debuffs_show_over_a_pet_that_has_no_bar() {
     assert_eq!((b.share, b.level, b.debuffs.len()), (None, None, 1));
     assert_eq!(bar(&h, HealthBars::Target), None, "the target's alone");
     assert_eq!(bar(&h, HealthBars::Off), None);
+}
+
+/// From the End of Retail spell table: Corrosion and Corruption show under the target bar and over
+/// the name beside Destructive Curse, with their own pictures and the time each has left. A world
+/// that sends the debuffs has them too, their time running down.
+#[test]
+#[ignore = "reads the End of Retail data: PYREAL_TEST_DAT_DIR"]
+fn corrosion_and_corruption_show_on_the_target_with_their_time_left() {
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::game::CastAt;
+    let pieces = pyreal_horizon::pieces::Pieces::built_in();
+    let art = Arc::new(pyreal_horizon::art::Art::new(Arc::new(pieces)));
+    art.set_ac_store(Arc::new(pyreal_dat::testing::open_store_or_fail()));
+    let mut h = Harness::with_built_in_art();
+    h.ui = pyreal_horizon::ui::HorizonUi::new(art, Default::default());
+    h.ui.options.scale = Some(1.0);
+    let mut state = ravener();
+    h.frame(&state);
+    let spells = ["Destructive Curse VI", "Corrosion VI", "Corruption VI"];
+    for (count, spell) in (1..).zip(spells) {
+        state.cast_at = Some(CastAt {
+            count,
+            on: RAVENER,
+            name: "Drudge Ravener".into(),
+            spell: spell.into(),
+        });
+        cast(&mut h, &mut state, &[(spell.to_owned(), 0, 0, 0.0)]);
+    }
+    let icons = [0x0600_6E5F, 0x0600_6E67, 0x0600_6E69];
+    let want: Vec<(String, u32)> = spells.map(str::to_owned).into_iter().zip(icons).collect();
+    assert_eq!(on_its_nameplate(&h, &state), want);
+    let said = tips(&mut h, &state, 3, 1.0).into_iter().flatten();
+    let said: Vec<(String, String)> = said.collect();
+    for ((name, left), (spell, seconds)) in said.iter().zip(spells.into_iter().zip([30, 15, 30])) {
+        assert_eq!(name, spell);
+        assert_eq!(left, &format!("It has {seconds} seconds left."));
+    }
+    assert_eq!(said.len(), 3);
+    state.debuff_feed = Some([(RAVENER, vec![(5392, Some(7.5))])].into());
+    h.frame(&state);
+    h.frame(&state);
+    let settings = h.ui.hud.awareness;
+    let sent =
+        h.ui.hud
+            .plates
+            .debuffs_on(RAVENER, &state, settings, h.ui.time);
+    assert_eq!(sent.len(), 1);
+    assert!((sent[0].left - 0.5).abs() < 0.01, "{}", sent[0].left);
 }

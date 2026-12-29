@@ -1303,6 +1303,12 @@ impl Fighting {
             self.aim = aim;
             self.sights.clear();
         }
+        let told = |id: ObjectId| frame.places.told(id).map(|p| place_of(&p));
+        let fought = self.watched.iter().flatten();
+        field.told = fought
+            .filter_map(|id| Some((*id, told(ObjectId(*id))?)))
+            .collect();
+        field.told_here = told(me);
         self.sight(frame, &mut field);
         let near: std::collections::BTreeSet<u32> = field.monsters.iter().map(|m| m.id).collect();
         field
@@ -3182,6 +3188,40 @@ mod tests {
             assert_eq!(hidden(false, f64::from(k) * 0.1, [None; 2]), [0_u32; 0]);
         }
         assert_eq!(hidden(true, 0.6, [Some(25), None]), [25]);
+    }
+
+    /// The field holds where the server last said the monster fought and the character are.
+    #[test]
+    fn the_field_tells_where_the_server_last_had_the_monster_fought() {
+        use pyreal_primitives::{CellId, Frame, ObjectId, Position};
+        #[derive(Debug)]
+        struct NoView;
+        impl pyreal_client_contract::GameView for NoView {}
+        struct Told;
+        impl pyreal_client_runtime::frame_hook::Places for Told {
+            fn player(&self) -> Option<Position> {
+                Some(Position::new(CellId(0x5D45_0231), Frame::default()))
+            }
+            fn object(&self, _: ObjectId) -> Option<Position> {
+                self.player()
+            }
+            fn told(&self, id: ObjectId) -> Option<Position> {
+                Some(Position::new(CellId(0x5D45_0200 + id.0), Frame::default()))
+            }
+            fn autorun(&self) -> bool {
+                false
+            }
+        }
+        let mut world = pyreal_client_model::World::new();
+        world.player = Some(ObjectId(1));
+        let table = pyreal_client_model::cmd::CommandInterp::new();
+        let frame = HookFrame::new(&NoView, &world, &table, 0.0, 0.0, &[], &[]).with_places(&Told);
+        let mut fighting = Fighting::default();
+        fighting.watch([Some(25), None]);
+        let field = fighting.build(&frame);
+        let cells: Vec<_> = field.told.iter().map(|(id, p)| (*id, p.cell)).collect();
+        assert_eq!(cells, [(25, 0x5D45_0219)]);
+        assert_eq!(field.told_here.map(|p| p.cell), Some(0x5D45_0201));
     }
 
     #[test]

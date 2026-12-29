@@ -16,7 +16,9 @@ pub mod kitting;
 pub mod pets;
 pub mod power;
 pub mod rules;
+mod script;
 pub mod swap;
+mod unheard;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -36,6 +38,7 @@ use crate::clock::Budget;
 use crate::command::Command;
 use crate::heal::Vital;
 use crate::levels::SpellLevels;
+use crate::script_spells::{Kind, ScriptSpells};
 use crate::weakness::choose;
 use crate::world::{Observation, Place};
 
@@ -413,6 +416,9 @@ pub struct Field {
     pub through_walls: BTreeSet<u32>,
     /// Those a vulnerability or Imperil was seen landing on lately, whoever cast it.
     pub vulned: BTreeSet<u32>,
+    /// Where the server last said the monsters fought are, and the character.
+    pub told: BTreeMap<u32, Place>,
+    pub told_here: Option<Place>,
     /// What the player has selected.
     pub selected: Option<u32>,
     pub weapons: Vec<Weapon>,
@@ -1461,6 +1467,8 @@ enum Sent {
     Approach(u32),
     /// A walk closer to a monster whose missiles or spells keep hitting the environment.
     Closer(u32),
+    /// A spell of a script's choosing that says nothing of the monster fought.
+    Script(u32),
     /// The attack under way cancelled.
     Cancel,
     /// The off hand emptied into the pack to make room for this item, or a weapon put away to take
@@ -1898,6 +1906,8 @@ struct State {
     /// When each cast answered since one last landed or was resisted was answered, the last step
     /// aside, and whether the next goes left.
     blank_casts: Vec<Duration>,
+    /// The attack spells on their way, for the log line on one nothing is heard of.
+    unheard: unheard::Unheard,
     resynced: Option<Duration>,
     resync_left: bool,
     /// Where the character has stood, and since when.
@@ -1960,6 +1970,10 @@ struct State {
     heading: Option<f32>,
     /// Whether the character has War Magic and Void Magic trained, where that is known.
     schools: Option<(bool, bool)>,
+    /// The scripts that choose the spells.
+    scripts: ScriptSpells,
+    /// The spell out is one a script chose.
+    script_out: bool,
     /// Whether a caster in hand is a weapon: the character has War or Void Magic, or a drain or
     /// Harm to cast.
     caster_fights: bool,
@@ -2144,6 +2158,7 @@ pub fn auto_combat<C: From<Command> + 'static>(
         stall: None,
         stall_rest: None,
         blank_casts: Vec::new(),
+        unheard: unheard::Unheard::default(),
         resynced: None,
         resync_left: false,
         stood: None,
@@ -2177,6 +2192,8 @@ pub fn auto_combat<C: From<Command> + 'static>(
         here: None,
         heading: None,
         schools: None,
+        scripts: ScriptSpells::default(),
+        script_out: false,
         caster_fights: true,
         floor_hurt: Vec::new(),
         shut_doors: Vec::new(),
@@ -2214,6 +2231,12 @@ pub struct CombatHandle {
 }
 
 impl CombatHandle {
+    /// The scripts' hold on the spells, which Auto-Heal and the client share.
+    #[must_use]
+    pub fn scripts(&self) -> ScriptSpells {
+        self.s.borrow().scripts.clone()
+    }
+
     #[must_use]
     pub fn settings(&self) -> CombatSettings {
         self.s.borrow().settings.clone()
@@ -2672,6 +2695,7 @@ impl State {
         });
         self.dual = (w.character.as_deref()).is_some_and(|c| c.skill(DUAL_WIELD).trained);
         self.caster_fights = self.schools.is_none_or(|(war, void)| war || void)
+            || self.scripts.held(Kind::Attack)
             || w.field.as_deref().is_some_and(|f| {
                 f.spells.iter().any(|sp| {
                     matches!(sp.kind, SpellKind::Drain(_) | SpellKind::Harm)
@@ -2741,6 +2765,7 @@ impl State {
             if let Some(id) = named {
                 self.ghosts.remove(&id);
                 if word {
+                    self.unheard.heard(id);
                     self.no_walks.remove(&id);
                     self.silent.remove(&id);
                     self.stepped_up.remove(&id);
@@ -2756,6 +2781,8 @@ impl State {
                 }
             }
         }
+        self.details
+            .extend(self.unheard.due(w.field.as_deref(), now));
         // A monster turned from as killed that is hit, resists or evades after is alive: a target
         // again at once (a killing blow sends no damage line).
         for e in &w.combat {
@@ -4066,6 +4093,10 @@ impl State {
         let Some((war, void)) = self.schools else {
             return true;
         };
+        // A script picks from any school.
+        if !war && !void && self.scripts.held(Kind::Attack) {
+            return true;
+        }
         let nether = w.damage & DamageType::Nether.mask() != 0;
         let other = DamageType::ELEMENTS
             .iter()
@@ -5597,6 +5628,19 @@ impl State {
                     .filter(|w| fighting(w) || (mage && w.arm == Arm::Caster && !w.off_hand))
                     .find(|w| w.name.eq_ignore_ascii_case(n.trim()))
             })
+            // A script that picks the spells makes a mage of anyone whose list names a caster
+            // and no other weapon.
+            .or_else(|| {
+                let script = !mage && self.scripts.held(Kind::Attack);
+                let casters = field
+                    .weapons
+                    .iter()
+                    .filter(|w| w.arm == Arm::Caster && !w.off_hand);
+                casters.filter(|_| script).find(|w| {
+                    let mut listed = self.settings.weapons.iter();
+                    listed.any(|n| w.name.eq_ignore_ascii_case(n.trim()))
+                })
+            })
             .or_else(|| field.held().filter(fighting))
             .or_else(|| {
                 self.put_back
@@ -6681,6 +6725,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         s.watch_idle(view.world, view.now);
         s.ammo_see(view.world, view.now);
         s.kits_see(view.world, view.now);
+        s.scripts_see(view.world.field.as_ref());
     }
 
     // The healing pet's heal is read with Auto-Combat off too, as RynthAi's Pets tab reads it
@@ -6691,6 +6736,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         s.care_see(view.world, view.now);
         s.ammo_see(view.world, view.now);
         s.kits_see(view.world, view.now);
+        s.scripts.no_fight();
     }
 
     // An attack the server runs on past the range or repeats into a wall is let go of first,
@@ -7835,6 +7881,9 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 s.nothing_to_cast.insert(m.id, now + RETAKE_AFTER);
                 return Step::Done("debuffed".into());
             }
+            if let Some(step) = s.script_attack(&m, &field, c, now) {
+                return step;
+            }
             let Some(plan) = s.choose_attack(&m, &rule, &field, c, here, damage) else {
                 // With its arc walled and no other spell for it, it is looked at again soon.
                 let open = Monster {
@@ -7910,6 +7959,9 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 spell: sp.id,
                 ring,
             });
+            if !ring {
+                s.unheard.sent(&m, &sp.name);
+            }
             s.attack_sent = Some(now);
             s.fought = held.as_ref().map(|w| (w.id, w.name.clone()));
             s.last_debuff = None;
@@ -8004,12 +8056,19 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         let now = view.now;
         let mut s = self.s.borrow_mut();
         let sent = s.sent.take();
+        if std::mem::take(&mut s.script_out) {
+            s.scripts.settled(Kind::Attack, answer);
+        }
         // It goes again once the player or the activity it gave way to is done.
         if answer.gave_way() {
             return After::More;
         }
         let field = view.world.field.clone().unwrap_or_default();
         let stuck = *answer == Answer::Failed(LET_GO.into());
+        if matches!(sent, Some(Sent::Bolt { ring: false, .. })) {
+            let went = *answer == Answer::Done;
+            s.unheard.answered(went, &field, view.world.position, now);
+        }
         // The time an attack spent in flight before its answer is the server running the
         // character in: not time the monster went unhurt. Silence (no answer at all) still is.
         if let Some(at) = s.attack_sent.take() {
@@ -8265,6 +8324,12 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             }
             // A fizzle, a busy character or no answer in time says nothing of the monster.
             (Some(Sent::Attack(_) | Sent::Bolt { .. }), _) if answer.is_soft() => After::More,
+            (Some(Sent::Script(spell)), Answer::Failed(_))
+                if answer.code() == Some(NO_COMPONENTS) =>
+            {
+                s.no_components.insert(spell, now + NO_COMPONENTS_FOR);
+                After::More
+            }
             (Some(Sent::Bolt { spell, .. }), Answer::Failed(_))
                 if answer.code() == Some(NO_COMPONENTS) =>
             {
