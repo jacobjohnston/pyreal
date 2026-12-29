@@ -1654,6 +1654,7 @@ impl<S: Shell> App<S> {
         use pyreal_client_contract::disconnect as text;
         use pyreal_client_contract::pregame::DisconnectNotice;
         use pyreal_client_net::client_session::{DisconnectReason, SessionEvent, SessionState};
+        use pyreal_transport::conn::NetErrorCode;
         let (notice, id) = match e {
             // Send the character-error notice for this code. A code with no token is the
             // switch's `default:` arm and never shows the screen.
@@ -1661,6 +1662,17 @@ impl<S: Shell> App<S> {
                 Some(id) => (DisconnectNotice::CharacterError(*code), id.to_string()),
                 None => return,
             },
+            // This client's own: a server that named the client's version as it closed the link.
+            SessionEvent::StateChanged(SessionState::Disconnected(
+                DisconnectReason::ServerDied,
+            )) if self.link.as_ref().and_then(|l| l.net.late_refusal())
+                == Some(NetErrorCode::NetVersionMismatch) =>
+            {
+                (
+                    DisconnectNotice::Net(NetErrorCode::NetVersionMismatch.id_string().to_owned()),
+                    text::FILES_REFUSED.to_owned(),
+                )
+            }
             // The session independently decides both the 110-second world-entry timeout and the
             // 40-second heartbeat gap.
             SessionEvent::StateChanged(SessionState::Disconnected(

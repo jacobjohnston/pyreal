@@ -314,6 +314,7 @@ mod tests {
             status_url: None,
             imported: false,
             wire: None,
+            list_id: None,
         }];
         let v = dir.view(&mine, serverlist::MAX_AGE_SECS);
         let added: Vec<_> = v

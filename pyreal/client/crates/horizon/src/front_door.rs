@@ -59,16 +59,58 @@ pub struct DirectoryView {
 /// The data files the client plays with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DatsView {
-    /// The folder of the four later files.
-    pub modern: Option<String>,
-    /// The folder of the February 2005 `portal.dat` and `cell.dat`, when one was chosen.
-    pub classic: Option<String>,
-    /// The folder of the 1999 `portal.dat` and `cell.dat`, when one was chosen.
-    pub original: Option<String>,
+    /// The folder they are looked for in, with the folders inside it.
+    pub folder: Option<String>,
     /// Whether the later files are there and read.
     pub ready: bool,
-    /// What is wrong with the folders, in words.
-    pub problem: Option<String>,
+    /// The folders and data files read so far, while the folder is being scanned.
+    pub scanning: Option<(usize, usize)>,
+    /// Whether a scan has ended this run, and whether its time ran out.
+    pub scanned: bool,
+    pub late: bool,
+    /// Each set of files, in the order of [`DatsFolder::ALL`].
+    pub sets: [DatsRow; 4],
+}
+
+impl DatsView {
+    /// Whether the set was found.
+    #[must_use]
+    pub fn has(&self, folder: DatsFolder) -> bool {
+        self.sets[folder as usize].mark.found()
+    }
+}
+
+/// One set of data files on the checklist.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DatsRow {
+    pub mark: DatsMark,
+    /// Where its files are, from the folder scanned.
+    pub place: Option<String>,
+    /// What there is to say of them.
+    pub note: Option<String>,
+}
+
+/// How a set of data files stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DatsMark {
+    /// Not looked for yet.
+    #[default]
+    Unknown,
+    Looking,
+    Checking,
+    Found,
+    /// Found, with contents that are not the released files'.
+    Modified,
+    /// Found, in a version its servers don't use.
+    WrongVersion,
+    Missing,
+}
+
+impl DatsMark {
+    #[must_use]
+    pub fn found(self) -> bool {
+        matches!(self, Self::Found | Self::Modified | Self::WrongVersion)
+    }
 }
 
 /// A newer Pyreal the host found, shown on the world list.
@@ -220,17 +262,12 @@ pub enum FrontDoorRequest {
         slug: String,
         account: String,
     },
-    /// Play with the data files in these folders: the later set's, the 2005 pair's and the 1999
-    /// pair's (empty for none).
-    SetDats {
-        modern: String,
-        classic: String,
-        original: String,
+    /// Look for the data files in this folder and the folders inside it, and play with them.
+    ScanDats {
+        folder: String,
     },
-    /// Pick a folder with the system's picker.
-    BrowseDats {
-        folder: DatsFolder,
-    },
+    /// Pick that folder with the system's picker.
+    BrowseDats,
     /// End the session and go back to the world list.
     LogOut,
     /// Fly through the files in one of the data files' folders, with no server.
@@ -276,13 +313,24 @@ pub struct ReconnectBox {
     pub try_now: bool,
 }
 
-/// One of the data files' folders.
+/// One of the sets of data files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatsFolder {
     /// The later files, from Throne of Destiny on.
     Modern,
     /// The February 2005 `portal.dat` and `cell.dat`.
     Classic,
+    /// ClassicDereth's February 2005 files, in the later layout.
+    ClassicDereth,
     /// The 1999 `portal.dat` and `cell.dat`.
     Original,
+}
+
+impl DatsFolder {
+    pub const ALL: [DatsFolder; 4] = [
+        DatsFolder::Modern,
+        DatsFolder::Classic,
+        DatsFolder::ClassicDereth,
+        DatsFolder::Original,
+    ];
 }

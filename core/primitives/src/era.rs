@@ -116,6 +116,19 @@ impl EraId {
         })
     }
 
+    /// Whether Pyreal plays files with these iterations: an era's set, or a listed world's own
+    /// ([`CLASSICDERETH_DATS`]).
+    #[must_use]
+    pub fn plays_dats(
+        container: crate::ContainerEra,
+        portal: Option<u32>,
+        cell: Option<u32>,
+        local: Option<u32>,
+    ) -> bool {
+        Self::of_dats(container, portal, cell, local).is_some()
+            || CLASSICDERETH_DATS.admits(container, portal, cell)
+    }
+
     /// How much experience wins back a point of vitae in the era.
     #[must_use]
     pub const fn vitae_recovery(self) -> VitaeRecovery {
@@ -125,6 +138,15 @@ impl EraId {
         }
     }
 }
+
+/// ClassicDereth's files: February 2005 in the later layout, with the end of retail's portal count
+/// and a cell of its own. Its servers compare no local file.
+pub const CLASSICDERETH_DATS: ExpectedDats = ExpectedDats {
+    container: crate::ContainerEra::Modern,
+    portal: Some((2072, 2072)),
+    cell: Some((4, 4)),
+    local: None,
+};
 
 /// The February 2005 skill table's 36: the old weapon skills without Sling, none from 2010 on.
 pub const INFILTRATION_SKILLS: [u32; 36] = [
@@ -992,6 +1014,15 @@ mod tests {
         );
         assert_eq!(of(Classic, Some(102), Some(67), None), Some(EraId::Launch));
         assert_eq!(of(Classic, Some(105), Some(67), None), None);
+        let plays = EraId::plays_dats;
+        assert_eq!(
+            of(Modern, Some(2072), Some(4), Some(994)),
+            None,
+            "ClassicDereth's are no era's set"
+        );
+        assert!(plays(Modern, Some(2072), Some(4), Some(994)));
+        assert!(plays(Modern, Some(2072), Some(982), Some(994)));
+        assert!(!plays(Modern, Some(2072), Some(5), Some(994)));
     }
 
     #[test]

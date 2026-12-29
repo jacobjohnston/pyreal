@@ -309,25 +309,27 @@ impl DatSet {
 pub fn scan_classic_dir(dir: &Path) -> Vec<DatFileState> {
     CLASSIC_FILES
         .iter()
-        .filter_map(|&(role, name)| {
-            let path = dir.join(name);
-            let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
-            let (iterations, error) = reading(role, ContainerEra::Classic, read_dat(&path));
-            Some(DatFileState {
-                role,
-                file_name: name.to_owned(),
-                size: meta.len(),
-                modified: meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs()),
-                read_only: meta.permissions().readonly(),
-                iterations,
-                error,
-            })
-        })
+        .filter_map(|&(role, name)| read_file(&dir.join(name), role, ContainerEra::Classic))
         .collect()
+}
+
+/// The file at `path`, read as the `role` file of the layout `era`; `None` when it is not there.
+pub(crate) fn read_file(path: &Path, role: DatRole, era: ContainerEra) -> Option<DatFileState> {
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let (iterations, error) = reading(role, era, read_dat(path));
+    Some(DatFileState {
+        role,
+        file_name: path.file_name()?.to_string_lossy().into_owned(),
+        size: meta.len(),
+        modified: meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs()),
+        read_only: meta.permissions().readonly(),
+        iterations,
+        error,
+    })
 }
 
 /// Whether a Classic set's files are the whole pair.
@@ -460,21 +462,16 @@ pub fn check_folder_over(
     id: &str,
     previous: &[DatFileState],
 ) -> Result<DatSet, String> {
-    if !path.is_dir() {
-        return Err(format!("{} is not a folder.", path.display()));
-    }
-    let files = if kind.is_pair() {
-        scan_classic_dir(path)
-    } else {
-        scan_files(path, previous)
-    };
-    if let Some(bad) = files.iter().find_map(|f| {
-        f.error
-            .as_ref()
-            .map(|e| format!("{} could not be read ({e}).", f.file_name))
-    }) {
-        return Err(bad);
-    }
+    set_of(kind, path, id, read_folder(kind, path, previous)?)
+}
+
+/// [`check_folder`] over the folder's `files`, already read.
+pub(crate) fn set_of(
+    kind: SetKind,
+    path: &Path,
+    id: &str,
+    files: Vec<DatFileState>,
+) -> Result<DatSet, String> {
     let needed: Vec<&str> = if kind.is_pair() {
         CLASSIC_FILES.iter().map(|(_, n)| *n).collect()
     } else {
@@ -483,37 +480,19 @@ pub fn check_folder_over(
             .map(|r| r.file_name())
             .collect()
     };
-    let missing: Vec<&str> = needed
-        .into_iter()
-        .filter(|n| !files.iter().any(|f| f.file_name.eq_ignore_ascii_case(n)))
-        .collect();
-    if !missing.is_empty() {
-        return Err(format!(
-            "{} is missing {}.",
-            path.display(),
-            missing.join(", ")
-        ));
-    }
-    let it = |role: DatRole| {
-        files
-            .iter()
-            .find(|f| f.role == role)
-            .and_then(|f| f.iterations)
-    };
+    whole_files(path, &files, &needed)?;
     let (container, local) = if kind.is_pair() {
         (ContainerEra::Classic, None)
     } else {
-        (ContainerEra::Modern, it(DatRole::Local))
+        (ContainerEra::Modern, count(&files, DatRole::Local))
     };
-    let (portal, cell) = (it(DatRole::Portal), it(DatRole::Cell));
+    let (portal, cell) = (count(&files, DatRole::Portal), count(&files, DatRole::Cell));
     if pyreal_primitives::EraId::of_dats(container, portal, cell, local).is_none() {
-        let n = |v: Option<u32>| v.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
-        return Err(format!(
-            "Unsupported data files in {} (portal {}, cell {}). Select End of Retail, February \
-             2005 or 1999 Retail CD files.",
-            path.display(),
-            n(portal),
-            n(cell)
+        return Err(unsupported(
+            path,
+            portal,
+            cell,
+            "Select End of Retail, February 2005 or 1999 Retail CD files.",
         ));
     }
     let kind = if kind.is_pair() {
@@ -530,6 +509,110 @@ pub fn check_folder_over(
         last_patched_by_server: None,
         created_by_launcher: false,
     })
+}
+
+/// The id of the ClassicDereth set.
+pub const CLASSICDERETH_SET: &str = "classicdereth";
+
+/// The ClassicDereth set in the folder `path`, checked. Its download has no local file, so a
+/// folder without one is given a copy of the End of Retail folder `later`'s.
+///
+/// # Errors
+/// What is missing or does not read, in words for the player.
+pub fn check_classicdereth(path: &Path, later: &Path) -> Result<DatSet, String> {
+    let mut set = classicdereth_of(path, read_folder(SetKind::Modern, path, &[])?)?;
+    let local = DatRole::Local.file_name();
+    if set.file(DatRole::Local).is_none() {
+        std::fs::copy(later.join(local), path.join(local)).map_err(|e| {
+            format!(
+                "Copy {local} from your End of Retail folder into {} ({e}).",
+                path.display()
+            )
+        })?;
+        set.files = scan_files(path, &set.files);
+    }
+    Ok(set)
+}
+
+/// The ClassicDereth set the folder's `files` make, already read, with or without a local file.
+pub(crate) fn classicdereth_of(path: &Path, files: Vec<DatFileState>) -> Result<DatSet, String> {
+    let needed = [DatRole::Portal.file_name(), DatRole::Cell.file_name()];
+    whole_files(path, &files, &needed)?;
+    let (portal, cell) = (count(&files, DatRole::Portal), count(&files, DatRole::Cell));
+    if !pyreal_primitives::era::CLASSICDERETH_DATS.admits(ContainerEra::Modern, portal, cell) {
+        return Err(unsupported(
+            path,
+            portal,
+            cell,
+            "Select the ClassicDereth files.",
+        ));
+    }
+    Ok(DatSet {
+        id: CLASSICDERETH_SET.to_owned(),
+        path: path.to_path_buf(),
+        kind: SetKind::Modern,
+        origin: DatOrigin::Unassigned,
+        files,
+        last_patched_by_server: None,
+        created_by_launcher: false,
+    })
+}
+
+/// The files of a set of `kind` there are in the folder `path`, each one read.
+fn read_folder(
+    kind: SetKind,
+    path: &Path,
+    previous: &[DatFileState],
+) -> Result<Vec<DatFileState>, String> {
+    if !path.is_dir() {
+        return Err(format!("{} is not a folder.", path.display()));
+    }
+    Ok(if kind.is_pair() {
+        scan_classic_dir(path)
+    } else {
+        scan_files(path, previous)
+    })
+}
+
+/// Whether the `files` of the folder `path` all read, and the `needed` ones are all there.
+fn whole_files(path: &Path, files: &[DatFileState], needed: &[&str]) -> Result<(), String> {
+    if let Some(bad) = files.iter().find_map(|f| {
+        f.error
+            .as_ref()
+            .map(|e| format!("{} could not be read ({e}).", f.file_name))
+    }) {
+        return Err(bad);
+    }
+    let missing: Vec<&str> = needed
+        .iter()
+        .copied()
+        .filter(|n| !files.iter().any(|f| f.file_name.eq_ignore_ascii_case(n)))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "{} is missing {}.",
+            path.display(),
+            missing.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn count(files: &[DatFileState], role: DatRole) -> Option<u32> {
+    files
+        .iter()
+        .find(|f| f.role == role)
+        .and_then(|f| f.iterations)
+}
+
+fn unsupported(path: &Path, portal: Option<u32>, cell: Option<u32>, select: &str) -> String {
+    let n = |v: Option<u32>| v.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+    format!(
+        "Unsupported data files in {} (portal {}, cell {}). {select}",
+        path.display(),
+        n(portal),
+        n(cell)
+    )
 }
 
 #[cfg(test)]
@@ -578,6 +661,42 @@ pub(crate) mod tests {
         assert!(pair(105, 67).is_err(), "the October 31, 1999 portal");
         assert!(pair(2020, 1536).is_err(), "September 2004");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// ClassicDereth's folder is its own set: refused as the End of Retail one, and given the End
+    /// of Retail local file when its download left that out.
+    #[test]
+    fn a_classicdereth_folder_is_taken_as_its_own_set_with_the_later_local_file() {
+        let (d, eor_dir) = (tmp("classicdereth"), tmp("classicdereth-eor"));
+        fake_set(&eor_dir, Iterations::END_OF_RETAIL);
+        let own = Iterations {
+            portal: Some(2072),
+            cell: Some(4),
+            ..Iterations::default()
+        };
+        fake_set(&d, own);
+        assert_eq!(
+            crate::known::known("394c58d0-885d-466b-b17f-d7e0b96fe3e2").map(|k| k.expected),
+            Some(own),
+            "Seedsow's"
+        );
+        let set = check_classicdereth(&d, &eor_dir).unwrap();
+        assert_eq!(set.iterations().label(), "2072/4/994/-");
+        assert_eq!(set.origin, DatOrigin::Unassigned);
+        assert!(
+            check_classicdereth(&d, Path::new("/nowhere")).is_ok(),
+            "kept"
+        );
+        let e = check_folder(SetKind::Modern, &d, "eor").unwrap_err();
+        assert!(e.contains("(portal 2072, cell 4)"), "{e}");
+        let e = check_classicdereth(&eor_dir, &eor_dir).unwrap_err();
+        assert!(e.contains("Select the ClassicDereth files"), "{e}");
+        std::fs::remove_file(d.join(DatRole::Local.file_name())).unwrap();
+        let e = check_classicdereth(&d, Path::new("/nowhere")).unwrap_err();
+        assert!(e.contains("Copy client_local_English.dat"), "{e}");
+        for d in [d, eor_dir] {
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]

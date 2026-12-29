@@ -20,6 +20,7 @@
 //! | [`eras`] | the eras and systems a world can play; a world that does not say plays the end of retail |
 //! | [`dat`] | a dat's iteration number, read straight off disk in a few small reads |
 //! | [`datset`] | a Modern set (the four later dats, identified by iterations) or a Classic one (`portal.dat` and `cell.dat`) |
+//! | [`scan`] | finding those sets in one folder and the folders inside it |
 //! | [`choices`] | which dat sets a world may be played with |
 //! | [`launch`] | the [`LaunchPlan`] the client starts a session from, in process |
 //! | [`state`] | the player's worlds, accounts, dat sets and per-world choices, and the old launcher's file |
@@ -43,6 +44,7 @@ pub mod launch;
 pub mod patch_notes;
 pub mod plugins;
 pub mod reconnect;
+pub mod scan;
 pub mod serverlist;
 pub mod several;
 pub mod state;

@@ -13,6 +13,11 @@ pub const STRING_TABLE_ENUM: u32 = 0x1000_0002;
 /// The one string of the UI flow's server-died notice.
 pub const SERVER_DIED_STRING_ID: &str = "ID_NetErr_ConnectionLost";
 
+/// The notice for a server that refused the client's version once the login was over: a GDLE
+/// server's answer to other data files than its own. Retail shows a lost connection.
+pub const FILES_REFUSED: &str = "The server closed the connection because your data files don't \
+                                 match its own.";
+
 // -------------------------------------------------------------------------------------------
 // The two messages this screen shows that are **not** in any string table.
 // -------------------------------------------------------------------------------------------

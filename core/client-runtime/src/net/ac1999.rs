@@ -96,6 +96,7 @@ impl ClientNetwork {
             last_connect_ack: None,
             pending: Vec::new(),
             error: None,
+            late_refusal: None,
             rejected: 0,
             trace: crate::trace::net(),
             connected_pending: false,

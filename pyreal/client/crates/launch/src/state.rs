@@ -103,6 +103,10 @@ pub struct CustomWorld {
     /// it is asked once. Forgotten when the address changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wire: Option<String>,
+    /// The community list's id for it ([`World::list_id`]), which [`crate::known`] knows a world
+    /// that runs a client of its own by. Forgotten when the address changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_id: Option<String>,
 }
 
 impl CustomWorld {
@@ -123,6 +127,7 @@ impl CustomWorld {
             transport: None,
         });
         w.wire.clone_from(&self.wire);
+        w.list_id.clone_from(&self.list_id);
         crate::known::apply(&mut w);
         w
     }
@@ -224,6 +229,9 @@ pub struct LauncherState {
     pub schema: u32,
     #[serde(default)]
     pub dat_sets: Vec<DatSet>,
+    /// The folder the data files are looked for in, with the folders inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dat_folder: Option<PathBuf>,
     #[serde(default)]
     pub accounts: Vec<Account>,
     /// The player's worlds, in the order they are listed.
@@ -253,6 +261,7 @@ impl Default for LauncherState {
         Self {
             schema: SCHEMA,
             dat_sets: Vec::new(),
+            dat_folder: None,
             accounts: Vec::new(),
             worlds: Vec::new(),
             last_custom: 0,
@@ -293,9 +302,10 @@ pub struct Unread {
 }
 
 /// The state file's parts, by their keys, each read on its own when the whole does not read.
-pub const PARTS: [&str; 9] = [
+pub const PARTS: [&str; 10] = [
     "schema",
     "dat_sets",
+    "dat_folder",
     "accounts",
     "worlds",
     "world_prefs",
@@ -312,6 +322,7 @@ pub fn part_name(part: &str) -> &'static str {
     match part {
         "schema" => "the file's version",
         "dat_sets" => "your data files",
+        "dat_folder" => "your data files folder",
         "accounts" => "your accounts",
         "worlds" => "your worlds",
         "world_prefs" => "each world's last choices",
@@ -462,6 +473,7 @@ impl LauncherState {
             &mut reset,
         );
         take(parts, "settings", &mut s.settings, &mut reset);
+        take(parts, "dat_folder", &mut s.dat_folder, &mut reset);
         take(parts, "last_world", &mut s.last_world, &mut reset);
         take(parts, "last_custom", &mut s.last_custom, &mut reset);
         (s, reset)
@@ -529,6 +541,12 @@ impl LauncherState {
         }
         set.origin = DatOrigin::Shared;
         self.dat_sets.push(set);
+    }
+
+    /// Keep `set` in place of the one kept under its id; `None` forgets the one under `id`.
+    pub fn keep_set(&mut self, id: &str, set: Option<DatSet>) {
+        self.dat_sets.retain(|s| s.id != id);
+        self.dat_sets.extend(set);
     }
 
     pub fn accounts_for<'a>(&'a self, slug: &'a str) -> impl Iterator<Item = &'a Account> + 'a {
@@ -621,6 +639,7 @@ impl LauncherState {
             status_url: None,
             imported: false,
             wire: None,
+            list_id: None,
         });
         Ok(slug)
     }
@@ -652,6 +671,7 @@ impl LauncherState {
         };
         if !w.host.eq_ignore_ascii_case(&host) || w.port != port {
             w.wire = None;
+            w.list_id = None;
         }
         w.host = host;
         w.port = port;
@@ -685,8 +705,32 @@ impl LauncherState {
             status_url: listed.status_url.clone(),
             imported: false,
             wire: listed.wire.clone(),
+            list_id: listed.list_id.clone(),
         });
         Ok(slug)
+    }
+
+    /// Give the world kept under `slug` the list id of the world in `listed` at its address, when
+    /// it has none: one added by hand, or by a version that did not keep it. Whether it took one.
+    pub fn take_list_id<'a>(
+        &mut self,
+        slug: &str,
+        listed: impl IntoIterator<Item = &'a World>,
+    ) -> bool {
+        let Some(w) = self
+            .worlds
+            .iter_mut()
+            .find(|w| w.slug == slug && w.list_id.is_none())
+        else {
+            return false;
+        };
+        w.list_id = listed.into_iter().find_map(|l| {
+            let ep = l.endpoint.as_ref()?;
+            (ep.port == w.port && ep.address.eq_ignore_ascii_case(&w.host))
+                .then(|| l.list_id.clone())
+                .flatten()
+        });
+        w.list_id.is_some()
     }
 
     /// Move the world kept under `slug` one place up the list (`up`) or down it. False when there
@@ -880,6 +924,7 @@ pub fn import_launcher(dir: &Path) -> Option<(LauncherState, Imported)> {
                     status_url: w.status_url.clone(),
                     imported: true,
                     wire: None,
+                    list_id: w.list_id.clone(),
                 })
             });
         match found {
@@ -1363,5 +1408,38 @@ mod tests {
         assert_eq!(s.add_listed_world(&listed).unwrap(), "custom-1");
         listed.endpoint = None;
         assert_eq!(s.add_listed_world(&listed), Err(CustomWorldError::NoHost));
+    }
+
+    /// A world that runs a client of its own is still known once it is on the player's list: kept
+    /// with its list id, given it from the list when an older version left it out, and no longer
+    /// known at another address.
+    #[test]
+    fn a_world_with_a_client_of_its_own_stays_known_on_the_players_list() {
+        let mut listed = World::new("seedsow", "Seedsow");
+        listed.list_id = Some("394C58D0-885D-466B-B17F-D7E0B96FE3E2".into());
+        listed.endpoint = Some(Endpoint {
+            address: "seedsow.example".into(),
+            port: 9060,
+            transport: None,
+        });
+        crate::known::apply(&mut listed);
+        let profile = |s: &LauncherState| s.world("seedsow").unwrap().to_world().world_profile;
+        let mut s = LauncherState::default();
+        s.add_listed_world(&listed).unwrap();
+        assert_eq!(profile(&s).as_deref(), Some("classicdereth"));
+        let text = serde_json::to_string(&s).unwrap();
+        let back: LauncherState = serde_json::from_str(&text).unwrap();
+        assert_eq!(profile(&back).as_deref(), Some("classicdereth"));
+
+        s.worlds[0].list_id = None;
+        assert_eq!(profile(&s), None);
+        assert!(!s.take_list_id("seedsow", &[World::new("other", "Other")]));
+        assert!(s.take_list_id("seedsow", &[listed.clone()]));
+        assert_eq!(profile(&s).as_deref(), Some("classicdereth"));
+        assert!(!s.take_list_id("seedsow", &[listed]), "it has one");
+
+        s.edit_custom_world("seedsow", "Seedsow", "home.example", "9060")
+            .unwrap();
+        assert_eq!(profile(&s), None);
     }
 }

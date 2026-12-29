@@ -38,7 +38,7 @@ pub(crate) fn view(accounts: Vec<KeptAccount>) -> FrontDoorView {
         }],
         last_world: Some("local".into()),
         dats: DatsView {
-            modern: Some("/dats".into()),
+            folder: Some("/dats".into()),
             ready: true,
             ..DatsView::default()
         },

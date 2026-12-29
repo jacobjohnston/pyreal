@@ -11,8 +11,8 @@
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::front_door::{
-    CharacterRow, DatsFolder, DatsView, FrontDoorRequest, FrontDoorView, KeptAccount, ListedRow,
-    UpdateNotice, WorldRow,
+    CharacterRow, DatsFolder, DatsMark, DatsView, FrontDoorRequest, FrontDoorView, KeptAccount,
+    ListedRow, UpdateNotice, WorldRow,
 };
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
@@ -26,10 +26,8 @@ const PASSWORD: u32 = 102;
 const NAME: u32 = 103;
 const HOST: u32 = 104;
 const PORT: u32 = 105;
-const MODERN: u32 = 106;
-const CLASSIC: u32 = 107;
+const DATS: u32 = 106;
 const SOURCE: u32 = 108;
-const ORIGINAL: u32 = 109;
 const SEARCH: u32 = 110;
 
 /// What the password box holds while the password kept for the account stands in it: never the
@@ -129,13 +127,11 @@ pub struct Worlds {
     focus: u32,
     form: Option<WorldForm>,
     removing: Option<(String, String)>,
-    /// The data files' panel, shown on request; its fields, and the host's folders they were
-    /// last filled from (none to fill them again).
-    dats_open: bool,
-    modern: String,
-    classic: String,
-    original: String,
-    dats_filled: Option<[Option<String>; 3]>,
+    /// The data files' panel, shown on request; its folder field, and the host's folder it was
+    /// last filled from (none to fill it again).
+    pub dats_open: bool,
+    dats_folder: String,
+    dats_filled: Option<Option<String>>,
     scroll: f32,
     /// The art packs' library, while the host offers it: under the data files.
     pub art_packs: Option<crate::art_packs::ArtPacksView>,
@@ -258,10 +254,10 @@ fn explore_eras(dats: &DatsView) -> Vec<(&'static str, DatsFolder)> {
         return Vec::new();
     }
     let mut eras = vec![("End of Retail", DatsFolder::Modern)];
-    if dats.classic.is_some() {
+    if dats.has(DatsFolder::Classic) {
         eras.push(("2005", DatsFolder::Classic));
     }
-    if dats.original.is_some() {
+    if dats.has(DatsFolder::Original) {
         eras.push(("1999", DatsFolder::Original));
     }
     if eras.len() == 1 {
@@ -540,6 +536,12 @@ impl Worlds {
         if kit::button(p, ctx, col(1.0), "Data Files", !modal) {
             self.dats_open = true;
             self.dats_filled = None;
+            // The checklist is filled in the first time it is opened.
+            if let (Some(folder), false) = (&view.dats.folder, view.dats.scanned) {
+                requests.push(FrontDoorRequest::ScanDats {
+                    folder: folder.clone(),
+                });
+            }
         }
         if kit::button(
             p,
@@ -1273,7 +1275,7 @@ impl Worlds {
         self.several_drawn = drawn;
     }
 
-    /// The data files: the End of Retail folder, the two older ones (optional), and what is wrong.
+    /// The data files: their folder, how its scan goes, and the checklist of what is in it.
     fn data_files(
         &mut self,
         p: &mut Painter<'_>,
@@ -1283,34 +1285,25 @@ impl Worlds {
     ) {
         let k = p.scale;
         let (sw, sh) = p.screen;
+        let dats = &view.dats;
         let packs = self.art_packs.clone();
         let head = TextStyle::new(Family::Heading, 22.0, ctx.colours.heading()).edge(0xFF00_0000);
-        let label = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(0xFF00_0000);
         let dim = TextStyle::new(Family::Body, 14.0, 0xFFC8_D8E8).edge(0xFF00_0000);
-        let warn = TextStyle::new(Family::Body, 14.0, 0xFFFF_C46A).edge(0xFF00_0000);
-        let tag = TextStyle::new(Family::Body, 13.0, 0xFFA0_A8B0).edge(0xFF00_0000);
         // The text is wrapped first, so the panel is sized to hold it.
         let fw = (640.0 - 32.0) * k;
-        let intro = p.wrap(
-            &dim,
-            "Choose the End of Retail folder containing client_portal.dat. For 2005 servers, also \
-             select the February 2005 folder. For 1999 servers, also select the 1999 Retail CD \
-             folder.",
-            fw,
-        );
-        let problem = view
-            .dats
-            .problem
-            .as_ref()
-            .filter(|_| !view.dats.ready)
-            .map(|t| p.wrap(&warn, t, fw))
-            .unwrap_or_default();
-        let rows_top = 46.0 + lines_tall(intro.len()) + 22.0;
-        let packs_top = rows_top + 212.0 + lines_tall(problem.len().max(1)) + 14.0;
+        let intro = p.wrap(&dim, DATS_INTRO, fw);
+        let (status, colour) = dats_status(dats);
+        let status_style = TextStyle::new(Family::Body, 14.0, colour).edge(0xFF00_0000);
+        let status = p.wrap(&status_style, &status, fw);
+        let field_top = 46.0 + lines_tall(intro.len()) + 10.0;
+        let status_top = field_top + 28.0 + 10.0;
+        let rows_top = status_top + lines_tall(status.len().max(1)) + 10.0;
+        let rows_tall: f32 = dats.sets.iter().map(|s| dats_row_tall(s) + 3.0).sum();
+        let packs_top = rows_top + rows_tall + 10.0;
         let extra = packs
             .as_ref()
             .map_or(0.0, |v| art_pack_library_tall(p, v, fw));
-        let h = packs_top + 76.0 + extra;
+        let h = packs_top + 52.0 + extra;
         let r = Rect::new(
             sw / 2.0 - 320.0 * k,
             sh / 2.0 - h / 2.0 * k,
@@ -1323,102 +1316,245 @@ impl Worlds {
         for (i, line) in intro.iter().enumerate() {
             p.text(&dim, x, r.y + (46.0 + lines_tall(i)) * k, line);
         }
-        let browse_w = if view.can_browse { 100.0 * k } else { 0.0 };
-        let field_w = fw - browse_w - if view.can_browse { 10.0 * k } else { 0.0 };
-        let rows = [
-            (
-                "End of Retail",
-                "Required",
-                r.y + rows_top * k,
-                MODERN,
-                DatsFolder::Modern,
-            ),
-            (
-                "February 2005",
-                "Optional",
-                r.y + (rows_top + 70.0) * k,
-                CLASSIC,
-                DatsFolder::Classic,
-            ),
-            (
-                "1999 Retail CD",
-                "Optional",
-                r.y + (rows_top + 140.0) * k,
-                ORIGINAL,
-                DatsFolder::Original,
-            ),
-        ];
-        let mut enter = false;
-        for (name, need, y, id, folder) in rows {
-            p.text(&label, x, y, name);
-            let field = Rect::new(x, y + 20.0 * k, field_w, 28.0 * k);
-            p.text_in(&tag, Rect::new(x, y, field_w, 18.0 * k), Align::Right, need);
-            let text = match folder {
-                DatsFolder::Modern => &mut self.modern,
-                DatsFolder::Classic => &mut self.classic,
-                DatsFolder::Original => &mut self.original,
-            };
-            enter |=
-                kit::text_box_holding(p, ctx, field, text, &mut self.focus, id, Align::Left, 1024);
-            if view.can_browse {
-                let b = Rect::new(field.right() + 10.0 * k, field.y, browse_w, 28.0 * k);
-                if kit::button(p, ctx, b, "Browse...", true) {
-                    requests.push(FrontDoorRequest::BrowseDats { folder });
-                }
+        let scanning = dats.scanning.is_some();
+        let browse_w = if view.can_browse { 110.0 * k } else { 0.0 };
+        let field = Rect::new(x, r.y + field_top * k, fw - browse_w, 28.0 * k);
+        let enter = kit::text_box_holding(
+            p,
+            ctx,
+            field,
+            &mut self.dats_folder,
+            &mut self.focus,
+            DATS,
+            Align::Left,
+            1024,
+        );
+        if view.can_browse {
+            let b = Rect::new(
+                field.right() + 10.0 * k,
+                field.y,
+                browse_w - 10.0 * k,
+                field.h,
+            );
+            if kit::button(p, ctx, b, "Browse...", !scanning) {
+                self.dats_open = true;
+                requests.push(FrontDoorRequest::BrowseDats);
             }
         }
-        for (i, line) in problem.iter().enumerate() {
-            p.text(&warn, x, r.y + (rows_top + 212.0 + lines_tall(i)) * k, line);
+        for (i, line) in status.iter().enumerate() {
+            let at = Rect::new(x, r.y + (status_top + lines_tall(i)) * k, fw, 18.0 * k);
+            if scanning && i == 0 {
+                kit::busy_text_in(p, &status_style, at, Align::Left, ctx.time, line);
+            } else {
+                p.text(&status_style, at.x, at.y, line);
+            }
+        }
+        let mut y = r.y + rows_top * k;
+        let mut cut = None;
+        for (folder, set) in DatsFolder::ALL.into_iter().zip(&dats.sets) {
+            let row = Rect::new(x, y, fw, dats_row_tall(set) * k);
+            if let Some(whole) = dats_row(p, ctx, row, folder, set, scanning) {
+                cut = Some((dats_set_name(folder), whole));
+            }
+            y += row.h + 3.0 * k;
         }
         if let Some(packs) = &packs {
             let at = Rect::new(x, r.y + packs_top * k, fw, extra * k);
             self.art_pack_library(p, ctx, packs, at);
         }
-        // One button: the folders taken if they changed, and the screen closed.
-        let done = Rect::new(
-            r.right() - 156.0 * k,
-            r.bottom() - 50.0 * k,
-            140.0 * k,
-            32.0 * k,
-        );
-        if view.dats.ready {
+        let foot = r.bottom() - 44.0 * k;
+        let rescan = Rect::new(x, foot, 140.0 * k, 32.0 * k);
+        let done = Rect::new(r.right() - 156.0 * k, foot, 140.0 * k, 32.0 * k);
+        let typed = self.dats_folder.trim();
+        let new = typed != dats.folder.as_deref().unwrap_or_default();
+        if dats.ready && !scanning {
             ctx.input.nav.cancel(done);
         }
-        if kit::button(p, ctx, done, "Done", !self.modern.trim().is_empty()) || enter {
-            let changed = self.modern != view.dats.modern.clone().unwrap_or_default()
-                || self.classic != view.dats.classic.clone().unwrap_or_default()
-                || self.original != view.dats.original.clone().unwrap_or_default();
-            if changed || !view.dats.ready {
-                requests.push(FrontDoorRequest::SetDats {
-                    modern: self.modern.clone(),
-                    classic: self.classic.clone(),
-                    original: self.original.clone(),
-                });
-            }
+        let can_scan = !typed.is_empty() && !scanning;
+        let again = kit::button(p, ctx, rescan, "Rescan", can_scan);
+        let close = kit::button(
+            p,
+            ctx,
+            done,
+            "Done",
+            !scanning && (dats.ready || new && !typed.is_empty()),
+        );
+        // A folder typed is scanned before the screen closes.
+        if (again || enter || close && new) && can_scan {
+            requests.push(FrontDoorRequest::ScanDats {
+                folder: typed.to_owned(),
+            });
+            self.dats_open = true;
+        } else if close {
             self.dats_open = false;
             self.dats_filled = None;
             self.focus = 0;
         }
+        if let Some((name, whole)) = cut {
+            kit::tooltip(p, ctx, name, &whole);
+        }
     }
 }
 
+/// What the Data Files screen asks for.
+const DATS_INTRO: &str =
+    "Choose the folder that holds your Asheron's Call data files. Pyreal will \
+                          scan subfolders for all supported files.";
+
+const GOOD: u32 = 0xFF9F_E08A;
+const WARN: u32 = 0xFFFF_C46A;
+/// Something needed that is not there.
+const UNMET: u32 = 0xFFFF_6A5A;
+const SECONDARY: u32 = 0xFF98_A4B0;
+
+fn dats_set_name(folder: DatsFolder) -> &'static str {
+    match folder {
+        DatsFolder::Modern => "End of Retail",
+        DatsFolder::Classic => "February 2005",
+        DatsFolder::ClassicDereth => "February 2005 (ClassicDereth)",
+        DatsFolder::Original => "1999 Retail CD",
+    }
+}
+
+/// The line over the checklist, and its color.
+fn dats_status(dats: &DatsView) -> (String, u32) {
+    const PLAIN: u32 = 0xFFC8_D8E8;
+    let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    if let Some((folders, files)) = dats.scanning {
+        let (folders, files) = (count(folders, "folder"), count(files, "data file"));
+        return (format!("Scanning... {folders}, {files}"), 0xFFFF_FFFF);
+    }
+    if dats.folder.is_none() {
+        return ("Choose a folder to begin.".to_owned(), WARN);
+    }
+    let found = dats.sets.iter().filter(|s| s.mark.found()).count();
+    let odd = dats
+        .sets
+        .iter()
+        .filter(|s| matches!(s.mark, DatsMark::Modified | DatsMark::WrongVersion))
+        .count();
+    let all = dats.sets.len();
+    if dats.late && found < all {
+        let text =
+            "Stopped after 5 seconds. Choose a folder closer to your data files to find the \
+                    rest.";
+        return (text.to_owned(), WARN);
+    }
+    if !dats.has(DatsFolder::Modern) {
+        let text = "The End of Retail files were not found. Pyreal needs them to play.";
+        return (text.to_owned(), WARN);
+    }
+    let text = match (found == all, odd) {
+        (true, 0) => return (format!("Found all {all} sets of data files."), GOOD),
+        (false, 0) => {
+            return (
+                format!(
+                    "Found {found} of {all} sets. The rest are only needed for their own servers."
+                ),
+                PLAIN,
+            )
+        }
+        (_, 1) => format!("Found {found} of {all} sets. 1 needs your attention."),
+        (_, n) => format!("Found {found} of {all} sets. {n} need your attention."),
+    };
+    (text, WARN)
+}
+
+/// The height of a set's row, unscaled: its name, what it is for, where it is and what there is to
+/// say of it.
+fn dats_row_tall(set: &crate::front_door::DatsRow) -> f32 {
+    let more = |t: &Option<String>| if t.is_some() { 16.0 } else { 0.0 };
+    45.0 + more(&set.place) + more(&set.note)
+}
+
+/// A set's row across `r`: a check mark, dimmed until the set is found. The lines cut short to fit,
+/// whole, while the pointer is over the row.
+fn dats_row(
+    p: &mut Painter<'_>,
+    ctx: &Ctx<'_>,
+    r: Rect,
+    folder: DatsFolder,
+    set: &crate::front_door::DatsRow,
+    scanning: bool,
+) -> Option<Vec<String>> {
+    let k = p.scale;
+    let style =
+        |points: f32, colour: u32| TextStyle::new(Family::Body, points, colour).edge(0xFF00_0000);
+    p.fill(r, 0x4010_1820);
+    let found = set.mark.found();
+    let side = (20.0 * k).round();
+    let mark = Rect::new(
+        (r.x + 10.0 * k).round(),
+        (r.y + 5.0 * k).round(),
+        side,
+        side,
+    );
+    if let Some(check) = p.piece("control.check") {
+        // Gold when found, else grayed.
+        let tint = if found { 0xFFFF_FFFF } else { 0xA0A8_C4FF };
+        p.sprite(&check, mark, tint);
+    }
+    let x = mark.right() + 10.0 * k;
+    let right = r.right() - 10.0 * k;
+    let (word, colour) = match set.mark {
+        DatsMark::Unknown => ("", SECONDARY),
+        DatsMark::Looking => ("Looking...", SECONDARY),
+        DatsMark::Checking => ("Checking...", 0xFFFF_FFFF),
+        DatsMark::Found => ("Found", GOOD),
+        DatsMark::Modified => ("Modified", WARN),
+        DatsMark::WrongVersion => ("Wrong version", WARN),
+        DatsMark::Missing => ("Not found", SECONDARY),
+    };
+    let label = style(14.0, if found { 0xFFFF_FFFF } else { 0xFFB0_B8C0 });
+    p.text(&label, x, r.y + 4.0 * k, dats_set_name(folder));
+    let top = Rect::new(x, r.y + 4.0 * k, right - x, 18.0 * k);
+    p.text_in(&style(13.0, colour), top, Align::Right, word);
+    let use_line = style(13.0, 0xFFC8_D8E8);
+    let mut at = x;
+    let used = match folder {
+        DatsFolder::Modern => {
+            let unmet = !found && !scanning;
+            let need = if unmet { style(13.0, UNMET) } else { use_line };
+            p.text(&need, at, r.y + 22.0 * k, "Required.");
+            at += p.measure(&need, "Required. ");
+            "Used by most servers."
+        }
+        DatsFolder::Classic => "For many 2005, pre-Throne of Destiny servers.",
+        DatsFolder::ClassicDereth => "For Seedsow and Snowreap.",
+        DatsFolder::Original => "For 1999, pre-Dark Majesty servers.",
+    };
+    p.text(&use_line, at, r.y + 22.0 * k, used);
+    let mut y = r.y + 40.0 * k;
+    let mut cut = false;
+    for (text, style) in [
+        (&set.place, style(11.5, SECONDARY)),
+        (&set.note, style(12.0, WARN)),
+    ] {
+        if let Some(text) = text {
+            let line = p.fit(&style, text, right - x);
+            cut |= line != *text;
+            p.text(&style, x, y, &line);
+            y += 16.0 * k;
+        }
+    }
+    (cut && ctx.input.hover(&r)).then(|| {
+        [&set.place, &set.note]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    })
+}
+
 impl Worlds {
-    /// Fill the folder fields from the host's folders when they changed, or when asked to. A
-    /// folder picked with Browse reaches the view a frame after the request.
-    fn fill_dats(&mut self, dats: &crate::front_door::DatsView) {
-        let now = [
-            dats.modern.clone(),
-            dats.classic.clone(),
-            dats.original.clone(),
-        ];
-        if self.dats_filled.as_ref() == Some(&now) {
+    /// Fill the folder field from the host's folder when it changed, or when asked to. A folder
+    /// picked with Browse reaches the view a frame after the request.
+    fn fill_dats(&mut self, dats: &DatsView) {
+        if self.dats_filled.as_ref() == Some(&dats.folder) {
             return;
         }
-        let text = |d: &Option<String>| d.clone().unwrap_or_default();
-        self.modern = text(&now[0]);
-        self.classic = text(&now[1]);
-        self.original = text(&now[2]);
-        self.dats_filled = Some(now);
+        self.dats_folder = dats.folder.clone().unwrap_or_default();
+        self.dats_filled = Some(dats.folder.clone());
     }
 
     /// The art packs' library across `r`: each pack, its size and a button taking it out, and the
@@ -2085,14 +2221,14 @@ mod explore_tests {
         };
         let mut dats = DatsView::default();
         assert!(names(&dats).is_empty(), "no files, no panel");
-        dats.original = Some("1999".into());
+        dats.sets[DatsFolder::Original as usize].mark = DatsMark::Found;
         assert!(names(&dats).is_empty(), "nothing without the later files");
-        dats.original = None;
+        dats.sets[DatsFolder::Original as usize].mark = DatsMark::Missing;
         dats.ready = true;
         assert_eq!(names(&dats), ["Explore"]);
-        dats.original = Some("1999".into());
+        dats.sets[DatsFolder::Original as usize].mark = DatsMark::Found;
         assert_eq!(names(&dats), ["End of Retail", "1999"]);
-        dats.classic = Some("2005".into());
+        dats.sets[DatsFolder::Classic as usize].mark = DatsMark::Modified;
         assert_eq!(names(&dats), ["End of Retail", "2005", "1999"]);
     }
 }
@@ -2101,13 +2237,17 @@ mod explore_tests {
 mod data_files_tests {
     use super::*;
     use crate::art_packs::{ArtPackRow, ArtPacksView};
-    use crate::front_door::DatsView;
+    use crate::front_door::{DatsRow, DatsView};
 
-    const WARN: u32 = 0xFFFF_C46A;
     const DIM: u32 = 0xFFC8_D8E8;
 
     /// The glyphs of the Data Files panel drawn on a `screen` at `scale`, as (colour, place).
-    fn drawn(scale: f32, screen: (f32, f32), status: &str) -> Vec<(u32, Rect)> {
+    fn drawn(
+        scale: f32,
+        screen: (f32, f32),
+        dats: DatsView,
+        packs: Option<ArtPacksView>,
+    ) -> Vec<(u32, Rect)> {
         let art = crate::art::Art::new(std::sync::Arc::new(crate::pieces::Pieces::built_in()));
         let colours = crate::ui::colours::Colours::default();
         let mut list = crate::draw::DrawList::default();
@@ -2135,62 +2275,120 @@ mod data_files_tests {
             pad_family: pyreal_input::pad::PadFamily::default(),
         };
         let view = FrontDoorView {
-            dats: DatsView {
-                problem: Some("Choose the End of Retail folder to play.".into()),
-                ..DatsView::default()
-            },
+            dats,
             can_browse: true,
             ..FrontDoorView::default()
         };
         let mut w = Worlds {
-            art_packs: Some(ArtPacksView {
-                packs: vec![ArtPackRow {
-                    path: "/packs/a".into(),
-                    name: "A pack with a name long enough to reach the Remove button and past it"
-                        .into(),
-                    bytes: 1 << 30,
-                    problem: Some("no manifest".into()),
-                }],
-                status: Some(status.into()),
-                can_browse: true,
-                ..ArtPacksView::default()
-            }),
+            art_packs: packs,
             ..Worlds::default()
         };
         w.data_files(&mut p, &mut ctx, &view, &mut Vec::new());
         list.quads.iter().map(|q| (q.colour, q.dst)).collect()
     }
 
-    /// The panel's warning and status lines wrap inside it, at any scale, however long, and the
-    /// art packs' lines sit below the warning's.
+    /// Every set found, each with a place and a note too long for a line.
+    fn crowded() -> DatsView {
+        let row = DatsRow {
+            mark: DatsMark::Modified,
+            place: Some("a folder with a long name/".repeat(12)),
+            note: Some("These files have been changed. ".repeat(8)),
+        };
+        DatsView {
+            folder: Some("/games".into()),
+            ready: true,
+            scanned: true,
+            sets: [row.clone(), row.clone(), row.clone(), row],
+            ..DatsView::default()
+        }
+    }
+
+    /// The panel stays on the screen and its lines inside it at any scale, however long, with the
+    /// art packs under the checklist and without.
     #[test]
-    fn the_data_files_text_wraps_inside_the_panel() {
-        let status = format!(
-            "The file could not be opened (the file at {} is not an art pack).",
-            "/Users/someone/Library/Application_Support/Pyreal/packs/remastered_textures_v2.zip"
-        );
+    fn the_data_files_text_stays_inside_the_panel() {
+        let packs = ArtPacksView {
+            packs: vec![ArtPackRow {
+                path: "/packs/a".into(),
+                name: "A pack with a name long enough to reach the Remove button and past it"
+                    .into(),
+                bytes: 1 << 30,
+                problem: Some("no manifest".into()),
+            }],
+            status: Some(format!(
+                "The file could not be opened (the file at {} is not an art pack).",
+                "/Users/someone/Library/Application_Support/Pyreal/packs/remastered_textures.zip"
+            )),
+            can_browse: true,
+            ..ArtPacksView::default()
+        };
         for (scale, screen) in [
             (1.0, (1280.0, 800.0)),
             (0.73, (1280.0, 800.0)),
             (1.5, (1920.0, 1080.0)),
         ] {
-            let quads = drawn(scale, screen, &status);
-            let right = screen.0 / 2.0 + (320.0 - 16.0) * scale + 1.0;
-            let warn: Vec<Rect> = quads.iter().filter(|q| q.0 == WARN).map(|q| q.1).collect();
-            let dim: Vec<Rect> = quads.iter().filter(|q| q.0 == DIM).map(|q| q.1).collect();
-            assert!(!warn.is_empty() && !dim.is_empty(), "{scale}: drawn");
-            for g in warn.iter().chain(&dim) {
-                assert!(g.right() <= right, "{scale}: a glyph at {g:?} past {right}");
-            }
-            let top = warn.iter().map(|g| g.y).fold(f32::MAX, f32::min);
-            let bottom = warn.iter().map(|g| g.bottom()).fold(0.0, f32::max);
-            for g in &dim {
+            for packs in [None, Some(packs.clone())] {
+                let quads = drawn(scale, screen, crowded(), packs);
+                let (top, bottom) = quads.iter().fold((f32::MAX, 0.0_f32), |(t, b), q| {
+                    (t.min(q.1.y), b.max(q.1.bottom()))
+                });
                 assert!(
-                    g.bottom() <= top || g.y >= bottom,
-                    "{scale}: a line at {g:?} overlaps the warning, {top} to {bottom}"
+                    top >= 0.0 && bottom <= screen.1,
+                    "{scale}: {top} to {bottom}"
                 );
+                let right = screen.0 / 2.0 + (320.0 - 16.0) * scale + 1.0;
+                for tone in [WARN, DIM, SECONDARY] {
+                    let mut glyphs = quads.iter().filter(|q| q.0 == tone).peekable();
+                    assert!(glyphs.peek().is_some(), "{scale}: drawn");
+                    for (_, g) in glyphs {
+                        assert!(g.right() <= right, "{scale}: a glyph at {g:?} past {right}");
+                    }
+                }
             }
         }
+    }
+
+    /// Required is red only while the End of Retail files are not found and no scan is looking.
+    #[test]
+    fn required_is_red_until_it_is_met() {
+        let red = |dats: DatsView| {
+            drawn(1.0, (1280.0, 800.0), dats, None)
+                .iter()
+                .any(|q| q.0 == UNMET)
+        };
+        let mut dats = DatsView::default();
+        assert!(red(dats.clone()));
+        dats.scanning = Some((3, 1));
+        assert!(!red(dats.clone()));
+        dats.scanning = None;
+        dats.sets[0].mark = DatsMark::Missing;
+        assert!(red(dats.clone()));
+        dats.sets[0].mark = DatsMark::Found;
+        assert!(!red(dats));
+    }
+
+    #[test]
+    fn the_status_line_says_how_the_scan_went() {
+        let mut dats = DatsView::default();
+        let says = |d: &DatsView| dats_status(d).0;
+        assert_eq!(says(&dats), "Choose a folder to begin.");
+        dats.folder = Some("/games".into());
+        dats.scanning = Some((1, 10));
+        assert_eq!(says(&dats), "Scanning... 1 folder, 10 data files");
+        dats.scanning = None;
+        dats.late = true;
+        assert!(says(&dats).starts_with("Stopped after 5 seconds."));
+        dats.late = false;
+        assert!(says(&dats).starts_with("The End of Retail files were not found."));
+        dats.sets[0].mark = DatsMark::Found;
+        assert!(says(&dats).starts_with("Found 1 of 4 sets. The rest are"));
+        dats.sets[2].mark = DatsMark::WrongVersion;
+        assert_eq!(says(&dats), "Found 2 of 4 sets. 1 needs your attention.");
+        for s in &mut dats.sets {
+            s.mark = DatsMark::Found;
+        }
+        dats.late = true;
+        assert_eq!(says(&dats), "Found all 4 sets of data files.");
     }
 }
 
@@ -2218,49 +2416,23 @@ mod saved_password_tests {
     }
 
     /// A folder picked with Browse shows in its field, though the view that first follows the
-    /// request still holds the folders from before.
+    /// request still holds the folder from before.
     #[test]
     fn a_picked_folder_shows_in_its_field_the_first_time() {
-        use crate::front_door::DatsView;
-        let before = DatsView {
-            modern: Some("/eor".into()),
+        let of = |folder: &str| DatsView {
+            folder: Some(folder.into()),
             ..DatsView::default()
         };
         let mut w = Worlds::default();
-        w.fill_dats(&before);
-        w.original = "/typed".into();
-        w.fill_dats(&before);
+        w.fill_dats(&of("/before"));
+        w.dats_folder = "/typed".into();
+        w.fill_dats(&of("/before"));
         assert_eq!(
-            w.original, "/typed",
-            "typing is kept while the host's folders stand"
+            w.dats_folder, "/typed",
+            "typing is kept while the host's folder stands"
         );
-        for picked in [
-            DatsView {
-                original: Some("/1999".into()),
-                ..before.clone()
-            },
-            DatsView {
-                classic: Some("/2005".into()),
-                ..before.clone()
-            },
-            DatsView {
-                modern: Some("/later".into()),
-                ..before.clone()
-            },
-        ] {
-            let mut w = Worlds::default();
-            w.fill_dats(&before);
-            w.fill_dats(&before);
-            w.fill_dats(&picked);
-            assert_eq!(
-                [w.modern, w.classic, w.original],
-                [
-                    picked.modern.clone().unwrap_or_default(),
-                    picked.classic.clone().unwrap_or_default(),
-                    picked.original.clone().unwrap_or_default()
-                ]
-            );
-        }
+        w.fill_dats(&of("/picked"));
+        assert_eq!(w.dats_folder, "/picked");
     }
 
     #[test]

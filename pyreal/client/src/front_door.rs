@@ -17,17 +17,20 @@
 //! driver.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pyreal_client_runtime::app::SessionStart;
 use pyreal_horizon::clients::{ClientsRequest, ClientsView};
 use pyreal_horizon::front_door::{
-    CharacterRow, DatsFolder, DatsView, FrontDoorRequest, FrontDoorView, KeptAccount, SeveralView,
-    WorldRow,
+    CharacterRow, DatsFolder, DatsMark, DatsRow, DatsView, FrontDoorRequest, FrontDoorView,
+    KeptAccount, SeveralView, WorldRow,
 };
 use pyreal_launch::choices::MissingSet;
 use pyreal_launch::datset::{
-    check_folder, check_folder_over, DatFileState, DatOrigin, DatSet, SetKind,
+    check_classicdereth, check_folder, check_folder_over, DatFileState, DatOrigin, DatSet, SetKind,
+    CLASSICDERETH_SET,
 };
+use pyreal_launch::scan::{self, Match, Release, Scan};
 use pyreal_launch::several::{SavedCharacter, WorldRule};
 use pyreal_launch::state::{Account, LauncherState, Loaded};
 use pyreal_launch::vault::Vault;
@@ -71,6 +74,9 @@ pub struct FrontDoor {
     /// The later data files' folder as [`Self::view`] last read it, which it reads again only
     /// where a file changed in size or time: the view is made every frame.
     checked: std::cell::RefCell<Option<(PathBuf, Vec<DatFileState>)>>,
+    /// The scan of the data files' folder under way, and the last one that ended this run.
+    scanning: Option<Arc<Mutex<Scan>>>,
+    scanned: Option<Scan>,
     /// worlds.json was there and could not be read: nothing is saved over it this session.
     keep_file: bool,
     /// The list of known worlds.
@@ -196,6 +202,11 @@ impl FrontDoor {
                 save = true;
             }
         }
+        // Folders chosen one by one, before there was a single one, share the closest they can.
+        if state.dat_folder.is_none() {
+            state.dat_folder = scan::common_folder(&sets_in_use(&state));
+            save |= state.dat_folder.is_some();
+        }
         let me = Self {
             dir: dir.to_path_buf(),
             state,
@@ -206,6 +217,8 @@ impl FrontDoor {
             asking: std::collections::BTreeMap::new(),
             waiting: None,
             checked: std::cell::RefCell::new(None),
+            scanning: None,
+            scanned: None,
             keep_file,
             preparing: false,
             directory: crate::world_directory::WorldDirectory::open(dir),
@@ -322,6 +335,15 @@ impl FrontDoor {
         self.state.default_set(kind).map(|s| s.path.clone())
     }
 
+    /// The folder of ClassicDereth's files, when it is known.
+    fn classicdereth_dir(&self) -> Option<PathBuf> {
+        self.state
+            .dat_sets
+            .iter()
+            .find(|s| s.id == CLASSICDERETH_SET)
+            .map(|s| s.path.clone())
+    }
+
     /// Add the world a join link (`pyreal://join?...`) names, and select it.
     pub fn add_join_link(&mut self, link: &str) {
         let added = pyreal_launch::join::parse(link)
@@ -406,17 +428,7 @@ impl FrontDoor {
                 })
                 .collect(),
             last_world: self.state.last_world.clone(),
-            dats: DatsView {
-                modern: modern.map(|d| d.display().to_string()),
-                classic: self
-                    .pair_dir(SetKind::Classic)
-                    .map(|d| d.display().to_string()),
-                original: self
-                    .pair_dir(SetKind::Original)
-                    .map(|d| d.display().to_string()),
-                ready,
-                problem: (!ready).then(|| "Choose the End of Retail folder to play.".to_owned()),
-            },
+            dats: self.dats_view(ready),
             message: self
                 .message
                 .clone()
@@ -505,6 +517,14 @@ impl FrontDoor {
         self.updates.poll();
         self.release_notes.poll();
         self.collect_pings();
+        // Read at once, so Holtburg stands behind the world list.
+        if self.collect_scan() && !up {
+            if let (Some(modern), classic) = self.dat_dirs() {
+                if let Err(e) = app.use_data_files(&modern, classic.as_deref()) {
+                    self.message = Some(e.to_string());
+                }
+            }
+        }
         self.preparing = app.preparing_shaders();
         if let Some((slug, account, typed, remember)) = self.waiting.take() {
             if let Err(e) = self.sign_in(app, &slug, &account, &typed, remember) {
@@ -638,37 +658,10 @@ impl FrontDoor {
             FrontDoorRequest::ForgetPassword { slug, account } => {
                 self.forget_password(&slug, &account)?;
             }
-            FrontDoorRequest::SetDats {
-                modern,
-                classic,
-                original,
-            } => {
-                self.set_dats(&modern, &classic, &original)?;
-                // Read at once, so Holtburg stands behind the world list.
-                if let (Some(modern), classic) = self.dat_dirs() {
-                    app.use_data_files(&modern, classic.as_deref())
-                        .map_err(|e| e.to_string())?;
-                }
-            }
-            FrontDoorRequest::BrowseDats { folder } => {
+            FrontDoorRequest::ScanDats { folder } => self.scan_dats(&folder)?,
+            FrontDoorRequest::BrowseDats => {
                 if let Some(picked) = pick_folder() {
-                    let text = |p: Option<PathBuf>| p.map(|d| d.display().to_string());
-                    let mut modern = text(self.dat_dirs().0).unwrap_or_default();
-                    let mut classic = text(self.pair_dir(SetKind::Classic)).unwrap_or_default();
-                    let mut original = text(self.pair_dir(SetKind::Original)).unwrap_or_default();
-                    *match folder {
-                        DatsFolder::Modern => &mut modern,
-                        DatsFolder::Classic => &mut classic,
-                        DatsFolder::Original => &mut original,
-                    } = picked.display().to_string();
-                    return self.apply(
-                        app,
-                        FrontDoorRequest::SetDats {
-                            modern,
-                            classic,
-                            original,
-                        },
-                    );
+                    self.scan_dats(&picked.display().to_string())?;
                 }
             }
             FrontDoorRequest::SignIn {
@@ -728,6 +721,9 @@ impl FrontDoor {
                 Some(pyreal_primitives::EraId::Infiltration),
                 self.pair_dir(SetKind::Classic),
             ),
+            DatsFolder::ClassicDereth => {
+                return Err("Explore can't open the ClassicDereth files.".to_owned());
+            }
             DatsFolder::Original => (
                 Some(pyreal_primitives::EraId::Launch),
                 self.pair_dir(SetKind::Original),
@@ -794,24 +790,115 @@ impl FrontDoor {
         Ok(())
     }
 
-    /// Keep the folders typed as the default sets, each checked first; an empty pair's field
-    /// forgets that pair.
-    fn set_dats(&mut self, modern: &str, classic: &str, original: &str) -> Result<(), String> {
-        let set = check_folder(SetKind::Modern, Path::new(modern.trim()), MODERN_SET)?;
-        let classic = check_pair(SetKind::Classic, classic, CLASSIC_SET)?;
-        let original = check_pair(SetKind::Original, original, ORIGINAL_SET)?;
-        self.state.adopt_default_set(set);
-        for (kind, pair) in [(SetKind::Classic, classic), (SetKind::Original, original)] {
-            match pair {
-                Some(pair) => self.state.adopt_default_set(pair),
-                None => self
+    /// Look for the data files in `folder` and the folders inside it, on threads of their own; the
+    /// sets in use are looked at first.
+    fn scan_dats(&mut self, folder: &str) -> Result<(), String> {
+        let folder = Path::new(folder.trim());
+        if folder.as_os_str().is_empty() {
+            return Err("Choose a folder.".to_owned());
+        }
+        if !folder.is_dir() {
+            return Err(format!("{} is not a folder.", folder.display()));
+        }
+        std::fs::read_dir(folder)
+            .map_err(|e| format!("{} could not be opened ({e}).", folder.display()))?;
+        // Those outside it are left behind when the folder is a new one.
+        let again = self.state.dat_folder.as_deref() == Some(folder);
+        let mut first = sets_in_use(&self.state);
+        first.retain(|d| again || d.starts_with(folder));
+        self.scanning = Some(scan::start(folder, &first, scan::LIMIT));
+        Ok(())
+    }
+
+    /// Take what a scan found, once it has ended. Whether the files drawn behind the screens are
+    /// others now.
+    fn collect_scan(&mut self) -> bool {
+        let Some(ended) = self
+            .scanning
+            .as_ref()
+            .map(|s| snapshot(s))
+            .filter(|s| s.done)
+        else {
+            return false;
+        };
+        self.scanning = None;
+        let before = self.dat_dirs();
+        let again = self.state.dat_folder.as_ref() == Some(&ended.root);
+        for release in Release::ALL {
+            let found = ended.row(release).found.as_ref().map(|f| f.set.clone());
+            // A slow disk is no reason to lose a set in use.
+            let unread = ended.late
+                && found.is_none()
+                && self
+                    .kept_set(release)
+                    .is_some_and(|s| again || s.path.starts_with(&ended.root));
+            if unread {
+                continue;
+            }
+            match (release, found) {
+                (Release::ClassicDereth, set) => self.keep_classicdereth(set),
+                (_, Some(set)) => self.state.adopt_default_set(set),
+                (_, None) => self
                     .state
                     .dat_sets
-                    .retain(|s| !(s.kind == kind && s.origin == DatOrigin::Shared)),
+                    .retain(|s| !(s.kind == kind_of(release) && s.origin == DatOrigin::Shared)),
             }
         }
+        self.state.dat_folder = Some(ended.root.clone());
+        self.scanned = Some(ended);
         self.save();
-        Ok(())
+        self.dat_dirs() != before
+    }
+
+    /// Keep the ClassicDereth set found, given the End of Retail local file where it has none.
+    fn keep_classicdereth(&mut self, found: Option<DatSet>) {
+        let set = match (found, self.dat_dirs().0) {
+            (Some(set), Some(later)) => match check_classicdereth(&set.path, &later) {
+                Ok(set) => Some(set),
+                Err(e) => {
+                    self.message = Some(e);
+                    Some(set)
+                }
+            },
+            (set, _) => set,
+        };
+        self.state.keep_set(CLASSICDERETH_SET, set);
+    }
+
+    /// The Data Files screen: the folder, and each set as the scan has it, else as it is kept.
+    fn dats_view(&self, ready: bool) -> DatsView {
+        let running = self.scanning.as_ref().map(|s| snapshot(s));
+        let shown = running.as_ref().or(self.scanned.as_ref());
+        let folder = running
+            .as_ref()
+            .map(|s| s.root.clone())
+            .or_else(|| self.state.dat_folder.clone());
+        let at = folder.as_deref().unwrap_or(Path::new(""));
+        let sets = Release::ALL.map(|release| match shown {
+            Some(scan) if !(scan.late && scan.row(release).found.is_none()) => {
+                scanned_row(scan, release)
+            }
+            _ => match self.kept_set(release) {
+                Some(set) => DatsRow {
+                    mark: DatsMark::Found,
+                    place: Some(place_in(at, &set.path)),
+                    note: None,
+                },
+                None => shown.map_or_else(DatsRow::default, |s| scanned_row(s, release)),
+            },
+        });
+        DatsView {
+            folder: folder.map(|d| d.display().to_string()),
+            ready,
+            scanning: running.as_ref().map(|s| (s.folders, s.files)),
+            scanned: self.scanned.is_some(),
+            late: running.is_none() && self.scanned.as_ref().is_some_and(|s| s.late),
+            sets,
+        }
+    }
+
+    fn kept_set(&self, release: Release) -> Option<&DatSet> {
+        kept_set(&self.state, release)
     }
 
     /// The checks answered since the last frame.
@@ -932,14 +1019,19 @@ impl FrontDoor {
         }
     }
 
-    /// The folders a session on `world` starts with: the Modern set, and the pair its era takes
-    /// (the Original set for Launch, the Classic one otherwise).
+    /// The folders a session on `world` starts with: the set the world ships when it is kept, else
+    /// the Modern set, and the pair its era takes (the Original set for Launch, the Classic one
+    /// otherwise).
     fn dat_dirs_for(
         &self,
         world: &pyreal_launch::World,
     ) -> Result<pyreal_launch::choices::DatDirs, String> {
         let pair = self.pair_dir(pyreal_launch::choices::pair_kind_for(world));
-        pyreal_launch::choices::dat_dirs_for(world, self.dat_dirs().0.as_deref(), pair.as_deref())
+        let modern = match pyreal_launch::choices::own_set(&self.state, world) {
+            Some(own) => Some(own.path.clone()),
+            None => self.dat_dirs().0,
+        };
+        pyreal_launch::choices::dat_dirs_for(world, modern.as_deref(), pair.as_deref())
             .map_err(missing_set_text)
     }
 
@@ -955,6 +1047,35 @@ impl FrontDoor {
             .ok_or_else(|| "Enter the password.".to_owned())
     }
 
+    /// The world kept under `slug`, as the list of known worlds knows it, or why it can't be
+    /// played. A world whose server takes no files but its own is refused before anything is sent:
+    /// the server would only end the session after the login.
+    fn world_to_play(&mut self, slug: &str) -> Result<pyreal_launch::World, String> {
+        if self.state.take_list_id(slug, self.directory.listed()) {
+            self.save();
+        }
+        let world = self
+            .state
+            .world(slug)
+            .ok_or_else(|| "That world is no longer on the list.".to_owned())?
+            .to_world();
+        // ClassicDereth's folder is read again: its files may have changed since it was chosen.
+        if let (Some(own), Some(later)) = (self.classicdereth_dir(), self.dat_dirs().0) {
+            if pyreal_launch::choices::own_set(&self.state, &world).is_some() {
+                check_classicdereth(&own, &later)?;
+                return Ok(world);
+            }
+        }
+        let refused = self
+            .state
+            .shared_set()
+            .and_then(|set| pyreal_launch::choices::files_refused(&world, set));
+        match refused {
+            Some(why) => Err(why.to_owned()),
+            None => Ok(world),
+        }
+    }
+
     /// Log in to `slug` as `account`: the password `typed`, else the one kept; kept for next time
     /// when `remember`, once the server takes it.
     fn sign_in(
@@ -966,11 +1087,7 @@ impl FrontDoor {
         remember: bool,
     ) -> Result<(), String> {
         let account = account.trim();
-        let mut world = self
-            .state
-            .world(slug)
-            .ok_or_else(|| "That world is no longer on the list.".to_owned())?
-            .to_world();
+        let mut world = self.world_to_play(slug)?;
         if !self.learn_world(&mut world) {
             self.waiting = Some((
                 slug.to_owned(),
@@ -1399,35 +1516,102 @@ pub const NO_KEPT_PASSWORD: &str = "No saved password for this account. Log in f
 /// What Play Several says of a client it could not start.
 pub const NOT_STARTED: &str = "A new window could not be opened for this character.";
 
-/// The pair of `kind` in the folder typed, checked; `None` when the field is empty.
-fn check_pair(kind: SetKind, typed: &str, id: &str) -> Result<Option<DatSet>, String> {
-    let typed = typed.trim();
-    if typed.is_empty() {
-        return Ok(None);
-    }
-    let set = check_folder(kind, Path::new(typed), id)?;
-    match (kind, set.kind) {
-        (SetKind::Original, SetKind::Classic) => Err(format!(
-            "The portal.dat and cell.dat files in {typed} are newer than the 1999 Retail CD files. \
-             Select this folder under February 2005."
-        )),
-        (SetKind::Classic, SetKind::Original) => Err(format!(
-            "The portal.dat and cell.dat files in {typed} are from the 1999 Retail CD. Select this \
-             folder under 1999 Retail CD."
-        )),
-        _ => Ok(Some(set)),
+/// The kind a release's set is kept as.
+fn kind_of(release: Release) -> SetKind {
+    match release {
+        Release::EndOfRetail | Release::ClassicDereth => SetKind::Modern,
+        Release::February2005 => SetKind::Classic,
+        Release::RetailCd => SetKind::Original,
     }
 }
 
-/// What a sign-in needs, naming the Data Files folder to choose.
+/// The set kept of a release.
+fn kept_set(state: &LauncherState, release: Release) -> Option<&DatSet> {
+    match release {
+        Release::ClassicDereth => state.dat_sets.iter().find(|s| s.id == CLASSICDERETH_SET),
+        _ => state.default_set(kind_of(release)),
+    }
+}
+
+/// The folders of the sets kept, the End of Retail one first.
+fn sets_in_use(state: &LauncherState) -> Vec<PathBuf> {
+    Release::ALL
+        .into_iter()
+        .filter_map(|r| kept_set(state, r))
+        .map(|s| s.path.clone())
+        .collect()
+}
+
+/// A scan as it stands now.
+fn snapshot(scan: &Mutex<Scan>) -> Scan {
+    scan.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// Where `path` is from `root`, in the player's words.
+fn place_in(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(p) if p.as_os_str().is_empty() => "In this folder".to_owned(),
+        Ok(p) => p.display().to_string(),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// A release's line of the checklist, as `scan` has it.
+fn scanned_row(scan: &Scan, release: Release) -> DatsRow {
+    let row = scan.row(release);
+    let Some(found) = &row.found else {
+        return DatsRow {
+            mark: if scan.done {
+                DatsMark::Missing
+            } else {
+                DatsMark::Looking
+            },
+            place: None,
+            note: row.trouble.clone().filter(|_| scan.done),
+        };
+    };
+    let mut place = place_in(&scan.root, &found.set.path);
+    if found.copies > 1 && scan.done {
+        place = format!("{place} ({} copies found, using this one)", found.copies);
+    }
+    let (mark, note) = match found.matched {
+        Match::Exact => (DatsMark::Found, None),
+        Match::Unchecked if !scan.done => (DatsMark::Checking, None),
+        Match::Unchecked => (
+            DatsMark::Found,
+            Some("There was no time to check these files fully.".to_owned()),
+        ),
+        Match::Version(v) => (
+            DatsMark::WrongVersion,
+            Some(format!(
+                "This is version {v}. Seedsow and Snowreap use version 1.0."
+            )),
+        ),
+        Match::Changed => (
+            DatsMark::Modified,
+            Some("These files have been changed. Some servers may refuse them.".to_owned()),
+        ),
+    };
+    DatsRow {
+        mark,
+        place: Some(place),
+        note,
+    }
+}
+
+/// What a sign-in needs, naming the data files to add.
 fn missing_set_text(missing: MissingSet) -> String {
     match missing {
-        MissingSet::Modern => "Choose the End of Retail folder in Data Files.",
+        MissingSet::Modern => {
+            "Pyreal needs the End of Retail files to play. Choose their folder in Data Files."
+        }
         MissingSet::Classic => {
-            "Select the February 2005 folder in Data Files to play on this server."
+            "This server needs the February 2005 files. Add them to your data files folder, then \
+             click Rescan in Data Files."
         }
         MissingSet::Original => {
-            "Select the 1999 Retail CD folder in Data Files to play on this server."
+            "This server needs the 1999 Retail CD files. Add them to your data files folder, then \
+             click Rescan in Data Files."
         }
     }
     .to_owned()
@@ -1602,7 +1786,7 @@ fn policy_file(world: &pyreal_launch::World) -> Option<PathBuf> {
 #[cfg(any(target_os = "macos", windows))]
 fn pick_folder() -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .set_title("The folder of the game's data files")
+        .set_title("The folder that holds your Asheron's Call data files")
         .pick_folder()
 }
 
@@ -2018,7 +2202,7 @@ mod tests {
     #[test]
     fn an_unanswered_status_ping_keeps_the_era_the_world_named_last() {
         let root = tmp("ping-lost");
-        let [m, c, o] = three_sets(&root);
+        let [m, _, o] = three_sets(&root);
         let dir = root.join("Pyreal");
         let (port, answering) = answer_one_ping("launch");
         let learn = |door: &mut FrontDoor, world: &mut pyreal_launch::World| {
@@ -2031,7 +2215,7 @@ mod tests {
         };
         let slug = {
             let mut door = FrontDoor::open(&dir, None, Box::new(MemoryVault::default()), None);
-            door.set_dats(&m, &c, &o).unwrap();
+            choose(&mut door, &root);
             let slug = door
                 .state
                 .add_custom_world(
@@ -2081,12 +2265,12 @@ mod tests {
     #[test]
     fn a_world_that_answers_its_status_ping_names_its_policy_at_each_sign_in() {
         let root = tmp("ping-policy");
-        let [m, c, o] = three_sets(&root);
+        three_sets(&root);
         let dir = root.join("Pyreal");
         let (port, answering) = answer_one_ping_with(0, "launch", "policy_version = 1\n");
         let slug = {
             let mut door = FrontDoor::open(&dir, None, Box::new(MemoryVault::default()), None);
-            door.set_dats(&m, &c, &o).unwrap();
+            choose(&mut door, &root);
             let slug = door
                 .state
                 .add_custom_world(
@@ -2223,11 +2407,11 @@ mod tests {
                 })
         });
         let root = tmp("probe-1999");
-        let [m, c, o] = three_sets(&root);
+        let [_, _, o] = three_sets(&root);
         let dir = root.join("Pyreal");
         let slug = {
             let mut door = FrontDoor::open(&dir, None, Box::new(MemoryVault::default()), None);
-            door.set_dats(&m, &c, &o).unwrap();
+            choose(&mut door, &root);
             let slug = hand_added(&mut door, port);
             door.save();
             let world = learned(&mut door, &slug);
@@ -2311,33 +2495,107 @@ mod tests {
         [m, c, o].map(|d| d.display().to_string())
     }
 
-    /// The 2005 pair and the 1999 pair each keep a row of their own; a folder of the wrong kind
-    /// says so and changes nothing, and an empty field forgets its pair.
-    #[test]
-    fn the_2005_and_1999_pairs_each_keep_their_own_folder() {
-        let root = tmp("pairs");
-        let [m, c, o] = three_sets(&root);
-        let mut door = FrontDoor::open(
+    /// Scan `folder` for the data files and take what is found.
+    fn choose(door: &mut FrontDoor, folder: impl AsRef<Path>) {
+        door.scan_dats(&folder.as_ref().display().to_string())
+            .unwrap();
+        while door.scanning.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            door.collect_scan();
+        }
+    }
+
+    fn door_in(root: &Path) -> FrontDoor {
+        FrontDoor::open(
             &root.join("Pyreal"),
             None,
             Box::new(MemoryVault::default()),
             None,
-        );
-        door.set_dats(&m, &c, &o).unwrap();
+        )
+    }
+
+    /// One folder gives every set in it; another gives its own alone, and one that is not there
+    /// changes nothing. The next run keeps them.
+    #[test]
+    fn one_folder_gives_every_set_in_it() {
+        let root = tmp("one-folder");
+        let [m, c, o] = three_sets(&root).map(PathBuf::from);
+        let mut door = door_in(&root);
+        assert_eq!(door.view().dats, DatsView::default());
+        choose(&mut door, &root);
         let dats = door.view().dats;
-        assert!(dats.ready);
-        assert_eq!(
-            (dats.classic.as_ref(), dats.original.as_ref()),
-            (Some(&c), Some(&o))
-        );
-        let e = door.set_dats(&m, &o, &o).unwrap_err();
-        assert!(e.contains("from the 1999 Retail CD"), "{e}");
-        let e = door.set_dats(&m, &c, &c).unwrap_err();
-        assert!(e.contains("newer than the 1999 Retail CD"), "{e}");
+        assert!(dats.ready && dats.scanned && !dats.late);
+        assert_eq!(dats.folder, Some(root.display().to_string()));
+        let marks = dats.sets.clone().map(|s| s.mark);
+        assert_eq!(marks[2], DatsMark::Missing);
+        assert!(marks[0].found() && marks[1].found() && marks[3].found());
+        assert_eq!(dats.sets[1].place.as_deref(), Some("2005"));
+        assert_eq!(sets_in_use(&door.state), [m.clone(), c.clone(), o]);
+        assert!(door.scan_dats("/nowhere/at/all").is_err());
         assert_eq!(door.view().dats, dats, "a refused folder changes nothing");
-        door.set_dats(&m, &c, "").unwrap();
+        let door = door_in(&root);
+        assert_eq!(door.state.dat_folder.as_deref(), Some(root.as_path()));
+        assert!(door.view().dats.has(DatsFolder::Original));
+        let mut door = door;
+        choose(&mut door, &c);
+        assert_eq!(sets_in_use(&door.state), [c]);
+        assert!(!door.view().dats.ready);
+        choose(&mut door, &m);
+        assert_eq!(sets_in_use(&door.state), [m]);
+        assert_eq!(
+            door.view().dats.sets[0].place.as_deref(),
+            Some("In this folder")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A scan that ends at its time limit before it reads a set in use keeps it.
+    #[test]
+    fn a_scan_out_of_time_keeps_the_sets_in_use() {
+        let root = tmp("late-scan");
+        three_sets(&root);
+        let mut door = door_in(&root);
+        choose(&mut door, &root);
+        let used = sets_in_use(&door.state);
+        let late = |root: &Path| {
+            Some(Arc::new(Mutex::new(Scan {
+                root: root.to_path_buf(),
+                done: true,
+                late: true,
+                ..Scan::default()
+            })))
+        };
+        door.scanning = late(&root);
+        assert!(!door.collect_scan());
+        assert_eq!(sets_in_use(&door.state), used);
         let dats = door.view().dats;
-        assert_eq!((dats.classic.as_ref(), dats.original), (Some(&c), None));
+        assert!(dats.ready && dats.late && dats.has(DatsFolder::Modern));
+        assert_eq!(dats.sets[2].mark, DatsMark::Missing);
+        door.scanning = late(&root.join("elsewhere"));
+        assert!(door.collect_scan());
+        assert!(sets_in_use(&door.state).is_empty(), "another folder's");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Folders chosen one by one by an earlier version become the closest one holding them all,
+    /// and the sets themselves stay as they were.
+    #[test]
+    fn folders_kept_one_by_one_become_the_closest_one_holding_them() {
+        let root = tmp("upgrade");
+        three_sets(&root.join("Data"));
+        {
+            let mut door = door_in(&root);
+            choose(&mut door, root.join("Data"));
+            door.state.dat_folder = None;
+            door.save();
+        }
+        let door = door_in(&root);
+        assert_eq!(door.state.dat_folder, Some(root.join("Data")));
+        assert_eq!(sets_in_use(&door.state).len(), 3);
+        let dats = door.view().dats;
+        assert!(dats.ready && !dats.scanned);
+        assert_eq!(dats.sets[3].place.as_deref(), Some("1999"));
+        assert_eq!(door_in(&root).state, door.state, "kept");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2353,7 +2611,7 @@ mod tests {
             Box::new(MemoryVault::default()),
             None,
         );
-        door.set_dats(&m, &c, &o).unwrap();
+        choose(&mut door, &root);
         let mut w = pyreal_launch::World::new("custom-1", "Home");
         let second = |door: &FrontDoor, w: &pyreal_launch::World| {
             door.dat_dirs_for(w).map(|d| (d.dat_dir, d.classic_dat_dir))
@@ -2373,13 +2631,13 @@ mod tests {
             second(&door, &w),
             Ok((m.clone().into(), Some(c.clone().into())))
         );
-        door.set_dats(&m, "", "").unwrap();
+        choose(&mut door, &m);
         w.era = Some("launch".into());
         let e = second(&door, &w).unwrap_err();
-        assert!(e.contains("Select the 1999 Retail CD folder"), "{e}");
+        assert!(e.contains("needs the 1999 Retail CD files"), "{e}");
         w.era = Some("infiltration".into());
         let e = second(&door, &w).unwrap_err();
-        assert!(e.contains("Select the February 2005 folder"), "{e}");
+        assert!(e.contains("needs the February 2005 files"), "{e}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2530,6 +2788,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Seedsow, kept by a version that left its list id out, is known again from the list's copy.
+    /// It is refused before a sign-in until ClassicDereth's folder is chosen, and plays over that
+    /// one alone; any other world plays over the End of Retail files.
+    #[test]
+    fn a_gdle_world_signs_in_with_its_own_files_alone() {
+        let root = tmp("gdle-files");
+        let [m, _, _] = three_sets(&root);
+        let own = root.join("classicdereth").display().to_string();
+        let dir = root.join("Pyreal");
+        let list = "<ArrayOfServerItem><ServerItem>\
+            <id>394C58D0-885D-466B-B17F-D7E0B96FE3E2</id><name>Seedsow</name><emu>GDL</emu>\
+            <server_host>seedsow.example</server_host><server_port>9060</server_port>\
+            </ServerItem></ArrayOfServerItem>";
+        let copy = pyreal_launch::serverlist::ListCache {
+            fetched_at: 1,
+            list: list.into(),
+            ..Default::default()
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        copy.save(&dir).unwrap();
+        let slugs = {
+            let mut door = FrontDoor::open(&dir, None, Box::new(MemoryVault::default()), None);
+            choose(&mut door, &root);
+            door.add_join_link("pyreal://join?host=Seedsow.example&port=9060&name=Seedsow");
+            door.add_join_link("pyreal://join?host=127.0.0.1&port=9000&name=Home");
+            let slugs: Vec<String> = door.view().worlds.into_iter().map(|w| w.slug).collect();
+            let why = door.world_to_play(&slugs[0]).unwrap_err();
+            assert!(why.contains("February 2005 (ClassicDereth)"), "{why}");
+            assert!(door.state.world(&slugs[0]).unwrap().list_id.is_some());
+            pyreal_launch::testing::write_dat_set(
+                Path::new(&own),
+                pyreal_launch::Iterations {
+                    portal: Some(2072),
+                    cell: Some(4),
+                    ..Default::default()
+                },
+            );
+            choose(&mut door, &root);
+            let set = door.kept_set(Release::ClassicDereth).unwrap();
+            assert!(set.file(pyreal_launch::DatRole::Local).is_some(), "copied");
+            slugs
+        };
+        // The next run still knows the folder.
+        let mut door = FrontDoor::open(&dir, None, Box::new(MemoryVault::default()), None);
+        assert_eq!(door.classicdereth_dir(), Some(PathBuf::from(&own)));
+        assert_eq!(door.dat_dirs().0, Some(PathBuf::from(&m)));
+        let seedsow = door.world_to_play(&slugs[0]).unwrap();
+        assert_eq!(seedsow.era.as_deref(), Some("infiltration"));
+        let dirs = door.dat_dirs_for(&seedsow).unwrap();
+        assert_eq!(dirs.dat_dir, PathBuf::from(&own));
+        let home = door.world_to_play(&slugs[1]).unwrap();
+        assert_eq!(door.dat_dirs_for(&home).unwrap().dat_dir, PathBuf::from(&m));
+        std::fs::remove_dir_all(&own).unwrap();
+        let why = door.world_to_play(&slugs[0]).unwrap_err();
+        assert!(why.contains("is not a folder"), "{why}");
+        choose(&mut door, &root);
+        assert_eq!(door.classicdereth_dir(), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A door whose world `custom-1` and its account `lark` came from the old launcher, whose
     /// password for it is in the vault.
     fn imported_door(name: &str) -> (PathBuf, FrontDoor) {
@@ -2665,12 +2983,12 @@ mod tests {
     /// clock a tenth of a second a step for `secs`.
     fn play_several(name: &str, policy: &'static str, secs: f64, already: bool) -> Played {
         let root = tmp(name);
-        let [m, c, o] = three_sets(&root);
+        three_sets(&root);
         let (port, answering) = answer_one_ping_with(0, "launch", policy);
         let vault = Counting::default();
         let reads = std::rc::Rc::clone(&vault.reads);
         let mut door = FrontDoor::open(&root.join("Pyreal"), None, Box::new(vault), None);
-        door.set_dats(&m, &c, &o).unwrap();
+        choose(&mut door, &root);
         let slug = hand_added(&mut door, port);
         for (i, n) in ["Aldric", "Mira", "Borin"].iter().enumerate() {
             door.state

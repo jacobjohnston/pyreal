@@ -153,8 +153,8 @@ pub fn open_world_files(
     open_retail_files(dat_dir, classic_dat_dir, world_set).map(with_client_layers)
 }
 
-/// The era whose set the files in `dir` are ([`pyreal_primitives::EraId::of_dats`]); else why not,
-/// for the log.
+/// Whether the files in `dir` are a set Pyreal plays ([`pyreal_primitives::EraId::plays_dats`]);
+/// else why not, for the log.
 fn played_set(dir: &Path, container: pyreal_dat::ContainerEra) -> Result<(), String> {
     let it = |name: &str| pyreal_dat::DatFile::read_iterations(&dir.join(name)).ok();
     let (portal, cell, local) = match container {
@@ -166,13 +166,13 @@ fn played_set(dir: &Path, container: pyreal_dat::ContainerEra) -> Result<(), Str
         ),
     };
     let (portal, cell) = (portal.map(|f| f.count), cell.map(|f| f.count));
-    if pyreal_primitives::EraId::of_dats(container, portal, cell, local).is_some() {
+    if pyreal_primitives::EraId::plays_dats(container, portal, cell, local) {
         return Ok(());
     }
     Err(format!(
         "the data files in {} are none of the sets Pyreal plays (portal {portal:?}, cell \
-         {cell:?}, local {local:?}): the end of retail files, the February 2005 files and the \
-         1999 launch files",
+         {cell:?}, local {local:?}): the end of retail files, the February 2005 files, \
+         ClassicDereth's and the 1999 launch files",
         dir.display()
     ))
 }

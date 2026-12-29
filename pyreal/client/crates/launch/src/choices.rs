@@ -81,6 +81,27 @@ pub fn set_matches(world: &World, set: &DatSet) -> Result<(), String> {
     Err(out)
 }
 
+/// Why `world` can't be played over `set`, for the player: a GDLE server compares the portal and
+/// cell files as a player signs in, and closes the connection on any but its own. `None` where the
+/// files are the world's, or nothing says they are not.
+#[must_use]
+pub fn files_refused(world: &World, set: &DatSet) -> Option<&'static str> {
+    (world.emulator == crate::world::Emulator::Gdle && set_matches(world, set).is_err()).then_some(
+        "This server needs the February 2005 (ClassicDereth) files. Add them to your data files \
+         folder, then click Rescan in Data Files.",
+    )
+}
+
+/// The set kept that holds the files `world` ships itself, when it ships its own.
+#[must_use]
+pub fn own_set<'a>(state: &'a LauncherState, world: &World) -> Option<&'a DatSet> {
+    world.dats.custom.as_ref()?;
+    state
+        .dat_sets
+        .iter()
+        .find(|s| s.kind == SetKind::Modern && set_matches(world, s).is_ok())
+}
+
 /// The set a world page should start on: the one last used there if it may still be used, else
 /// the first that matches.
 pub fn default_set_for(state: &LauncherState, world: &World, last: Option<&str>) -> Option<String> {
@@ -388,6 +409,9 @@ mod tests {
         // GDLE compares portal and cell only, so the local file's count does not matter.
         let seedsow = known_world("394C58D0-885D-466B-B17F-D7E0B96FE3E2", "Seedsow");
         assert_eq!(ids(dat_sets_for(&s, &seedsow)), ["cd"]);
+        assert_eq!(files_refused(&seedsow, &s.dat_sets[2]), None);
+        assert_eq!(own_set(&s, &seedsow).map(|d| d.id.as_str()), Some("cd"));
+        assert!(own_set(&s, &World::new("coldeve", "Coldeve")).is_none());
         // An ordinary world is offered the shared set and the unassigned ones, as before.
         assert_eq!(
             ids(dat_sets_for(&s, &World::new("coldeve", "Coldeve"))),
@@ -419,6 +443,15 @@ mod tests {
             "{refusal}"
         );
         assert_eq!(set_matches(&World::new("a", "A"), &s.dat_sets[0]), Ok(()));
+        // A GDLE world closes the connection on any files but its own; an ACE one may patch them.
+        let seedsow = known_world("394C58D0-885D-466B-B17F-D7E0B96FE3E2", "Seedsow");
+        let said = files_refused(&seedsow, &s.dat_sets[0]).unwrap();
+        assert!(said.contains("February 2005 (ClassicDereth)"), "{said}");
+        assert!(own_set(&s, &seedsow).is_none());
+        assert_eq!(files_refused(&shores, &s.dat_sets[0]), None);
+        let mut gdle = World::new("g", "G");
+        gdle.emulator = crate::world::Emulator::Gdle;
+        assert_eq!(files_refused(&gdle, &s.dat_sets[0]), None, "nothing said");
         let _ = std::fs::remove_dir_all(&s.dat_sets[0].path);
     }
 

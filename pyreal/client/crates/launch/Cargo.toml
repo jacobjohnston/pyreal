@@ -25,6 +25,8 @@ pyreal-plugin-package.workspace = true
 pyreal-plugin-api.workspace = true
 # The eras a world can play and the systems each has: the client's own table.
 pyreal-primitives.workspace = true
+# The fingerprint that tells one version of the data files from another.
+blake3.workspace = true
 # A plugin source's list may be TOML.
 toml.workspace = true
 

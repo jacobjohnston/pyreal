@@ -314,6 +314,8 @@ pub struct ClientNetwork {
     pending: Vec<Datagram>,
     /// Set once, and only reported: the client shows the string and gives up.
     error: Option<NetErrorCode>,
+    /// The reason in a refusal that came after the login, which ended the session as a lost link.
+    late_refusal: Option<NetErrorCode>,
     /// Datagrams the transport rejected. Packet processing logs none of them and bumps
     /// its bad-packets-received counter; keeping the count lets a replay assert that a capture was
     /// consumed whole, which is the only way to notice a silent drop.
@@ -407,6 +409,7 @@ impl ClientNetwork {
             last_connect_ack: None,
             pending: Vec::new(),
             error: None,
+            late_refusal: None,
             rejected: 0,
             trace: crate::trace::net(),
             connected_pending: false,
@@ -432,6 +435,13 @@ impl ClientNetwork {
             LinkStatus::Failed(code) if !self.login_completed => Some(code),
             _ => None,
         }
+    }
+
+    /// The reason in a refusal the server sent once the login was over. The session ended as a
+    /// lost link, as retail's does; a GDLE server refuses other data files than its own this way.
+    #[must_use]
+    pub fn late_refusal(&self) -> Option<NetErrorCode> {
+        self.late_refusal
     }
 
     /// Was the login connection successfully established since this was last asked?
@@ -613,10 +623,12 @@ impl ClientNetwork {
         {
             // During optional-header processing, the live async login
             // context ends with that error. After it has ended, retail discards this body's
-            // specific code, logs off the server, then raises `ServerDied`.
+            // specific code, logs off the server, then raises `ServerDied`. It is kept here for
+            // the reason the player is told ([`Self::late_refusal`]).
             if self.login_context_active() {
                 self.fail_login(code);
             } else {
+                self.late_refusal = Some(code);
                 self.log_off_server();
                 self.raise_server_died();
             }

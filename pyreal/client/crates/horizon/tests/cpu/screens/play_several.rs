@@ -90,7 +90,7 @@ pub(crate) fn view(characters: Vec<CharacterRow>, clients: ClientsView) -> Front
         }],
         last_world: Some("leafcull".into()),
         dats: DatsView {
-            modern: Some("/dats".into()),
+            folder: Some("/dats".into()),
             ready: true,
             ..DatsView::default()
         },

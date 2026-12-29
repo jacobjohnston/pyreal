@@ -60,6 +60,11 @@ const CLASSICDERETH_FILES: Iterations = Iterations {
     highres: None,
 };
 
+/// Where the ACCPP archive keeps ClassicDereth 1.0's files. Version 1.1 reports the same iterations
+/// and adds Salvaging, which these servers refuse in a new character.
+const CLASSICDERETH_URL: &str =
+    "https://search.accpp.net/search?q=Classic%20Dereth%20-%20Portal%20and%20Cell%201.0";
+
 /// The systems a CustomDM world has: Infiltration's, with cloaks and trinkets, which its server
 /// equips.
 const CUSTOMDM_FEATURES: EraFeatures = EraFeatures {
@@ -112,10 +117,10 @@ pub const KNOWN_WORLDS: &[KnownWorld] = &[
         world_base: "modern",
         expected: CLASSICDERETH_FILES,
         profile: "classicdereth",
-        files_url: "https://github.com/bDekaru/ClassicDereth",
-        files_note: "Seedsow requires the ClassicDereth portal and cell files. Download them from \
-                     the ClassicDereth project page or Seedsow's setup post. Put them in a new \
-                     folder with a copy of the End of Retail files and select it here.",
+        files_url: CLASSICDERETH_URL,
+        files_note: "Seedsow requires ClassicDereth 1.0's portal and cell files. Download Classic \
+                     Dereth - Portal and Cell 1.0 from the ACCPP archive, extract it to your \
+                     data files folder, then click Rescan in Data Files.",
     },
     KnownWorld {
         list_id: "eea962c0-cf9f-481e-9736-0eb058acc1d8",
@@ -128,11 +133,11 @@ pub const KNOWN_WORLDS: &[KnownWorld] = &[
         world_base: "modern",
         expected: CLASSICDERETH_FILES,
         profile: "classicdereth",
-        files_url: "https://github.com/bDekaru/ClassicDereth",
+        files_url: CLASSICDERETH_URL,
         files_note:
-            "Snowreap requires the ClassicDereth portal and cell files. Download them from \
-                     the ClassicDereth project page or Seedsow's setup post. Put them in a new \
-                     folder with a copy of the End of Retail files and select it here.",
+            "Snowreap requires ClassicDereth 1.0's portal and cell files. Download Classic \
+                     Dereth - Portal and Cell 1.0 from the ACCPP archive, extract it to your \
+                     data files folder, then click Rescan in Data Files.",
     },
 ];
 
