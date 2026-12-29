@@ -262,6 +262,13 @@ impl<'a, S: Shell> UiContext<'a, S> {
         self.app.interaction.pick.click_object().0
     }
 
+    /// The object the last finished pick found. Unlike [`Self::found_object`] it stands while the
+    /// next pick is under way.
+    #[must_use]
+    pub fn pointed_object(&self) -> Option<ObjectId> {
+        self.app.interaction.last_found()
+    }
+
     /// Whether the interaction layer is looking for an object under the pointer (a pick the UI
     /// asked for is still under way).
     #[must_use]

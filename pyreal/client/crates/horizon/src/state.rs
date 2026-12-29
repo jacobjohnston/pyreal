@@ -501,6 +501,7 @@ pub fn snapshot<S: Shell>(
             .filter(|r| !r.is_self)
             .map(|r| (r.id, r.bitfield))
             .collect();
+        g.pointed = cx.pointed_object();
         g.heights = objects
             .iter()
             .filter(|r| !r.is_self)

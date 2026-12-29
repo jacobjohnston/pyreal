@@ -230,6 +230,17 @@ impl EquipmentSet {
         self.slots.iter().find(|s| Held::of(s.location) == Some(h))
     }
 
+    /// Whether the set puts `item` on. The name must fit too: the server gives a destroyed
+    /// item's id to a new one.
+    #[must_use]
+    pub fn wears(&self, item: &Item) -> bool {
+        self.slots.iter().any(|s| {
+            s.choice == Choice::Wear
+                && s.item == Some(item.id)
+                && (s.name.is_empty() || s.name == item.name)
+        })
+    }
+
     /// The slots that are not held, in the order they were added.
     pub fn worn_slots(&self) -> impl Iterator<Item = (usize, &SetSlot)> {
         self.slots
@@ -752,6 +763,17 @@ impl Windows {
             self.command_buttons.sets_loaded(&self.equipment_sets.ids());
             self.set_name_typed.clear();
         }
+    }
+
+    /// The names of the sets that put `item` on; none while Equipment Sets is off.
+    #[must_use]
+    pub fn sets_with(&self, item: &Item) -> Vec<&str> {
+        self.equipment_sets
+            .sets
+            .iter()
+            .filter(|s| self.sets_shown && s.wears(item))
+            .map(EquipmentSet::shown_name)
+            .collect()
     }
 
     /// Open the Character window on its Sets tab.

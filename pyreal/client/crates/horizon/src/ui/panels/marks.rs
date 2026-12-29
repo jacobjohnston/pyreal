@@ -4,7 +4,7 @@
 //! ([`file_name`]): one line per item, `junk 80000011 2426 Black Opal`, by the item's id, class
 //! and name. A mark holds only while all three match, since the server gives a destroyed item's
 //! id to a new one. A Keep item (or a pack holding one) asks before it is sold, salvaged, traded,
-//! given or dropped ([`guarded`]); Junk items are what a vendor's Add Junk puts on the sell list,
+//! given or dropped ([`guarded`]), and so does a piece of a saved equipment set; Junk items are what a vendor's Add Junk puts on the sell list,
 //! less those it keeps back ([`kept_back`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -424,31 +424,65 @@ pub fn carried(state: &GameState) -> impl Iterator<Item = &Item> {
         .chain(state.equipped.iter())
 }
 
-/// The name of the Keep item `item` is, or that it holds when it is a side pack.
-#[must_use]
-pub fn keep_in(state: &GameState, marks: &Marks, item: ObjectId) -> Option<String> {
-    if let Some(it) = carried(state).find(|i| i.id == item) {
-        if marks.get(it) == Some(Mark::Keep) {
-            return Some(it.name.clone());
-        }
-    }
-    state
-        .side_packs
-        .iter()
-        .find(|(pack, _)| pack.id == item)
-        .and_then(|(_, items)| {
-            items
-                .iter()
-                .find(|i| marks.get(i) == Some(Mark::Keep))
-                .map(|i| i.name.clone())
+/// `item` when it passes `test`, else the first that does of what it holds as a side pack.
+fn first_in(state: &GameState, item: ObjectId, test: impl Fn(&Item) -> bool) -> Option<&Item> {
+    carried(state)
+        .find(|i| i.id == item)
+        .filter(|i| test(i))
+        .or_else(|| {
+            let (_, items) = state.side_packs.iter().find(|(pack, _)| pack.id == item)?;
+            items.iter().find(|i| test(i))
         })
 }
 
-/// The question before a Keep item goes: the held request, the question's words, and where the
-/// pointer was when the request was made, which a drop on the world picks from on yes.
+/// The name of the Keep item `item` is, or that it holds when it is a side pack.
+#[must_use]
+pub fn keep_in(state: &GameState, marks: &Marks, item: ObjectId) -> Option<String> {
+    first_in(state, item, |i| marks.get(i) == Some(Mark::Keep)).map(|i| i.name.clone())
+}
+
+/// What a drag let go in the world lands on: the name it is over, else what the pointer is on.
+fn dropped_on(state: &GameState, request: &UiRequest) -> Option<ObjectId> {
+    match request {
+        UiRequest::DragDrop {
+            target: DropTarget::Object(onto),
+            ..
+        } => Some(*onto),
+        r if is_world_drop(r) => state.pointed,
+        _ => None,
+    }
+}
+
+/// Whether `request` puts its item on a vendor's sell list, as a drop on the vendor does too.
+fn sells(state: &GameState, request: &UiRequest) -> bool {
+    matches!(
+        request,
+        UiRequest::VendorAddToSell { .. } | UiRequest::VendorSplitToSell { .. }
+    ) || dropped_on(state, request)
+        .and_then(|onto| state.blip_bits.get(&onto))
+        .is_some_and(|b| b & crate::ui::awareness::bits::VENDOR != 0)
+}
+
+/// The sets an item is in, as the question names them.
+fn in_sets(names: &[&str]) -> String {
+    match names {
+        [one] => format!("in the equipment set \"{one}\""),
+        [one, two] => format!("in the equipment sets \"{one}\" and \"{two}\""),
+        [one, two, rest @ ..] => format!(
+            "in the equipment sets \"{one}\", \"{two}\" and {} more",
+            rest.len()
+        ),
+        [] => String::new(),
+    }
+}
+
+/// The question before a Keep item or a set's piece goes: the held request, the box's title and
+/// words, and where the pointer was when the request was made, which a drop on the world picks
+/// from on yes.
 #[derive(Debug, Clone)]
 pub struct KeepAsked {
     pub request: UiRequest,
+    pub title: &'static str,
     pub text: String,
     pub at: (f32, f32),
 }
@@ -465,8 +499,9 @@ fn is_world_drop(request: &UiRequest) -> bool {
 }
 
 impl Windows {
-    /// Hold back this frame's requests that would sell, salvage, trade, give or drop a Keep item,
-    /// each to be asked about in turn, and let through those the player said yes to. `at` is the
+    /// Hold back this frame's requests that would sell, salvage, trade, give or drop a Keep item
+    /// or a piece of an equipment set, each to be asked about in turn, and let through those the
+    /// player said yes to. `at` is the
     /// pointer now; the result is where each drop on the world left in `requests` was let go.
     pub fn hold_keep(
         &mut self,
@@ -476,21 +511,13 @@ impl Windows {
     ) -> Vec<(f32, f32)> {
         let mut kept = Vec::with_capacity(requests.len());
         for r in requests.drain(..) {
-            let held = guarded(&r).and_then(|(item, verb)| {
-                keep_in(state, &self.marks, item).map(|name| {
-                    let own = carried(state)
-                        .find(|i| i.id == item)
-                        .and_then(|i| self.marks.get(i));
-                    let text = if own == Some(Mark::Keep) {
-                        format!("{name} is marked Keep. Do you still want to {verb} it?")
-                    } else {
-                        format!("This pack holds {name}, which is marked Keep. Do you still want to {verb} it?")
-                    };
-                    (r.clone(), text)
-                })
-            });
-            match held {
-                Some((request, text)) => self.keep_asked.push(KeepAsked { request, text, at }),
+            match self.keep_text(state, &r) {
+                Some((title, text)) => self.keep_asked.push(KeepAsked {
+                    request: r,
+                    title,
+                    text,
+                    at,
+                }),
                 None => kept.push((r, at)),
             }
         }
@@ -504,6 +531,79 @@ impl Windows {
         drops_at
     }
 
+    /// The title and words of the question `request` waits for, if it waits: one question for an
+    /// item both marked Keep and in a set.
+    fn keep_text(&self, state: &GameState, request: &UiRequest) -> Option<(&'static str, String)> {
+        let (item, verb) = guarded(request)?;
+        let marked = |i: &Item| self.marks.get(i) == Some(Mark::Keep);
+        let sets = |i: &Item| self.sets_with(i);
+        let keep = first_in(state, item, marked);
+        // Of a pack's things, the Keep item is named for its set before another is.
+        let piece = keep
+            .filter(|i| !sets(i).is_empty())
+            .or_else(|| self.piece_in(state, item));
+        let own = |i: &Item| i.id == item;
+        let what = match (keep, piece) {
+            (None, None) => return None,
+            (Some(k), None) if own(k) => format!("{} is marked Keep.", k.name),
+            (Some(k), None) => format!("This pack holds {}, which is marked Keep.", k.name),
+            (None, Some(s)) if own(s) => format!("{} is {}.", s.name, in_sets(&sets(s))),
+            (None, Some(s)) => {
+                format!(
+                    "This pack holds {}, which is {}.",
+                    s.name,
+                    in_sets(&sets(s))
+                )
+            }
+            (Some(k), Some(s)) if k.id == s.id => {
+                let both = format!("is marked Keep and is {}", in_sets(&sets(s)));
+                if own(k) {
+                    format!("{} {both}.", k.name)
+                } else {
+                    format!("This pack holds {}, which {both}.", k.name)
+                }
+            }
+            (Some(k), Some(s)) if own(k) => format!(
+                "{} is marked Keep and holds {}, which is {}.",
+                k.name,
+                s.name,
+                in_sets(&sets(s))
+            ),
+            (Some(k), Some(s)) => format!(
+                "This pack holds {}, which is marked Keep, and {}, which is {}.",
+                k.name,
+                s.name,
+                in_sets(&sets(s))
+            ),
+        };
+        let act = match piece.filter(|_| sells(state, request)) {
+            Some(_) if self.stores(state, request) => "put it on the mule".to_owned(),
+            Some(_) => "sell it".to_owned(),
+            None => format!("{verb} it"),
+        };
+        let title = if keep.is_some() {
+            "Keep"
+        } else {
+            "Equipment Set"
+        };
+        Some((title, format!("{what} Do you still want to {act}?")))
+    }
+
+    /// The equipment set's piece `item` is, or that it holds when it is a side pack.
+    pub(super) fn piece_in<'s>(&self, state: &'s GameState, item: ObjectId) -> Option<&'s Item> {
+        first_in(state, item, |i| !self.sets_with(i).is_empty())
+    }
+
+    /// Whether the vendor `request` sells to is a DreamWeave mule, which stores what it is given.
+    fn stores(&self, state: &GameState, request: &UiRequest) -> bool {
+        let mule = &self.dreamweave.mule;
+        let open = mule.open_id.filter(|_| mule.open.is_some());
+        self.on_dreamweave
+            && dropped_on(state, request)
+                .or_else(|| state.shop.as_ref()?.vendor)
+                .is_some_and(|v| open == Some(v.0) || state.mule_near == Some(v))
+    }
+
     /// The question before a Keep item goes, over everything else; Yes lets its request through.
     /// With none waiting, the question about an old Junk mark.
     pub fn keep_question(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
@@ -512,9 +612,13 @@ impl Windows {
             return;
         };
         let title = if self.keep_asked.len() > 1 {
-            format!("Keep ({} more waiting)", self.keep_asked.len() - 1)
+            format!(
+                "{} ({} more waiting)",
+                asked.title,
+                self.keep_asked.len() - 1
+            )
         } else {
-            "Keep".to_owned()
+            asked.title.to_owned()
         };
         if let Some(b) =
             crate::ui::pregame::dialog_box(p, ctx, &title, &asked.text, &["Yes", "No"], true, 0)
@@ -634,6 +738,35 @@ pub fn mark_tip(mark: Mark, key: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// A button over `r` with `mark`'s glyph on it. Whether it was pressed.
+fn glyph_button(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: crate::draw::Rect,
+    mark: Mark,
+    enabled: bool,
+    lit: bool,
+) -> bool {
+    let pressed = crate::ui::kit::button_lit(p, ctx, r, "", enabled, lit);
+    let side = 14.0 * p.scale;
+    let fade = p.fade;
+    if !enabled {
+        p.fade *= 0.4;
+    }
+    super::items::mark_glyph(
+        p,
+        crate::draw::Rect::new(
+            r.x + (r.w - side) / 2.0,
+            r.y + (r.h - side) / 2.0,
+            side,
+            side,
+        ),
+        mark,
+    );
+    p.fade = fade;
+    pressed
+}
+
 impl Windows {
     /// The carried items the Keep and Junk buttons act on: the group, else the selection.
     #[must_use]
@@ -658,10 +791,89 @@ impl Windows {
     }
 
     /// A Mark key: what the Keep and Junk buttons mark, the group or the selection, wherever the
-    /// pointer rests. An item not carried takes no mark.
+    /// pointer rests. An item selected on the account's open mule is marked there; no other item
+    /// not carried takes a mark.
     pub fn mark_key(&mut self, state: &GameState, mark: Mark) {
+        if let Some(id) = state
+            .target
+            .as_ref()
+            .and_then(|t| self.mule_row(state, t.id))
+        {
+            self.dreamweave.mule.toggle_mark(id, mark);
+            return;
+        }
         let items = self.mark_targets(state);
         self.toggle_mark(&items, mark);
+    }
+
+    /// `id` when it is an item of the account's own mule, open now, that can take a mark.
+    fn mule_row(&self, state: &GameState, id: ObjectId) -> Option<u32> {
+        let dw = &self.dreamweave;
+        (self.on_dreamweave && super::dreamweave::account_storage(dw, state).is_some())
+            .then(|| dw.mule.stored(id.0))?
+            .filter(|it| it.wcid != 0 && !it.name.is_empty())
+            .map(|it| it.id)
+    }
+
+    /// The mule's item the Shop window's Keep and Junk mark: the one selected, on the stock or
+    /// on the shopping list, else the row last chosen.
+    fn mule_target(&self, state: &GameState) -> Option<u32> {
+        let selected = state.target.as_ref().map(|t| t.id);
+        [selected, self.vendor_selected]
+            .into_iter()
+            .flatten()
+            .find_map(|id| self.mule_row(state, id))
+    }
+
+    /// The Shop window's Keep or Junk button over `r`, for the mule's items.
+    pub(super) fn mule_mark_button(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        r: crate::draw::Rect,
+        mark: Mark,
+    ) {
+        let target = self.mule_target(state);
+        let mule = &self.dreamweave.mule;
+        let lit = target.is_some_and(|id| mule.marks.get(ObjectId(id)) == Some(mark));
+        let item = target
+            .and_then(|id| mule.stored(id))
+            .map(|it| it.name.clone());
+        if glyph_button(p, ctx, r, mark, target.is_some(), lit) {
+            if let Some(id) = target {
+                self.dreamweave.mule.toggle_mark(id, mark);
+            }
+        }
+        if ctx.input.hover(&r) {
+            let name = mark.name();
+            let first = match item {
+                None => format!("Select an item on your mule to mark it as {name}."),
+                Some(item) if lit => format!("Takes the {name} mark off {item}."),
+                Some(item) => format!("Marks {item} as {name}."),
+            };
+            let picture = match mark {
+                Mark::Keep => "a green check",
+                Mark::Junk => "a red trash can",
+            };
+            let key = crate::ui::hud::bound_key(state.key_bindings.as_ref(), mark.action());
+            let entries = [
+                (!lit).then(|| format!("Pressing it again takes the {name} mark off.")),
+                key.map(|key| format!("{key} does the same.")),
+                Some(format!("A {name} item shows {picture} on its picture.")),
+                Some(format!(
+                    "When you take the item from your mule, it is marked {name} in your pack."
+                )),
+            ];
+            let mut lines = vec![first];
+            lines.extend(
+                entries
+                    .into_iter()
+                    .flatten()
+                    .map(|e| format!("{}{e}", crate::ui::kit::TOOLTIP_BULLET)),
+            );
+            self.tip = Some((format!("Mark as {name}"), lines));
+        }
     }
 
     /// A Keep or Junk button over `r`: lit while every item it acts on has the mark, and
@@ -677,26 +889,9 @@ impl Windows {
         let items = self.mark_targets(state);
         let enabled = !items.is_empty();
         let lit = enabled && items.iter().all(|i| self.marks.get(i) == Some(mark));
-        if crate::ui::kit::button_lit(p, ctx, r, "", enabled, lit) {
+        if glyph_button(p, ctx, r, mark, enabled, lit) {
             self.toggle_mark(&items, mark);
         }
-        let k = p.scale;
-        let side = 14.0 * k;
-        let fade = p.fade;
-        if !enabled {
-            p.fade *= 0.4;
-        }
-        super::items::mark_glyph(
-            p,
-            crate::draw::Rect::new(
-                r.x + (r.w - side) / 2.0,
-                r.y + (r.h - side) / 2.0,
-                side,
-                side,
-            ),
-            mark,
-        );
-        p.fade = fade;
         if ctx.input.hover(&r) {
             let name = mark.name();
             let what = match items.as_slice() {

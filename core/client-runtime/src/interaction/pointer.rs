@@ -194,6 +194,12 @@ impl Interaction {
         }
     }
 
+    /// The object the last finished pick found, a hover's included.
+    #[must_use]
+    pub fn last_found(&self) -> Option<ObjectId> {
+        Some(self.iid_selected_object).filter(|id| id.0 != 0)
+    }
+
     /// Live motion facts at an input callback, before Cast/Combat request predicates read them.
     /// Same authoritative body/fields as the later `use_time` bridge; no motion is advanced here.
     pub fn prepare_ui_dispatch(

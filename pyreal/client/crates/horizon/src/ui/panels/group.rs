@@ -285,6 +285,8 @@ impl Windows {
         for it in self.picked_items(state) {
             let why = if keep_in(state, &self.marks, it.id).is_some() {
                 Some("marked Keep")
+            } else if self.piece_in(state, it.id).is_some() {
+                Some("in an equipment set")
             } else if it.attuned {
                 Some("attuned")
             } else {

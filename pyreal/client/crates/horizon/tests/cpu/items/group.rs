@@ -316,6 +316,45 @@ fn give_asks_first_leaves_out_keep_items_and_sends_the_rest_on_yes() {
 }
 
 #[test]
+fn giving_a_group_leaves_out_an_equipment_sets_pieces() {
+    use pyreal_horizon::ui::panels::equipment_sets::{Choice, EquipmentSet, SetSlot};
+    let mut state = carrying();
+    let mut h = open(&state);
+    h.ui.windows.equipment_sets.sets = vec![EquipmentSet {
+        id: 1,
+        name: "Tank".into(),
+        slots: vec![SetSlot {
+            location: pyreal_rules::slots::loc::MELEE_WEAPON,
+            choice: Choice::Wear,
+            item: Some(SWORD),
+            name: "Long Sword".into(),
+        }],
+    }];
+    for i in [0, 1, 2] {
+        let at = slot(&h, i);
+        click(&mut h, &state, at, true, false);
+    }
+    state.target = Some(Target {
+        id: CRIER,
+        name: "Town Crier".into(),
+        relation: Relation::Npc,
+        ..Target::default()
+    });
+    h.frame(&state);
+    let give = centre(bar(&h)[1]);
+    click(&mut h, &state, give, false, false);
+    let asked = h.ui.windows.group_asked.clone().expect("a question");
+    assert_eq!(asked.yes, "Give 2");
+    assert!(
+        asked
+            .text
+            .contains(" Left out: Long Sword (in an equipment set)."),
+        "{}",
+        asked.text
+    );
+}
+
+#[test]
 fn a_run_shows_its_progress_and_stop_stops_it() {
     let mut state = carrying();
     state.item_run = Some(ItemRunProgress {

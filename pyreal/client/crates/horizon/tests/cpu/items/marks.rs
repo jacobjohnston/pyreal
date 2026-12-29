@@ -1,17 +1,21 @@
 //! The inventory's search and the Keep and Junk marks: what the search matches, the marks kept
-//! in the character's file, the question before a Keep item goes, and the vendor's Add Junk.
+//! in the character's file, the question before a Keep item goes or an equipment set's piece
+//! does, and the vendor's Add Junk.
 
 use pyreal_client_contract::actions::pyreal::{MARK_JUNK, MARK_KEEP};
 use pyreal_client_contract::view::{DropTarget, SellSafety, ShopView, SlotDecoration};
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
+use pyreal_horizon::ui::awareness::bits;
 use pyreal_horizon::ui::game::{GameState, Item, Target};
 use pyreal_horizon::ui::input::vk;
 use pyreal_horizon::ui::kit::Drop;
+use pyreal_horizon::ui::panels::equipment_sets::{Choice, EquipmentSet, SetSlot};
 use pyreal_horizon::ui::panels::marks::{self, Mark, Marks};
 use pyreal_horizon::ui::panels::pack_search::matches;
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_primitives::ObjectId;
+use pyreal_rules::slots::loc;
 use pyreal_rules::weenie::item_type;
 
 use crate::Harness;
@@ -421,6 +425,283 @@ fn a_pack_holding_a_keep_item_asks_too() {
     assert!(h.ui.windows.keep_asked[0]
         .text
         .starts_with("This pack holds Black Opal, which is marked Keep."));
+}
+
+/// A set named `name` that does `choice` with the item `id`, known to it as `item`.
+fn add_set(h: &mut Harness, name: &str, choice: Choice, id: ObjectId, item: &str) {
+    let sets = &mut h.ui.windows.equipment_sets.sets;
+    sets.push(EquipmentSet {
+        id: u32::try_from(sets.len()).unwrap() + 1,
+        name: name.into(),
+        slots: vec![SetSlot {
+            location: loc::MELEE_WEAPON,
+            choice,
+            item: Some(id),
+            name: item.into(),
+        }],
+    });
+}
+
+/// The character of [`carrying`] at a vendor, its sell list open, over `windows`.
+fn selling(windows: &[WindowId]) -> (GameState, Harness) {
+    let mut state = carrying();
+    state.shop = Some(ShopView {
+        open: true,
+        sell_mode: true,
+        vendor: Some(VENDOR),
+        ..ShopView::default()
+    });
+    state.blip_bits.insert(VENDOR, bits::VENDOR);
+    let h = open(&state, windows);
+    (state, h)
+}
+
+/// What `request` waits for: the question's title and words, taken down again.
+fn asked(h: &mut Harness, state: &GameState, request: &UiRequest) -> Option<(String, String)> {
+    let mut requests = vec![request.clone()];
+    h.ui.windows.hold_keep(state, (0.0, 0.0), &mut requests);
+    let held = std::mem::take(&mut h.ui.windows.keep_asked);
+    assert_eq!(held.len() + requests.len(), 1, "held or let through, once");
+    held.into_iter()
+        .next()
+        .map(|q| (q.title.to_owned(), q.text))
+}
+
+fn words(h: &mut Harness, state: &GameState, request: &UiRequest) -> String {
+    asked(h, state, request).map(|q| q.1).unwrap_or_default()
+}
+
+const VENDOR: ObjectId = ObjectId(0x7000_0301);
+const SELL_SWORD: UiRequest = UiRequest::VendorAddToSell { item: SWORD };
+
+#[test]
+fn a_sets_piece_dragged_to_the_sell_list_goes_on_it_on_yes_and_not_on_no() {
+    for (key, goes) in [(vk::ENTER, true), (vk::ESCAPE, false)] {
+        let (state, mut h) = selling(&[WindowId::Inventory]);
+        add_set(&mut h, "Tank", Choice::Wear, SWORD, "Ivory Long Sword");
+        let from = centre(zone(&h, slot(0)));
+        let to = centre(zone(&h, |t| *t == Drop::Sell));
+        let requests = drag(&mut h, &state, from, to);
+        assert!(!requests.contains(&SELL_SWORD), "held back: {requests:?}");
+        let q = &h.ui.windows.keep_asked;
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].title, "Equipment Set");
+        assert_eq!(
+            q[0].text,
+            "Ivory Long Sword is in the equipment set \"Tank\". Do you still want to sell it?"
+        );
+        h.input.keys.push(key);
+        let out = h.frame(&state);
+        assert_eq!(out.requests.contains(&SELL_SWORD), goes);
+        assert!(h.ui.windows.keep_asked.is_empty());
+        // One in no set goes straight on.
+        let from = centre(zone(&h, slot(1)));
+        let requests = drag(&mut h, &state, from, to);
+        assert!(requests.contains(&UiRequest::VendorAddToSell { item: HELM }));
+    }
+}
+
+#[test]
+fn a_sets_piece_asks_as_part_of_a_stack_in_a_pack_and_let_go_on_the_vendor() {
+    let (mut state, mut h) = selling(&[]);
+    add_set(&mut h, "Tank", Choice::Wear, SWORD, "Ivory Long Sword");
+    add_set(&mut h, "Mage", Choice::Wear, GEM, "Black Opal");
+    let own = "Ivory Long Sword is in the equipment set \"Tank\". Do you still want to sell it?";
+    let part = UiRequest::VendorSplitToSell {
+        item: SWORD,
+        split: 2,
+        max: 5,
+    };
+    assert_eq!(words(&mut h, &state, &part), own);
+    let pack = UiRequest::VendorAddToSell { item: SACK };
+    assert_eq!(
+        words(&mut h, &state, &pack),
+        "This pack holds Black Opal, which is in the equipment set \"Mage\". Do you still want to \
+         sell it?"
+    );
+    // On the vendor's name, and on the vendor under the pointer.
+    let on = |target| UiRequest::DragDrop {
+        item: SWORD,
+        target,
+    };
+    assert_eq!(words(&mut h, &state, &on(DropTarget::Object(VENDOR))), own);
+    state.pointed = Some(VENDOR);
+    assert_eq!(words(&mut h, &state, &on(DropTarget::World)), own);
+    // On the ground, or on someone who is no vendor, it is not sold.
+    let dropped = own.replace("sell", "give or drop");
+    state.pointed = None;
+    assert_eq!(words(&mut h, &state, &on(DropTarget::World)), dropped);
+    let guard = ObjectId(0x7000_0302);
+    state.blip_bits.insert(guard, 0x10);
+    state.pointed = Some(guard);
+    assert_eq!(words(&mut h, &state, &on(DropTarget::World)), dropped);
+    assert_eq!(
+        words(&mut h, &state, &on(DropTarget::Object(guard))),
+        own.replace("sell", "give")
+    );
+}
+
+#[test]
+fn a_sets_piece_asks_wherever_a_keep_item_does() {
+    use pyreal_client_contract::panels::salvage::SalvageAction;
+    let (state, mut h) = selling(&[]);
+    add_set(&mut h, "Tank", Choice::Wear, SWORD, "Ivory Long Sword");
+    let person = ObjectId(0x5000_0002);
+    let on = |target| UiRequest::DragDrop {
+        item: SWORD,
+        target,
+    };
+    for (request, verb) in [
+        (
+            UiRequest::GiveTo {
+                item: SWORD,
+                target: person,
+                amount: 1,
+            },
+            "give",
+        ),
+        (on(DropTarget::Object(person)), "give"),
+        (on(DropTarget::World), "give or drop"),
+        (UiRequest::PutInWorld(SWORD), "drop"),
+        (
+            UiRequest::TradeAddItem {
+                item: SWORD,
+                position: 3,
+            },
+            "trade",
+        ),
+        (
+            UiRequest::TradeSplitItem {
+                item: SWORD,
+                split: 2,
+                max: 5,
+            },
+            "trade",
+        ),
+        (UiRequest::SalvageList(SalvageAction::Add(SWORD)), "salvage"),
+    ] {
+        assert_eq!(
+            words(&mut h, &state, &request),
+            format!(
+                "Ivory Long Sword is in the equipment set \"Tank\". Do you still want to {verb} it?"
+            )
+        );
+    }
+    // Moved among the character's own packs, it asks nothing.
+    let into = on(DropTarget::Container(SACK));
+    assert_eq!(asked(&mut h, &state, &into), None);
+}
+
+#[test]
+fn an_item_marked_keep_and_in_a_set_asks_one_question() {
+    let (state, mut h) = selling(&[]);
+    add_set(&mut h, "Tank", Choice::Wear, SWORD, "Ivory Long Sword");
+    let sword = held(&state, SWORD);
+    h.ui.windows.marks.set(&sword, Some(Mark::Keep));
+    let (title, text) = asked(&mut h, &state, &SELL_SWORD).expect("one question");
+    assert_eq!(title, "Keep");
+    assert_eq!(
+        text,
+        "Ivory Long Sword is marked Keep and is in the equipment set \"Tank\". Do you still want \
+         to sell it?"
+    );
+    // A pack with one thing marked Keep and another in a set names both.
+    let (mut state, mut h) = selling(&[]);
+    let ring = item(ObjectId(0x8000_0206), "Gold Ring", item_type::JEWELRY);
+    state.side_packs[0].1.push(ring.clone());
+    add_set(&mut h, "Tank", Choice::Wear, ring.id, "Gold Ring");
+    let pack = UiRequest::VendorAddToSell { item: SACK };
+    let gem = held(&state, GEM);
+    h.ui.windows.marks.set(&gem, Some(Mark::Keep));
+    assert_eq!(
+        words(&mut h, &state, &pack),
+        "This pack holds Black Opal, which is marked Keep, and Gold Ring, which is in the \
+         equipment set \"Tank\". Do you still want to sell it?"
+    );
+    h.ui.windows.marks.set(&gem, None);
+    h.ui.windows.marks.set(&ring, Some(Mark::Keep));
+    assert_eq!(
+        words(&mut h, &state, &pack),
+        "This pack holds Gold Ring, which is marked Keep and is in the equipment set \"Tank\". Do \
+         you still want to sell it?"
+    );
+    h.ui.windows.marks.set(&ring, None);
+    let sack = held(&state, SACK);
+    h.ui.windows.marks.set(&sack, Some(Mark::Keep));
+    assert_eq!(
+        words(&mut h, &state, &pack),
+        "Sack is marked Keep and holds Gold Ring, which is in the equipment set \"Tank\". Do you \
+         still want to sell it?"
+    );
+}
+
+#[test]
+fn the_question_names_two_sets_and_counts_the_rest() {
+    let (state, mut h) = selling(&[]);
+    let sword = "Ivory Long Sword";
+    add_set(&mut h, "Tank", Choice::Wear, SWORD, sword);
+    add_set(&mut h, " ", Choice::Wear, SWORD, sword);
+    assert!(words(&mut h, &state, &SELL_SWORD)
+        .starts_with("Ivory Long Sword is in the equipment sets \"Tank\" and \"Unnamed Set\"."));
+    add_set(&mut h, "Mage", Choice::Wear, SWORD, sword);
+    add_set(&mut h, "Bow", Choice::Wear, SWORD, sword);
+    assert!(words(&mut h, &state, &SELL_SWORD).starts_with(
+        "Ivory Long Sword is in the equipment sets \"Tank\", \"Unnamed Set\" and 2 more."
+    ));
+}
+
+#[test]
+fn an_item_no_set_puts_on_is_sold_unasked() {
+    let (state, mut h) = selling(&[]);
+    // Left alone, taken off, or a new item come to a sold one's id.
+    add_set(&mut h, "Tank", Choice::Leave, SWORD, "Ivory Long Sword");
+    add_set(&mut h, "Mage", Choice::TakeOff, SWORD, "Ivory Long Sword");
+    add_set(&mut h, "Bow", Choice::Wear, SWORD, "Yew Shortbow");
+    assert_eq!(asked(&mut h, &state, &SELL_SWORD), None);
+    // Equipment Sets is off.
+    add_set(&mut h, "Tank", Choice::Wear, SWORD, "Ivory Long Sword");
+    assert!(asked(&mut h, &state, &SELL_SWORD).is_some());
+    h.ui.options.equipment_sets = false;
+    h.frame(&state);
+    assert_eq!(asked(&mut h, &state, &SELL_SWORD), None);
+}
+
+#[test]
+fn a_mule_is_said_to_store_a_sets_piece() {
+    let (mut state, mut h) = selling(&[]);
+    add_set(&mut h, "Tank", Choice::Wear, SWORD, "Ivory Long Sword");
+    h.ui.windows.on_dreamweave = true;
+    let ends = |text: String, act: &str| assert!(text.ends_with(act), "{text}");
+    let (stored, sold) = ("want to put it on the mule?", "want to sell it?");
+    ends(words(&mut h, &state, &SELL_SWORD), sold);
+    h.ui.windows.dreamweave.mule.open = Some("Tester".into());
+    h.ui.windows.dreamweave.mule.open_id = Some(VENDOR.0);
+    ends(words(&mut h, &state, &SELL_SWORD), stored);
+    // Its storage in town, not yet open.
+    h.ui.windows.dreamweave.mule.open = None;
+    state.shop = None;
+    let on = UiRequest::DragDrop {
+        item: SWORD,
+        target: DropTarget::Object(VENDOR),
+    };
+    ends(words(&mut h, &state, &on), sold);
+    state.mule_near = Some(VENDOR);
+    ends(words(&mut h, &state, &on), stored);
+}
+
+#[test]
+fn add_junk_asks_about_a_junk_item_in_a_set_and_lists_the_rest() {
+    let (state, mut h) = selling(&[]);
+    add_set(&mut h, "Tank", Choice::Wear, SWORD, "Ivory Long Sword");
+    for id in [SWORD, HELM] {
+        let it = held(&state, id);
+        h.ui.windows.marks.set(&it, Some(Mark::Junk));
+    }
+    let mut requests = h.ui.windows.add_junk(&state);
+    assert_eq!(requests.len(), 2);
+    h.ui.windows.hold_keep(&state, (0.0, 0.0), &mut requests);
+    assert_eq!(requests, [UiRequest::VendorAddToSell { item: HELM }]);
+    assert_eq!(h.ui.windows.keep_asked.len(), 1);
 }
 
 #[test]

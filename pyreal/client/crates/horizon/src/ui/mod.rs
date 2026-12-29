@@ -257,6 +257,8 @@ pub struct HorizonUi {
     pub low_power: low_power::CardMemory,
     /// Seconds since the interface came up.
     pub time: f64,
+    /// A question of the game's or Pyreal's is on the screen: no script draws over it.
+    pub asks_player: bool,
     /// Whether the interface has something Escape would close.
     pub wants_escape: bool,
     /// Where a drag could land last frame, and what a drop there asked for.
@@ -573,6 +575,7 @@ impl HorizonUi {
             panes: panels::popout::Panes::default(),
             low_power: low_power::CardMemory::default(),
             time: 0.0,
+            asks_player: false,
             wants_escape: false,
             drops: Vec::new(),
             pointer_over_ui: false,
@@ -1481,7 +1484,8 @@ impl HorizonUi {
                 );
                 // A drag of a picked item onto a pack moves the whole group.
                 self.windows.group_requests(state, &mut out.requests);
-                // What would sell, salvage, trade, give or drop a Keep item waits for a yes.
+                // What would sell, salvage, trade, give or drop a Keep item or a piece of an
+                // equipment set waits for a yes.
                 out.drops_at = self
                     .windows
                     .hold_keep(state, ctx.input.mouse, &mut out.requests);
@@ -1622,6 +1626,14 @@ impl HorizonUi {
         }
         hud::pad::overlays(&mut p, &mut ctx);
         self.drops = std::mem::take(&mut ctx.drops);
+        self.asks_player = !state.prompts.is_empty()
+            || state.host_question.is_some()
+            || self.hud.log_out_open()
+            || (state.in_world && self.options.asks_key_layout())
+            || self.windows.options_modal(state)
+            || self.windows.questions_open()
+            || (self.windows.is_open(panels::WindowId::Lua) && self.windows.lua.asking());
+        self.windows.script_strips(&art, &mut ctx, screen);
         self.pointer_over_ui = ctx.hot || ctx.input.captured;
         self.drag_over_world = !ctx.hot
             && !ghost
