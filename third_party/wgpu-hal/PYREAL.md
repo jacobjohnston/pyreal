@@ -115,7 +115,19 @@ writes `OpDemoteToHelperInvocation` instead, where the device has it (all of Vul
 - `src/vulkan/device.rs`: run beside `mark_sampled_images`.
 - `src/vulkan/adapter.rs`, `src/vulkan/mod.rs`: `demote_to_helper`, the device's feature.
 
-`pyreal-engine`'s `backends::` tests run both over the shaders and say when naga needs neither.
+## Records read from buffers on Qualcomm
+
+`let lamp = lamps[i];` is one `OpLoad` of a whole structure. Qualcomm's Vulkan driver (seen on an
+Adreno 750, Android 17) gives such a load wrong members: the light clusters built from it missed
+most of the lamps that touched them and listed others that did not. The same members loaded one by
+one are right. A tenth change loads them so, on that vendor's GPUs only:
+
+- `src/vulkan/records.rs` (new): `split_record_loads`, over the SPIR-V naga wrote.
+- `src/vulkan/device.rs`: run after `mark_sampled_images`.
+- `src/vulkan/adapter.rs`, `src/vulkan/mod.rs`: `split_records`, on for vendor 0x5143.
+  `PYREAL_SPLIT_RECORDS` (0 or 1) sets it either way.
+
+`pyreal-engine`'s `backends::` tests run all three over the shaders and say when naga needs none.
 
 ## Updating wgpu
 

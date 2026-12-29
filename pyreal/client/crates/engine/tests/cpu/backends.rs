@@ -8,6 +8,8 @@ use pyreal_engine::renderer::source;
 mod demote;
 #[path = "../../../../../../third_party/wgpu-hal/src/vulkan/non_uniform.rs"]
 mod non_uniform;
+#[path = "../../../../../../third_party/wgpu-hal/src/vulkan/records.rs"]
+mod records;
 
 fn modules() -> Vec<(&'static str, String)> {
     let [overlay, whole] = pyreal_engine::overlay::sources();
@@ -283,6 +285,47 @@ fn a_texture_picked_by_the_pixel_stays_marked_with_its_sampler() {
     assert!(marked > 0);
     assert_eq!(words.len(), before + marked * 3);
     assert_eq!(non_uniform::mark_sampled_images(&mut words), 0);
+}
+
+/// On a Qualcomm GPU no record is read whole from a buffer (wgpu-hal's `records`), which its driver
+/// gets wrong: every load of one becomes loads of its members.
+#[test]
+fn no_record_is_read_whole_from_a_buffer_once_split() {
+    use naga::back::spv;
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+    let mut all = 0;
+    for (name, wgsl) in modules() {
+        let module = naga::front::wgsl::parse_str(&wgsl).expect(name);
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .expect(name);
+        let none = naga::back::PipelineConstants::default();
+        let (module, info) =
+            naga::back::pipeline_constants::process_overrides(&module, &info, None, &none)
+                .expect(name);
+        let opts = spv::Options {
+            lang_version: (1, 4),
+            ..Default::default()
+        };
+        let mut words = spv::write_vec(&module, &info, &opts, None).expect(name);
+        let before = words.len();
+        let split = records::split_record_loads(&mut words);
+        assert_eq!(split > 0, words.len() > before, "{name}");
+        // Every instruction still ends where the next begins, and none is left to split.
+        let mut at = 5;
+        while at < words.len() {
+            let len = (words[at] >> 16) as usize;
+            assert!(len > 0, "{name}: an instruction of no length at {at}");
+            at += len;
+        }
+        assert_eq!(at, words.len(), "{name}");
+        assert_eq!(records::split_record_loads(&mut words), 0, "{name}");
+        all += split;
+    }
+    assert!(
+        all > 0,
+        "naga reads records member by member itself: the change can go"
+    );
 }
 
 /// On Vulkan every discard is a demotion (wgpu-hal's `demote`): naga's own stops the pixel at once,

@@ -7,6 +7,10 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+### Fixed
+
+- On Qualcomm Adreno graphics under Vulkan, lamps and torches light everything they should. The driver misread the lamps, so rooms and dungeons were too dark, with hard-edged patches of light.
+
 ## [0.6.2] - 2026-12-28
 
 ### Added

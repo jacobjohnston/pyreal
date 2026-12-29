@@ -35,6 +35,7 @@ mod instance;
 mod memory;
 mod non_uniform;
 mod pnext_chain;
+mod records;
 mod sampler;
 mod semaphore_list;
 mod swapchain;
@@ -496,6 +497,8 @@ struct PrivateCapabilities {
     robust_image_access2: bool,
     zero_initialize_workgroup_memory: bool,
     demote_to_helper: bool,
+    /// Pyreal: whether records are read from buffers member by member (`records`).
+    split_records: bool,
     image_format_list: bool,
     maximum_samplers: u32,
 

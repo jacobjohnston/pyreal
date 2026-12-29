@@ -2737,6 +2737,13 @@ impl super::Instance {
             zero_initialize_workgroup_memory: phd_features
                 .zero_initialize_workgroup_memory
                 .is_some_and(|ext| ext.shader_zero_initialize_workgroup_memory == vk::TRUE),
+            // Pyreal: a Qualcomm driver's loads of whole records from buffers come back wrong
+            // (`records`). `PYREAL_SPLIT_RECORDS` (0 or 1) says otherwise, to compare.
+            split_records: match std::env::var("PYREAL_SPLIT_RECORDS").as_deref() {
+                Ok("0") => false,
+                Ok("1") => true,
+                _ => phd_capabilities.properties.vendor_id == 0x5143,
+            },
             demote_to_helper: phd_features
                 .demote_to_helper
                 .is_some_and(|ext| ext.shader_demote_to_helper_invocation == vk::TRUE),
