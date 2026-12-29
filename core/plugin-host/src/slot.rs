@@ -96,6 +96,66 @@ pub const CONSOLE_LINES: usize = 200;
 /// The most bytes a plugin's record keeps: the oldest lines go first.
 pub const CONSOLE_BYTES: usize = 256 << 10;
 
+/// The most lines and bytes one plugin adds to the client's log in a minute, and the most bytes of
+/// one of its lines there.
+pub const LOG_LINES: usize = 1000;
+pub const LOG_BYTES: usize = 256 << 10;
+pub const LOG_LINE_BYTES: usize = 16 << 10;
+
+/// The seconds a [`LogShare`] is for.
+const LOG_SECS: f64 = 60.0;
+
+/// What a plugin may still add to the client's log this minute.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogShare {
+    most: (usize, usize),
+    /// When the minute began, on the clock [`Self::turn`] is given.
+    since: f64,
+    lines: usize,
+    bytes: usize,
+    left_out: usize,
+}
+
+impl LogShare {
+    /// At most `lines` lines and `bytes` bytes a minute, the first beginning at `now`.
+    #[must_use]
+    pub fn new(lines: usize, bytes: usize, now: f64) -> Self {
+        Self {
+            most: (lines, bytes),
+            since: now,
+            lines: 0,
+            bytes: 0,
+            left_out: 0,
+        }
+    }
+
+    /// Whether a line of `len` bytes may be written; one that may not is counted.
+    pub fn take(&mut self, len: usize) -> bool {
+        let fits = self.lines < self.most.0 && self.bytes + len <= self.most.1;
+        if fits {
+            self.lines += 1;
+            self.bytes += len;
+        } else {
+            self.left_out += 1;
+        }
+        fits
+    }
+
+    /// Begin a new minute at `now` if this one is over, and answer the lines it left out.
+    pub fn turn(&mut self, now: f64) -> usize {
+        if (0.0..LOG_SECS).contains(&(now - self.since)) {
+            return 0;
+        }
+        self.end(now)
+    }
+
+    /// End the minute at `now`, and answer the lines it left out.
+    pub fn end(&mut self, now: f64) -> usize {
+        let next = Self::new(self.most.0, self.most.1, now);
+        std::mem::replace(self, next).left_out
+    }
+}
+
 /// The host's state for one plugin, apart from its VM.
 #[derive(Debug)]
 pub struct SlotState {
@@ -130,6 +190,8 @@ pub struct SlotState {
     pub console: VecDeque<String>,
     /// The bytes of the record's lines.
     pub console_bytes: usize,
+    /// What it may still add to the client's log this minute.
+    pub log_share: LogShare,
     /// When the plugin was loaded, on the local clock.
     pub loaded_at: f64,
     /// Until when, on the local clock, the player's last gesture on the plugin's own surface
@@ -175,6 +237,8 @@ pub struct SlotState {
     pub reopen: BTreeSet<String>,
     /// Whether it is the host's own package (the meta runner), loaded by the host itself.
     pub builtin: bool,
+    /// What it keeps as one of RynthLua's scripts; none for a plugin.
+    pub script: Option<Box<crate::scripts::ScriptSlot>>,
 }
 
 impl SlotState {
@@ -200,6 +264,7 @@ impl SlotState {
             backlog_dropped: false,
             console: VecDeque::new(),
             console_bytes: 0,
+            log_share: LogShare::new(LOG_LINES, LOG_BYTES, now),
             loaded_at: now,
             activation_until: f64::NEG_INFINITY,
             loot_profiles: Vec::new(),
@@ -220,6 +285,7 @@ impl SlotState {
             service_calls: VecDeque::new(),
             reopen: BTreeSet::new(),
             builtin: false,
+            script: None,
         }
     }
 
@@ -227,8 +293,71 @@ impl SlotState {
     /// its record as [`Self::log`] keeps one, and written to the client's log as a warning.
     pub fn warn(&mut self, line: impl Into<String>) {
         let line = line.into();
-        tracing::warn!(target: "dereth::plugin", "{}: {line}", self.manifest.id);
+        self.write_log(tracing::Level::WARN, &line);
         self.log(line);
+    }
+
+    /// Write a line of the plugin's to the client's log, within its share of the minute. The
+    /// client's own meta runner is held to none.
+    pub fn write_log(&mut self, level: tracing::Level, line: &str) {
+        // A line the log's filter leaves out takes nothing of the share.
+        let wanted = match level {
+            tracing::Level::WARN => {
+                tracing::enabled!(target: "dereth::plugin", tracing::Level::WARN)
+            }
+            tracing::Level::INFO => {
+                tracing::enabled!(target: "dereth::plugin", tracing::Level::INFO)
+            }
+            _ => tracing::enabled!(target: "dereth::plugin", tracing::Level::DEBUG),
+        };
+        if !wanted {
+            return;
+        }
+        let line = if self.is_runner() {
+            std::borrow::Cow::Borrowed(line)
+        } else {
+            let line = pyreal_plugin_api::engine::cut_line(line, LOG_LINE_BYTES);
+            if !self.log_share.take(line.len()) {
+                return;
+            }
+            line
+        };
+        let id = &self.manifest.id;
+        match level {
+            tracing::Level::WARN => tracing::warn!(target: "dereth::plugin", "{id}: {line}"),
+            tracing::Level::INFO => tracing::info!(target: "dereth::plugin", "{id}: {line}"),
+            _ => tracing::debug!(target: "dereth::plugin", "{id}: {line}"),
+        }
+    }
+
+    /// Begin the plugin's next minute in the client's log once this one is over (or at `last`,
+    /// its end): one line says how many lines were left out.
+    pub fn turn_log(&mut self, now: f64, last: bool) {
+        let left_out = if last {
+            self.log_share.end(now)
+        } else {
+            self.log_share.turn(now)
+        };
+        if left_out > 0 {
+            tracing::warn!(target: "dereth::plugin",
+                "{}: {left_out} more lines were left out of the log; a plugin may add {LOG_LINES} lines or {} KiB a minute",
+                self.manifest.id, LOG_BYTES >> 10);
+        }
+    }
+
+    /// What its data folder may hold. A script's has a smaller total, and the client's own meta
+    /// runner's has none.
+    #[must_use]
+    pub fn folder_limit(&self) -> crate::storage::FolderLimit {
+        let most = if self.script.is_some() {
+            crate::scripts::DATA_BYTES
+        } else {
+            crate::calls::DATA_FOLDER_MAX
+        };
+        crate::storage::FolderLimit {
+            files: crate::calls::DATA_FILES_MAX,
+            bytes: (!self.is_runner()).then_some(most),
+        }
     }
 
     /// Add a line to the plugin's record: cut to
@@ -236,12 +365,17 @@ impl SlotState {
     /// [`CONSOLE_LINES`] lines or [`CONSOLE_BYTES`] bytes.
     pub fn log(&mut self, line: impl Into<String>) {
         let line = line.into();
+        // A script's words stay in its own console, out of the client's log.
+        if let Some(s) = self.script.as_deref_mut() {
+            s.console.print(&line);
+            return;
+        }
         let line = match pyreal_plugin_api::engine::console_line(&line) {
             std::borrow::Cow::Borrowed(_) => line,
             std::borrow::Cow::Owned(cut) => cut,
         };
         // Also in the client's log, at debug level, for reading a plugin's run afterwards.
-        tracing::debug!(target: "dereth::plugin", "{}: {line}", self.manifest.id);
+        self.write_log(tracing::Level::DEBUG, &line);
         self.console_bytes += line.len();
         self.console.push_back(line);
         while self.console.len() > CONSOLE_LINES || self.console_bytes > CONSOLE_BYTES {
@@ -263,6 +397,14 @@ impl SlotState {
     #[must_use]
     pub fn knows_account(&self) -> bool {
         self.is_runner() || self.manifest.asks_for_account()
+    }
+
+    /// What its data folder goes by: its id, or a script's own name.
+    #[must_use]
+    pub fn folder(&self) -> String {
+        self.script
+            .as_deref()
+            .map_or_else(|| self.manifest.id.to_string(), |s| s.name.clone())
     }
 
     /// Whether the plugin may do what `p` covers: everything, but HTTPS only when its manifest

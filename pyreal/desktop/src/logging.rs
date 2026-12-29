@@ -12,6 +12,8 @@
 //! * **`<binary>.log`** beside the preferences file, with `--log-file`: the same lines with a
 //!   UTC timestamp, appended, so a run started from the launcher with no console still leaves a
 //!   record. Several clients may share it, so each run starts with a line naming its process.
+//!   Past [`FILE_CAP_BYTES`](crate::logging::FILE_CAP_BYTES) it is moved aside to
+//!   `<binary>.1.log`, over the last one moved there.
 //!
 //! * **the recent lines** in memory ([`pyreal_client_runtime::bug_report::ring::RECENT`]): the
 //!   same lines with a UTC timestamp, the last 2,000 or 512 KiB, for a bug report.
@@ -28,6 +30,47 @@ use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
+
+/// The most bytes the log file takes before it is moved aside.
+pub const FILE_CAP_BYTES: u64 = 32 << 20;
+
+/// The log file, held to a size. Other clients may add to it and move it aside too.
+struct LogFile {
+    path: std::path::PathBuf,
+    cap: u64,
+    file: std::fs::File,
+}
+
+impl LogFile {
+    /// Open (or create) the file at `path` to add to.
+    fn open(path: std::path::PathBuf, cap: u64) -> std::io::Result<Self> {
+        let file = Self::append(&path)?;
+        Ok(Self { path, cap, file })
+    }
+
+    fn append(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    }
+
+    /// Add one line, moving the file aside first if it would pass its cap. A line that finds a
+    /// full file that will not move is left out.
+    fn write(&mut self, line: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let full = |held: u64| held > 0 && held + line.len() as u64 > self.cap;
+        // The open file's own length: other clients' lines count, and a file another client moved
+        // aside still reads as full here.
+        if full(self.file.metadata()?.len()) {
+            if std::fs::metadata(&self.path).is_ok_and(|m| full(m.len())) {
+                std::fs::rename(&self.path, self.path.with_extension("1.log"))?;
+            }
+            self.file = Self::append(&self.path)?;
+        }
+        self.file.write_all(line)
+    }
+}
 
 /// Where a finished line goes, or the run's end.
 enum Line {
@@ -176,11 +219,7 @@ pub fn install<P: Product>(cfg: &Config) -> Guard {
         .parent()
         .map_or_else(|| file_name.clone().into(), |d| d.join(&file_name));
     let (file, file_error) = if cfg.log_file {
-        match std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
+        match LogFile::open(path.clone(), FILE_CAP_BYTES) {
             Ok(f) => (
                 Some((
                     tracing_subscriber::fmt::layer()
@@ -238,7 +277,7 @@ pub fn install<P: Product>(cfg: &Config) -> Guard {
 /// The writer thread: each line to stderr or the file, in the order sent, until the run's end.
 fn writer(
     rx: std::sync::mpsc::Receiver<Line>,
-    mut sink: Option<std::fs::File>,
+    mut sink: Option<LogFile>,
 ) -> Option<std::thread::JoinHandle<()>> {
     use std::io::Write as _;
     std::thread::Builder::new()
@@ -252,23 +291,69 @@ fn writer(
                     }
                     Line::File(b) => {
                         if let Some(f) = sink.as_mut() {
-                            let _ = f.write_all(&b);
+                            let _ = f.write(&b);
                         }
                     }
                     Line::End => break,
                 }
             }
             let _ = err.flush();
-            if let Some(f) = sink.as_mut() {
-                let _ = f.flush();
-            }
         })
         .ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{writer, Guard, Line};
+    use super::{writer, Guard, Line, LogFile};
+
+    /// A flood of lines from two clients leaves the log file and the one moved aside within the
+    /// cap, the newest lines in them.
+    #[test]
+    fn a_flood_leaves_the_log_file_and_the_one_moved_aside_within_the_cap() {
+        const CAP: u64 = 1000;
+        let dir = std::env::temp_dir().join(format!("pyreal-log-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let path = dir.join("pyreal.log");
+        let open = || LogFile::open(path.clone(), CAP).expect("the log opens");
+        let (mut one, mut two) = (open(), open());
+        for i in 0..5000 {
+            let from = if i % 3 == 0 { &mut two } else { &mut one };
+            from.write(format!("line {i}\n").as_bytes())
+                .expect("written");
+        }
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        let (aside, now) = (read("pyreal.1.log"), read("pyreal.log"));
+        let files = std::fs::read_dir(&dir).map_or(0, Iterator::count);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(files, 2);
+        assert!(aside.len() as u64 <= CAP && now.len() as u64 <= CAP);
+        let kept = format!("{aside}{now}");
+        let first: usize = kept
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("line "))
+            .and_then(|n| n.parse().ok())
+            .expect("a whole line");
+        let want: String = (first..5000).map(|i| format!("line {i}\n")).collect();
+        assert_eq!(kept, want, "every line since the first kept, in order");
+        assert!(kept.len() as u64 > CAP);
+    }
+
+    /// A log that starts over the cap, as an older version's may, is moved aside by the first
+    /// line.
+    #[test]
+    fn a_log_already_over_the_cap_is_moved_aside_whole() {
+        let dir = std::env::temp_dir().join(format!("pyreal-log-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let path = dir.join("pyreal.log");
+        std::fs::write(&path, "x".repeat(500)).expect("written");
+        let mut log = LogFile::open(path.clone(), 100).expect("the log opens");
+        log.write(b"new\n").expect("written");
+        let sizes = [dir.join("pyreal.1.log"), path]
+            .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or_default());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(sizes, [500, 4]);
+    }
 
     /// Dropping the run's guard ends the writer thread at once, though the installed subscriber
     /// still holds a way to it (as it does for as long as the process lives), and every line sent
@@ -276,7 +361,7 @@ mod tests {
     #[test]
     fn the_runs_end_ends_the_log_writer_while_the_subscriber_still_holds_a_way_to_it() {
         let path = std::env::temp_dir().join(format!("pyreal-log-end-{}.log", std::process::id()));
-        let file = std::fs::File::create(&path).expect("a scratch file");
+        let file = LogFile::open(path.clone(), super::FILE_CAP_BYTES).expect("a scratch file");
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = writer(rx, Some(file));
         let subscriber = tx.clone();

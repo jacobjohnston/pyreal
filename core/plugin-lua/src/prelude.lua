@@ -7,12 +7,58 @@
 -- the milliseconds), and returns the API table (whose entries become read-only globals) and the
 -- event dispatcher (which the engine keeps and never exposes).
 
-local hostcall, compile, traceback, libraries, budget_left, load_time, budget_spent, slots = ...
+local hostcall, compile, traceback, libraries, budget_left, load_time, budget_spent, slots, rynth = ...
 
--- The library's `string.find` of a plain text, `string.split` and `table.move` run to their end in
--- one step the time budget cannot stop, so work too long for one step is done here in several.
+-- A RynthLua script's VM: the interrupt pauses a script thread whose turn is over (a yield nobody
+-- in the script asked for). A coroutine the script made passes the pause up to the thread's turn.
+if rynth ~= nil then
+	local resume, yield, status = coroutine.resume, coroutine.yield, coroutine.status
+	local running, yieldable = coroutine.running, coroutine.isyieldable
+	local yielder = nil
+	rynth.resume, rynth.pause = resume, yield
+	-- Whether `co` gave way by its own `coroutine.yield` since it was last resumed.
+	rynth.gave_way = function(co)
+		return yielder == co
+	end
+	rynth.fresh = function()
+		yielder = nil
+	end
+	coroutine.yield = function(...)
+		yielder = running()
+		return yield(...)
+	end
+	coroutine.resume = function(co, ...)
+		yielder = nil
+		local r = table.pack(resume(co, ...))
+		while r[1] and status(co) == "suspended" and yielder ~= co do
+			if yieldable() then
+				yield()
+			end
+			yielder = nil
+			r = table.pack(resume(co))
+		end
+		return unpack(r, 1, r.n)
+	end
+	coroutine.wrap = function(f)
+		local co = coroutine.create(f)
+		return function(...)
+			local r = table.pack(coroutine.resume(co, ...))
+			if not r[1] then
+				error(r[2], 0)
+			end
+			return unpack(r, 2, r.n)
+		end
+	end
+	rynth.hostcall, rynth.compile, rynth.traceback = hostcall, compile, traceback
+	rynth.budget_left = budget_left
+	rynth.events = {}
+end
+
+-- The library's `string.find` of a plain text, `string.split`, `table.move` and a `table.sort` of
+-- texts run to their end in one step the time budget cannot stop, so work too long for one step is
+-- done here in several.
 do
-	local find, split, move = string.find, string.split, table.move
+	local find, split, move, sort = string.find, string.split, table.move, table.sort
 	local STEP = 2 ^ 27 -- most bytes compared in one step
 	local MOST = 2 ^ 24 -- more elements than a plugin's memory holds
 
@@ -79,6 +125,26 @@ do
 			error("too many elements to move", 2)
 		end
 		return move(from, first, last, to, into)
+	end
+
+	local function less(a, b)
+		return a < b
+	end
+
+	table.sort = function(t, by)
+		if by == nil and type(t) == "table" and type(rawget(t, 1)) == "string" then
+			local n, longest = rawlen(t), 0
+			for i = 1, n do
+				local v = rawget(t, i)
+				if type(v) == "string" then
+					longest = math.max(longest, #v)
+				end
+			end
+			if n * longest * math.log(n + 1, 2) > STEP then
+				by = less
+			end
+		end
+		return sort(t, by)
 	end
 end
 
@@ -7762,7 +7828,7 @@ function api.require(name)
 	-- the compiler, for the modules of the package it runs, and the count of entries into the VM.
 	local library = libraries[name]
 	if library ~= nil then
-		loaded = compile(name, library)(name, compile, entry)
+		loaded = compile(name, library)(name, compile, entry, rynth)
 		if loaded == nil then
 			loaded = true
 		end
@@ -7796,6 +7862,12 @@ end
 -- Runs every handler of one event; answers the first failure's message, or nil.
 local function dispatch(name, data)
 	local first_error = nil
+	if rynth ~= nil then
+		api.require("dereth.rynthlua")
+		if rynth.events[name] ~= nil then
+			return rynth.events[name](data)
+		end
+	end
 	local function call(fn, ...)
 		local ok, err = xpcall(fn, handler, ...)
 		if not ok and first_error == nil then

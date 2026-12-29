@@ -20,7 +20,7 @@ data is bytes hands its handler a buffer.
 
 | function | what it does |
 |---|---|
-| `print(...)` | a line in the chat window under the plugin's name, `[XP Meter] …` (the values converted with `tostring`, separated by tabs; on one line, cut to 200 characters); as many a frame as `chat.print` may print, the rest in the client's log |
+| `print(...)` | a line in the chat window under the plugin's name, `[XP Meter] …` (the values converted with `tostring`, separated by tabs; on one line, cut to 200 characters); as many a frame as `chat.print` may print, the rest in the client's log, [within its limits](README.md#how-a-plugin-runs) |
 | `chat.print(text [, style])` | a local line in the chat window, its line breaks kept and cut to 4096 characters; nothing is sent. `style` is a chat kind (`default`, `system`, `advancement`, `help`, `magic`, `combat`, …; see [events.md](events.md)); `default` when absent. Needs `chat.print` |
 | `chat.hide(line)` | in a `chat.line` handler: this frame's line is not shown. `line` is the event table or its `line` field. Needs `chat.filter` |
 
@@ -28,7 +28,7 @@ data is bytes hands its handler a buffer.
 
 | function | what it does |
 |---|---|
-| `commands.add(name, help, fn)` | claims `/name` (and `@name`): when the player types it, `fn(args, words)` runs, `args` being the rest of the line and `words` it split on spaces and tabs ([a typed line](#a-typed-line)). A name is 1 to 32 letters, digits, `_` and `-`, compared without case. A command the client already has, `plugin`, the bots' command words `vt`, `ra`, `mt` and `ub` (kept for the client's automation), or one another plugin claimed cannot be claimed: `commands.add` raises, naming the command (`/plugin is the host's own command`) |
+| `commands.add(name, help, fn)` | claims `/name` (and `@name`): when the player types it, `fn(args, words)` runs, `args` being the rest of the line and `words` it split on spaces and tabs ([a typed line](#a-typed-line)). A name is 1 to 32 letters, digits, `_` and `-`, compared without case. A command the client already has, `plugin`, the bots' command words `vt`, `ra`, `mt` and `ub` (kept for the client's automation), or one another plugin claimed cannot be claimed: `commands.add` raises, naming the command (`/plugin is the host's own command`). A plugin has at most 64 commands: another raises. The host keeps 1,024 characters of `help` and cuts the rest |
 | `commands.remove(name)` | gives it up |
 
 ### A typed line
@@ -109,12 +109,14 @@ data table), or nil; `files.package_list()` the path of every file in it.
 **The data folder.** Each plugin has a data folder of its own, where the player puts files for it
 (a VTank route, loot profile, settings profile or meta) and where it saves files for the player.
 `files.data(path)` answers a file's text, or nil; `files.data_list()` every file's path;
-`files.save_data(path, text)` writes one (at most 4 MiB, 1,000 files; paths are `/`-separated,
+`files.save_data(path, text)` writes one (at most 4 MiB, 1,000 files, and 256 MiB for all the
+folder's files together, the player's own among them; paths are `/`-separated,
 stay inside the folder, and no part starts with a dot or is a device's name on Windows, such as
 `nul`). A file of a type that runs, installs or follows a link when it is opened (`.exe`, `.bat`,
 `.ps1`, `.command`, `.py`, `.url` and the like) is refused. It needs no permission: a plugin reaches only its own folder. The desktop
 keeps it at `plugin-data/<id>` in the settings folder; a host with nowhere to keep it answers nil
-and refuses the write.
+and refuses the write. A write past a limit is an error and changes nothing. A file can be replaced
+with one of its size or smaller even in a full folder.
 
 For a status file that changes often, `files.publish_data(path, text)` (API 0.17) takes the newest
 text of up to 64 KiB, at a path of up to 512 bytes, within the folder's limits above. The desktop
@@ -280,8 +282,10 @@ policy decides as it does the plugin's other actions
 `/pkarena`, `/house recall` and the rest) is `nav`; `/allegiance`, `/squelch`, `/unsquelch` and
 adding or removing a friend are `social`. A line the world refuses is an error that begins
 `denied_by_world`, and nothing is sent. `/die`, `/sepaku` and `/pklite` follow only the player's
-gesture, whatever the world allows. Speech, tells, channels, emotes and the server's own commands
-belong to no domain.
+gesture, whatever the world allows, and so do `/permit add`, `/permit remove` and the `/house` lines
+that change who may enter or use the house or give it up
+([permissions](permissions.md#gestures-and-automation) lists them). Speech, tells, channels, emotes
+and the server's own commands belong to no domain.
 
 ## Loot profiles
 
@@ -507,7 +511,8 @@ reads nil: `obj.id`, `obj.name`, `obj.icon`, `obj.type`, `obj.wcid`, `obj.contai
 `SpellComponent`, `Foci`, `Key`, `TradeNote`, `ManaStone`, `HealingKit`, `Lockpick`, `Salvage`,
 `Ust`, `Services`, `Book`, `Scroll`, `Journal`, `BaseCooking`, `BaseAlchemy`, `BaseFletching`,
 `CraftedAlchemy`, `CraftedFletching`, `Misc` or `Unknown` (`obj.class_id` is its number, as loot
-profiles store it).
+profiles store it). `obj.target_type` (the item types it may be used on), `obj.radar_color`,
+`obj.radar_behavior` and `obj.physics_state` are the numbers the server gave for it, or nil.
 
 An object's class is the first of these that fits what every client is told of it (its public
 description's flags and item type): a player (24 `Player`), a corpse (27 `Corpse`), a vendor (25

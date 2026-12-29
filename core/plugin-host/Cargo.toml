@@ -55,6 +55,8 @@ pyreal-plugin-package.workspace = true
 
 [dev-dependencies]
 pyreal-plugin-lua.workspace = true
+# What a plugin adds to the client's log, read back.
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

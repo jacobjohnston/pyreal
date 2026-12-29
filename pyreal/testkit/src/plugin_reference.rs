@@ -498,6 +498,45 @@ fn limits() -> String {
                 "the lines of what a plugin printed (and its errors) the host keeps",
             ),
             (
+                "log lines",
+                format!(
+                    "{} lines and {} a minute",
+                    pyreal_plugin_host::slot::LOG_LINES,
+                    bytes(pyreal_plugin_host::slot::LOG_BYTES)
+                ),
+                "the most one plugin adds to the client's log; one line then says how many were left out",
+            ),
+            (
+                "log line length",
+                bytes(pyreal_plugin_host::slot::LOG_LINE_BYTES),
+                "the most one line of a plugin's takes in the client's log; the rest is cut",
+            ),
+            (
+                "commands",
+                calls::COMMANDS_MAX.to_string(),
+                "the most commands one plugin may have at once",
+            ),
+            (
+                "command help",
+                format!("{} characters", calls::HELP_CHARS),
+                "the most of one command's help the host keeps; the rest is cut",
+            ),
+            (
+                "data file",
+                bytes(calls::DATA_FILE_MAX),
+                "the most one file saved in the data folder may hold",
+            ),
+            (
+                "data files",
+                calls::DATA_FILES_MAX.to_string(),
+                "the most files a data folder may hold",
+            ),
+            (
+                "data folder",
+                format!("{} MiB", calls::DATA_FOLDER_MAX >> 20),
+                "the most a data folder's files may take together, the player's own files in it counted",
+            ),
+            (
                 "timer period",
                 format!("{} ms", calls::MIN_PERIOD_MS),
                 "the shortest period of a repeating timer",

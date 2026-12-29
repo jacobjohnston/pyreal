@@ -174,10 +174,16 @@ impl CopyBudget {
 /// was cut.
 #[must_use]
 pub fn console_line(line: &str) -> std::borrow::Cow<'_, str> {
-    if line.len() <= CONSOLE_LINE_BYTES {
+    cut_line(line, CONSOLE_LINE_BYTES)
+}
+
+/// `line` cut to at most `max` bytes as [`console_line`] cuts one.
+#[must_use]
+pub fn cut_line(line: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    if line.len() <= max {
         return std::borrow::Cow::Borrowed(line);
     }
-    let mut end = CONSOLE_LINE_BYTES - '…'.len_utf8();
+    let mut end = max.saturating_sub('…'.len_utf8());
     while !line.is_char_boundary(end) {
         end -= 1;
     }

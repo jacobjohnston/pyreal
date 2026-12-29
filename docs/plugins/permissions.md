@@ -117,8 +117,12 @@ that command's action. A recall is `nav`: `/lifestone`, `/marketplace`, `/pkaren
 `/house recall`, `/house mansion_recall`, `/hr`, `/hom` and `/ah`, under every spelling the client
 knows them by. `/allegiance`, `/squelch`, `/unsquelch` and adding or removing a friend are
 `social`. `/die`, `/sepaku` and `/pklite` need a live activation whatever the world allows; without
-one the call is an error. Speech, tells, channels, emotes, the server's own commands and the
-client's other commands belong to no domain.
+one the call is an error. So do the `/house` lines that change who may enter or use the house or
+give it up: `open`, `close`, `boot`, `boot_all`, `remove`, `remove_all`, `abandon`, and `guest` or
+`storage` with `add`, `remove`, `remove_all`, `add_allegiance` or `remove_allegiance`. So do
+`/permit add` and `/permit remove`, which say who may loot the character's corpse. A meta's line in
+the client's own meta runner sends these `/house` and `/permit` lines without one. Speech, tells,
+channels, emotes, the server's own commands and the client's other commands belong to no domain.
 
 ## A world's policy
 

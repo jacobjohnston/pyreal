@@ -28,6 +28,13 @@ The numbers the host holds every plugin to, from the host's own constants. Each 
 | printed lines | 50 a frame | local chat lines one plugin may print in one frame (`chat.print`, `print` and its tasks' errors) |
 | printed line length | 4096 characters | the longest local line `chat.print` shows, its line breaks kept; the rest is cut |
 | printed lines kept | 200 lines | the lines of what a plugin printed (and its errors) the host keeps |
+| log lines | 1000 lines and 256 KiB a minute | the most one plugin adds to the client's log; one line then says how many were left out |
+| log line length | 16 KiB | the most one line of a plugin's takes in the client's log; the rest is cut |
+| commands | 64 | the most commands one plugin may have at once |
+| command help | 1024 characters | the most of one command's help the host keeps; the rest is cut |
+| data file | 4 MiB | the most one file saved in the data folder may hold |
+| data files | 1000 | the most files a data folder may hold |
+| data folder | 256 MiB | the most a data folder's files may take together, the player's own files in it counted |
 | timer period | 50 ms | the shortest period of a repeating timer |
 | store | 16 MiB | the most one store scope may hold, as JSON |
 | patterns | 256 | regular expressions one plugin keeps compiled; the oldest is dropped past it |

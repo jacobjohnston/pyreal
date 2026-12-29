@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
-use pyreal_plugin_host::PluginFiles;
+use pyreal_plugin_host::slot::{LogShare, LOG_BYTES};
+use pyreal_plugin_host::{FolderLimit, PluginFiles};
 
 use super::DirFiles;
 
@@ -18,6 +19,9 @@ use super::DirFiles;
 // older report for the same file even when the queue is otherwise full.
 const SLOTS: usize = 32;
 const PER_PLUGIN: usize = 4;
+
+/// The most failed reports of one plugin the log tells of in a minute.
+const FAILURES_TOLD: usize = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
@@ -27,13 +31,57 @@ struct Key {
 
 struct Report {
     bytes: Vec<u8>,
-    limit: usize,
+    limit: FolderLimit,
 }
 
 #[derive(Default)]
 struct Pending {
     reports: BTreeMap<Key, Report>,
     failures: VecDeque<Key>,
+}
+
+/// The failed reports the log tells of, each plugin's within its share of the minute.
+struct Failures {
+    started: std::time::Instant,
+    shares: BTreeMap<String, LogShare>,
+}
+
+impl Default for Failures {
+    fn default() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            shares: BTreeMap::new(),
+        }
+    }
+}
+
+impl Failures {
+    fn tell(&mut self, key: &Key, error: &io::Error) {
+        let now = self.started.elapsed().as_secs_f64();
+        let share = self
+            .shares
+            .entry(key.plugin.clone())
+            .or_insert_with(|| LogShare::new(FAILURES_TOLD, LOG_BYTES, now));
+        let left_out = share.turn(now);
+        Self::tell_left_out(&key.plugin, left_out);
+        if share.take(key.path.len()) {
+            tracing::warn!(plugin = %key.plugin, path = %key.path, %error, "could not publish plugin report");
+        }
+    }
+
+    fn tell_left_out(plugin: &str, left_out: usize) {
+        if left_out > 0 {
+            tracing::warn!(%plugin, "{left_out} more plugin reports could not be published");
+        }
+    }
+}
+
+impl Drop for Failures {
+    fn drop(&mut self) {
+        for (plugin, share) in &mut self.shares {
+            Self::tell_left_out(plugin, share.end(0.0));
+        }
+    }
 }
 
 struct Writer {
@@ -52,12 +100,17 @@ impl Writer {
         let worker = thread::Builder::new()
             .name("plugin-reports".into())
             .spawn(move || {
+                let mut told = Failures::default();
                 for key in rx {
-                    let Some(report) = shared.lock().unwrap().reports.remove(&key) else { continue };
+                    let Some(report) = shared.lock().unwrap().reports.remove(&key) else {
+                        continue;
+                    };
                     if let Err(error) = write(&key, report) {
-                        tracing::warn!(plugin = %key.plugin, path = %key.path, %error, "could not publish plugin report");
+                        told.tell(&key, &error);
                         let mut queue = shared.lock().unwrap();
-                        if queue.failures.len() == SLOTS { queue.failures.pop_front(); }
+                        if queue.failures.len() == SLOTS {
+                            queue.failures.pop_front();
+                        }
                         queue.failures.push_back(key);
                     }
                 }
@@ -191,9 +244,9 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 fn disk_writer(mut files: DirFiles) -> io::Result<Writer> {
     Writer::start(move |key, report| {
         let path = report_path(&files.root, key)?;
-        if !files.fits_file_limit(&key.plugin, &key.path, report.limit) {
-            return Err(io::Error::other("plugin data folder is full"));
-        }
+        files
+            .check_room(&key.plugin, &key.path, report.bytes.len(), report.limit)
+            .map_err(io::Error::other)?;
         replace(&path, &report.bytes)
     })
 }
@@ -228,8 +281,8 @@ impl PluginFiles for PublishingFiles {
     fn read(&mut self, plugin: &str, path: &str) -> Option<Vec<u8>> {
         self.disk.read(plugin, path)
     }
-    fn fits_file_limit(&mut self, plugin: &str, path: &str, limit: usize) -> bool {
-        self.disk.fits_file_limit(plugin, path, limit)
+    fn file_size(&mut self, plugin: &str, path: &str) -> Option<u64> {
+        self.disk.file_size(plugin, path)
     }
     fn write(&mut self, plugin: &str, path: &str, bytes: &[u8]) -> Result<(), String> {
         self.disk.write(plugin, path, bytes)
@@ -242,7 +295,7 @@ impl PluginFiles for PublishingFiles {
         plugin: &str,
         path: &str,
         bytes: &[u8],
-        limit: usize,
+        limit: FolderLimit,
     ) -> Result<bool, String> {
         if self.writer.is_none() {
             self.writer = Some(disk_writer(self.disk.clone()).map_err(|e| e.to_string())?);
@@ -273,10 +326,13 @@ mod tests {
             path: path.into(),
         }
     }
+    fn limit(files: usize) -> FolderLimit {
+        FolderLimit { files, bytes: None }
+    }
     fn report(text: &str) -> Report {
         Report {
             bytes: text.as_bytes().to_vec(),
-            limit: 10,
+            limit: limit(10),
         }
     }
 
@@ -414,7 +470,7 @@ mod tests {
         symlink(target.join("read-only"), target.join("link")).unwrap();
         let mut files = DirFiles { root: root.clone() }.with_publications();
         for name in ["monitor/read-only", "alias/unwanted", "monitor/link"] {
-            files.publish(id, name, b"report", 10).unwrap();
+            files.publish(id, name, b"report", limit(10)).unwrap();
         }
         drop(files);
         assert_eq!(fs::read(target.join("read-only")).unwrap(), b"original");
@@ -437,9 +493,9 @@ mod tests {
         let name = "monitor/hero.json";
         files.write(id, name, b"old").unwrap();
         assert_eq!(files.read(id, name).unwrap(), b"old");
-        files.publish(id, name, b"complete", 1).unwrap();
+        files.publish(id, name, b"complete", limit(1)).unwrap();
         files
-            .publish(id, "monitor/extra.json", b"over quota", 1)
+            .publish(id, "monitor/extra.json", b"over quota", limit(1))
             .unwrap();
         drop(files);
         let mut files = DirFiles { root: root.clone() };
@@ -449,6 +505,43 @@ mod tests {
             fs::read_dir(root.join(id).join("monitor")).unwrap().count(),
             1
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Behaviour: none (a folder's files together stay within its total on the disk, whether a
+    /// file is saved or published)
+    #[test]
+    fn a_folder_on_the_disk_is_held_to_its_total() {
+        use std::hash::{BuildHasher, RandomState};
+        let root = std::env::temp_dir().join(format!(
+            "plugin-report-{:x}",
+            RandomState::new().hash_one("total")
+        ));
+        let limit = FolderLimit {
+            files: 1000,
+            bytes: Some(10_000),
+        };
+        let mut files = DirFiles { root: root.clone() }.with_publications();
+        let id = "test.status";
+        let mut saved = 0;
+        while files
+            .check_room(id, &format!("saved/{saved}"), 900, limit)
+            .is_ok()
+        {
+            files
+                .write(id, &format!("saved/{saved}"), &[0; 900])
+                .unwrap();
+            saved += 1;
+        }
+        assert_eq!((saved, files.size(id)), (11, 9_900));
+        files.publish(id, "fits", &[0; 100], limit).unwrap();
+        files.publish(id, "over", b"x", limit).unwrap();
+        files.publish(id, "saved/0", &[1; 900], limit).unwrap();
+        drop(files);
+        let mut files = DirFiles { root: root.clone() };
+        assert_eq!(files.size(id), 10_000);
+        assert_eq!(files.read(id, "over"), None);
+        assert_eq!(files.read(id, "saved/0").unwrap(), [1; 900]);
         fs::remove_dir_all(root).unwrap();
     }
 }

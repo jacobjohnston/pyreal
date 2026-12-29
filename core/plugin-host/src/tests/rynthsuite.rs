@@ -92,6 +92,26 @@ fn a_plugins_order_clears_its_cart_and_the_runners_is_sent_as_before() {
     assert_eq!(order, [bread(3), UiRequest::VendorBuyAll, clear]);
 }
 
+/// A meta's house and permit lines go out unasked, as RynthAi's do; another plugin's are refused.
+#[test]
+fn the_runners_house_and_permit_lines_are_sent_as_before_and_a_plugins_are_not() {
+    for line in ["/house open", "/permit add Bob"] {
+        let say = format!("task.after(1, function() print(pcall(chat.say, '{line}')) end)");
+        let order = asked(&mut running(RUNNER, &say), 40);
+        assert!(
+            matches!(&order[..], [UiRequest::ChatLineOnBehalf { text, .. }] if text == line),
+            "{order:?}"
+        );
+        let mut h = running(PLUGIN, &say);
+        assert_eq!(asked(&mut h, 40), []);
+        let said = h.console(PLUGIN);
+        assert!(
+            said.len() == 1 && said[0].contains("player's click or command"),
+            "{said:?}"
+        );
+    }
+}
+
 #[test]
 fn a_cart_with_something_in_it_stops_a_plugins_order_and_not_the_runners() {
     let mut own = running(RUNNER, BUY);

@@ -8,7 +8,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use pyreal_plugin_api::{
-    CallError, Event, HostCalls, Limits, ScriptErrorKind, ScriptInstance, Value, VmClock,
+    CallError, Event, HostCalls, Limits, ScriptEngine, ScriptErrorKind, ScriptInstance, Value,
+    VmClock,
 };
 
 use super::LuauInstance;
@@ -2018,4 +2019,38 @@ check()
 "#,
     );
     assert_eq!(said, ["/vt here"]);
+}
+
+/// A sort of long texts alike to their ends is stopped by the budget too, and sorts as it did.
+#[test]
+fn a_sort_of_long_texts_is_stopped_by_the_budget_and_sorts_as_it_did() {
+    let limits = Limits {
+        stop_ms: 50.0,
+        ..Limits::default()
+    };
+    let mut host = Recorder::default();
+    let mut vm = crate::LuauEngine.instantiate(limits).expect("vm");
+    let began = std::time::Instant::now();
+    let err = vm
+        .load(
+            &mut host,
+            "main.lua",
+            "local a = string.rep('x', 8000000) local two, t = { a .. '1', a .. '2' }, {}
+             for i = 1, 20000 do t[i] = two[i % 2 + 1] end table.sort(t)",
+        )
+        .expect_err("stopped");
+    assert_eq!(err.kind, ScriptErrorKind::Budget, "{}", err.message);
+    assert!(began.elapsed().as_secs() < 2, "{:?}", began.elapsed());
+    let mut vm = crate::LuauEngine
+        .instantiate(Limits::default())
+        .expect("vm");
+    vm.load(
+        &mut host,
+        "same.lua",
+        "local a = string.rep('x', 2000000)
+         local t = { a .. 'c', a .. 'a', 'z', a .. 'b', a .. 'a' } table.sort(t)
+         local ends = {} for i, v in t do ends[i] = string.sub(v, -1) end
+         assert(table.concat(ends) == 'aabcz')",
+    )
+    .expect("sorted");
 }

@@ -17,8 +17,12 @@ use pyreal_primitives::ObjectId;
 
 /// The Profile file menu's Import.
 mod importing;
+/// What a plugin may write: its data folder, the client's log and its commands.
+mod limits;
 /// What plugins got with API 0.17, and RynthSuite's own paths beside it.
 mod rynthsuite;
+/// RynthLua's scripts: what the player allows them, and what they cannot do.
+mod scripts;
 /// RynthSuite as the player changes character or world.
 mod switching;
 
@@ -37,9 +41,14 @@ struct View {
     pk: bool,
     /// The health bar over the selected creature.
     selected_health: Option<f32>,
+    /// The trade window.
+    trade: pyreal_client_contract::view::TradeView,
 }
 
 impl GameView for View {
+    fn trade(&self) -> pyreal_client_contract::view::TradeView {
+        self.trade.clone()
+    }
     fn player(&self) -> Option<ObjectId> {
         self.player.map(ObjectId)
     }
@@ -93,6 +102,8 @@ struct Harness {
     printed: Vec<ChatMessage>,
     hidden: Vec<usize>,
     verbs: Vec<String>,
+    /// Whether the host asked for the lines the player types.
+    holds_typed: bool,
     storage: Shared,
     /// The world's places the client has learned, as the frame offers them.
     places: Option<pyreal_navigation::PlaceStore>,
@@ -222,6 +233,7 @@ impl Harness {
             printed: Vec::new(),
             hidden: Vec::new(),
             verbs: Vec::new(),
+            holds_typed: false,
             storage,
             places: None,
             map: None,
@@ -267,6 +279,7 @@ impl Harness {
         self.printed.extend(out.printed);
         self.camera.extend(out.camera);
         self.hidden = out.hidden;
+        self.holds_typed = out.hold_typed;
         if let Some(v) = out.verbs {
             self.verbs = v;
         }
@@ -5448,7 +5461,7 @@ fn a_plugins_allegiance_and_squelch_lines_are_social_actions() {
 }
 
 /// `/die` and `/pklite` follow only the player's gesture, whatever the world allows; speech,
-/// tells, emotes, other house commands and server commands are no domain's and go as they are.
+/// tells, emotes, reading house commands and server commands are no domain's and go as they are.
 #[test]
 fn a_plugins_die_and_pklite_lines_need_a_gesture_and_its_speech_is_open() {
     let gestured = ["/die", "@pklite", "/sepaku"];
@@ -5465,9 +5478,111 @@ fn a_plugins_die_and_pklite_lines_need_a_gesture_and_its_speech_is_open() {
     let open = ["hello", "/tell Bob hi", "@fellow hi"];
     let said = sent_under("default = \"deny\"", true, false, &open);
     assert!(said.iter().all(|l| l.starts_with("true")), "{said:?}");
-    let open = ["/e waves", "/house open", "@acehelp"];
+    let open = ["/e waves", "/house guest list", "@acehelp"];
     let said = sent_under("default = \"deny\"", true, false, &open);
     assert!(said.iter().all(|l| l.starts_with("true")), "{said:?}");
+}
+
+/// The house lines that change who may enter or use the house, or give it up.
+const HOUSE_CHANGES: [&str; 18] = [
+    "/house open",
+    "@hou CLOSE",
+    "/house boot Bob",
+    "/house boot -all",
+    "/house remove Bob",
+    "/house boot_all",
+    "/house remove_all",
+    "/house abandon",
+    "/house guest add Bob",
+    "/house guest remove Bob",
+    "/house guest remove_all",
+    "/house guest add_allegiance",
+    "/house guest remove_allegiance",
+    "/house storage add Bob",
+    "@hou,  Storage  ADD -all",
+    "/house storage remove_all",
+    "/house storage add_allegiance",
+    "/house storage remove_allegiance",
+];
+
+/// A house line that changes who may enter or use the house, or gives it up, follows only the
+/// player's gesture, whatever the world allows.
+#[test]
+fn a_plugins_house_access_lines_need_a_gesture() {
+    for lines in HOUSE_CHANGES.chunks(3) {
+        let unasked = sent_under("default = \"allow\"", false, false, lines);
+        assert_eq!(unasked.len(), lines.len());
+        assert!(
+            unasked
+                .iter()
+                .all(|l| l.starts_with("false") && l.contains("player's click or command")),
+            "{lines:?}: {unasked:?}"
+        );
+        let asked = sent_under("default = \"deny\"", false, true, lines);
+        assert_eq!(asked.len(), lines.len());
+        assert!(
+            asked.iter().all(|l| l.starts_with("true")),
+            "{lines:?}: {asked:?}"
+        );
+    }
+}
+
+/// `/permit add` and `/permit remove`, which say who may loot the player's corpse, follow only the
+/// player's gesture, whatever the world allows; reading the consent list stays open.
+#[test]
+fn a_plugins_permit_lines_need_a_gesture() {
+    let permits = ["/permit add Bob", "@permit remove Bob", "/PERMIT  Add Bob"];
+    let unasked = sent_under("default = \"allow\"", false, false, &permits);
+    assert_eq!(unasked.len(), permits.len());
+    assert!(
+        unasked
+            .iter()
+            .all(|l| l.starts_with("false") && l.contains("player's click or command")),
+        "{unasked:?}"
+    );
+    let asked = sent_under("default = \"deny\"", false, true, &permits);
+    assert_eq!(asked.len(), permits.len());
+    assert!(asked.iter().all(|l| l.starts_with("true")), "{asked:?}");
+    let read = sent_under("default = \"deny\"", true, false, &["/consent who"]);
+    assert!(read.len() == 1 && read[0].starts_with("true"), "{read:?}");
+}
+
+/// The house lines that read, or show the hooks, stay open, and every spelling of the recalls
+/// stays a `nav` action.
+#[test]
+fn a_plugins_other_house_lines_go_as_they_did() {
+    let open = [
+        "/house",
+        "/house guest list",
+        "/house guest show",
+        "/house storage list",
+        "/house storage show",
+        "/house available cottage",
+        "/hslist villa",
+        "/house hooks on",
+        "/house hooks off",
+    ];
+    for lines in open.chunks(3) {
+        let said = sent_under("default = \"deny\"", true, false, lines);
+        assert_eq!(said.len(), lines.len());
+        assert!(said.iter().all(|l| l.starts_with("true")), "{said:?}");
+    }
+    let recalls = [
+        "/house recall",
+        "/house re",
+        "/hou mansion_recall",
+        "/house alleg_recall",
+        "/house ma",
+        "/hr",
+    ];
+    for lines in recalls.chunks(3) {
+        let allowed = sent_under("default = \"deny\"\nnav = \"allow\"", false, false, lines);
+        assert_eq!(allowed.len(), lines.len());
+        assert!(allowed.iter().all(|l| l.starts_with("true")), "{allowed:?}");
+        let denied = sent_under("default = \"allow\"\nnav = \"deny\"", false, true, lines);
+        assert_eq!(denied.len(), lines.len());
+        assert!(refused_by_world(&denied), "{denied:?}");
+    }
 }
 
 /// A `Client rules:` line in one of the server's first messages gives the policy when no stronger

@@ -134,7 +134,7 @@ replayed recording yields the same events in the same order. This is what makes 
 suite possible.
 
 **Faults.** A failing handler is told in the chat, its first line under the plugin's name, and
-written whole, with its traceback, to the client's log; the other handlers of the same event still
+written with its traceback to the client's log; the other handlers of the same event still
 run. Each entry into a plugin (loading it, or delivering one
 event) has a time budget, 4 ms by default, and a VM has a memory cap, 64 MiB by default. The
 time is the entry's, the host's answers to its calls included (a search, a pattern matched, a file
@@ -155,7 +155,9 @@ shares: its events wait until it has paid it back. Ten failures within a minute,
 stopped within a minute, suspend the plugin and the player is told. A value a plugin hands the host is copied
 within bounds (at most 262,144 values and 16 MiB, a table that appears twice counted twice, and
 one that holds itself refused), and the host keeps at most 200 lines and 256 KiB of what a plugin
-printed, each line cut at 4 KiB.
+printed, each line cut at 4 KiB. The client's log takes at most 1,000 lines and 256 KiB of a plugin
+a minute, each line cut at 16 KiB; past either, one line at the minute's end says how many were left
+out.
 
 **The sandbox.** A VM has Lua's safe libraries (`string`, `table`, `math`, `utf8`, `bit32`,
 `coroutine`, and `os.clock`, `os.time`, `os.date`, `os.difftime` on the host's clock). It has no
