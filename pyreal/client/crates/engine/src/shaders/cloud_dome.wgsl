@@ -25,6 +25,15 @@ struct Dome {
 @group(3) @binding(2) var dome_old: texture_2d<f32>;
 @group(3) @binding(3) var dome_new: texture_2d<f32>;
 @group(3) @binding(4) var dome_sampler: sampler;
+// Beside each picture, how brightly its clouds take a strike's light (`struck_relief`), from
+// RELIEF_LEAST up.
+@group(3) @binding(5) var relief_out: texture_storage_2d<rgba8unorm, write>;
+@group(3) @binding(6) var relief_old: texture_2d<f32>;
+@group(3) @binding(7) var relief_new: texture_2d<f32>;
+
+// The least a strike's light is taken by, which the kept share is counted from (clouds.wgsl's
+// `lifted`).
+const RELIEF_LEAST: f32 = 0.7;
 
 // How far past the horizon's circle the picture reaches (cloud_dome.rs's `RIM`).
 const DOME_RIM: f32 = 1.02;
@@ -41,6 +50,7 @@ fn dome_build(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     if (air.cloud.x <= 0.0) {
         textureStore(dome_out, id, vec4<f32>(0.0));
+        textureStore(relief_out, id, vec4<f32>(1.0 - RELIEF_LEAST));
         return;
     }
     let c = ((vec2<f32>(id) + 0.5) / f32(n) * 2.0 - 1.0) * DOME_RIM;
@@ -49,12 +59,14 @@ fn dome_build(@builtin(global_invocation_id) gid: vec3<u32>) {
     // A texel spans less of the sky toward the rim.
     let pixel = 4.0 * DOME_RIM / (f32(n) * (1.0 + r2));
     var laid = marched(d, id, pixel, dome.build.y, dome.build.w, 0.0);
+    var relief = struck_relief - RELIEF_LEAST;
     if (dome.turn.w > 0.0) {
-        let held = textureSampleLevel(dome_new, dome_sampler,
-            dome_at(d, dome.drift.zw, dome.sheet_drift.zw, dome.moved.zw, dome.turn.y), 0.0);
-        laid = mix(laid, held, dome.turn.w);
+        let at = dome_at(d, dome.drift.zw, dome.sheet_drift.zw, dome.moved.zw, dome.turn.y);
+        laid = mix(laid, textureSampleLevel(dome_new, dome_sampler, at, 0.0), dome.turn.w);
+        relief = mix(relief, textureSampleLevel(relief_new, dome_sampler, at, 0.0).r, dome.turn.w);
     }
     textureStore(dome_out, id, laid);
+    textureStore(relief_out, id, vec4<f32>(relief));
 }
 
 // Where in a picture the clouds now seen along `d` were laid: `drift` and `sheet_drift` metres on
@@ -101,16 +113,20 @@ fn dome_show(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(cloud_out, id.xy, vec4<f32>(0.0));
         return;
     }
-    let was = textureSampleLevel(dome_old, dome_sampler,
-        dome_at(d, dome.drift.xy, dome.sheet_drift.xy, dome.moved.xy, dome.turn.x), 0.0);
-    let is = textureSampleLevel(dome_new, dome_sampler,
-        dome_at(d, dome.drift.zw, dome.sheet_drift.zw, dome.moved.zw, dome.turn.y), 0.0);
+    let at_old = dome_at(d, dome.drift.xy, dome.sheet_drift.xy, dome.moved.xy, dome.turn.x);
+    let at_new = dome_at(d, dome.drift.zw, dome.sheet_drift.zw, dome.moved.zw, dome.turn.y);
+    let was = textureSampleLevel(dome_old, dome_sampler, at_old, 0.0);
+    let is = textureSampleLevel(dome_new, dome_sampler, at_new, 0.0);
     var c = mix(was * dome.shown.x, is * dome.shown.y, dome.turn.z);
     if (air.cloud_storm.y > 0.0) {
-        // Lightning comes and goes faster than the dome is laid: its light where the line enters.
+        // Lightning comes and goes faster than the dome is laid: its light where the line enters,
+        // as brightly as the swells there take it.
         let t0 = shell(max(d.z, 0.0), air.cloud.z);
         let struck = luma(air.cloud_sky.rgb) * FLASH_HUE * air.cloud_storm.y * mix(1.0, STRUCK_NIGHT, air.cloud_glow.w);
-        c = vec4<f32>(c.rgb + struck * struck_at(frame.camera.xy + d.xy * t0) * c.a * exp(-t0 / air.cloud_march.y), c.a);
+        let share = vec2<f32>(dome.shown.x * (1.0 - dome.turn.z), dome.shown.y * dome.turn.z);
+        let lifted = RELIEF_LEAST + (textureSampleLevel(relief_old, dome_sampler, at_old, 0.0).r * share.x
+            + textureSampleLevel(relief_new, dome_sampler, at_new, 0.0).r * share.y) / max(share.x + share.y, 1e-3);
+        c = vec4<f32>(c.rgb + struck * struck_at(frame.camera.xy + d.xy * t0) * lifted * c.a * exp(-t0 / air.cloud_march.y), c.a);
     }
     textureStore(cloud_out, id.xy, c);
 }

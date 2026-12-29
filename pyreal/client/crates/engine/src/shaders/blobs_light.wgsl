@@ -1,19 +1,20 @@
 // Liquid the light way (`blobs_light.rs`): `blobs.wgsl`'s liquid without
 // its march. A ball's card finds the few balls of its body that shape its face once, in its
 // corners; a pixel then finds the merged face of those few alone in a fixed handful of steps from
-// where its view meets the ball and one more drawn out along their line, with the face's slope
-// in closed form. A pixel is drawn by the
-// cards of the balls its view enters first, and the depth test keeps the nearest of them. Lit as
-// `blobs.wgsl` lights it (`blob_lit`).
+// where its view enters the ball's reach, each as far as the face's slope (in closed form) puts
+// the face. A pixel is drawn by the cards of the balls whose reach its view enters before any of
+// their neighbours, and the depth test keeps the nearest of them. Lit as `blobs.wgsl` lights it
+// (`blob_lit`).
 
 // The neighbours a ball's face is merged with (a varying each: four leave the rims of nested
 // balls showing close up, twelve add little), and the steps a pixel takes to its face.
 const BLOB_LIGHT_NEAR: u32 = 8u;
-const BLOB_LIGHT_STEPS: i32 = 4;
+const BLOB_LIGHT_STEPS: i32 = 5;
+// The least of the face's slope along the view a step divides by: a view that grazes the face
+// steps eight times its distance at most.
+const BLOB_LIGHT_GRAZE: f32 = 0.125;
 // How near the face the last step must come, metres: past it the view misses.
 const BLOB_LIGHT_MISS: f32 = 0.003;
-// How much later than a neighbour the view may enter a ball that still draws, of their merging.
-const BLOB_LIGHT_SHARED: f32 = 1.0;
 
 struct BlobLightOut {
     @builtin(position) clip: vec4<f32>,
@@ -122,12 +123,12 @@ fn vs_blob_light(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32
     return out;
 }
 
-// The merged field of two balls so far (`f`, its slope `g`, its nearest ball's radius and how far
-// from it in `r`) and ball `c`, at `x`.
+// The merged field of two balls so far (`f`, its slope `g`, and their radius `r`, mixed as they
+// merge: the nearest ball's alone would light a join in patches) and ball `c`, at `x`.
 struct BlobLightField {
     f: f32,
     g: vec3<f32>,
-    r: vec2<f32>,
+    r: f32,
 }
 
 fn blob_light_join(so: BlobLightField, c: vec4<f32>, x: vec3<f32>, merge: f32) -> BlobLightField {
@@ -143,7 +144,7 @@ fn blob_light_join(so: BlobLightField, c: vec4<f32>, x: vec3<f32>, merge: f32) -
     var out: BlobLightField;
     out.f = mix(f, so.f, h) - merge * h * (1.0 - h);
     out.g = mix(to / l, so.g, h);
-    out.r = select(so.r, vec2<f32>(c.w, f), f < so.r.y);
+    out.r = mix(c.w, so.r, h);
     return out;
 }
 
@@ -153,7 +154,7 @@ fn blob_light_field(in: BlobLightOut, x: vec3<f32>, merge: f32) -> BlobLightFiel
     var so: BlobLightField;
     so.f = l - in.own.w;
     so.g = to / l;
-    so.r = vec2<f32>(in.own.w, so.f);
+    so.r = in.own.w;
     so = blob_light_join(so, in.near0, x, merge);
     so = blob_light_join(so, in.near1, x, merge);
     so = blob_light_join(so, in.near2, x, merge);
@@ -190,10 +191,10 @@ fn fs_blob_light(in: BlobLightOut) -> BlobLit {
     let sq = sqrt(disc);
     let t_out = -bq + sq;
     var t = max(-bq - sq, 0.0);
-    // Where the view enters a neighbour well before this ball, the face there is the neighbour's
-    // card's to draw; balls entered within their merging of each other each draw, and the depth
-    // test keeps the nearest, so their faces join without a seam.
-    let enters = blob_light_enters(in.own, eye, dir);
+    // Where the view enters a neighbour before this ball's reach, the face there owes this ball
+    // nothing and is the neighbour's card's to draw. Anywhere else this ball may shape the face,
+    // beside its own outline too, so its card draws and the depth test keeps the nearest: a ball
+    // with more neighbours than its card holds leaves the joins to theirs.
     var first = blob_light_enters(in.near0, eye, dir);
     first = min(first, blob_light_enters(in.near1, eye, dir));
     first = min(first, blob_light_enters(in.near2, eye, dir));
@@ -202,31 +203,20 @@ fn fs_blob_light(in: BlobLightOut) -> BlobLit {
     first = min(first, blob_light_enters(in.near5, eye, dir));
     first = min(first, blob_light_enters(in.near6, eye, dir));
     first = min(first, blob_light_enters(in.near7, eye, dir));
-    if (first < enters - merge * BLOB_LIGHT_SHARED) {
+    if (first < t) {
         discard;
     }
-    // From just before the ball where the view meets it: the merged face stands a little proud.
-    if (enters < 1e8) {
-        t = max(t, enters - merge * 0.5);
-    }
+    // From outside the liquid, each step to where the face would be were it flat: steps along the
+    // field alone close too slowly on a face seen edge on, and leave its outline in runs.
     var x = eye + dir * t;
     var at = blob_light_field(in, x, merge);
-    var was = at.f;
     for (var s = 0; s < BLOB_LIGHT_STEPS; s++) {
-        was = at.f;
-        t += at.f;
+        t += at.f / max(-dot(at.g, dir), BLOB_LIGHT_GRAZE);
         x = eye + dir * t;
         at = blob_light_field(in, x, merge);
     }
-    // The last step drawn out along the line of the last two: a view that grazes the face closes
-    // on it slowly.
-    if (at.f > 0.0 && was > at.f) {
-        t += min(at.f * was / (was - at.f), at.f * 8.0) - at.f;
-        x = eye + dir * t;
-        at = blob_light_field(in, x, merge);
-    }
-    if (at.f > BLOB_LIGHT_MISS || t > t_out) {
+    if (abs(at.f) > BLOB_LIGHT_MISS || t > t_out) {
         discard;
     }
-    return blob_lit(kind, in.what.y, x, normalize(at.g), dir, t, at.r.x, in.clip.xy);
+    return blob_lit(kind, in.what.y, x, normalize(at.g), dir, t, at.r, in.clip.xy);
 }

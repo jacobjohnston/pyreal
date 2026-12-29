@@ -96,6 +96,10 @@ fn clouds(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(cloud_out, id.xy, marched(d, id.xy, air.cloud_march.x, air.cloud_storm.w, 1.0, 1.0));
 }
 
+// How brightly the cloud last marched takes a strike's light, as its swells lift its face: the
+// march's own shading of it, which the dome keeps beside its picture.
+var<private> struck_relief: f32 = 1.0;
+
 // The clouds along the line `d` from the eye, for texel `id` of a picture whose texels span `pixel`
 // radians: premultiplied light and cover. `turn` turns its steps' offset over, `more` multiplies its
 // steps, and `flash` is how much of the lightning's light it takes.
@@ -151,6 +155,7 @@ fn marched(d: vec3<f32>, id: vec2<u32>, pixel: f32, turn: f32, more: f32, flash:
     let struck = luma(ambient) * FLASH_HUE * air.cloud_storm.y * flash * mix(1.0, STRUCK_NIGHT, air.cloud_glow.w);
     var transmittance = 1.0;
     var light = vec3<f32>(0.0);
+    var relief = 0.0;
     for (var k = 0.0; k < steps; k += 1.0) {
         let t = t0 + (k + jitter) * dt;
         let p = frame.camera.xyz + d * t;
@@ -193,14 +198,17 @@ fn marched(d: vec3<f32>, id: vec2<u32>, pixel: f32, turn: f32, more: f32, flash:
         let dark = mix(1.0, mix(0.25, 0.6, h), mix(overcast(), air.cloud_storm.x * closed * closed, sheeted));
         let own = mix(albedo, slate, sheeted);
         // Far off the clouds take the haze's light, as the land does.
-        let step_light = mix((direct + sky) * own * dark + struck * struck_at(mix(p.xy, enters, sheeted)) * mix(1.0, 0.7 + h, sheeted) + air.cloud_glow.rgb, haze, 1.0 - exp(-t / air.cloud_march.y));
+        let lifted = mix(1.0, 0.7 + h, sheeted);
+        let step_light = mix((direct + sky) * own * dark + struck * struck_at(mix(p.xy, enters, sheeted)) * lifted + air.cloud_glow.rgb, haze, 1.0 - exp(-t / air.cloud_march.y));
         let a = 1.0 - exp(-sigma * dt);
         light += transmittance * a * step_light * ambience_hue(sheeted);
+        relief += transmittance * a * lifted;
         transmittance *= 1.0 - a;
         if (transmittance < 0.01) {
             break;
         }
     }
+    struck_relief = select(1.0, relief / (1.0 - transmittance), transmittance < 0.999);
     // Nor does the sun's disc come through it.
     transmittance = max(transmittance - 0.02 * air.cloud_sheet.z, 0.0);
     // They reach down to the horizon, and show as much as the dats' hours show their deck.

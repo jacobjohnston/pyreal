@@ -357,6 +357,66 @@ fn a_windows_clouds_fade_in_and_a_stills_are_whole_at_once() {
 }
 
 #[test]
+fn a_strike_lights_the_storms_swells_unevenly() {
+    let (mut engine, region, z) = holtburg();
+    let mut cam = camera(z);
+    cam.yaw = -std::f32::consts::FRAC_PI_2;
+    cam.pitch = 0.7;
+    engine.renderer.exposure = pyreal_engine::renderer::Exposure::Manual(0.05);
+    engine.renderer.weather.falls(Fall::Rain, true);
+    engine.renderer.weather.settle();
+    // The dome settles in the second before the next strike begins.
+    let mut begins = 1000.0;
+    while pyreal_engine::sky_bolts::strike(begins).is_some()
+        || pyreal_engine::sky_bolts::strike(begins + 1.0 / 60.0).is_none()
+    {
+        begins += 1.0 / 60.0;
+    }
+    engine.renderer.clock = begins - 1.2;
+    let dark = frames(&mut engine, &region, &cam, 0.5, 60);
+    assert!(engine.renderer.weather.flash <= 0.0, "no strike yet");
+    let mut lit = dark.clone();
+    for _ in 0..120 {
+        lit = frames(&mut engine, &region, &cam, 0.5, 1);
+        if engine.renderer.weather.flash > 0.3 {
+            break;
+        }
+    }
+    keep("storm-dark", &dark);
+    keep("storm-struck", &lit);
+    // The strike's own light over the upper half, in blocks of eight pixels a side, and how far
+    // the blocks differ: laid on flat it only fades smoothly with distance (about 0.012).
+    let (w, h) = (256usize, 72usize);
+    let mut blocks = Vec::new();
+    for by in 0..h / 8 {
+        for bx in 0..w / 8 {
+            let mut sum = 0.0;
+            for y in by * 8..by * 8 + 8 {
+                for x in bx * 8..bx * 8 + 8 {
+                    let i = (y * w + x) * 4 + 1;
+                    sum += f64::from(lit[i]) - f64::from(dark[i]);
+                }
+            }
+            blocks.push(sum / 64.0);
+        }
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let n = blocks.len() as f64;
+    let mean = blocks.iter().sum::<f64>() / n;
+    let spread = (blocks.iter().map(|b| (b - mean) * (b - mean)).sum::<f64>() / n).sqrt();
+    eprintln!(
+        "the strike's light {mean:.2}, its spread {:.4} of it, flash {}",
+        spread / mean,
+        engine.renderer.weather.flash
+    );
+    assert!(mean > 20.0, "the strike lights the cloud: {mean}");
+    assert!(
+        spread > mean * 0.02,
+        "and its swells unevenly: {spread} of {mean}"
+    );
+}
+
+#[test]
 fn light_reach_and_flicker_change_the_frame() {
     let (mut engine, region, z) = holtburg();
     let mut cam = camera(z);

@@ -24,6 +24,11 @@ const LIGHT_DUST_EVEN: f32 = 0.6;
 const LIGHT_GRAIN_PIXELS: f32 = 0.6;
 // How much thicker dust is summed as its main look than in a crowd's stead.
 const LIGHT_DUST_SUMMED: f32 = 1.7;
+// How much of a puff standing alone in its body (`vapour_alone`) its thin haze fills, where the
+// noise wears it away: the march's grains fill it there, so a plume trails. And how far alone
+// it starts and is whole: a Dust Golem's puffs are under 0.45, a vent's trailing ones over 0.6.
+const LIGHT_DUST_HAZE: f32 = 0.35;
+const LIGHT_DUST_LONE: vec2<f32> = vec2<f32>(0.45, 0.65);
 // Its grains beside the march's: how much finer, how much of the thin edge they fill, and how
 // much thicker they are than the dust round them. A ball's slice holds a speck whole, where the
 // march's steps each hold a share of it.
@@ -305,6 +310,11 @@ const GRAINS_HIDE: f32 = 0.45;
 const GRAINS_LARGE: vec2<f32> = vec2<f32>(5.0, 12.0);
 // Its mottle: how much finer than its grains, and how much it hides.
 const GRAINS_MOTTLE: vec2<f32> = vec2<f32>(2.5, 0.2);
+// Where the lamps light a body unevenly, how bright a speck is beside the dust round it where it
+// is left out and where it is whole: a lamp lights the dust there, and the speck's light, taken
+// at its body's middle, has none of it. And how much brighter than its middle's whole light the
+// lamps light its brightest ball where that starts, and where it holds in full.
+const GRAINS_LAMPLIT: vec4<f32> = vec4<f32>(0.2, 0.4, 0.5, 1.5);
 
 struct GrainsOut {
     @builtin(position) clip: vec4<f32>,
@@ -315,6 +325,8 @@ struct GrainsOut {
     @location(2) @interpolate(flat) round: vec4<f32>,
     // Its light at its middle times its colour, and its size.
     @location(3) @interpolate(flat) lit: vec4<f32>,
+    // How unevenly the lamps light it, 0 to 1.
+    @location(4) @interpolate(flat) uneven: f32,
 }
 
 // A card a body, by its first ball (the low 15 bits) and its slot (from bit 24).
@@ -386,6 +398,23 @@ fn vs_dust_grains(@builtin(vertex_index) vi: u32, @builtin(instance_index) v: u3
                                            G_VOLUME_LIT | select(0u, G_INDOOR, indoor), depth, at, false).diffuse,
                                 indoor) * SMOKES_LAMPS;
     }
+    // How much brighter the lamps light its brightest ball than its middle, beside all its light.
+    var most = 0.0;
+    if (has(F_LAMPS) && !has(F_VAPOUR_DARK)) {
+        for (var k = 0u; k < count; k++) {
+            let o = smokes_ball(first + k);
+            if (particles[first + k].alpha < 0.05) {
+                continue;
+            }
+            let on = puff_lamp_px(vec4<f32>(o.xyz, 1.0));
+            most = max(most, luma(lamps_held_open(
+                lamp_light(o.xyz, up, up, 1.0, vec3<f32>(0.0), G_VOLUME_LIT | select(0u, G_INDOOR, indoor),
+                           max(view_depth_at(o.xyz), 0.1), select(frame.params.zw * 0.5, on, on.x >= 0.0), false).diffuse,
+                indoor)) * SMOKES_LAMPS);
+        }
+    }
+    let even = luma(sun * vis * smoothstep(-0.05, 0.05, frame.sun_dir.z) * 0.5 + sky * 0.7 + lamps);
+    out.uneven = smoothstep(GRAINS_LAMPLIT.z, GRAINS_LAMPLIT.w, (most - luma(lamps)) / max(even, 1e-6));
     let hue = pow(puff_tint(p.flags), vec3<f32>(fk.lift));
     let tint = mix(vec3<f32>(SMOKES_DARKEST), vec3<f32>(1.0), max(hue, vec3<f32>(0.0))) * fk.albedo;
     out.lit = vec4<f32>(tint * (sun * vis * smoothstep(-0.05, 0.05, frame.sun_dir.z) * 0.5 + sky * 0.7 + lamps),
@@ -402,7 +431,8 @@ fn fs_dust_grains(in: GrainsOut) -> PuffDrawn {
     // How much dust the summed picture holds here.
     let block = vapour_block();
     let texel = clamp(vec2<i32>(in.clip.xy) / block, vec2<i32>(0), vapour_size() - 1);
-    let dust = 1.0 - textureLoad(vapour_half, vapour_origin(in.body.y) + texel, 0).a;
+    let held = textureLoad(vapour_half, vapour_origin(in.body.y) + texel, 0);
+    let dust = 1.0 - held.a;
     if (dust < 0.02) {
         return drawn;
     }
@@ -455,7 +485,11 @@ fn fs_dust_grains(in: GrainsOut) -> PuffDrawn {
     if (frame.umbrae[0].w > 0.0) {
         colour *= umbra(x);
     }
-    drawn.colour = vec4<f32>(colour * alpha, 1.0 - alpha);
-    drawn.reactive = vec4<f32>(clamp(alpha * PUFF_REACTIVE, 0.0, 1.0));
+    // Under uneven lamps, a speck far darker than the dust round it (the summed picture's) is
+    // left out.
+    let shown = alpha * mix(1.0, smoothstep(GRAINS_LAMPLIT.x, GRAINS_LAMPLIT.y,
+                                            luma(colour) / max(luma(held.rgb / dust), 1e-6)), in.uneven);
+    drawn.colour = vec4<f32>(colour * shown, 1.0 - shown);
+    drawn.reactive = vec4<f32>(clamp(shown * PUFF_REACTIVE, 0.0, 1.0));
     return drawn;
 }

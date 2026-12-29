@@ -43,6 +43,8 @@ pub const STALE: f64 = 60.0;
 pub const NO_SKY: f32 = -0.05;
 /// The constants' bytes (`cloud_dome.wgsl`'s `Dome`).
 const PARAMS: u64 = 96;
+/// How brightly a picture's clouds take a strike's light, kept beside it.
+const RELIEF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Where the clouds stood when a picture was laid.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -108,7 +110,9 @@ pub struct CloudDome {
     /// By the older and the newer picture read; the third is the one written.
     groups: [[wgpu::BindGroup; 3]; 3],
     params: wgpu::Buffer,
+    /// The pictures, and beside each how brightly its clouds take a strike's light.
     _maps: [wgpu::Texture; 3],
+    _reliefs: [wgpu::Texture; 3],
     /// The pictures' texels a side, and the frames each is laid over.
     size: u32,
     slices: u32,
@@ -221,9 +225,19 @@ impl CloudDome {
                     4,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
+                entry(
+                    5,
+                    wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: RELIEF_FORMAT,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                ),
+                entry(6, picture()),
+                entry(7, picture()),
             ],
         });
-        let maps: [wgpu::Texture; 3] = std::array::from_fn(|_| {
+        let texture = |format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("cloud dome"),
                 size: wgpu::Extent3d {
@@ -234,14 +248,18 @@ impl CloudDome {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: crate::clouds::FORMAT,
+                format,
                 usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             })
-        });
+        };
+        let maps: [wgpu::Texture; 3] = std::array::from_fn(|_| texture(crate::clouds::FORMAT));
+        let reliefs: [wgpu::Texture; 3] = std::array::from_fn(|_| texture(RELIEF_FORMAT));
         let views: [wgpu::TextureView; 3] =
             std::array::from_fn(|k| maps[k].create_view(&Default::default()));
+        let relief_views: [wgpu::TextureView; 3] =
+            std::array::from_fn(|k| reliefs[k].create_view(&Default::default()));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cloud dome"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -281,6 +299,18 @@ impl CloudDome {
                             binding: 4,
                             resource: wgpu::BindingResource::Sampler(&sampler),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&relief_views[out]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(&relief_views[old]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: wgpu::BindingResource::TextureView(&relief_views[new]),
+                        },
                     ],
                 })
             })
@@ -312,6 +342,7 @@ impl CloudDome {
             groups,
             params,
             _maps: maps,
+            _reliefs: reliefs,
             size,
             slices,
             laid: [Laid::default(); 3],

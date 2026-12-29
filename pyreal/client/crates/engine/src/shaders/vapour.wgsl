@@ -129,6 +129,20 @@ fn vapour_thick(j: u32, kind: u32) -> vec2<f32> {
     return vec2<f32>(thick * select(1.0, VAPOUR_SNOW, kind == PUFF_SNOW), w);
 }
 
+// How much of its body's strength at smoke ball `j`'s middle is the ball's own: one for a puff
+// standing alone, little for one of a crowd.
+fn vapour_alone(j: u32, first: u32, count: u32) -> f32 {
+    let b = smokes_ball(j);
+    var all = 1e-4;
+    for (var k = 0u; k < count; k++) {
+        let o = smokes_ball(first + k);
+        let d = o.xyz - b.xyz;
+        let s = max(o.w * VAPOUR_SMOKE_SPREAD, 1e-3);
+        all += clamp(particles[first + k].alpha, 0.0, 1.0) * exp(-0.5 * dot(d, d) / (s * s));
+    }
+    return clamp(clamp(particles[j].alpha, 0.0, 1.0) / all, 0.0, 1.0);
+}
+
 @vertex
 fn vs_vapour_light(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(f32(vi & 1u) * 4.0 - 1.0, f32(vi >> 1u) * 4.0 - 1.0, 0.5, 1.0);
@@ -168,7 +182,9 @@ fn fs_vapour_light(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
             let fk = smokes_kind(kind);
             let hue = pow(puff_tint(p.flags), vec3<f32>(fk.lift));
             let deep = max(mix(vec3<f32>(luma(hue)), hue, select(SMOKES_HUE, 1.0, fk.grit > 0.0)), vec3<f32>(0.0));
-            return vec4<f32>(mix(vec3<f32>(SMOKES_DARKEST), vec3<f32>(1.0), deep) * fk.albedo, 0.0);
+            // With dust's colour, how far its ball stands alone.
+            return vec4<f32>(mix(vec3<f32>(SMOKES_DARKEST), vec3<f32>(1.0), deep) * fk.albedo,
+                             select(0.0, vapour_alone(j, first, count), kind == PUFF_DUST));
         }
         return steam_tint(kind, puff_seed(first));
     }
@@ -378,8 +394,11 @@ fn vapour_worn(x: vec3<f32>, most: f32, kind: u32, first: u32, body: vec4<f32>, 
         let erode = fk.erode * clamp(size / SMOKES_WISP, 0.35, 1.0);
         let dense = smoothstep(0.0, VAPOUR_SMOKE_EDGE * select(1.0, mix(1.6, 2.6, main), dust),
                                base - erode * select(1.0, 0.75, dust) * (1.0 - n)) * mix(1.0, LIGHT_DUST_SUMMED, main);
+        // A puff standing alone (the caller's `body.y`) keeps a thin haze where it is worn away.
+        let haze = LIGHT_DUST_HAZE * smoothstep(0.05, 0.4, base)
+            * smoothstep(LIGHT_DUST_LONE.x, LIGHT_DUST_LONE.y, select(0.0, body.y, dust));
         let lump = smoothstep(0.0, SMOKES_EDGE, base - erode * (1.0 - ahead)) * mix(1.0, LIGHT_LUMP, main);
-        return vec4<f32>(dense, lump, lump * select(0.5, 1.0, indoor), n);
+        return vec4<f32>(max(dense, haze), lump, lump * select(0.5, 1.0, indoor), n);
     }
     let rho = most * select(1.0, VAPOUR_MEAN, kind == PUFF_GAS);
     var rise = select(STEAM_RISE, -FROST_SINK, kind == 2u);
@@ -601,8 +620,12 @@ fn vapour_seen(px: vec2<f32>, start_at: u32, end_at: u32) -> vec4<f32> {
                 rho += seen[k].z * exp(-0.5 * d * d / (seen[k].y * seen[k].y));
             }
         }
-        let body = vapour_row(ball[i].y, 7);
+        var body = vapour_row(ball[i].y, 7);
         let kind = u32(body.z);
+        if (kind == PUFF_DUST) {
+            // Dust as its main look: how far this ball stands alone in its body.
+            body.y = vapour_row(ball[i].x, 3).w * VAPOUR_DUST_MAIN;
+        }
         worn[i] = vapour_worn(eye + dir * s.x, rho, kind, vapour_of(ball[i].y).x, body, dir);
         if (vapour_frays(kind)) {
             // Its rim is ragged, further out where the noise is thick.
