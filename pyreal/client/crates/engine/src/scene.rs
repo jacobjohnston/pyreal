@@ -423,6 +423,127 @@ fn outside_rect(r: &crate::cells::Rect, view_proj: &glam::Mat4, center: Vec3, ra
     .any(|p| p.truncate().dot(center) + p.w < -radius * p.truncate().length())
 }
 
+/// What a mesh's instances are tested by as casters: the cull pass's mesh table, kept here.
+#[derive(Debug, Clone, Copy)]
+struct CasterMesh {
+    center: Vec3,
+    radius: f32,
+    /// Where its distance is measured from ([`Scene::measured_from`]).
+    own: Vec3,
+    next: u32,
+    switch: f32,
+    shadow_shape: bool,
+}
+
+/// An outdoor instance as [`Scene::casters`] tests it.
+#[derive(Debug, Clone, Copy)]
+struct Caster {
+    center: Vec3,
+    radius: f32,
+    own: Vec3,
+    /// What its distance is multiplied by for its height scale.
+    nearer: f32,
+    mesh: u32,
+}
+
+/// A slot with nothing that casts: no test reaches it.
+const NO_CASTER: Caster = Caster {
+    center: Vec3::ZERO,
+    radius: f32::NEG_INFINITY,
+    own: Vec3::ZERO,
+    nearer: 0.0,
+    mesh: 0,
+};
+
+/// Still casters tested together first.
+const CASTER_GROUP: usize = 32;
+
+/// The sphere round `casters`, from the middle of their box.
+fn round_all(casters: &[Caster]) -> (Vec3, f32) {
+    let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+    let casters = || casters.iter().filter(|c| c.radius >= 0.0);
+    if casters().next().is_none() {
+        return (Vec3::ZERO, f32::NEG_INFINITY);
+    }
+    for c in casters() {
+        lo = lo.min(c.center);
+        hi = hi.max(c.center);
+    }
+    let mid = (lo + hi) * 0.5;
+    let far = casters()
+        .map(|c| mid.distance(c.center) + c.radius)
+        .fold(0.0, f32::max);
+    (mid, far + 0.05)
+}
+
+/// What a caster must reach to be drawn into one cascade, as `cull.wgsl` tests it.
+#[derive(Debug, Clone, Copy)]
+pub struct CasterTest {
+    /// The cascade: its bit in [`Scene::casters`]' marks.
+    pub cascade: usize,
+    pub planes: [glam::Vec4; 6],
+    pub sides: [glam::Vec4; 4],
+    /// The way and length its shadows fall.
+    pub fall: Vec3,
+    pub forward: Vec3,
+    pub start: f32,
+    pub far: f32,
+    /// How much farther its casters seem to the degrade.
+    pub coarser: f32,
+}
+
+impl CasterTest {
+    /// Whether a sphere may cast into the cascade; `false` only where the cull pass drops it too.
+    fn reached(&self, c: Vec3, r: f32, eye: Vec3) -> bool {
+        if self.planes.iter().any(|p| p.truncate().dot(c) + p.w < -r) {
+            return false;
+        }
+        let e = c + self.fall;
+        if self.sides.iter().any(|p| {
+            let n = p.truncate();
+            n.dot(c) + p.w < -r && n.dot(e) + p.w < -r
+        }) {
+            return false;
+        }
+        let (dc, de) = (self.forward.dot(c - eye), self.forward.dot(e - eye));
+        !(dc + r < self.start && de + r < self.start || dc - r > self.far && de - r > self.far)
+    }
+}
+
+/// Marks each level of `mesh`'s chain that `cull.wgsl` may draw at distance `d`.
+fn mark_levels(
+    meshes: &[CasterMesh],
+    mesh: u32,
+    d: f32,
+    t: &CasterTest,
+    finer: f32,
+    marks: &mut [u8],
+) {
+    let bit = 1u8 << t.cascade;
+    let mut at = mesh as usize;
+    // Whether the level before may be crossfading into this one, whatever its own switch.
+    let mut fading = false;
+    for step in 0..=LOD_STEPS {
+        let (Some(level), Some(mark)) = (meshes.get(at), marks.get_mut(at)) else {
+            return;
+        };
+        let last = level.next == LOD_NONE || level.shadow_shape || step == LOD_STEPS;
+        let near = d * t.coarser.min(1.0) / level.switch;
+        // Not a number keeps it.
+        let drawn = last || near.is_nan() || near < 1.01;
+        if drawn || fading {
+            *mark |= bit;
+        }
+        // The crossfade starts at three quarters of the switch.
+        let far = d * t.coarser.max(1.0) * finer.max(1.0) / level.switch;
+        if last || far < 0.74 || level.next == LOD_NOTHING {
+            return;
+        }
+        fading = drawn;
+        at = level.next as usize;
+    }
+}
+
 /// One bucket of the layout.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bucket {
@@ -502,6 +623,12 @@ pub struct Scene {
     pinned: std::collections::BTreeSet<u32>,
     /// Bumped whenever a static instance is placed, moved or taken out.
     static_epoch: u64,
+    /// Per static slot, its instance as [`Self::casters`] tests it.
+    still: Vec<Caster>,
+    /// The dynamic slots' likewise, both as the cull pass was last given them.
+    moving: Vec<Caster>,
+    /// The sphere round each [`CASTER_GROUP`] of `still`: neighbours were mostly placed together.
+    groups: Vec<(Vec3, f32)>,
     /// Static slots, and the dynamic region's from its base; `None` is free.
     placed: Vec<Option<Instance>>,
     dynamic: Vec<Option<Instance>>,
@@ -509,6 +636,8 @@ pub struct Scene {
     free_dynamic: Vec<u32>,
     alive: usize,
     buckets: Vec<Bucket>,
+    /// Per mesh, as the cull pass has it.
+    caster_meshes: Vec<CasterMesh>,
     ground: Vec<GroundDraw>,
     /// Instances with a translucent or additive draw somewhere in their degrade chain, and those
     /// that draw ground.
@@ -634,7 +763,7 @@ impl Scene {
             shadow_args: buffer(
                 "shadow draw arguments",
                 sizes.buckets * ARGS_SIZE * SHADOW_LISTS,
-                U::STORAGE | U::INDIRECT,
+                U::STORAGE | U::INDIRECT | U::COPY_SRC,
             ),
             shadow_args_template: buffer(
                 "shadow draw argument template",
@@ -655,12 +784,16 @@ impl Scene {
             layouts: 0,
             pinned: std::collections::BTreeSet::new(),
             static_epoch: 0,
+            still: Vec::new(),
+            moving: Vec::new(),
+            groups: Vec::new(),
             placed: Vec::new(),
             dynamic: Vec::new(),
             free_static: Vec::new(),
             free_dynamic: Vec::new(),
             alive: 0,
             buckets: Vec::new(),
+            caster_meshes: Vec::new(),
             ground: Vec::new(),
             translucent: std::collections::BTreeSet::new(),
             faded: std::collections::BTreeSet::new(),
@@ -1650,6 +1783,10 @@ impl Scene {
             }
             self.instances.write(queue, u64::from(first), &bytes);
         }
+        self.fit_still();
+        for i in stale {
+            self.note_still(i as usize, i as usize + 1);
+        }
         // New static slots.
         if self.instances_written < self.placed.len() {
             let mut bytes = Vec::with_capacity((self.placed.len() - self.instances_written) * 112);
@@ -1658,10 +1795,12 @@ impl Scene {
             }
             self.instances
                 .write(queue, self.instances_written as u64, &bytes);
+            self.note_still(self.instances_written, self.placed.len());
             self.instances_written = self.placed.len();
         }
         // The dynamic region's changed span, in one write.
         if let Some((lo, hi)) = self.stale_dynamic.take() {
+            self.note_moving(lo as usize, hi as usize);
             let mut bytes = Vec::with_capacity((hi - lo) as usize * 112);
             for k in lo..hi {
                 write_slot(
@@ -1766,6 +1905,7 @@ impl Scene {
         let mut mesh_bytes =
             Vec::with_capacity(self.meshes.len() * usize::try_from(MESH_INFO_SIZE).unwrap_or(48));
         let mut list = Vec::new();
+        let mut caster_meshes = Vec::with_capacity(self.meshes.len());
         for (m, mesh) in self.meshes.iter().enumerate() {
             let first = u32::try_from(list.len()).unwrap_or(0);
             list.extend_from_slice(&by_mesh[m]);
@@ -1782,6 +1922,14 @@ impl Scene {
             // Where its distance is measured from beside the edge ([`Self::measured_from`]).
             #[allow(clippy::cast_possible_truncation)] // a mesh's slot
             let own = self.measured_from(MeshId(m as u32)).unwrap_or(mesh.center);
+            caster_meshes.push(CasterMesh {
+                center,
+                radius,
+                own,
+                next: mesh.lod_next,
+                switch: mesh.lod_switch,
+                shadow_shape: mesh.billboard == SHADOW_MODE,
+            });
             // A negative edge gives way at its switch, with no crossfade: a stand-in's.
             #[allow(clippy::cast_possible_truncation)] // a mesh's slot
             let edge = if self.hard_switches || self.stands_in_for(MeshId(m as u32)).is_some() {
@@ -1831,7 +1979,132 @@ impl Scene {
             q.write_buffer(&self.shadow_args_template, 0, &shadow);
         }
         self.buckets = buckets;
+        self.caster_meshes = caster_meshes;
+        self.note_still(0, self.placed.len());
+        self.note_moving(0, self.dynamic.len());
         Ok(())
+    }
+
+    /// Per mesh, the cascades of `tests` (a bit each) some instance may be drawn into as that mesh.
+    /// Errs toward marking: a mesh unmarked for a cascade has an empty draw there, whatever
+    /// the cull pass finds, and a cascade without a test is marked throughout. `finer` is the most
+    /// the pixel limit brings a switch nearer by.
+    pub fn casters(
+        &self,
+        tests: &[CasterTest],
+        eye: Vec3,
+        lod_scale: f32,
+        finer: f32,
+        statics_only: bool,
+        marks: &mut Vec<u8>,
+    ) {
+        let untested = tests.iter().fold(u8::MAX, |m, t| m & !(1 << t.cascade));
+        marks.clear();
+        marks.resize(self.meshes.len(), untested);
+        let mut test = |caster: &Caster, t: &CasterTest| {
+            if caster.mesh as usize >= self.caster_meshes.len() {
+                marks.fill(u8::MAX);
+                return;
+            }
+            if t.reached(caster.center, caster.radius, eye) {
+                let d = caster.own.distance(eye) * caster.nearer * lod_scale;
+                mark_levels(&self.caster_meshes, caster.mesh, d, t, finer, marks);
+            }
+        };
+        for (group, &(mid, round)) in self.still.chunks(CASTER_GROUP).zip(&self.groups) {
+            // What misses the sphere round them all, each of them misses.
+            for t in tests.iter().filter(|t| t.reached(mid, round, eye)) {
+                for caster in group {
+                    test(caster, t);
+                }
+            }
+        }
+        for caster in self.moving.iter().filter(|_| !statics_only) {
+            for t in tests {
+                test(caster, t);
+            }
+        }
+    }
+
+    /// Takes the static slots `from..to` into [`Self::still`] again.
+    fn note_still(&mut self, from: usize, to: usize) {
+        for k in from..to.min(self.placed.len()) {
+            self.still[k] = self.placed[k]
+                .as_ref()
+                .and_then(|i| self.caster(i))
+                .unwrap_or(NO_CASTER);
+        }
+        for g in from / CASTER_GROUP..to.div_ceil(CASTER_GROUP).min(self.groups.len()) {
+            let all = &self.still[g * CASTER_GROUP..];
+            self.groups[g] = round_all(&all[..all.len().min(CASTER_GROUP)]);
+        }
+    }
+
+    /// Takes the dynamic slots `from..to` into [`Self::moving`] again.
+    fn note_moving(&mut self, from: usize, to: usize) {
+        self.moving.resize(self.dynamic.len(), NO_CASTER);
+        for k in from..to.min(self.dynamic.len()) {
+            self.moving[k] = self.dynamic[k]
+                .as_ref()
+                .and_then(|i| self.caster(i))
+                .unwrap_or(NO_CASTER);
+        }
+    }
+
+    /// Fits [`Self::still`] to the static slots.
+    fn fit_still(&mut self) {
+        self.still.resize(self.placed.len(), NO_CASTER);
+        self.groups
+            .resize(self.placed.len().div_ceil(CASTER_GROUP), (Vec3::ZERO, -1.0));
+    }
+
+    /// Instance `inst` as a caster; `None` in the rooms, where nothing casts the sun's shadow.
+    fn caster(&self, inst: &Instance) -> Option<Caster> {
+        if inst.cell & CELL_BITS != 0 {
+            return None;
+        }
+        let Some(mesh) = self.caster_meshes.get(inst.mesh.0 as usize) else {
+            // Not in the cull pass's table yet: keeps every draw.
+            return Some(Caster {
+                center: Vec3::ZERO,
+                radius: f32::MAX,
+                own: Vec3::ZERO,
+                nearer: 0.0,
+                mesh: u32::MAX,
+            });
+        };
+        let m = inst.transform.matrix3;
+        let z = m.z_axis.length();
+        let scale = m.x_axis.length().max(m.y_axis.length()).max(z);
+        Some(Caster {
+            center: inst.transform.transform_point3(mesh.center),
+            // Room for the two processors' rounding.
+            radius: mesh.radius * scale * 1.001 + 0.05,
+            own: inst.transform.transform_point3(mesh.own),
+            nearer: 1.0 / z.max(1e-3),
+            mesh: inst.mesh.0,
+        })
+    }
+
+    /// Of the cascades' draws, how many `marks` ([`Self::casters`]) leaves out, and how many of
+    /// those the last frame's cull filled all the same: none, if it is right. Reads back (blocking).
+    #[must_use]
+    pub fn left_out(&self, gpu: &Gpu, marks: &[u8]) -> (usize, usize) {
+        let one = self.buckets.len() as u64 * ARGS_SIZE;
+        let (mut out, mut filled) = (0, 0);
+        for c in 0..crate::shadows::CASCADES {
+            let bytes = gpu.read_buffer(&self.shadow_args, c as u64 * one, one);
+            for (b, a) in self.buckets.iter().zip(bytes.as_chunks::<20>().0) {
+                let kind = b.draw.pipeline;
+                let cast = kind.deferred() || kind == PipelineKind::Ice;
+                let mark = marks.get(b.mesh.0 as usize);
+                if cast && mark.is_some_and(|m| m >> c & 1 == 0) {
+                    out += 1;
+                    filled += usize::from(a[4..8] != [0; 4]);
+                }
+            }
+        }
+        (out, filled)
     }
 
     /// Counts every instance again: after a degrade link changed under placed instances.
@@ -1955,5 +2228,96 @@ mod tests {
             enclose(Vec3::new(0.0, 0.0, -100.0), 1.0, curtain.0, curtain.1),
             curtain
         );
+    }
+
+    /// A sun straight overhead over a cascade ten metres round, its view all it covers.
+    fn overhead(coarser: f32) -> CasterTest {
+        let side = |n: Vec3, w: f32| n.extend(w);
+        CasterTest {
+            cascade: 1,
+            planes: [
+                side(Vec3::X, 10.0),
+                side(-Vec3::X, 10.0),
+                side(Vec3::Y, 10.0),
+                side(-Vec3::Y, 10.0),
+                side(Vec3::Z, 100.0),
+                side(-Vec3::Z, 100.0),
+            ],
+            sides: [glam::Vec4::ZERO; 4],
+            fall: Vec3::new(0.0, 0.0, -50.0),
+            forward: Vec3::Y,
+            start: -5.0,
+            far: 8.0,
+            coarser,
+        }
+    }
+
+    /// A caster is dropped for a cascade only when it lies wholly outside it or shades nothing in
+    /// its slice of the view, and a group is reached wherever one of its casters is.
+    #[test]
+    fn a_caster_is_dropped_only_where_it_cannot_shade() {
+        let t = overhead(1.0);
+        let at = |x: f32, y: f32, r: f32| t.reached(Vec3::new(x, y, 0.0), r, Vec3::ZERO);
+        assert!(at(0.0, 0.0, 1.0));
+        assert!(at(10.5, 0.0, 1.0), "over the side");
+        assert!(!at(11.5, 0.0, 1.0), "past the side");
+        assert!(
+            at(0.0, 8.5, 1.0) && !at(0.0, 9.5, 1.0),
+            "past the slice's end"
+        );
+        assert!(at(0.0, -5.5, 1.0) && !at(0.0, -6.5, 1.0), "before it");
+        let caster = |x: f32| Caster {
+            center: Vec3::new(x, 0.0, 0.0),
+            radius: 1.0,
+            own: Vec3::ZERO,
+            nearer: 1.0,
+            mesh: 0,
+        };
+        let (mid, round) = round_all(&[caster(10.5), NO_CASTER, caster(40.0)]);
+        assert!(t.reached(mid, round, Vec3::ZERO));
+        assert!(
+            mid.x - round <= 9.5 && mid.x + round >= 41.0,
+            "{mid} {round}"
+        );
+        let (mid, round) = round_all(&[NO_CASTER, NO_CASTER]);
+        assert!(
+            !t.reached(mid, round, Vec3::ZERO),
+            "nothing is never reached"
+        );
+    }
+
+    /// Every level the cull may draw at a distance is marked, both of a crossfade, and no other.
+    #[test]
+    fn the_levels_a_distance_may_draw_are_marked() {
+        let level = |next: u32| CasterMesh {
+            center: Vec3::ZERO,
+            radius: 1.0,
+            own: Vec3::ZERO,
+            next,
+            switch: 100.0,
+            shadow_shape: false,
+        };
+        let far = CasterMesh {
+            switch: 300.0,
+            ..level(LOD_NONE)
+        };
+        let marked = |meshes: &[CasterMesh], d: f32, coarser: f32| {
+            let mut marks = vec![0; meshes.len()];
+            mark_levels(meshes, 0, d, &overhead(coarser), 1.0, &mut marks);
+            marks
+        };
+        let two = [level(1), far];
+        assert_eq!(marked(&two, 50.0, 1.0), [2, 0]);
+        assert_eq!(marked(&two, 90.0, 1.0), [2, 2], "crossfading");
+        assert_eq!(marked(&two, 150.0, 1.0), [0, 2]);
+        assert_eq!(marked(&two, 50.0, 3.0), [2, 2], "a coarser cascade");
+        assert_eq!(
+            marked(&two, f32::NAN, 1.0),
+            [2, 2],
+            "not a number keeps all"
+        );
+        let gone = [level(LOD_NOTHING)];
+        assert_eq!(marked(&gone, 50.0, 1.0), [2]);
+        assert_eq!(marked(&gone, 150.0, 1.0), [0], "past where it is drawn");
     }
 }

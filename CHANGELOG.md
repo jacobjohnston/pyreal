@@ -7,6 +7,10 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+### Changed
+
+- Sun Shadows take less work to draw outdoors. Pyreal no longer sends the graphics card shadow draws that have nothing in them, which were nearly all of them. It helps most in the week after a graphics driver reset, when objects are drawn one at a time. The shadows look the same.
+
 ## [0.6.3] - 2026-12-29
 
 ### Added
