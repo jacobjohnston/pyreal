@@ -259,17 +259,19 @@ impl Packs {
     }
 
     /// The next move, if one is due (RynthAi's OnHeartbeat): cramming first, since room in the
-    /// main pack matters more than tidy stacks.
+    /// main pack matters more than tidy stacks. `aside` leaves Auto Cram's part to RynthSort's
+    /// Auto-sort; a cram asked for by hand still runs.
     fn next(
         &mut self,
         settings: &RynthSettings,
+        aside: bool,
         inv: &Inventory,
         now: Duration,
         notes: &mut Vec<String>,
     ) -> Option<(Command, String)> {
         self.begin(now);
         let by_hand = |until: Option<Duration>| until.is_some_and(|u| now < u);
-        let cram = settings.auto_cram || by_hand(self.cram_until);
+        let cram = (settings.auto_cram && !aside) || by_hand(self.cram_until);
         let stack = settings.auto_stack || by_hand(self.stack_until);
         if !cram && !stack {
             return None;
@@ -506,7 +508,10 @@ impl RynthLoot {
             return None;
         }
         let mut notes = Vec::new();
-        let found = self.packs.next(&self.settings, inv, view.now, &mut notes);
+        let aside = self.cram_aside.load(std::sync::atomic::Ordering::Relaxed);
+        let found = self
+            .packs
+            .next(&self.settings, aside, inv, view.now, &mut notes);
         for n in notes {
             self.say_once(n);
         }

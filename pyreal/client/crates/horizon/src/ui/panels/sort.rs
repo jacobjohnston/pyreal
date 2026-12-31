@@ -461,6 +461,10 @@ pub fn parse(text: &str) -> Vec<SortRule> {
         .collect()
 }
 
+/// What the switch says while RynthSort's Auto-sort has the packs.
+pub const RYNTH_SORTS: &str =
+    "New loot waits here while RynthSort's Auto-sort is on: RynthSort keeps your packs sorted.";
+
 /// Why the world does not let loot be sorted without a click, or `None` when it does.
 #[must_use]
 pub fn refusal(state: &GameState) -> Option<String> {
@@ -617,8 +621,10 @@ impl Windows {
         if busy(state, dragging) {
             self.sorter.busy_at = now;
         }
-        // A stopped macro sorts nothing; what came in waits for it to start.
-        let stopped = self.automation.view.run == super::automation::RunState::Paused;
+        // A stopped macro sorts nothing, nor does this while RynthSort's Auto-sort has the packs;
+        // what came in waits.
+        let stopped = self.automation.view.run == super::automation::RunState::Paused
+            || self.automation.view.auto_sort;
         let quiet = now - self.sorter.busy_at;
         if stopped || !self.sorting_loot(state) || quiet < MADE_SETTLE {
             return;
@@ -1006,9 +1012,14 @@ impl Windows {
             if ctx.input.hover(&switch) {
                 self.tip = Some(("Loot Sorting".into(), vec![why]));
             }
-        } else if let Some(on) = kit::check_row(p, ctx, switch, self.sort_loot, &body, label) {
-            out.settings
-                .push(("sort-loot".into(), if on { "true" } else { "false" }.into()));
+        } else {
+            if let Some(on) = kit::check_row(p, ctx, switch, self.sort_loot, &body, label) {
+                out.settings
+                    .push(("sort-loot".into(), if on { "true" } else { "false" }.into()));
+            }
+            if self.automation.view.auto_sort && ctx.input.hover(&switch) {
+                self.tip = Some(("Loot Sorting".into(), vec![RYNTH_SORTS.into()]));
+            }
         }
         p.text(
             &small,

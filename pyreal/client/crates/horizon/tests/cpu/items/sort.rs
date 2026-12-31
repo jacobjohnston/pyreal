@@ -124,6 +124,18 @@ fn new_loot_goes_to_its_pack_once_settled_and_once_the_corpse_is_closed() {
 }
 
 #[test]
+fn new_loot_waits_while_rynth_sorts_auto_sort_has_the_packs() {
+    let mut state = carrying();
+    let mut h = settled(&state);
+    h.ui.windows.automation.view.auto_sort = true;
+    state.pack.push(item(RUBY, "Ruby", item_type::GEM, 1));
+    h.frame(&state);
+    assert!(sort_runs(&after(&mut h, &state, 5.0)).is_empty());
+    h.ui.windows.automation.view.auto_sort = false;
+    assert_eq!(sort_runs(&after(&mut h, &state, 5.0)).len(), 1);
+}
+
+#[test]
 fn new_loot_is_sorted_in_peace_and_in_each_combat_stance() {
     use pyreal_client_contract::combat_mode::{MAGIC, MELEE, MISSILE, NONCOMBAT};
     for stance in [NONCOMBAT, MELEE, MISSILE, MAGIC] {

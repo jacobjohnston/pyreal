@@ -185,6 +185,15 @@ impl Windows {
             .collect()
     }
 
+    /// Whether the broom and its key are RynthSort's: chosen in the options, RynthSuite on, and
+    /// the world allows it. A tidy already going is still the broom's to stop.
+    fn rynth_sorts_bags(&self, state: &GameState) -> bool {
+        self.rynthsort_bags
+            && self.rynthsuite
+            && state.allows_feature(super::sort::FEATURE)
+            && !tidying(state)
+    }
+
     /// Tidy the pack at `index`, showing it, or stop the tidy going.
     pub fn tidy(&mut self, state: &GameState, index: usize, out: &mut Outcome) {
         let Some(request) = self.tidy_request(state, index) else {
@@ -201,6 +210,10 @@ impl Windows {
 
     /// The Tidy Pack key: the pack the inventory shows, opening it first when it is shut.
     pub fn tidy_key(&mut self, state: &GameState, now: f64, out: &mut Outcome) {
+        if self.rynth_sorts_bags(state) {
+            out.chat.push(RYNTHSORT_NOW.to_owned());
+            return;
+        }
         if !tidying(state) && !self.is_open(WindowId::Inventory) {
             self.open(WindowId::Inventory, now);
         }
@@ -237,6 +250,10 @@ impl Windows {
         r: Rect,
         out: &mut Outcome,
     ) -> bool {
+        if self.rynth_sorts_bags(state) {
+            self.rynthsort_broom(p, ctx, state, r, out);
+            return true;
+        }
         if !state.allows_feature(FEATURE) {
             return false;
         }
@@ -257,19 +274,53 @@ impl Windows {
                 vec!["Stops tidying this pack.".into()]
             } else {
                 let mut lines = tip_lines();
-                let key = crate::ui::hud::bound_key(
-                    state.key_bindings.as_ref(),
-                    pyreal_client_contract::actions::pyreal::TIDY_PACK.0,
-                );
-                if let Some(key) = key {
-                    lines.push(format!("{key} does the same."));
-                }
+                lines.extend(key_line(state));
                 lines
             };
             self.tip = Some(("Tidy Pack".into(), lines));
         }
         true
     }
+
+    /// The broom while it is RynthSort's, lit while RynthSort moves items: a click sorts now, a
+    /// right-click opens or closes RynthSort's window.
+    fn rynthsort_broom(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        r: Rect,
+        out: &mut Outcome,
+    ) {
+        let going = self.automation.view.sort_moving;
+        if kit::button_lit(p, ctx, r, "", true, going) {
+            out.chat.push(RYNTHSORT_NOW.to_owned());
+        }
+        if ctx.input.right_clicked(&r) {
+            self.toggle(WindowId::RynthSort, ctx.time);
+        }
+        let broom = crate::ui::hud::glyphs::BROOM;
+        kit::glyph_label(p, ctx, r, broom, "", true, going);
+        if ctx.input.hover(&r) {
+            let mut lines = vec!["Sorts all your packs by RynthSort's rules.".to_owned()];
+            if going {
+                lines.push("Moving items now.".to_owned());
+            }
+            lines.push("Right-click: RynthSort's window.".to_owned());
+            lines.extend(key_line(state));
+            self.tip = Some(("RynthSort".into(), lines));
+        }
+    }
+}
+
+/// RynthSort's own word for sorting every pack.
+const RYNTHSORT_NOW: &str = "/rsort now";
+
+/// The key that does what the broom does, when one is bound.
+fn key_line(state: &GameState) -> Option<String> {
+    let tidy = pyreal_client_contract::actions::pyreal::TIDY_PACK.0;
+    crate::ui::hud::bound_key(state.key_bindings.as_ref(), tidy)
+        .map(|key| format!("{key} does the same."))
 }
 
 /// What the Tidy button's tooltip says it does, a line and then a list.

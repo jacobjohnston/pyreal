@@ -330,6 +330,45 @@ fn a_world_that_turns_tidy_pack_off_has_no_tidy_and_the_key_reaches_the_interfac
     assert!(h.ui.windows.tidy_request(&busy, 0).is_none());
 }
 
+/// The broom's Use RynthSort for Tidy Pack: the click and the key ask RynthSort to sort, a
+/// right-click opens its window, and nothing is tidied.
+#[test]
+fn the_broom_is_rynthsorts_where_the_player_chose_it() {
+    let state = carrying();
+    let mut h = open(&state);
+    let at = tidy_button(&mut h, &state);
+    assert!(
+        tidy_steps(&click(&mut h, &state, at)).is_some(),
+        "Pyreal's own to begin with"
+    );
+    h.ui.options.rynthsort_bags = true;
+    h.move_to(at.0, at.1);
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.tip().expect("a tip").0, "RynthSort");
+    h.press();
+    let mut out = h.frame(&state);
+    h.release();
+    let after = h.frame(&state);
+    out.chat.extend(after.chat);
+    out.requests.extend(after.requests);
+    assert_eq!(out.chat, ["/rsort now"]);
+    assert!(tidy_steps(&out.requests).is_none());
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.input.pressed[1] = false;
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::RynthSort));
+    h.ui.windows.close(WindowId::RynthSort);
+    let mut out = pyreal_horizon::ui::Outcome::default();
+    h.ui.windows.tidy_key(&state, 0.0, &mut out);
+    assert_eq!(out.chat, ["/rsort now"]);
+    // With RynthSuite off the broom is Pyreal's again.
+    h.ui.options.rynthsuite = false;
+    h.frame(&state);
+    assert!(tidy_steps(&click(&mut h, &state, at)).is_some());
+}
+
 #[test]
 fn the_tidy_tooltip_lists_what_it_does_and_a_long_entry_hangs_under_its_text() {
     use pyreal_horizon::ui::panels::tidy::tip_lines;

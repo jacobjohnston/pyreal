@@ -259,6 +259,17 @@ fn profile_sells(gate: &AutoSell, t: &Thing) -> bool {
     }
 }
 
+/// Whether AutoVendor would sell the carried item `id` with no particular vendor open: nothing
+/// about it forbids a sale, and the profile sells it.
+#[must_use]
+pub fn would_sell(seen: &Seen, id: u32) -> bool {
+    let gate = gate();
+    seen.inventory
+        .items
+        .get(&id)
+        .is_some_and(|t| never_sold(seen, t, false).is_none() && profile_sells(&gate, t))
+}
+
 /// Whether `t` is a bag of salvage. A server's own crafting items and Foolproof materials share the
 /// item type, and the name tells them apart ("Tourmaline Hammer").
 fn is_bag(t: &Thing) -> bool {

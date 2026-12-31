@@ -198,6 +198,58 @@ fn grips((r, b): (f32, f32), px: f32) -> [Rect; 2] {
     ]
 }
 
+/// A window held by its lower right corner, from `held` on: the size the pointer gives it, in
+/// RynthAi pixels, and whether it was let go. It stands at `(x, y)` on the screen and is `size`
+/// layout units, `k` screen pixels each, drawn at `own` of the interface's size.
+pub(super) fn drag_corner(
+    ctx: &mut Ctx<'_>,
+    held: &mut Option<(f32, f32)>,
+    (x, y): (f32, f32),
+    size: (f32, f32),
+    (k, own): (f32, f32),
+    least: (f32, f32),
+) -> Option<((f32, f32), bool)> {
+    let px = k * own;
+    let corner = (x + size.0 * k, y + size.1 * k);
+    let over = grips(corner, px).iter().any(|g| ctx.input.hover(g));
+    let (mx, my) = ctx.input.mouse;
+    if held.is_none() && ctx.input.pressed[0] && over {
+        ctx.input.pressed[0] = false;
+        *held = Some((corner.0 - mx, corner.1 - my));
+    }
+    let (dx, dy) = (*held)?;
+    ctx.input.captured = true;
+    let let_go = !ctx.input.down[0];
+    if let_go {
+        *held = None;
+    }
+    let want = (
+        ((mx + dx - x) / px).max(least.0),
+        ((my + dy - y) / px).max(least.1),
+    );
+    Some((want, let_go))
+}
+
+/// A window's size as the panel's settings keep it.
+pub(super) fn whole((w, h): (f32, f32)) -> (i32, i32) {
+    let whole = |n: f32| pyreal_primitives::num::to_i32(n.round());
+    (whole(w), whole(h))
+}
+
+/// The corner's mark, in the margin round `panel`: an angle as the chat's, lit under the pointer
+/// or while it is `held`.
+pub(super) fn draw_corner(ui: &mut Ui<'_, '_, '_>, panel: Rect, theme: Theme, held: bool) {
+    let pad = ui.px(flat::PAD);
+    let (r, b) = (panel.right() + pad, panel.bottom() + pad);
+    let over = grips((r, b), ui.px(1.0));
+    let lit = held || over.iter().any(|g| ui.ctx.input.hover(g));
+    let c = if lit { theme.accent } else { theme.dim };
+    let (t, long) = (ui.px(2.0), ui.px(14.0));
+    let (r, b) = (r - ui.px(3.0), b - ui.px(3.0));
+    ui.fill(Rect::new(r - long, b - t, long, t), c);
+    ui.fill(Rect::new(r - t, b - long, t, long), c);
+}
+
 /// `size`, or the smallest the window goes.
 pub(super) fn at_least(size: (f32, f32)) -> (f32, f32) {
     (size.0.max(LEAST.0), size.1.max(LEAST.1))
@@ -1176,27 +1228,14 @@ impl Windows {
         default_pos: (f32, f32),
         k: f32,
     ) -> (f32, f32) {
-        #[allow(clippy::cast_precision_loss)] // LINT-OK: a percent.
-        let own = self.size_of(WindowId::Lua).clamp(50, 200) as f32 / 100.0;
-        let px = k * own;
-        let (x, y) = frame.pos.unwrap_or(default_pos);
-        let corner = (x + size.0 * k, y + size.1 * k);
-        let over = grips(corner, px).iter().any(|g| ctx.input.hover(g));
-        let (mx, my) = ctx.input.mouse;
-        if self.lua.resizing.is_none() && ctx.input.pressed[0] && over {
-            ctx.input.pressed[0] = false;
-            self.lua.resizing = Some((corner.0 - mx, corner.1 - my));
-        }
-        let Some((dx, dy)) = self.lua.resizing else {
+        let own = self.own_scale(WindowId::Lua);
+        let at = frame.pos.unwrap_or(default_pos);
+        let held = &mut self.lua.resizing;
+        let Some((want, let_go)) = drag_corner(ctx, held, at, size, (k, own), LEAST) else {
             return size;
         };
-        ctx.input.captured = true;
-        let want = at_least(((mx + dx - x) / px, (my + dy - y) / px));
-        #[allow(clippy::cast_possible_truncation)] // LINT-OK: a window's size on the screen.
-        let kept = (want.0.round() as i32, want.1.round() as i32);
-        self.rynthai.state.prefs.lua = Some(kept);
-        if !ctx.input.down[0] {
-            self.lua.resizing = None;
+        self.rynthai.state.prefs.lua = Some(whole(want));
+        if let_go {
             self.rynthai.save();
         }
         (want.0 * own, want.1 * own)
@@ -1210,18 +1249,9 @@ impl Windows {
         let popped = self.is_popped(WindowId::Lua);
         let mut ui = Ui::with_theme(p, &mut ctx.kit, size, theme);
         self.lua.frame(&mut ui, panel);
-        // The corner's mark, in the margin: an angle as the chat's, lit under the pointer or while
-        // it is held. A window of its own on the desktop has none: it keeps its size.
+        // A window of its own on the desktop keeps its size.
         if !popped {
-            let pad = ui.px(flat::PAD);
-            let (r, b) = (panel.right() + pad, panel.bottom() + pad);
-            let over = grips((r, b), ui.px(1.0));
-            let lit = self.lua.resizing.is_some() || over.iter().any(|g| ui.ctx.input.hover(g));
-            let c = if lit { theme.accent } else { theme.dim };
-            let (t, long) = (ui.px(2.0), ui.px(14.0));
-            let (r, b) = (r - ui.px(3.0), b - ui.px(3.0));
-            ui.fill(Rect::new(r - long, b - t, long, t), c);
-            ui.fill(Rect::new(r - t, b - long, t, long), c);
+            draw_corner(&mut ui, panel, theme, self.lua.resizing.is_some());
         }
         let (controls, _, tip) = ui.finish();
         self.lua.controls = controls;

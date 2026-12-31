@@ -4,7 +4,8 @@
 //! **Depends on** `pyreal-plugin-api` (the policy gate and the pace limits plugins keep to).
 //! **Used by** `pyreal-plugin-host`, which runs it each frame over the game session and hands its
 //! [`Status`] to the RynthAi windows, and the client shell (`pyreal-client-shell`), whose
-//! Low-Power Mode follows that status.
+//! Low-Power Mode follows that status; and the Horizon interface (`pyreal-horizon`), whose
+//! RynthSort window draws [`rynth_sort::Screen`].
 //!
 //! **Must never** depend on the client, the renderer or the plugin host (`cargo xtask seams`,
 //! `seam: automation deps`): it is driven by a [`World`] and a [`Clock`] it is given, so every
@@ -25,11 +26,12 @@
 //! round an area or through a dungeon's rooms, and [`report`] reads the While
 //! You Were Away report back from the log. [`shop`](mod@shop) is the buyer's side of another
 //! player's shop. [`auto_vendor`] trades with a vendor as it opens, by a loot profile of its
-//! own; the host runs it beside the controller.
+//! own, and [`rynth_sort`] sorts items into side packs; the host runs both beside the controller.
 
 #![forbid(unsafe_code)]
 
 pub mod action;
+pub mod active_gear;
 pub mod activity;
 pub mod amount;
 pub mod anim_stuck;
@@ -55,6 +57,7 @@ pub mod loot;
 pub mod report;
 pub mod rewear;
 pub mod rynth_loot;
+pub mod rynth_sort;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sample;
 #[cfg(any(test, feature = "test-support"))]
@@ -65,6 +68,8 @@ pub mod sample_combat;
 pub mod sample_hunt;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sample_loot;
+#[cfg(any(test, feature = "test-support"))]
+pub mod sample_sort;
 pub mod scribe;
 pub mod script_spells;
 pub mod sell;

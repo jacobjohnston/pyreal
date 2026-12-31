@@ -468,6 +468,24 @@ fn the_hotkeys_words_follow_the_text_rules() {
 }
 
 #[test]
+fn the_auto_sort_hotkey_switches_rynthsorts_auto_sort() {
+    use pyreal_automation::rynth_sort::screen::ScreenAsk;
+    use pyreal_horizon::ui::panels::automation::AutomationRequest;
+    let state = world();
+    let mut h = in_game(&state);
+    add(&mut h, "F5", "autosort", "");
+    let _ = h.ui.windows.automation.take_requests();
+    tap(&mut h, F5);
+    let out = h.frame(&state);
+    let asked = h.ui.windows.automation.take_requests();
+    assert!(
+        asked.contains(&AutomationRequest::Sort(ScreenAsk::Auto(true))),
+        "{asked:?}"
+    );
+    assert!(!out.settings.iter().any(|(k, _)| k == "sort-loot"));
+}
+
+#[test]
 fn the_meta_editor_hotkey_opens_and_shuts_the_meta_window() {
     let state = world();
     let mut h = in_game(&state);

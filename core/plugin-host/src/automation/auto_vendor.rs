@@ -40,8 +40,17 @@ const PYREAL: u32 = 273;
 const CONTAINER: u32 = 10;
 pub(super) const FOCUS: u32 = 38;
 
+/// The marks AutoVendor heeds: it sells nothing for a mark, and keeps what is marked Keep.
+pub(super) fn kept(marks: &BTreeMap<u32, Mark>) -> BTreeMap<u32, Mark> {
+    marks
+        .iter()
+        .filter(|(_, m)| **m == Mark::Keep)
+        .map(|(id, m)| (*id, *m))
+        .collect()
+}
+
 /// A magic focus. The server makes the four foci containers, so their class alone doesn't tell.
-fn is_focus(w: &pyreal_client_model::Weenie) -> bool {
+pub(super) fn is_focus(w: &pyreal_client_model::Weenie) -> bool {
     crate::reads::class_of(w).0 == FOCUS || w.pwd.name.starts_with("Foci of ")
 }
 
@@ -343,13 +352,7 @@ impl Vendoring {
 
     /// The player's marks: only Keep matters here, since AutoVendor sells nothing for a mark.
     pub fn set_marks(&mut self, marks: &BTreeMap<u32, Mark>) {
-        self.looting.set_marks(
-            marks
-                .iter()
-                .filter(|(_, m)| **m == Mark::Keep)
-                .map(|(id, m)| (*id, *m))
-                .collect(),
-        );
+        self.looting.set_marks(kept(marks));
         self.seen_at = None;
     }
 

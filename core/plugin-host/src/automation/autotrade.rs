@@ -9,7 +9,7 @@
 //! The rules are in `rules`, a run's steps in `session`; this is the client's share: the settings
 //! and files, the pack as the rules see it, the commands, and the actions sent.
 
-mod rules;
+pub(super) mod rules;
 pub(super) mod seen;
 mod session;
 #[cfg(test)]
@@ -185,7 +185,7 @@ struct Run {
 }
 
 /// The profile's word on each item, kept until the item changes.
-type Judged = BTreeMap<u32, ((u32, u32, u64), Say)>;
+pub(super) type Judged = BTreeMap<u32, ((u32, u32, u64), Say)>;
 
 /// AutoTrade's share of the client's automation.
 #[derive(Debug, Default)]
@@ -288,7 +288,7 @@ impl Activity<Command> for Holder {
 }
 
 /// A trade partner's name as a file's: what no file name may hold is an underscore.
-fn file_of(name: &str) -> String {
+pub(super) fn file_of(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_control() || "<>:\"/\\|?*".contains(c) {
@@ -304,7 +304,7 @@ fn file_of(name: &str) -> String {
 
 /// The first of `dirs` holding `name`, else the first holding `default.utl`; else the path in the
 /// last folder that was looked for.
-fn find_profile(dirs: &[PathBuf], name: &str) -> Result<PathBuf, PathBuf> {
+pub(super) fn find_profile(dirs: &[PathBuf], name: &str) -> Result<PathBuf, PathBuf> {
     [name, "default.utl"]
         .iter()
         .flat_map(|n| dirs.iter().map(move |d| d.join(n)))
@@ -439,7 +439,7 @@ impl Native {
 
     /// The folders profiles and auto-accept lists are looked for in: this character's, this
     /// server's, and the one every server shares.
-    fn trade_dirs(&self) -> Option<[PathBuf; 3]> {
+    pub(super) fn trade_dirs(&self) -> Option<[PathBuf; 3]> {
         let f = self.files.as_ref()?;
         Some([
             f.trade_dir().join(safe_name(&f.character)),
@@ -964,7 +964,7 @@ fn accept(frame: &mut HookFrame<'_>) {
 }
 
 /// Everything carried and worn, as the rules see it.
-fn carried(
+pub(super) fn carried(
     frame: &HookFrame<'_>,
     looting: &mut super::inventory::Looting,
     in_use: &BTreeSet<String>,
