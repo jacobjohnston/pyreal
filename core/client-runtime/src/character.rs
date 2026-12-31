@@ -50,7 +50,7 @@ use std::sync::Arc;
 use pyreal_animation::data::AnimAssets;
 use pyreal_animation::motion::interp::MotionCtx;
 use pyreal_animation::motion::{MotionEffect, MoveToRequest};
-use pyreal_animation::{MotionCommand, MotionDriver, MovementParameters};
+use pyreal_animation::{HoldKey, MotionCommand, MotionDriver, MovementParameters};
 use pyreal_assets::{Decode, Region, Setup};
 use pyreal_dat::{DbType, RetailDatStore};
 use pyreal_physics::{PhysHandle, PhysicsWorld};
@@ -2335,6 +2335,7 @@ impl Character {
     pub fn update_camera(&mut self, input: crate::camera::CameraInput, now: LocalTime, dt: f64) {
         self.camera.drawn_offset = self.drawn_offset();
         self.camera.drawn_turn = self.drawn_turn();
+        self.camera.orbit.player_turn = self.turn_rate();
         self.camera.update(
             &mut self.world,
             self.handle,
@@ -2728,6 +2729,25 @@ impl Character {
         d.env.jump_permission = Some(can_jump);
         d.env.jump_velocity_available = skill.is_some();
         d.env.jump_skill = skill.unwrap_or(0);
+    }
+
+    /// How fast a turning key turns the body as it stands, in radians a second: the turn its motion
+    /// table gives, half as fast again at a run. `None` when the table has no turn.
+    #[must_use]
+    pub fn turn_rate(&self) -> Option<f32> {
+        let d = self.driver.borrow();
+        let interp = &d.movement.interp;
+        let mut motion = MotionCommand::TURN_RIGHT;
+        let mut speed = 1.0;
+        interp.adjust_motion(&mut motion, &mut speed, HoldKey::Invalid, &d.env);
+        let style = interp.interpreted_state.current_style;
+        let table = d.motion_table.table()?;
+        let rate = [table.modifier(style, motion), table.cycle(style, motion)]
+            .into_iter()
+            .flatten()
+            .map(|m| (m.omega.z * speed).abs())
+            .find(|r| *r > 0.0)?;
+        rate.is_finite().then_some(rate)
     }
 
     /// The world's jump scale, the height's divisor (1 at the end of retail).

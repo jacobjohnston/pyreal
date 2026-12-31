@@ -45,7 +45,7 @@ pub mod why {
     pub const REPEAT_MESSAGE: &str = "Press Up or Down in chat to recall previous messages.";
 }
 
-/// The actions with no place in the interface, which its key page leaves out: the camera views
+/// The actions with no place in the interface, which its key page leaves out: the floor view
 /// and the alternate camera its own camera has no use for, the windows and panels it does not
 /// have or opens from elsewhere, the retired interfaces' own switches, and the keys it does
 /// without (holding a sidestep, switching the chat line, making a shortcut, ending the session).
@@ -71,7 +71,6 @@ pub const HIDDEN: &[&str] = &[
     "CreateShortcut",
     "LOGOUT",
     "CameraViewLookDown",
-    "CameraViewMapMode",
     "ToggleAbusePanel",
     "TogglePositiveEffectsPanel",
     "ToggleNegativeEffectsPanel",
@@ -768,6 +767,7 @@ mod tests {
         };
         assert!(shown("CameraViewDefault"));
         assert!(!shown("CameraViewLookDown"));
+        assert!(shown("CameraViewMapMode"));
         assert!(shown("CameraViewFirstPerson"));
         assert!(shown("CameraMoveToward"));
         for name in HIDDEN {

@@ -65,6 +65,7 @@ pub const HORIZON_KEYS: &[(u16, u32, &str)] = &[
     (0xC8, 0, "CameraRotateUp"),
     (0xD0, 0, "CameraRotateDown"),
     (0x53, 0, "CameraViewFirstPerson"),
+    (0x9C, 0, "CameraViewMapMode"),
     (0x52, 0, "CameraViewDefault"),
     (0x21, 0, "USE"),
     (0x21, SHIFT, "SelectionPickUp"),

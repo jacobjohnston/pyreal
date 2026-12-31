@@ -1101,14 +1101,15 @@ fn the_controls_page_sets_the_movement_scheme_and_the_turning_directions() {
     let mut h = options_on("Controls", &state);
     let out = choose(&mut h, &state, "Movement", 0);
     assert_eq!(out.settings, [("movement".to_owned(), "camera".to_owned())]);
+    let r = control(&h, "Reverse Horizontal Turning");
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert_eq!(out.settings, [("reverse-x".to_owned(), "true".to_owned())]);
+    scroll_to_foot(&mut h, &state);
     let out = choose(&mut h, &state, "Movement in Gamepad Mode", 1);
     assert_eq!(
         out.settings,
         [("gamepad-movement".to_owned(), "character".to_owned())]
     );
-    let r = control(&h, "Reverse Horizontal Turning");
-    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
-    assert_eq!(out.settings, [("reverse-x".to_owned(), "true".to_owned())]);
 }
 
 /// Zoom In to First Person is on to begin with, and its box turns it off.
@@ -1123,6 +1124,53 @@ fn the_controls_page_turns_zooming_in_to_first_person_off() {
         out.settings,
         [("first-person".to_owned(), "false".to_owned())]
     );
+}
+
+/// The camera begins as the original game's was, and a box for each way it differs turns that round.
+#[test]
+fn the_controls_page_sets_how_far_the_camera_behaves_as_the_original_s() {
+    let state = in_world();
+    for (caption, name, on) in [
+        (
+            "Recentre Camera When Moving",
+            "camera-recentre-moving",
+            false,
+        ),
+        (
+            "Turn Camera at Character's Speed",
+            "camera-match-turning",
+            true,
+        ),
+        ("Camera Trails Character", "camera-trails", true),
+    ] {
+        let mut h = options_on("Controls", &state);
+        let r = control(&h, caption);
+        let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+        assert_eq!(out.settings, [(name.to_owned(), (!on).to_string())]);
+        let mut read = HorizonOptions::parse(&format!("{name}={}", !on)).orbit;
+        assert_ne!(read, HorizonOptions::default().orbit, "{name} is read");
+        match name {
+            "camera-recentre-moving" => read.recentre_moving = on,
+            "camera-match-turning" => read.match_turning = on,
+            _ => read.trailing = on,
+        }
+        assert_eq!(read, HorizonOptions::default().orbit, "and only that");
+    }
+}
+
+/// The camera keys have no speed of their own to set while they turn it as the character turns.
+#[test]
+fn key_turning_speed_is_set_only_while_the_camera_does_not_turn_at_the_character_s() {
+    let state = in_world();
+    let mut h = options_on("Controls", &state);
+    let r = control(&h, "Key Turning Speed");
+    let out = click_at(&mut h, &state, r.x + 20.0, r.y + r.h / 2.0);
+    assert!(out.settings.is_empty(), "{:?}", out.settings);
+    h.ui.options.orbit.match_turning = false;
+    h.frame(&state);
+    let r = control(&h, "Key Turning Speed");
+    let out = click_at(&mut h, &state, r.x + 20.0, r.y + r.h / 2.0);
+    assert_eq!(out.settings[0].0, "key-turn");
 }
 
 /// Turn the wheel over the page until it is at its foot.

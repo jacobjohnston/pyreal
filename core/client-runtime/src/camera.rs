@@ -1918,6 +1918,8 @@ pub struct CameraControl {
     /// How far short of where it was set the orbit camera is shown standing because something
     /// behind it is in the way: taken at once when the way closes, let out gently when it opens.
     pub orbit_shortfall: f32,
+    /// Where the body's feet were drawn last frame, for how far it has moved since.
+    orbit_last_feet: Option<Position>,
     /// How far from where physics has the player the body is drawn this frame; the orbit camera
     /// follows the body where it is drawn.
     pub drawn_offset: Vec3,
@@ -1995,6 +1997,7 @@ impl CameraControl {
             orbit_active: false,
             orbit_was_active: false,
             orbit_shortfall: 0.0,
+            orbit_last_feet: None,
             drawn_offset: Vec3::ZERO,
             drawn_turn: 0.0,
             orbit_turns_with_player: false,
@@ -2197,6 +2200,7 @@ impl CameraControl {
                 }
                 // Reset View leaves the eyes and goes back behind the character, as the game's did.
                 C::SetDefaultOffsets => self.orbit.reset_view(),
+                C::ToggleMapMode => self.orbit.toggle_map_view(),
                 C::Closer { .. } => self.orbit.start_zoom(true),
                 C::Farther { .. } => self.orbit.start_zoom(false),
                 C::StopCloser | C::StopFarther => self.orbit.stop_zoom(),
@@ -2452,7 +2456,15 @@ impl CameraControl {
                     <= crate::orbit::CARRIED_UNTIL
             })
             && self.drawn_turn.abs() > crate::orbit::CARRIED_UNTIL;
-        self.orbit.carried = self.orbit_turns_with_player || finishing;
+        // The game turning the player toward something moves the camera too, but not against the
+        // player's own turning of it this frame (by key or stick).
+        let game_turns = self.orbit.follow_behind
+            && !(input.look_left || input.look_right)
+            && self.orbit.stick.0 == 0.0;
+        // Set not to come round behind them, it goes round with that turn as with their own.
+        let comes_behind = self.orbit.comes_behind();
+        self.orbit.carried =
+            self.orbit_turns_with_player || finishing || (game_turns && !comes_behind);
         if self.orbit.carried {
             if let Some((drawn, _)) = last {
                 self.orbit
@@ -2470,12 +2482,7 @@ impl CameraControl {
             dt,
         );
         self.orbit.turn_stick(dt);
-        // The game turning the player toward something brings the camera round behind them,
-        // but not against the player's own turning of it this frame (by key or stick).
-        if self.orbit.follow_behind
-            && !(input.look_left || input.look_right)
-            && self.orbit.stick.0 == 0.0
-        {
+        if game_turns && comes_behind {
             self.orbit.ease_behind(heading, dt);
             // A turn of the game's is often over in a moment (a turn to face what is fought):
             // the camera goes on round once it ends, until it is directly behind, as it does
@@ -2500,10 +2507,27 @@ impl CameraControl {
             o.z + self.drawn_offset.z,
         );
         let at = self.orbit_look_point(feet, heading);
+        // How far the body moved since the last frame, measured across a landblock's edge too.
+        let stood = Position::new(pivot.position.cell, Frame::new(feet, Quat::IDENTITY));
+        let moved = self
+            .orbit_last_feet
+            .replace(stood)
+            .map_or(Vec3::ZERO, |last| {
+                feet.sub(pmath::pos_localtoglobal(&stood, &last, Vec3::ZERO))
+            });
+        self.orbit.trail_player(moved, dt);
+        // Put somewhere new, it stands as far off as the way there allows at once.
+        if !self.orbit.is_shown() {
+            self.orbit_shortfall = 0.0;
+        }
         self.orbit.ease(at, dt);
         let lean = self.orbit_lean(&pivot, heading, at);
         self.orbit.ease_slope(lean, dt);
-        let eye = self.orbit.leaned_eye(self.orbit.shown_eye(at), at, heading);
+        // The point it is shown looking at, which it may trail behind the body.
+        let looks_at = self.orbit.shown_pivot(at);
+        let eye = self
+            .orbit
+            .leaned_eye(self.orbit.shown_eye(at), looks_at, heading);
         self.sought = Position::new(pivot.position.cell, eye);
         // The eye is swept out from the body where it is drawn, not where physics last put it:
         // where a sweep against a slope or a wall stops would otherwise step with the ticks.
@@ -2593,8 +2617,8 @@ impl CameraControl {
     /// (looking at `at`), their forward laid into the ground as the game's camera lays it while
     /// they move; [`crate::orbit::LEVEL`] otherwise.
     fn orbit_lean(&self, pivot: &PivotState, heading: f32, at: Vec3) -> Vec3 {
-        // At the character's eyes the view does not lean with the ground.
-        if self.orbit.first_person_share() > 0.0 {
+        // At the character's eyes, and far above them, the view does not lean with the ground.
+        if self.orbit.map_view || self.orbit.first_person_share() > 0.0 {
             return crate::orbit::LEVEL;
         }
         let away = self.orbit.eye(at).origin.sub(at);
@@ -3648,7 +3672,7 @@ mod tests {
         let mut c = CameraControl::new(PLAYER);
         c.orbit_active = true;
         let mut now = 1.0;
-        for _ in 0..12 {
+        for _ in 0..14 {
             notch(&mut c, now);
             now += 1.0 / 30.0;
         }

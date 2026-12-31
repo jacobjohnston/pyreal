@@ -3499,8 +3499,8 @@ impl Windows {
         let k = p.scale;
         let label = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
         let row_h = 28.0 * k;
-        // Down to the foot of the pad's last slider, the last row, 17.2 rows down.
-        let content = 8.0 * k + 18.2 * row_h;
+        // Down to the foot of the pad's last slider, the last row, 20.2 rows down.
+        let content = 8.0 * k + 21.2 * row_h;
         self.mark("list", area);
         let offset = kit::scroll(
             p,
@@ -3542,6 +3542,13 @@ impl Windows {
                 "first-person",
                 orbit.first_person,
             ),
+            (
+                "Recentre Camera When Moving",
+                "camera-recentre-moving",
+                orbit.recentre_moving,
+            ),
+            (MATCH_TURNING, "camera-match-turning", orbit.match_turning),
+            ("Camera Trails Character", "camera-trails", orbit.trailing),
         ]
         .into_iter()
         .enumerate()
@@ -3620,8 +3627,15 @@ impl Windows {
                 sliders.into_iter().enumerate()
             {
                 #[allow(clippy::cast_precision_loss)]
-                let (l, c) = row(5.0 + i as f32);
+                let (l, c) = row(8.0 + i as f32);
                 self.mark(caption, c);
+                // The keys turn it as fast as the character turns: they have no speed to set.
+                if name == "key-turn" && orbit.match_turning {
+                    let dim = label.colour(ctx.colours.dim());
+                    p.text_in(&dim, l, Align::Left, caption);
+                    p.text_in(&dim, c, Align::Left, "The character's");
+                    continue;
+                }
                 p.text_in(&label, l, Align::Left, caption);
                 let track = Rect::new(c.x, c.y, c.w - 64.0 * k, c.h);
                 let flip = |t: f32| if quicker_right { 1.0 - t } else { t };
@@ -3639,7 +3653,7 @@ impl Windows {
         }
         // Whether the camera leans with the ground: the profile's own setting, which the other
         // interfaces' cameras follow too.
-        let (l, c) = row(11.0);
+        let (l, c) = row(14.0);
         self.mark(ALIGN_TO_SLOPE, c);
         p.text_in(&label, l, Align::Left, ALIGN_TO_SLOPE);
         let slope = pyreal_client_contract::options::names::CAMERA_ALIGN_TO_SLOPE;
@@ -3649,7 +3663,7 @@ impl Windows {
             }
         }
         // The minimap: north up (the arrow showing the character's facing), or turning with them.
-        let (l, c) = row(12.0);
+        let (l, c) = row(15.0);
         self.mark("Lock Minimap North", c);
         p.text_in(&label, l, Align::Left, "Lock Minimap North");
         if let Some(v) = kit::checkbox(p, ctx, c, !self.options_page.minimap_rotates) {
@@ -3659,10 +3673,10 @@ impl Windows {
         // The pad, under a heading of its own.
         let heading =
             TextStyle::new(Family::Heading, 18.4, ctx.colours.heading()).edge(ctx.colours.edge());
-        let (l, _) = row(13.2);
+        let (l, _) = row(16.2);
         p.text_in(&heading, l, Align::Left, "Gamepad (Experimental)");
         let pad = self.options_page.pad;
-        let (l, c) = row(14.2);
+        let (l, c) = row(17.2);
         self.mark("Gamepad Mode", c);
         p.text_in(&label, l, Align::Left, "Gamepad Mode");
         if let Some(v) = kit::checkbox(p, ctx, c, pad.enabled) {
@@ -3677,7 +3691,7 @@ impl Windows {
             p.text_in(&dim, at, Align::Left, NO_PAD);
         }
         {
-            let (l, c) = row(15.2);
+            let (l, c) = row(18.2);
             self.mark("Movement in Gamepad Mode", c);
             p.text_in(&label, l, Align::Left, "Movement in Gamepad Mode");
             let schemes = [MovementMode::Camera, MovementMode::Character];
@@ -3708,7 +3722,7 @@ impl Windows {
         .enumerate()
         {
             #[allow(clippy::cast_precision_loss)]
-            let (l, c) = row(16.2 + i as f32);
+            let (l, c) = row(19.2 + i as f32);
             self.mark(caption, c);
             p.text_in(&label, l, Align::Left, caption);
             if let Some(v) = kit::slider(p, ctx, c, value, lo, hi) {
@@ -3910,6 +3924,9 @@ const FULL_SCREEN: &str = "Full Screen";
 /// The game camera's heading; this interface has its own camera, with its own settings. The one
 /// setting under it this camera follows, [`ALIGN_TO_SLOPE`], is on the Controls page.
 const HIDDEN_HEADINGS: [&str; 1] = ["Camera and Mouse"];
+
+/// The caption of the box that has the camera keys turn the camera as fast as the character turns.
+const MATCH_TURNING: &str = "Turn Camera at Character's Speed";
 
 /// The caption of the Controls page's box for the profile's Align Camera to Slope, as the game
 /// camera's own heading captions it.

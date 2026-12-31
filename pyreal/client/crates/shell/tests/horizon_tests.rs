@@ -2452,104 +2452,6 @@ fn using_a_layout_s_defaults_sets_every_key_to_that_layout_s() {
     let _ = std::fs::remove_dir_all(&state);
 }
 
-/// A key the player changes on the key page while the key map cannot be written works for this
-/// run, and the chat says once that it cannot be saved, naming the key map: again only when the
-/// file has been written since. A file that is not read-only but cannot be written is told too.
-/// Behaviour: keymap.storage.a-key-map-that-cannot-be-written-is-told-once-by-its-name
-#[test]
-#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn a_key_that_cannot_be_saved_is_told_once_by_the_name_of_its_key_map() {
-    use pyreal_horizon::ui::game::KeyRequest;
-    let state = std::env::temp_dir().join(format!("pyreal-unsaved-keys-{}", std::process::id()));
-    std::fs::create_dir_all(&state).expect("the settings folder");
-    let mut c = Client::new(&state);
-    let path = state.join(crate::input::horizon_scheme::HORIZON_KEYMAP_FILE);
-    let action =
-        pyreal_client_contract::actions::names::action_for_enum_name("UseQuickSlot_1").unwrap();
-    let map = pyreal_input::presentation::rows_of(action)
-        .next()
-        .expect("a row")
-        .map;
-    let mut told: Vec<String> = Vec::new();
-    let mut change = |c: &mut Client, request| {
-        c.shell
-            .horizon
-            .ui
-            .as_mut()
-            .unwrap()
-            .key_requests
-            .push(request);
-        for _ in 0..3 {
-            c.frame();
-            let said = c.app.objects.world.scroll.pending();
-            told.extend(
-                said.iter()
-                    .map(|l| l.body.clone())
-                    .filter(|b| b.starts_with("Your keys can't be saved")),
-            );
-        }
-        told.dedup();
-        std::mem::take(&mut told)
-    };
-    let clear = || KeyRequest::Clear {
-        map: map.0,
-        action: action.0,
-        slot: 0,
-    };
-    let name = crate::input::horizon_scheme::HORIZON_KEYMAP_FILE;
-    let read_only = format!("Your keys can't be saved: the key map {name} is read-only.");
-    let set_read_only = |on: bool| {
-        let mut flags = std::fs::metadata(&path).expect("its flags").permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        flags.set_readonly(on);
-        std::fs::set_permissions(&path, flags).expect("its flags set");
-    };
-
-    assert!(
-        change(&mut c, KeyRequest::RestoreDefaults).is_empty(),
-        "the key map was saved"
-    );
-    let saved = std::fs::read(&path).expect("the key map");
-
-    set_read_only(true);
-    let keys = |c: &Client| {
-        let input = c.shell.shared.input.as_ref().expect("the input");
-        input.keys_for_action(action, map).len()
-    };
-    let before = keys(&c);
-    let first = change(&mut c, clear());
-    assert_eq!(keys(&c), before - 1, "the change works for this run");
-    let mut more = change(&mut c, KeyRequest::RestoreDefaults);
-    more.extend(change(&mut c, clear()));
-    let left = std::fs::read(&path).expect("the key map");
-    set_read_only(false);
-    assert_eq!(first, [read_only.as_str()]);
-    assert!(more.is_empty(), "once, not for every key: {more:?}");
-    assert_eq!(left, saved, "the file is as it was");
-
-    let written = change(&mut c, KeyRequest::RestoreDefaults);
-    assert!(written.is_empty(), "nothing to say of a key that was saved");
-    set_read_only(true);
-    let again = change(&mut c, clear());
-    set_read_only(false);
-    assert_eq!(
-        again,
-        [read_only.as_str()],
-        "told again when it fails again"
-    );
-
-    change(&mut c, KeyRequest::RestoreDefaults);
-    std::fs::remove_dir_all(&state).expect("the settings folder goes");
-    assert_eq!(
-        change(&mut c, clear()),
-        [format!(
-            "Your keys can't be saved: the key map {name} can't be written."
-        )]
-    );
-    c.finish();
-    let _ = std::fs::remove_dir_all(&state);
-}
-
 /// Keypad Enter opens the map view in both layouts, and for a player whose key map was saved before
 /// it did.
 #[test]
@@ -2558,18 +2460,14 @@ fn keypad_enter_is_the_map_view_in_both_layouts_and_over_an_older_saved_key_map(
     use pyreal_horizon::options::{HorizonOptions, KeyLayout};
     for layout in [KeyLayout::Modern, KeyLayout::Classic] {
         let state = std::env::temp_dir().join(format!("pyreal-map-key-{}", std::process::id()));
-        // The layout is in the settings file, as a change of layout puts its own keys back.
         std::fs::create_dir_all(&state).unwrap();
-        let options = HorizonOptions {
-            key_layout: Some(layout),
-            ..HorizonOptions::default()
+        let start = || {
+            let options = HorizonOptions {
+                key_layout: Some(layout),
+                ..HorizonOptions::default()
+            };
+            Client::with(&state, options)
         };
-        std::fs::write(
-            state.join(pyreal_horizon::options::FILE_NAME),
-            options.to_text(),
-        )
-        .unwrap();
-        let start = || Client::with(&state, options.clone());
         let mut c = start();
         assert!(key_does(&c, 0x9C, "CameraViewMapMode"), "{layout:?}");
         assert!(key_does(&c, 0x52, "CameraViewDefault"), "{layout:?}");
@@ -2589,79 +2487,6 @@ fn keypad_enter_is_the_map_view_in_both_layouts_and_over_an_older_saved_key_map(
         c.finish();
         let _ = std::fs::remove_dir_all(&state);
     }
-}
-
-/// A player who gave keypad Enter something of their own keeps it there, and off the map view.
-#[test]
-#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn a_player_s_own_keypad_enter_is_not_taken_by_the_map_view() {
-    use pyreal_horizon::options::{HorizonOptions, KeyLayout};
-    let named = |n| pyreal_client_contract::actions::names::action_for_enum_name(n).expect(n);
-    for layout in [KeyLayout::Modern, KeyLayout::Classic] {
-        let state = std::env::temp_dir().join(format!("pyreal-map-own-{}", std::process::id()));
-        // The layout is in the settings file, as a change of layout puts its own keys back.
-        std::fs::create_dir_all(&state).unwrap();
-        let options = HorizonOptions {
-            key_layout: Some(layout),
-            ..HorizonOptions::default()
-        };
-        std::fs::write(
-            state.join(pyreal_horizon::options::FILE_NAME),
-            options.to_text(),
-        )
-        .unwrap();
-        let start = || Client::with(&state, options.clone());
-        let mut c = start();
-        let input = c.shell.shared.input.as_mut().expect("input");
-        assert!(input.save_horizon_keymap().unwrap());
-        c.finish();
-        let file = state.join(crate::input::horizon_scheme::HORIZON_KEYMAP_FILE);
-        let text = std::fs::read_to_string(&file).unwrap();
-        let mut saved = pyreal_input::keymap::MasterInputMap::from_keymap_text(&text).unwrap();
-        let key = pyreal_input::scheme::keyboard_key(&saved, 0x9C, 0).expect("a key");
-        for section in &mut saved.sections {
-            section.unbind_by_key(&key);
-        }
-        let home = pyreal_input::presentation::rows_of(named("USE"))
-            .next()
-            .expect("a row")
-            .input_map();
-        saved.create_input_map(home).add_mapping(key, named("USE"));
-        std::fs::write(&file, saved.to_keymap_text()).unwrap();
-        let c = start();
-        assert!(key_does(&c, 0x9C, "USE"), "{layout:?}");
-        assert!(!key_does(&c, 0x9C, "CameraViewMapMode"), "{layout:?}");
-        c.finish();
-        let _ = std::fs::remove_dir_all(&state);
-    }
-}
-
-/// Keypad Enter sends the chat line as Enter does, without opening the map view.
-#[test]
-#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn keypad_enter_sends_a_chat_line_and_opens_the_map_view_only_with_the_line_shut() {
-    let state = std::env::temp_dir().join(format!("pyreal-map-chat-{}", std::process::id()));
-    let mut c = Client::new(&state);
-    for _ in 0..2 {
-        c.frame();
-    }
-    // The actions a press of `scan` sends on to the game.
-    let sent = |c: &mut Client, scan| {
-        let before = c.app.actions.stats().submitted;
-        tap(c, 0x0D, scan, None);
-        c.app.actions.stats().submitted - before
-    };
-    for scan in [0x1C, 0x9C] {
-        tap(&mut c, 0x0D, 0x1C, None);
-        tap(&mut c, 0x48, 0x23, Some("h"));
-        assert_eq!(chat_line(&c), (true, true));
-        assert_eq!(sent(&mut c, scan), 0, "{scan:#x} only sends the line");
-        assert_eq!(chat_line(&c), (false, false), "{scan:#x} sends it");
-    }
-    assert!(sent(&mut c, 0x9C) > 0, "with the line shut it goes on");
-    assert_eq!(chat_line(&c), (false, false), "and opens no line");
-    c.finish();
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]

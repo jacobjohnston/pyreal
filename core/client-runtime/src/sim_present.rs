@@ -1632,11 +1632,11 @@ mod tests {
                 .distance
         };
         let before = distance(&app);
-        app.ui_context().orbit_zoom(2.0);
+        app.ui_context().orbit_zoom(1.0);
         let closer = distance(&app);
         assert!(
-            (before - closer - 2.0 * ZOOM_STEP).abs() < 1e-4,
-            "two notches closer: {before} to {closer}"
+            (before - closer - ZOOM_STEP).abs() < 1e-4,
+            "a notch closer: {before} to {closer}"
         );
         app.ui_context().orbit_zoom(-0.5);
         assert!(distance(&app) > closer, "a negative count takes it further");

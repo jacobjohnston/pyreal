@@ -1914,6 +1914,9 @@ impl HorizonFrontEnd {
                 "reverse-y" => options.orbit.reverse_y = value == "true",
                 "sidestep" => options.orbit.sidestep = value == "true",
                 "first-person" => options.orbit.first_person = value == "true",
+                "camera-recentre-moving" => options.orbit.recentre_moving = value == "true",
+                "camera-match-turning" => options.orbit.match_turning = value == "true",
+                "camera-trails" => options.orbit.trailing = value == "true",
                 "gamepad" => options.pad.enabled = value == "true",
                 "gamepad-movement" => {
                     if let Some(m) = crate::options::parse_movement(value) {

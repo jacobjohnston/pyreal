@@ -180,6 +180,9 @@ impl Default for HorizonOptions {
             script: Vec::new(),
             orbit: pyreal_client_runtime::orbit::OrbitSettings {
                 movement: pyreal_client_runtime::orbit::MovementMode::Character,
+                recentre_moving: false,
+                match_turning: true,
+                trailing: true,
                 ..pyreal_client_runtime::orbit::OrbitSettings::default()
             },
             pad: crate::pad::PadSettings::default(),
@@ -353,6 +356,9 @@ impl HorizonOptions {
                 "reverse-y" => o.orbit.reverse_y = parse_switch(value),
                 "sidestep" => o.orbit.sidestep = parse_switch(value),
                 "first-person" => o.orbit.first_person = parse_switch(value),
+                "camera-recentre-moving" => o.orbit.recentre_moving = parse_switch(value),
+                "camera-match-turning" => o.orbit.match_turning = parse_switch(value),
+                "camera-trails" => o.orbit.trailing = parse_switch(value),
                 "gamepad" => o.pad.enabled = parse_switch(value),
                 "gamepad-movement" => {
                     if let Some(m) = parse_movement(value) {
@@ -520,6 +526,9 @@ reverse-x={}
 reverse-y={}
 sidestep={}
 first-person={}
+camera-recentre-moving={}
+camera-match-turning={}
+camera-trails={}
 gamepad={}
 gamepad-movement={}
 gamepad-dead-zone={}
@@ -578,6 +587,9 @@ key-layout={}
             self.orbit.reverse_y,
             self.orbit.sidestep,
             self.orbit.first_person,
+            self.orbit.recentre_moving,
+            self.orbit.match_turning,
+            self.orbit.trailing,
             self.pad.enabled,
             movement_word(self.pad.movement),
             self.pad.dead_zone,
@@ -1250,6 +1262,9 @@ mod tests {
                 height: 0.75,
                 recentre: 0.5,
                 first_person: false,
+                recentre_moving: true,
+                match_turning: false,
+                trailing: false,
             },
             ..HorizonOptions::default()
         };
@@ -1259,7 +1274,7 @@ mod tests {
             OrbitSettings {
                 movement: MovementMode::Character,
                 reverse_y: true,
-                ..OrbitSettings::default()
+                ..HorizonOptions::default().orbit
             },
             "an unknown scheme keeps the default"
         );

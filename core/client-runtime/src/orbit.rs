@@ -51,6 +51,15 @@ pub struct OrbitSettings {
     pub recentre: f32,
     /// Zooming in past the closest distance puts the camera at the character's eyes.
     pub first_person: bool,
+    /// Under character-based movement, moving ahead, turning and being turned by the game bring
+    /// the camera round behind the player. Without it the camera keeps the side of them it was
+    /// turned to, going round with them as they turn, until Reset View.
+    pub recentre_moving: bool,
+    /// The look keys turn it as fast as the character turns, in place of [`Self::key_turn`].
+    pub match_turning: bool,
+    /// The camera trails the character as the original game's did ([`TRAIL_EASE`]), rather than
+    /// keeping them still on the screen.
+    pub trailing: bool,
 }
 
 impl Default for OrbitSettings {
@@ -67,6 +76,9 @@ impl Default for OrbitSettings {
             height: 0.0,
             recentre: RECENTRE,
             first_person: true,
+            recentre_moving: true,
+            match_turning: false,
+            trailing: false,
         }
     }
 }
@@ -118,15 +130,27 @@ pub const PIVOT_HEIGHT: f32 = 1.5;
 /// buildings around it, still plain to see.
 pub const MIN_DISTANCE: f32 = 1.0;
 pub const MAX_DISTANCE: f32 = 15.0;
-/// Where it starts.
-pub const DEFAULT_DISTANCE: f32 = 6.0;
+/// Where it starts: as far from the point it looks at as the original game's camera stood, 2.75 m
+/// behind it and 0.825 m above.
+pub const DEFAULT_DISTANCE: f32 = 2.871_084;
+/// How far off it stands in the map view, in metres, and its tilt there, nearly straight down:
+/// the original game's.
+pub const MAP_DISTANCE: f32 = 450.0;
+pub const MAP_PITCH: f32 = -1.299_849;
+/// How quickly a camera that trails the character closes on them, as an ease rate: ten times the
+/// original game's default stiffness of 0.45 a second. Behind a steady run it falls back a metre
+/// for every 4.5 metres a second.
+pub const TRAIL_EASE: f32 = 4.5;
+/// The furthest the character moves in one frame, in metres, with the camera still trailing; one
+/// moved further was put down somewhere else.
+pub const TRAIL_STEP: f32 = 4.0;
 /// How far one notch of the wheel moves it.
 pub const ZOOM_STEP: f32 = 1.0;
 /// How far it tilts down and up at the character's eyes, in radians, whatever the settings say.
 pub const FIRST_PERSON_PITCH: f32 = 1.4;
-/// Its tilt: where it starts, a little above the player looking down, and how far it goes (down
-/// is negative).
-pub const DEFAULT_PITCH: f32 = -0.3;
+/// Its tilt: where it starts, a little above the player looking down as the original game's camera
+/// did, and how far it goes (down is negative).
+pub const DEFAULT_PITCH: f32 = -0.291_457;
 pub const PITCH_MIN: f32 = -1.35;
 pub const PITCH_MAX: f32 = 0.9;
 /// Radians the camera turns for one pixel of pointer movement.
@@ -211,6 +235,15 @@ pub struct OrbitCamera {
     pub first_person: bool,
     /// The tilt it had behind the character, given back when it leaves their eyes.
     third_person_pitch: f32,
+    /// Far above the character, looking down on the land. Its own distance and tilt are kept for
+    /// when it comes back.
+    pub map_view: bool,
+    /// The map view was opened from the character's eyes, and goes back to them.
+    map_from_eyes: bool,
+    /// How fast the character turns, in radians a second, once it is known.
+    pub player_turn: Option<f32>,
+    /// How far the point it is shown looking at is from the character's own, while it trails them.
+    trail: Vec3,
 }
 
 /// The orbit camera as it is shown this frame.
@@ -242,6 +275,10 @@ impl Default for OrbitCamera {
             slope: None,
             first_person: false,
             third_person_pitch: DEFAULT_PITCH,
+            map_view: false,
+            map_from_eyes: false,
+            player_turn: None,
+            trail: Vec3::ZERO,
         }
     }
 }
@@ -372,7 +409,9 @@ impl OrbitCamera {
         let s = self.settings;
         self.yaw = wrap(self.yaw - dx * s.mouse_turn * x);
         let (lo, hi) = self.pitch_range();
-        self.pitch = (self.pitch - dy * s.mouse_turn * y).clamp(lo, hi);
+        if !self.map_view {
+            self.pitch = (self.pitch - dy * s.mouse_turn * y).clamp(lo, hi);
+        }
         if dx != 0.0 {
             self.let_go_of_player();
         }
@@ -384,10 +423,78 @@ impl OrbitCamera {
             self.let_go_of_player();
         }
         let axis = |neg: bool, pos: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
-        let s = self.settings;
-        self.yaw = wrap(self.yaw + s.key_turn * dt * axis(right, left));
-        let (lo, hi) = self.pitch_range();
-        self.pitch = (self.pitch + s.key_turn * dt * axis(down, up)).clamp(lo, hi);
+        let turn = self.key_turn();
+        self.yaw = wrap(self.yaw + turn * dt * axis(right, left));
+        if !self.map_view {
+            let (lo, hi) = self.pitch_range();
+            self.pitch = (self.pitch + turn * dt * axis(down, up)).clamp(lo, hi);
+        }
+    }
+
+    /// Radians a second the look keys turn it: as fast as the character turns, or as its settings
+    /// say.
+    #[must_use]
+    pub fn key_turn(&self) -> f32 {
+        self.player_turn
+            .filter(|_| self.settings.match_turning)
+            .unwrap_or(self.settings.key_turn)
+    }
+
+    /// Whether the player moving or turning brings it round behind them. Without it, it keeps the
+    /// side of them it was turned to. At their eyes it always looks the way they face, and under
+    /// camera-based movement the way it looks is the player's own.
+    #[must_use]
+    pub fn comes_behind(&self) -> bool {
+        self.settings.recentre_moving
+            || self.first_person
+            || self.settings.movement != MovementMode::Character
+    }
+
+    /// Open the map view, far above the character, or go back to where it was. It is shown there
+    /// at once.
+    pub fn toggle_map_view(&mut self) {
+        if self.map_view {
+            self.leave_map_view();
+            self.set_first_person(self.map_from_eyes);
+        } else {
+            self.map_from_eyes = self.first_person;
+            self.set_first_person(false);
+            self.map_view = true;
+            self.shown = None;
+            self.slope = None;
+        }
+    }
+
+    /// Out of the map view, shown at once where it was before.
+    fn leave_map_view(&mut self) {
+        if self.map_view {
+            self.map_view = false;
+            self.shown = None;
+            self.slope = None;
+        }
+    }
+
+    /// Whether it has been shown anywhere yet since it was last put somewhere new.
+    #[must_use]
+    pub const fn is_shown(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// `dt` seconds of trailing a character drawn moving by `moved`: left behind by the movement,
+    /// and closing on them as the original game's camera did.
+    pub fn trail_player(&mut self, moved: Vec3, dt: f32) {
+        use pyreal_primitives::frame::V3 as _;
+        if !self.settings.trailing
+            || self.map_view
+            || self.shown.is_none()
+            || moved.mag2() > TRAIL_STEP * TRAIL_STEP
+        {
+            self.trail = Vec3::ZERO;
+            return;
+        }
+        // At the character's eyes it is where they are.
+        let kept = (1.0 - ease_share(TRAIL_EASE, dt)) * (1.0 - self.first_person_share());
+        self.trail = self.trail.sub(moved).mul(kept);
     }
 
     /// Turn it for `dt` seconds of the look stick as [`Self::stick`] holds it: pushed right it looks
@@ -406,13 +513,21 @@ impl OrbitCamera {
         let ry = if self.settings.reverse_y { -1.0 } else { 1.0 };
         self.yaw = wrap(self.yaw - x * STICK_TURN * dt * rx);
         let (lo, hi) = self.pitch_range();
-        self.pitch = (self.pitch + y * STICK_TILT * dt * ry).clamp(lo, hi);
+        if !self.map_view {
+            self.pitch = (self.pitch + y * STICK_TILT * dt * ry).clamp(lo, hi);
+        }
     }
 
     /// Bring it `notches` of the wheel closer (or further, for a negative count). Closer from the
     /// closest distance goes to the character's eyes, when the settings allow it, and further from
-    /// there comes back out to the closest distance.
+    /// there comes back out to the closest distance. Either way it leaves the map view.
     pub fn zoom(&mut self, notches: f32) {
+        if self.map_view {
+            if notches != 0.0 {
+                self.leave_map_view();
+            }
+            return;
+        }
         if self.first_person {
             if notches < 0.0 {
                 self.set_first_person(false);
@@ -429,6 +544,9 @@ impl OrbitCamera {
     /// Go to the character's eyes, looking level, or back out to the closest distance with the
     /// tilt it had. Going in is refused when the settings turn first person off.
     pub fn set_first_person(&mut self, on: bool) {
+        if on {
+            self.leave_map_view();
+        }
         if on == self.first_person || (on && !self.settings.first_person) {
             return;
         }
@@ -446,6 +564,7 @@ impl OrbitCamera {
     /// Back to where it starts, as the game's Reset View: out of the character's eyes, at its
     /// starting distance and tilt, and coming round behind them.
     pub fn reset_view(&mut self) {
+        self.leave_map_view();
         self.first_person = false;
         self.distance = DEFAULT_DISTANCE;
         let s = self.settings;
@@ -464,11 +583,23 @@ impl OrbitCamera {
         }
     }
 
+    /// The tilt it is set at: the map view's own there.
+    #[must_use]
+    pub fn set_pitch(&self) -> f32 {
+        if self.map_view {
+            MAP_PITCH
+        } else {
+            self.pitch
+        }
+    }
+
     /// How far it stands from the point it looks at once it has eased there: nowhere at the
     /// character's eyes.
     #[must_use]
     pub fn set_distance(&self) -> f32 {
-        if self.first_person {
+        if self.map_view {
+            MAP_DISTANCE
+        } else if self.first_person {
             0.0
         } else {
             self.distance
@@ -567,6 +698,7 @@ impl OrbitCamera {
         self.placed = false;
         self.shown = None;
         self.slope = None;
+        self.trail = Vec3::ZERO;
         self.let_go_of_player();
     }
 
@@ -590,18 +722,24 @@ impl OrbitCamera {
     }
 
     /// Turn it with the player, who turned by `degrees` clockwise: it keeps its place behind them
-    /// as they turn. What is shown turns at once too, so it rides with them without lagging.
+    /// as they turn. What is shown turns at once too, so it rides with them without lagging. It
+    /// goes on round behind them when it is to come behind ([`Self::comes_behind`]).
     pub fn turn_with_player(&mut self, degrees: f32) {
-        self.settling_behind = true;
+        if self.comes_behind() {
+            self.settling_behind = true;
+        }
         self.turn_by(-degrees.to_radians());
     }
 
     /// Ease what is shown `dt` seconds toward where the camera is set, looking at `pivot`, which
-    /// it follows exactly; the first frame is taken at once.
+    /// it follows exactly unless it trails ([`Self::trail_player`]); the first frame is taken at
+    /// once.
     pub fn ease(&mut self, pivot: Vec3, dt: f32) {
+        use pyreal_primitives::frame::V3 as _;
+        let pivot = pivot.add(self.trail);
         let target = Shown {
             yaw: self.view_yaw(),
-            pitch: self.pitch,
+            pitch: self.set_pitch(),
             distance: self.set_distance(),
             pivot,
         };
@@ -738,14 +876,15 @@ impl OrbitCamera {
     #[must_use]
     pub fn eye(&self, pivot: Vec3) -> Frame {
         let yaw = self.view_yaw();
-        let look = FreeCamera::new(Vec3::ZERO, yaw, self.pitch).forward();
+        let pitch = self.set_pitch();
+        let look = FreeCamera::new(Vec3::ZERO, yaw, pitch).forward();
         let d = self.set_distance();
         let origin = Vec3::new(
             pivot.x - look.x * d,
             pivot.y - look.y * d,
             pivot.z - look.z * d,
         );
-        FreeCamera::new(origin, yaw, self.pitch).frame()
+        FreeCamera::new(origin, yaw, pitch).frame()
     }
 
     /// The heading, in degrees clockwise from north, a player moving with the camera faces: where
@@ -1842,6 +1981,259 @@ mod tests {
         );
     }
 
+    /// A body on the default landblock under the orbit camera with `settings`, at rest, and the
+    /// time it is at.
+    fn settled_body(settings: OrbitSettings) -> (crate::character::Character, f64) {
+        let store = std::sync::Arc::new(pyreal_dat::testing::open_store().expect("retail dats"));
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let mut c = crate::character::Character::new(
+            &store,
+            &region,
+            pyreal_world_data::landblock::DEFAULT_LANDBLOCK,
+            (96.0, 96.0),
+        )
+        .expect("a body");
+        c.camera.orbit_active = true;
+        c.drawn_between_ticks = true;
+        c.camera.orbit.apply_settings(settings);
+        let mut t = 10.0;
+        frames_of(&mut c, &mut t, 60, crate::camera::CameraInput::default());
+        (c, t)
+    }
+
+    /// `n` frames of it at 144 a second with the look keys `look` held.
+    fn frames_of(
+        c: &mut crate::character::Character,
+        t: &mut f64,
+        n: usize,
+        look: crate::camera::CameraInput,
+    ) {
+        for _ in 0..n {
+            *t += 1.0 / 144.0;
+            c.update(pyreal_primitives::LocalTime(*t));
+            c.update_camera(look, pyreal_primitives::LocalTime(*t), 1.0 / 144.0);
+        }
+    }
+
+    /// The point it looks at for the body where it is drawn, and the point it is shown looking at.
+    fn looks(c: &crate::character::Character) -> (Vec3, Vec3) {
+        let (o, off) = (c.position().frame.origin, c.drawn_offset());
+        let own = OrbitCamera::pivot(Vec3::new(o.x + off.x, o.y + off.y, o.z + off.z));
+        (own, c.camera.orbit.shown_pivot(own))
+    }
+
+    /// How far round from directly behind the body the camera stands, in degrees.
+    fn round_from_behind(c: &crate::character::Character) -> f32 {
+        let drawn = pyreal_animation::frame::get_heading(&c.position().frame) + c.drawn_turn();
+        (c.camera.orbit.movement_heading(false) - drawn + 540.0).rem_euclid(360.0) - 180.0
+    }
+
+    /// The settings the original game's camera answers to.
+    fn as_the_original() -> OrbitSettings {
+        OrbitSettings {
+            movement: MovementMode::Character,
+            recentre_moving: false,
+            match_turning: true,
+            trailing: true,
+            ..OrbitSettings::default()
+        }
+    }
+
+    #[test]
+    #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+    fn the_look_keys_turn_the_camera_as_fast_as_the_turning_keys_turn_the_body() {
+        for (run, about) in [(false, 85.9), (true, 128.9)] {
+            let (mut c, mut t) = settled_body(as_the_original());
+            c.input.run = run;
+            frames_of(&mut c, &mut t, 60, crate::camera::CameraInput::default());
+            let heading = |c: &crate::character::Character| c.camera.orbit.movement_heading(false);
+            // Short of half a turn, so that the way round is not in doubt.
+            let around = |a: f32, b: f32| ((b - a + 540.0).rem_euclid(360.0) - 180.0).abs();
+            let look = crate::camera::CameraInput {
+                look_left: true,
+                ..Default::default()
+            };
+            let was = heading(&c);
+            frames_of(&mut c, &mut t, 144, look);
+            let camera = around(was, heading(&c));
+            frames_of(&mut c, &mut t, 60, crate::camera::CameraInput::default());
+            c.input.turn_right = true;
+            frames_of(&mut c, &mut t, 60, crate::camera::CameraInput::default());
+            let was = pyreal_animation::frame::get_heading(&c.position().frame);
+            frames_of(&mut c, &mut t, 144, crate::camera::CameraInput::default());
+            let body = around(
+                was,
+                pyreal_animation::frame::get_heading(&c.position().frame),
+            );
+            assert!((camera - about).abs() < 0.5, "run {run}: camera {camera}");
+            // The body turns on its ticks, so a second can hold one more or less of them.
+            assert!((camera - body).abs() < 5.0, "run {run}: {camera} {body}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+    fn set_not_to_come_behind_it_keeps_its_side_of_a_turning_runner_until_reset_view() {
+        let (mut c, mut t) = settled_body(as_the_original());
+        c.camera.orbit.turn_on(70.0);
+        c.input.forward = true;
+        c.input.run = true;
+        c.input.turn_right = true;
+        c.camera.orbit_turns_with_player = true;
+        frames_of(&mut c, &mut t, 200, crate::camera::CameraInput::default());
+        c.input.turn_right = false;
+        c.camera.orbit_turns_with_player = false;
+        frames_of(&mut c, &mut t, 200, crate::camera::CameraInput::default());
+        let kept = round_from_behind(&c);
+        assert!((kept - 70.0).abs() < 1.0, "still at their side: {kept}");
+        // Turned by the game, the same.
+        c.camera.orbit.follow_behind = true;
+        frames_of(&mut c, &mut t, 100, crate::camera::CameraInput::default());
+        let kept = round_from_behind(&c);
+        assert!(
+            (kept - 70.0).abs() < 1.0,
+            "and when the game turns them: {kept}"
+        );
+        c.camera.orbit.follow_behind = false;
+        c.camera.orbit.reset_view();
+        frames_of(&mut c, &mut t, 200, crate::camera::CameraInput::default());
+        let back = round_from_behind(&c);
+        assert!(back.abs() < 0.5, "Reset View goes behind them: {back}");
+    }
+
+    #[test]
+    fn it_comes_behind_at_the_eyes_and_under_camera_based_movement_whatever_the_setting() {
+        let mut c = OrbitCamera::default();
+        assert!(c.comes_behind());
+        c.apply_settings(as_the_original());
+        assert!(!c.comes_behind());
+        c.turn_with_player(30.0);
+        assert!(!c.settling_behind);
+        c.set_first_person(true);
+        assert!(c.comes_behind());
+        c.set_first_person(false);
+        c.apply_settings(OrbitSettings {
+            movement: MovementMode::Camera,
+            ..as_the_original()
+        });
+        assert!(c.comes_behind());
+    }
+
+    #[test]
+    #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+    fn trailing_it_falls_back_behind_a_runner_and_lets_a_jump_rise_on_the_screen() {
+        for trailing in [true, false] {
+            let (mut c, mut t) = settled_body(OrbitSettings {
+                trailing,
+                ..as_the_original()
+            });
+            c.set_run_rate(Some(2.0));
+            c.input.forward = true;
+            c.input.run = true;
+            // On over the edge of the landblock, just past which the land loaded here ends.
+            let began = c.position().cell.landblock();
+            let mut last = looks(&c);
+            let mut steps = Vec::new();
+            let mut over = 0;
+            while over < 6 {
+                assert!(steps.len() < 144 * 20, "it comes to the edge");
+                if c.position().cell.landblock() != began {
+                    over += 1;
+                }
+                frames_of(&mut c, &mut t, 1, crate::camera::CameraInput::default());
+                let now = looks(&c);
+                let gap = |l: (Vec3, Vec3)| {
+                    let (x, y, z) = (l.0.x - l.1.x, l.0.y - l.1.y, l.0.z - l.1.z);
+                    (x * x + y * y + z * z).sqrt()
+                };
+                steps.push((gap(now) - gap(last)).abs());
+                last = now;
+            }
+            let (own, shown) = last;
+            let behind = ((own.x - shown.x).powi(2) + (own.y - shown.y).powi(2)).sqrt();
+            // Eight metres a second.
+            let want = if trailing { 8.0 / TRAIL_EASE } else { 0.0 };
+            assert!((behind - want).abs() < 0.15, "{trailing}: {behind} {want}");
+            let jump = steps.iter().copied().fold(0.0, f32::max);
+            assert!(jump < 0.1, "{trailing}: it never jumps: {jump}");
+            let (mut c, mut t) = settled_body(OrbitSettings {
+                trailing,
+                ..as_the_original()
+            });
+            c.set_jump_qualities(0.0, true, Some(300));
+            assert_eq!(c.jump_with_extent(1.0), 0);
+            let mut rise = 0.0_f32;
+            for _ in 0..60 {
+                frames_of(&mut c, &mut t, 1, crate::camera::CameraInput::default());
+                let (own, shown) = looks(&c);
+                rise = rise.max(own.z - shown.z);
+            }
+            if trailing {
+                assert!(rise > 0.8, "the body rises before it: {rise}");
+            } else {
+                assert!(rise < 0.001, "the body stays put before it: {rise}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+    fn the_map_view_stands_far_above_and_goes_back_to_where_it_was() {
+        let (mut c, mut t) = settled_body(as_the_original());
+        // Out over a corner of the one landblock there is, 120 metres back being past its edges.
+        c.camera.orbit.turn_on(45.0);
+        frames_of(&mut c, &mut t, 60, crate::camera::CameraInput::default());
+        let above = |c: &crate::character::Character| {
+            c.camera_render_frame().expect("a view").origin.z - c.position().frame.origin.z
+        };
+        let before = above(&c);
+        assert!(
+            (before - 2.3).abs() < 0.3,
+            "as high as the original's: {before}"
+        );
+        c.camera.orbit.toggle_map_view();
+        frames_of(&mut c, &mut t, 1, crate::camera::CameraInput::default());
+        let high = above(&c);
+        assert!((high - 435.0).abs() < 2.0, "at once, and far above: {high}");
+        c.camera.orbit.toggle_map_view();
+        frames_of(&mut c, &mut t, 1, crate::camera::CameraInput::default());
+        let back = above(&c);
+        assert!((back - before).abs() < 0.05, "and at once back: {back}");
+    }
+
+    #[test]
+    fn a_zoom_reset_view_and_first_person_leave_the_map_view_and_its_key_gives_back_the_eyes() {
+        let set = OrbitCamera {
+            distance: 4.0,
+            pitch: -0.5,
+            ..OrbitCamera::default()
+        };
+        let up = || {
+            let mut c = set;
+            c.toggle_map_view();
+            assert!((c.set_distance() - MAP_DISTANCE).abs() < 1e-3);
+            assert!((c.set_pitch() - MAP_PITCH).abs() < 1e-6);
+            // Its tilt is its own there; turning it goes on.
+            c.rotate(10.0, 50.0);
+            c.turn_held(false, false, true, false, 0.5);
+            c
+        };
+        let mut c = up();
+        c.zoom(-1.0);
+        assert!(!c.map_view);
+        assert!((c.distance - 4.0).abs() < 1e-6 && (c.pitch + 0.5).abs() < 1e-6);
+        let mut c = up();
+        c.reset_view();
+        assert!(!c.map_view && (c.distance - DEFAULT_DISTANCE).abs() < 1e-6);
+        let mut c = up();
+        c.set_first_person(true);
+        assert!(!c.map_view && c.first_person);
+        c.toggle_map_view();
+        assert!(c.map_view && !c.first_person);
+        c.toggle_map_view();
+        assert!(!c.map_view && c.first_person, "back at the eyes");
+    }
+
     /// A body running at 144 frames a second, its physics ticking at its own 30 Hz: where it is
     /// drawn each frame, and how far it is drawn ahead of the point the orbit camera shows itself
     /// looking at.
@@ -1994,6 +2386,8 @@ mod tests {
             ),
         ));
         c.camera.orbit_active = true;
+        // Far enough back to reach the room behind.
+        c.camera.orbit.distance = 6.0;
         let fps = 144.0;
         let mut t = 10.0;
         let mut frame = |c: &mut crate::character::Character| {
@@ -2840,9 +3234,12 @@ mod tests {
 
     #[test]
     fn the_wheel_brings_it_closer_within_its_limits() {
-        let mut c = OrbitCamera::default();
+        let mut c = OrbitCamera {
+            distance: 6.0,
+            ..OrbitCamera::default()
+        };
         c.zoom(2.0);
-        assert!(near(c.distance, DEFAULT_DISTANCE - 2.0));
+        assert!(near(c.distance, 4.0));
         c.zoom(100.0);
         assert!(near(c.distance, MIN_DISTANCE));
         assert!(near(MIN_DISTANCE, 1.0));
