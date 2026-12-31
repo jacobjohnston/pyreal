@@ -1935,6 +1935,11 @@ pub struct Renderer {
     pub lod_pixels: f32,
     /// Whether each cascade leaves out casters whose shadow cannot reach its slice of the view.
     pub caster_cull: bool,
+    /// Whether each cascade leaves out the draws nothing can fill ([`Scene::casters`]): the same
+    /// picture, with less for the CPU to record.
+    pub skip_empty: bool,
+    /// What [`Scene::casters`] found for the last frame that drew the cascades.
+    pub caster_marks: Vec<u8>,
     /// Whether blended particles take better lighting's light at four points of their card and
     /// blend it, in place of working it out at every pixel (`particles.wgsl` `lit_once`).
     pub particles_lit_once: bool,
@@ -4958,6 +4963,8 @@ impl Renderer {
             lod_bias: 1.0,
             lod_pixels: LOD_PIXELS,
             caster_cull: true,
+            skip_empty: true,
+            caster_marks: Vec::new(),
             particles_lit_once: true,
             card_edge: 0.0,
             sorted_draws: 0,
@@ -6583,6 +6590,7 @@ impl Renderer {
         if let Some(cs) = self.cascades.as_ref() {
             let mut bytes =
                 vec![0u8; usize::try_from(SHADOW_PARAMS_STRIDE).unwrap_or(256) * cs.len()];
+            let mut tests = Vec::with_capacity(cs.len());
             for (c, cascade) in cs.iter().enumerate() {
                 let mut p = Vec::with_capacity(336);
                 for plane in cascade.planes {
@@ -6617,13 +6625,15 @@ impl Renderer {
                 // What its casters must be able to shade: the view's sides and the cascade's
                 // slice of it, from where the last cascade's blend band begins; and its depth
                 // along the sun, as far as any caster in it can throw a shadow on a receiver.
-                for plane in &view_planes[..4] {
+                let mut sides = [glam::Vec4::ZERO; 4];
+                for (plane, side) in view_planes[..4].iter().zip(&mut sides) {
                     // A side no caster lies past keeps them all.
                     let plane = if self.caster_cull {
                         *plane + glam::Vec4::W * spare
                     } else {
                         glam::Vec4::ZERO
                     };
+                    *side = plane;
                     f32s(&mut p, &plane.to_array());
                 }
                 let start = match c {
@@ -6640,10 +6650,31 @@ impl Renderer {
                 };
                 f32s(&mut p, &camera.forward().extend(start).to_array());
                 f32s(&mut p, &(fall * cascade.depth).extend(far).to_array());
+                if cascades_due[c] {
+                    tests.push(crate::scene::CasterTest {
+                        cascade: c,
+                        planes: cascade.planes,
+                        sides,
+                        fall: fall * cascade.depth,
+                        forward: camera.forward(),
+                        start,
+                        far,
+                        coarser: caster_degrade(c, self.lod_bias),
+                    });
+                }
                 let at = c * usize::try_from(SHADOW_PARAMS_STRIDE).unwrap_or(256);
                 bytes[at..at + p.len()].copy_from_slice(&p);
             }
             gpu.queue.write_buffer(&self.shadow_params, 0, &bytes);
+            if self.skip_empty {
+                scene.casters(
+                    &tests,
+                    camera.position,
+                    lod_scale,
+                    self.lod_bias,
+                    &mut self.caster_marks,
+                );
+            }
         }
         // The shelter map's: straight down over its square, the world's statics alone (what walks
         // about shelters nothing), the rooms too, each at the eye's degrade.
@@ -7309,6 +7340,11 @@ impl Renderer {
                     let mut current = None;
                     for (k, b) in buckets.iter().enumerate() {
                         if !b.draw.pipeline.deferred() && b.draw.pipeline != PipelineKind::Ice {
+                            continue;
+                        }
+                        // A draw no caster can fill.
+                        let mark = self.caster_marks.get(b.mesh.0 as usize);
+                        if self.skip_empty && mark.is_some_and(|m| m >> c & 1 == 0) {
                             continue;
                         }
                         let which = usize::from(b.draw.pipeline == PipelineKind::Terrain);

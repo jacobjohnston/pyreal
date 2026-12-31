@@ -416,6 +416,61 @@ fn casters_that_cannot_shade_the_view_are_left_out_unseen() {
     assert!(differ * 1000 < pixels, "{differ} of {pixels} pixels differ");
 }
 
+/// The cascades' draws left out as empty are empty: along a turning walk through Holtburg, the
+/// cull pass fills none of them, and the picture is the one with every draw recorded.
+#[test]
+fn draws_left_out_of_the_cascades_hold_nothing() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = loaded(
+        &store,
+        &region,
+        Area {
+            center: 0xA9B4,
+            radius: 2,
+        },
+    );
+    engine.renderer.anti_aliasing = false;
+    engine.renderer.exposure = Exposure::Manual(0.3);
+    engine.renderer.frame_seconds = Some(0.0);
+    let start = holtburg_eye(&store, &region);
+    let light = SkyLight::at(&region, 0, 0.4);
+    let size = (320, 180);
+    for k in 0..12u8 {
+        let k = f32::from(k);
+        let camera = Camera {
+            position: start.position + Vec3::new(0.8 * k, 1.6 * k, 0.0),
+            yaw: start.yaw + 0.5 * k,
+            ..start
+        };
+        // The far cascades take turns: enough frames for each to be drawn and to settle.
+        engine.renderer.skip_empty = true;
+        let mut skipped = Vec::new();
+        for _ in 0..4 {
+            skipped = engine
+                .render_to_rgba(&camera, &light, size)
+                .expect("a frame");
+            let (out, filled) = engine
+                .scene
+                .left_out(&engine.gpu, &engine.renderer.caster_marks);
+            assert!(out > 0, "view {k}: nothing is left out");
+            assert_eq!(filled, 0, "view {k}: of {out} draws left out");
+        }
+        engine.renderer.skip_empty = false;
+        let mut all = Vec::new();
+        for _ in 0..4 {
+            all = engine
+                .render_to_rgba(&camera, &light, size)
+                .expect("a frame");
+        }
+        let most = all.iter().zip(&skipped).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(
+            most.unwrap_or(0) <= 4,
+            "view {k}: a channel is {most:?} off"
+        );
+    }
+}
+
 /// Blended particles lit at four points of their card look as those lit at every pixel: an
 /// Umbraen's trail of smoke over Holtburg at noon and at midnight.
 #[test]
