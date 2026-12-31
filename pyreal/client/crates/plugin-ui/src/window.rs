@@ -18,6 +18,7 @@ use pyreal_plugin_api::{NodeKind, UiNode, Value};
 use pyreal_ui_kit::art::{Family, TexId};
 use pyreal_ui_kit::draw::{Argb, Rect};
 use pyreal_ui_kit::paint::{Align, Painter, TextStyle};
+use pyreal_ui_kit::resize::{Held, GRIP};
 use pyreal_ui_kit::widgets::{self as kit, Ctx, WindowState};
 
 use crate::{Input, WindowView};
@@ -36,14 +37,6 @@ const HUD_PLATE: Argb = 0x9E10_0C08;
 
 /// The least width a window asks for, in cells.
 const NATURAL_CELLS: f32 = 24.0;
-
-/// The side of a window's bottom right corner a press takes hold of to resize it, in layout
-/// units: the grip, part of the window's frame.
-const GRIP: f32 = 12.0;
-
-/// How far in from a window's left, right and bottom edges a press takes hold of the edge to
-/// resize it, in layout units.
-const EDGE: f32 = 6.0;
 
 /// How a window takes the player's size. Either way a window the player sizes has its nodes laid
 /// out again at that size.
@@ -92,17 +85,6 @@ pub fn sizing(view: &WindowView) -> Sizing {
         Some(false) => Sizing::Fixed,
         None => Sizing::Player,
     }
-}
-
-/// An edge or corner of a window held by the player: which edges move, where the pointer took
-/// hold, and where the window stood then (screen pixels).
-#[derive(Debug, Clone, Copy)]
-struct Resizing {
-    left: bool,
-    right: bool,
-    bottom: bool,
-    from: (f32, f32),
-    rect: Rect,
 }
 
 /// A choice's list, open: the window and node it belongs to, where its box is, its options, the
@@ -178,7 +160,7 @@ struct Win {
     /// Where it was drawn last, in screen pixels.
     rect: Rect,
     /// An edge or corner the player holds.
-    resizing: Option<Resizing>,
+    resizing: Option<Held>,
     /// A window its plugin declares resizable: the body the player gave it (layout units), until
     /// the plugin's own size for it arrives.
     live: Option<(f32, f32)>,
@@ -756,45 +738,14 @@ impl PluginUi {
         let Some(win) = self.wins.get_mut(&key) else {
             return size;
         };
-        if win.resizing.is_none() && ctx.input.pressed[0] && ctx.input.hover(&rect) {
-            let (mx, my) = ctx.input.mouse;
-            let grip = grip_rect(rect, k).contains(mx, my);
-            let (band, corner) = (EDGE * k, GRIP * k);
-            let low = my >= rect.bottom() - corner;
-            let left = mx < rect.x + band || (low && mx < rect.x + corner);
-            let right =
-                !left && (mx >= rect.right() - band || (low && mx >= rect.right() - corner));
-            let bottom = my >= rect.bottom() - band || (low && (left || right));
-            // The title bar is the header's: a press there moves the window.
-            let below_header = my >= rect.y + p.art.palette().header * k;
-            if grip || ((left || right || bottom) && below_header) {
-                ctx.input.pressed[0] = false;
-                ctx.input.captured = true;
-                ctx.hot = true;
-                win.resizing = Some(Resizing {
-                    left: left && !grip,
-                    right: right || grip,
-                    bottom: bottom || grip,
-                    from: (mx, my),
-                    rect,
-                });
-            }
+        if win.resizing.is_none() {
+            win.resizing = Held::take(p, ctx, rect, GRIP);
         }
         let Some(held) = win.resizing else {
             return size;
         };
         ctx.input.captured = true;
-        let (mx, my) = ctx.input.mouse;
-        let (dx, dy) = (mx - held.from.0, my - held.from.1);
-        let w = held.rect.w
-            + if held.right {
-                dx
-            } else if held.left {
-                -dx
-            } else {
-                0.0
-            };
-        let h = held.rect.h + if held.bottom { dy } else { 0.0 };
+        let (w, h) = held.asked(ctx.input.mouse);
         let want = Self::want_of(win, p, ctx, view);
         let metrics = win
             .want
@@ -815,13 +766,7 @@ impl PluginUi {
             win.resizing = None;
         }
         let size = self.outer_size(p, ctx, view);
-        // A held left edge moves the window's left side; its right side stays.
-        let x = if held.left {
-            held.rect.right() - size.0 * k
-        } else {
-            held.rect.x
-        };
-        frame.pos = Some((x, held.rect.y));
+        frame.pos = Some((held.x(size.0 * k), held.rect.y));
         if released && sizing == Sizing::Plugin {
             #[allow(clippy::cast_possible_truncation)]
             // LINT-OK: a window's size in cells and lines, a few hundred at most.
@@ -1052,7 +997,9 @@ impl PluginUi {
         if let Some((_, since, text)) = &self.hover {
             if ctx.time - since >= TOOLTIP_DELAY && self.open.is_none() {
                 let text = text.clone();
-                kit::tooltip(p, ctx, &text, &[]);
+                // What the control says of itself (a number's step) goes under it.
+                let own = ctx.input.tip.take().map(|(t, _)| t);
+                kit::tooltip(p, ctx, &text, own.as_slice());
             }
         }
     }
@@ -2084,16 +2031,6 @@ fn grip_mark(p: &Painter<'_>) -> Option<(f32, f32)> {
     }
     let plain = !p.art.has_piece("window.tl");
     (plain && p.art.palette().panel_border >> 24 != 0).then_some((2.0, 6.0))
-}
-
-/// Where a window at `rect` has its grip: the square of its bottom right corner.
-fn grip_rect(rect: Rect, k: f32) -> Rect {
-    Rect::new(
-        rect.right() - GRIP * k,
-        rect.bottom() - GRIP * k,
-        GRIP * k,
-        GRIP * k,
-    )
 }
 
 /// The room a window's title needs across its body: the title in the heading's face, a cell

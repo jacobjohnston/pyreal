@@ -1113,8 +1113,8 @@ const ADD_NEW_SPELLS_TIP: &str = "Puts every scroll here with a spell you can le
 
 /// The button that puts the components wanted on the shopping list, and its tooltip.
 pub const FILL_COMPONENTS: &str = "Fill Components";
-const FILL_COMPONENTS_TIP: &str = "Add missing spell components to your shopping list up to the \
-     Wanted counts on the Spellbook's Components tab. Same as /fillcomps.";
+const FILL_COMPONENTS_TIP: &str = "Add missing spell components and Mana Stones to your shopping \
+     list up to the Wanted counts on the Spellbook's Components tab. Same as /fillcomps.";
 
 /// Where Fill Components sits over the shopping list `basket`, ending at `right`.
 #[must_use]

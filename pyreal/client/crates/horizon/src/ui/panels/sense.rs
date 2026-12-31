@@ -23,9 +23,27 @@ impl Windows {
         if self.is_open(WindowId::Journal) && self.journal_page() == JournalTab::Sense {
             self.toggle(WindowId::Journal, now);
         } else {
-            self.open(WindowId::Journal, now);
-            self.show_journal_tab(JournalTab::Sense);
+            self.show_sense(now);
         }
+    }
+
+    /// Open the Journal at its Sense tab.
+    fn show_sense(&mut self, now: f64) {
+        self.open(WindowId::Journal, now);
+        self.show_journal_tab(JournalTab::Sense);
+    }
+
+    /// `@sense`, with what was typed after it: that name added to the list, or the Sense tab opened
+    /// when nothing was typed. `refusal` is the world's, where it turns Sense off.
+    pub fn sense_command(&mut self, name: &str, refusal: Option<String>, now: f64) -> String {
+        if let Some(why) = refusal {
+            return why;
+        }
+        if name.trim().is_empty() {
+            self.show_sense(now);
+            return String::new();
+        }
+        self.sense.add_typed(name)
     }
 
     pub(super) fn sense_tab(

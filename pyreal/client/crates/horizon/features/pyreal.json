@@ -277,11 +277,12 @@
    "id": "nav.world-map-view",
    "name": "Reset Zoom",
    "plugin": "Pyreal",
-   "summary": "Use Zoom In and Zoom Out to adjust the map. Reset Zoom restores the full view. On the Dungeon tab, Rotate aligns the map with your heading.",
+   "summary": "Use Zoom In and Zoom Out to adjust the map. Reset Zoom, or a right-click on the zoom bar, shows the whole map again, and Here centers the map on you. On the Dungeon tab, Rotate aligns the map with your heading.",
    "where": [
     "Map > Zoom In",
     "Map > Zoom Out",
     "Map > Reset Zoom",
+    "Map > Here",
     "Map > Dungeon tab > Rotate"
    ],
    "command": "",
@@ -322,7 +323,7 @@
    "id": "nav.mini-map",
    "name": "Mini Map",
    "plugin": "Pyreal",
-   "summary": "Show an overhead view of terrain, buildings and trees beneath radar markers. Zoom out to four times the normal radar range.",
+   "summary": "Show the map beneath radar markers, with its roads, rivers and buildings. Zoom out to sixteen times the normal radar range.",
    "where": [
     "Menu bar System > Settings > Interface > Radar and Map > Mini Map"
    ],
@@ -1276,392 +1277,408 @@
   },
   {
    "id": "oracle.window",
-   "name": "Journal",
-   "plugin": "Pyreal",
-   "summary": "Open the Journal to view contracts, notes, quest timers, deaths, monster spawns, Sense and Exploration Markers.",
+   "summary": "Your character's quest book: quests and their timers, a quest guide, your character, skills, augmentations, society, titles, cantrips, Void timers and fellowship, one tab each.",
    "where": [
-    "Menu bar Journal > Journal"
+    "RynthSuite dashboard > Char",
+    "RynthSuite dashboard > Char (right-click) > Quests",
+    "Chat > /ro"
    ],
-   "command": "",
-   "open": "window:journal"
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.help",
-   "hide": "Pyreal has no /ro command."
+   "summary": "Prints RynthOracle's commands in chat. Status says which server it thinks this is and how many quest flags it has read.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > About > Commands"
+   ],
+   "open": "rsettings:about"
   },
   {
    "id": "oracle.quests",
-   "name": "Every quest",
-   "plugin": "Pyreal",
-   "summary": "View current quests, completion counts and the next time each quest is available.",
+   "name": "Quest List",
+   "summary": "The quest list, with the quests you've done, when each is ready again, how many times you've solved it and what it rewards. Click a quest for its details and directions.",
    "where": [
-    "Journal > Timers > Every quest"
+    "RynthOracle > Quests"
    ],
-   "command": "",
-   "open": "window:journal"
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.read-quest-flags",
-   "plugin": "Pyreal",
-   "summary": "Request quest data with /myquests at most once per minute. Entering /myquests manually also updates the tab.",
+   "summary": "Reads your quest flags from the server now, the same as typing /myquests. The server answers once a minute.",
    "where": [
-    "Journal > Timers > Refresh"
+    "RynthOracle > Quests > Refresh"
    ],
-   "command": "",
-   "open": "window:journal"
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.quest-search",
-   "name": "Timers views",
-   "plugin": "Pyreal",
-   "summary": "Switch between active and recently completed timers, all current quests and kill tasks with progress counts.",
+   "summary": "Find quests by flag or name and narrow the list: done, not done, repeatable, one-time, tracked, kill tasks and flags not in the list. Sort by ready soonest and more.",
    "where": [
-    "Journal > Timers > Running and ready",
-    "Journal > Timers > Every quest",
-    "Journal > Timers > Kill tasks"
+    "RynthOracle > Quests > Search",
+    "RynthOracle > Quests > Show",
+    "RynthOracle > Quests > Sort"
    ],
-   "command": "",
-   "open": "window:journal"
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.quest-details",
-   "hide": "Pyreal's quest rows have no details page. A contract's notes are on the Journal's Contracts tab."
+   "where": [
+    "RynthOracle > Quests > click a quest > Print in chat"
+   ],
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.quest-go-to",
-   "name": "Set a waypoint",
-   "plugin": "Pyreal",
-   "summary": "Select a location on the Journal's Contracts tab to set it as your waypoint.",
+   "name": "Go",
+   "summary": "From a quest's details, have RynthNav walk you to the place its notes give coordinates for, plan the route, or point the arrow at it.",
    "where": [
-    "Journal > Contracts > a contract > a place"
+    "RynthOracle > Quests > click a quest > Go to > Go",
+    "RynthOracle > Quests > click a quest > Go to > Route",
+    "RynthOracle > Quests > click a quest > Go to > Arrow"
    ],
-   "command": "",
-   "open": "window:journal"
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.quest-rewards",
-   "hide": "Pyreal keeps no record of quest rewards."
+   "where": [
+    "RynthOracle > Quests > click a quest > Rewards > Save rewards"
+   ],
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.track-quest",
-   "name": "Pin",
-   "plugin": "Pyreal",
-   "summary": "Pin up to 10 quest timers to display their remaining time in the Quest Tracker.",
+   "summary": "Mark a quest to keep an eye on it. It shows in the Quest Timers window with its time left. Click its * or the Track button.",
    "where": [
-    "Journal > Timers > pin button"
+    "RynthOracle > Quests > * column",
+    "RynthOracle > Quests > click a quest > Track",
+    "RynthOracle > Quests > Tracked"
    ],
-   "command": "",
-   "open": "window:journal"
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.quest-timers",
-   "name": "Quest Tracker",
-   "plugin": "Pyreal",
-   "summary": "Track pinned quest timers and receive alerts when ready. Click a timer to open it in the Journal or right-click to unpin it.",
    "where": [
-    "HUD > Quest Tracker"
+    "RynthSuite dashboard > Char (right-click) > Quest Timers",
+    "RynthOracle > Quests > Show quest timers"
    ],
-   "command": "",
-   "open": ""
+   "open": "window:quest-timers"
   },
   {
    "id": "oracle.timer-alerts",
-   "name": "Alert me when quest timers are ready",
-   "plugin": "Pyreal",
-   "summary": "Receive alerts for all quest timers. Pinned timers already notify you when ready.",
+   "name": "Say When a Quest Timer Is Up",
+   "summary": "Prints a line in chat when a tracked quest is ready again. It can also watch all the quests you hold.",
    "where": [
-    "Journal > Timers > Alert me when quest timers are ready"
+    "Menu bar Character > RynthSuite > Settings > Timers > Quest Timers > Say When a Quest Timer Is Up",
+    "Menu bar Character > RynthSuite > Settings > Timers > Quest Timers > All the Quests You Hold"
    ],
-   "command": "",
-   "open": "window:journal"
+   "open": "rsettings:timers/quest-timers/say-when-a-quest-timer-is-up"
   },
   {
    "id": "oracle.legendary-quests",
-   "hide": "Pyreal has no Legendary Key quest tracker."
+   "where": [
+    "RynthOracle > Quests > Show > Legendary",
+    "RynthOracle > Quests > Trackers only"
+   ],
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.markers",
-   "name": "Exploration Markers",
-   "summary": "Track Exploration Markers discovered by this character and progress toward the next reward. Check each marker's location and level, then select Show on Map or Navigate.",
    "where": [
-    "Journal > Exploration"
+    "RynthOracle > Quests > Show > Markers",
+    "RynthOracle > Quests > Trackers only"
    ],
-   "command": "",
-   "open": "window:journal"
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.trackers",
-   "hide": "Pyreal has no Legendary Key or exploration marker trackers."
+   "where": [
+    "RynthOracle > Quests > Trackers only"
+   ],
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.character",
-   "name": "Character",
-   "plugin": "Pyreal",
-   "summary": "Check your level, total XP, unassigned XP and skill credits. The Profile tab also lists age, deaths and augmentations.",
    "where": [
-    "Menu bar Character > Character",
-    "Character > Profile"
+    "RynthSuite dashboard > Char",
+    "RynthOracle > Character"
    ],
-   "command": "",
-   "open": "window:character"
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.character-status",
-   "name": "Spells in effect",
-   "plugin": "Pyreal",
-   "summary": "The effect icons show the next buff and debuff to expire. Click to view all effects. Effects Ending Soon highlights those about to expire.",
+   "summary": "Whether your buffs are up, house and beer buffs, pages, rares, cloak and surge spells, and the buffs and debuffs on you with the time left on each.",
    "where": [
-    "HUD > Status Info",
-    "Menu bar System > Settings > Interface > HUD > Effects Ending Soon"
+    "RynthOracle > Character > Status",
+    "RynthOracle > Character > Buffs and debuffs"
    ],
-   "command": "",
-   "open": "settings:Interface"
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.session",
-   "hide": "Pyreal shows it as ai.xp-report's entry: the same feature, under the same name."
+   "summary": "XP, luminance and kills this session with their rates, as the Experience Tracker counts them.",
+   "where": [
+    "RynthOracle > Character > Session",
+    "RynthOracle > Progress > Session"
+   ],
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.skills",
-   "hide": "Pyreal shows it as core.skills's entry: the same feature, under the same name."
+   "summary": "Raise and train skills from the RynthOracle window. The Attributes tab raises attributes and vitals, and Progress shows how far your next level is.",
+   "where": [
+    "RynthOracle > Skills",
+    "RynthOracle > Attributes",
+    "RynthOracle > Progress"
+   ],
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.augs",
-   "name": "Augmentations and Luminance Auras",
-   "plugin": "Pyreal",
-   "summary": "See your rank in each luminance aura, your Seer's auras and the augmentations you have, with what each one does.",
+   "summary": "The augmentations you have and don't have, with what each does and costs, and the augmentation gem quests with their timers.",
    "where": [
-    "Menu bar Character > Character > Profile > Augmentations > View"
+    "RynthOracle > Augs"
    ],
-   "command": "",
-   "open": "window:augmentations",
-   "keywords_add": [
-    "aug",
-    "auras",
-    "lum",
-    "lum aug",
-    "lum aura",
-    "lum auras",
-    "luminance",
-    "luminance aura",
-    "luminance auras",
-    "nalicana",
-    "aetheric vision",
-    "craftsman",
-    "destruction",
-    "glory",
-    "hardening",
-    "invulnerability",
-    "mana flow",
-    "mana infusion",
-    "purity",
-    "retribution",
-    "temperance",
-    "valor"
-   ]
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.society",
-   "hide": "Pyreal has no society page."
+   "where": [
+    "RynthOracle > Society"
+   ],
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.titles",
-   "hide": "Pyreal shows it as core.set-title's entry: the same feature, under the same name."
+   "summary": "The titles you hold and don't hold, and where each comes from. Search them and show only held or not held.",
+   "where": [
+    "RynthOracle > Titles",
+    "RynthOracle > Titles > Search"
+   ],
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.cantrips",
-   "hide": "Pyreal has no cantrip table."
+   "where": [
+    "RynthOracle > Cantrips",
+    "RynthOracle > Cantrips > Search"
+   ],
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.void",
-   "name": "Creature Debuff Bars",
-   "plugin": "Pyreal",
-   "summary": "Show your debuffs and their remaining durations above the creature's name and below the target bar.",
+   "summary": "Timers for your Corrosion, Corruption and Destructive Curse on each target, and for Surge of Destruction. They can show in a small window of their own.",
    "where": [
-    "Menu bar System > Settings > Interface > Over Creatures > Creature Debuff Bars"
+    "RynthOracle > Void",
+    "RynthOracle > Void > Show the Void window"
    ],
-   "command": "",
-   "open": "settings:Interface",
-   "keywords_add": [
-    "debuff icons",
-    "debuff timers",
-    "debuffs",
-    "imperil",
-    "vulnerability",
-    "vulns"
-   ]
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.void-window-auto",
-   "hide": "Pyreal has no Void timers window."
+   "name": "Show the Void Window at Login",
+   "summary": "Opens the small Void timers window by itself on characters with Void Magic. It starts off.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Timers > Void Timers > Show the Void Window at Login"
+   ],
+   "open": "rsettings:timers/void-timers/show-the-void-window-at-login"
   },
   {
    "id": "oracle.fellowship",
-   "hide": "Pyreal shows it as ai.fellowship's entry: the same feature, under the same name."
+   "where": [
+    "RynthSuite dashboard > Char (right-click) > Fellowship",
+    "RynthOracle > Fellowship"
+   ],
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.ask",
-   "hide": "Pyreal has no quest guide to ask."
+   "summary": "Ask a question about a quest and get the best matching notes from RynthOracle's quest list and quest guide, each with where it comes from. Click one to open that quest. It searches on this computer only.",
+   "where": [
+    "RynthOracle > Ask"
+   ],
+   "open": "window:rynth-oracle"
   },
   {
    "id": "oracle.ask-ai",
-   "hide": "Pyreal has no quest guide to ask."
+   "summary": "Sends each question and its notes to the AI provider you pick, with your own API key, for an answer from those notes. It starts off. The key is kept in your computer's password store.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Ask > AI Answers > Ask an AI"
+   ],
+   "open": "rsettings:ask/ai-answers/ask-an-ai"
   },
   {
    "id": "oracle.about",
-   "hide": "Pyreal has no RynthOracle settings or quest list."
+   "summary": "Who made RynthOracle and its lists, and what its chat commands do.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > About"
+   ],
+   "open": "rsettings:about"
   },
   {
    "id": "oracle.read-at-login",
-   "hide": "Pyreal reads quest timers when the world sends them and asks with Refresh. It has no login setting for it."
+   "name": "Hide Replies to Oracle's Requests",
+   "summary": "Keeps the replies to RynthOracle's own /myquests out of chat, and lets it read your quests again by itself while their timers are on screen. Pyreal reads your quests once when you log in either way.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Quests > Reading Your Quests > Hide Replies to Oracle's Requests"
+   ],
+   "open": "rsettings:quests/reading-your-quests/hide-replies-to-oracle-s-requests"
   },
   {
    "id": "oracle.quest-list-update",
-   "hide": "Pyreal downloads no quest list."
+   "summary": "Downloads the newest quest list, or checks for it once a day. Go back to the bundled list if a download is wrong.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Quests > Quest List > Newer List",
+    "Menu bar Character > RynthSuite > Settings > Quests > Quest List > Check Daily for a Newer List",
+    "Menu bar Character > RynthSuite > Settings > Quests > Quest List > Bundled List"
+   ],
+   "open": "rsettings:quests/quest-list/newer-list"
   },
   {
    "id": "sort.window",
-   "name": "Loot Sorting",
-   "plugin": "Pyreal",
-   "summary": "After looting or trading, move new items from the main pack to side packs by type, exact or partial name, or Keep and Junk marks.",
+   "summary": "Keeps your packs tidy. Each kind of item goes to the side pack you choose. Drag an item onto a pack to send it there, and see what a sort would move first.",
    "where": [
-    "Inventory > Loot Sorting (button under the packs)",
-    "Inventory > right-click an item > Sort Into > Loot Sorting"
+    "RynthSuite dashboard > Sort key (right-click)",
+    "Inventory > Tidy (broom button, right-click, with Use RynthSort for Tidy Pack on)",
+    "Chat > /rsort"
    ],
-   "command": "",
-   "open": "window:loot-sorting"
+   "open": "window:rynth-sort"
   },
   {
-   "id": "sort.help",
-   "hide": "Pyreal has no /rsort command."
+   "id": "sort.help"
   },
   {
    "id": "sort.auto-sort",
-   "name": "Sort new loot into packs",
-   "plugin": "Pyreal",
-   "summary": "Enable automatic sorting of new items from your main pack after a short delay. Creating a rule enables sorting.",
+   "summary": "Keeps your packs sorted as you play. New items go to their pack after a short wait, and items in the wrong pack move to theirs. It starts off. While it is on, Auto Cram and Loot Sorting move nothing by themselves.",
    "where": [
-    "Loot Sorting > Sort new loot into packs",
-    "Menu bar System > Settings > Interface > HUD > Sort New Loot into Packs"
+    "RynthSort > Auto-sort",
+    "RynthSuite dashboard > Sort key",
+    "Menu bar Character > RynthSuite > Settings > Sorting > Auto-Sort > Auto-Sort"
    ],
-   "command": "",
-   "open": "window:loot-sorting"
+   "open": "rsettings:sorting/auto-sort/auto-sort"
   },
   {
    "id": "sort.starter-layouts",
-   "hide": "Loot Sorting has no ready-made rules."
+   "summary": "Ready-made rules (Everyday, Hunting, Crafting and Just the basics) fitted to the packs you carry. See where things go first. Nothing moves until you sort.",
+   "open": "window:rynth-sort"
   },
   {
    "id": "sort.moves",
-   "hide": "Loot Sorting says only how many items in the main pack fit a rule."
+   "open": "window:rynth-sort"
   },
   {
    "id": "sort.sort-now",
-   "plugin": "Pyreal",
-   "summary": "Immediately sort matching items from your main pack into their assigned packs.",
-   "where": [
-    "Loot Sorting > Sort Now"
-   ],
-   "command": "",
-   "open": "window:loot-sorting"
+   "summary": "Sorts your packs now, without waiting for new items to settle.",
+   "open": "window:rynth-sort"
   },
   {
    "id": "sort.clean-packs",
-   "hide": "Loot Sorting moves only items in the main pack."
+   "open": "window:rynth-sort"
   },
   {
    "id": "sort.put-back",
-   "hide": "Loot Sorting has no undo."
+   "where": [
+    "RynthSort > Put back"
+   ],
+   "open": "window:rynth-sort"
   },
   {
    "id": "sort.empty-side-packs",
-   "hide": "Pyreal has no command that empties the side packs."
+   "summary": "Moves all items from your side packs, or from one pack, into the main pack. Auto-sort turns off first so nothing moves back.",
+   "open": "window:rynth-sort",
+   "where": [
+    "RynthSort > Side packs > Empty all",
+    "Chat > /rsort unpack"
+   ]
   },
   {
    "id": "sort.pack-rules",
-   "name": "Add Rule",
-   "plugin": "Pyreal",
-   "summary": "Sort loot into packs by category, exact or partial name, or item mark. The first matching rule applies. Use Move Up to change priority.",
+   "summary": "What goes in a pack. Type part of a name, pick a kind, or drag an item onto the pack (all of that kind, only that name, or just once). A rule's x removes it.",
    "where": [
-    "Loot Sorting > Add Rule",
-    "Loot Sorting > Move Up",
-    "Inventory > right-click an item > Sort Into > a pack"
+    "RynthSort > a pack > + Add a rule",
+    "RynthSort > drag an item onto a pack",
+    "Inventory > drag an item onto a RynthSort pack",
+    "RynthSort > a rule > x"
    ],
-   "command": "",
-   "open": "window:loot-sorting"
+   "open": "window:rynth-sort"
   },
   {
    "id": "sort.fold-packs",
-   "hide": "Loot Sorting lists rules and shows no pack cards."
+   "summary": "Fold a pack's card to its header and rules, without its slots. Fold all and Open all are beside Side packs. Kept for each character.",
+   "where": [
+    "RynthSort > a pack > the arrow",
+    "RynthSort > Side packs > Fold all"
+   ],
+   "open": "window:rynth-sort"
   },
   {
    "id": "sort.pack-jobs",
-   "hide": "Loot Sorting's packs have no jobs."
+   "summary": "Give a pack a job: Salvage (what the loot profile salvages), Sell (what AutoVendor sells) or Mule (what AutoTrade gives your mule). The pack says when it can't tell.",
+   "open": "window:rynth-sort"
   },
   {
    "id": "sort.full-pack",
-   "hide": "Loot Sorting has no overflow pack."
+   "summary": "A full pack's bar turns red. Give a kind an Overflow pack and its items go there when the first is full. Otherwise a red line and one chat line for each sort say what didn't fit.",
+   "open": "window:rynth-sort"
   },
   {
    "id": "sort.add-selected",
-   "name": "Sort Into",
-   "plugin": "Pyreal",
-   "summary": "Right-click an item and choose a pack under Sort Into to create a rule for that item or category. Stop Sorting It removes the rule.",
-   "where": [
-    "Inventory > right-click an item > Sort Into > a pack"
-   ],
-   "command": "",
-   "open": "window:inventory"
+   "open": "window:rynth-sort"
   },
   {
    "id": "sort.merge-rules",
-   "hide": "Loot Sorting has no rule merging."
+   "hide": "RynthSort's own window has no Merge Rules. It is in the one for older versions of RynthCore."
   },
   {
    "id": "sort.select-pack",
-   "hide": "Loot Sorting has no button to select a pack."
+   "where": [
+    "RynthSort > a pack's number",
+    "RynthSort > click an item > Select in game"
+   ],
+   "open": "window:rynth-sort"
   },
   {
    "id": "sort.leave-alone",
-   "name": "Items you move stay put",
-   "plugin": "Pyreal",
-   "summary": "Loot Sorting respects manual moves. Select Stop Sorting It from the item menu to remove the matching rule.",
+   "summary": "Items you move, select, drag, take off or pick up are not sorted for a few minutes (3 to start with, and 0 turns it off). Sort it ends the wait early.",
+   "open": "rsettings:sorting/timing/leave-items-i-use-alone-for",
    "where": [
-    "Inventory > right-click an item > Sort Into > Stop Sorting It"
-   ],
-   "command": "",
-   "open": "window:loot-sorting"
+    "Menu bar Character > RynthSuite > Settings > Sorting > Timing > Leave Items I Use Alone For",
+    "RynthSort > click an item > Leave it alone",
+    "RynthSort > Left alone > Sort it"
+   ]
   },
   {
    "id": "sort.order-in-packs",
-   "name": "Tidy Pack",
-   "plugin": "Pyreal",
-   "summary": "Apply loot sorting rules first, then combine partial stacks in the open pack. Sort by type and name, with Junk last.",
+   "summary": "Puts like items side by side in your packs, A to Z by name. Group by kind first orders by kind and then by name.",
+   "open": "rsettings:item-order/inside-packs/put-items-in-order-inside-packs",
    "where": [
-    "Inventory > Tidy (broom button)",
-    "Inventory > right-click a pack > Tidy Pack"
-   ],
-   "command": "",
-   "open": "window:inventory"
+    "Menu bar Character > RynthSuite > Settings > Item Order > Inside Packs > Put Items in Order Inside Packs",
+    "Menu bar Character > RynthSuite > Settings > Item Order > Inside Packs > Group by Kind First"
+   ]
   },
   {
    "id": "sort.handy-front",
-   "hide": "Pyreal keeps no items at the front of the main pack."
+   "summary": "Healing kits, mana stones, food, potions and elixirs sit in the main pack's first slots. Edit the list to suit you. Items you are using stay put. It starts off.",
+   "open": "rsettings:item-order/main-pack/keep-handy-items-at-the-front",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Item Order > Main Pack > Keep Handy Items at the Front",
+    "Menu bar Character > RynthSuite > Settings > Item Order > Main Pack > Handy List"
+   ]
   },
   {
    "id": "sort.sort-during-fights",
-   "name": "Sorts in any stance",
-   "plugin": "Pyreal",
-   "summary": "Sort loot in any stance, including combat, once the corpse is closed and trading has ended.",
+   "summary": "Lets items move while you fight, between attacks and casts. While it is off, nothing moves in combat.",
+   "open": "rsettings:sorting/auto-sort/sort-during-fights",
    "where": [
-    "Loot Sorting"
-   ],
-   "command": "",
-   "open": "window:loot-sorting"
+    "Menu bar Character > RynthSuite > Settings > Sorting > Auto-Sort > Sort During Fights"
+   ]
   },
   {
    "id": "sort.timing",
-   "hide": "Loot Sorting's waits are set and have no setting."
+   "open": "rsettings:sorting/timing/wait-before-new-loot-moves",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Sorting > Timing > Wait Before New Loot Moves",
+    "Menu bar Character > RynthSuite > Settings > Sorting > Timing > Pause Between Moves"
+   ]
   },
   {
    "id": "tracker.window",
@@ -1764,48 +1781,62 @@
   },
   {
    "id": "vision.window",
-   "hide": "Pyreal has no Vision window. Its overlays, names and combat numbers are on the Interface page of Settings and in RynthSuite Settings."
+   "name": "RynthVision",
+   "summary": "Ground overlays, the radar range ring, the dungeon light, world markers and gains over your character, each on its own tab.",
+   "where": [
+    "RynthSuite dashboard ⋯ > RynthVision",
+    "RynthSuite Settings > RynthVision"
+   ],
+   "command": "/rv show",
+   "open": "window:rynth-vision"
   },
   {
    "id": "vision.radar-ring",
    "name": "Radar Rings",
-   "plugin": "Pyreal",
-   "summary": "Show labeled radar rings at 10 and 20 m or 25 and 50 m.",
+   "summary": "Draw the radar's rings on the land around you.",
    "where": [
-    "Menu bar System > Settings > Interface > Radar and Map > Radar Rings"
+    "RynthSuite Settings > Terrain > Ground Overlays > Radar Rings",
+    "RynthVision window > Terrain > Radar Rings"
    ],
-   "command": "",
-   "open": "settings:Interface"
+   "command": "/rv radar",
+   "open": "rsettings:terrain/ground-overlays/radar-rings"
   },
   {
    "id": "vision.unclimbable-slopes",
-   "hide": "Pyreal shows it as ai.terrain-passability's entry: the same feature, under the same name."
+   "name": "Unclimbable Slopes",
+   "summary": "Color ground too steep to climb.",
+   "where": [
+    "RynthSuite Settings > Terrain > Ground Overlays > Unclimbable Slopes",
+    "RynthVision window > Terrain > Unclimbable Slopes"
+   ],
+   "command": "/rv slopes",
+   "open": "rsettings:terrain/ground-overlays/unclimbable-slopes"
   },
   {
    "id": "vision.impassable-water",
-   "hide": "Pyreal shows it as ai.terrain-passability's entry: the same feature, under the same name."
+   "name": "Impassable Water",
+   "summary": "Color water your character can't enter.",
+   "where": [
+    "RynthSuite Settings > Terrain > Ground Overlays > Impassable Water",
+    "RynthVision window > Terrain > Impassable Water"
+   ],
+   "command": "/rv water",
+   "open": "rsettings:terrain/ground-overlays/impassable-water"
   },
   {
    "id": "vision.overlay-colours",
-   "name": "Subtle or Visible",
-   "plugin": "RynthAi",
-   "summary": "Choose Subtle for faint terrain passability colors or Visible for full intensity.",
-   "where": [
-    "RynthSuite Settings > Navigation > Nav Marker Display > Show Terrain Passability"
-   ],
-   "command": "",
-   "open": "rsettings:navigation/nav-marker-display/show-terrain-passability"
+   "hide": "Pyreal draws the overlays in its own colors."
   },
   {
    "id": "vision.dungeon-light",
-   "name": "Brightness",
-   "plugin": "Pyreal",
-   "summary": "Adjust brightness throughout the game, including dungeons.",
+   "name": "Dungeon Light",
+   "summary": "Brighten dark places on your own screen. Choose how strong it is, whether it is white, torch or moon, and whether it lights dungeons, buildings too, or everywhere.",
    "where": [
-    "Menu bar System > Settings > Graphics > Brightness"
+    "RynthSuite Settings > Light > Dungeon Light",
+    "RynthVision window > Light"
    ],
-   "command": "",
-   "open": "settings:Graphics"
+   "command": "/rv light [on | off | 0-100 | dungeons | indoors | everywhere | white | torch | moon]",
+   "open": "rsettings:light/dungeon-light/dungeon-light"
   },
   {
    "id": "vision.monster-nameplates",
@@ -1831,7 +1862,7 @@
   },
   {
    "id": "vision.debuff-icons",
-   "hide": "Pyreal shows it as oracle.void's entry: the same feature, under the same name."
+   "hide": "Pyreal shows it as py.creature-debuff-bars's entry: the same feature, under the same name."
   },
   {
    "id": "vision.your-plate",
@@ -1862,7 +1893,14 @@
   },
   {
    "id": "vision.gains",
-   "hide": "Pyreal shows no rising text for experience or luminance. The Experience Tracker counts them."
+   "name": "Gains Over Your Character",
+   "summary": "Show the experience, luminance and Radiance you gain as numbers that rise over your character, the way damage does.",
+   "where": [
+    "RynthSuite Settings > Combat Text > Gains Over Your Character",
+    "RynthVision window > Combat Text"
+   ],
+   "command": "/rv gains [xp | lum] [on | off]",
+   "open": "rsettings:combat-text/gains-over-your-character/experience"
   },
   {
    "id": "ai.find-a-feature",
@@ -1891,7 +1929,7 @@
    "where": [
     "RynthSuite dashboard ⋯ > Clear Busy"
    ],
-   "command": "/ra panic",
+   "command": "/ra clearbusy",
    "open": "window:rynthai",
    "keywords_add": [
     "clearbusy",
@@ -1906,9 +1944,7 @@
    "id": "ai.report-problem",
    "summary": "Open Report a Bug to describe a problem or request a feature.",
    "where": [
-    "RynthSuite dashboard ⋯ > Report a Problem or Feature",
-    "RynthSuite dashboard > REPORT A PROBLEM OR FEATURE",
-    "RynthSuite dashboard ⋯ > Show Report Button",
+    "RynthSuite dashboard > Report, the lowest button on its right edge",
     "Menu bar System > Report a Bug"
    ],
    "command": "",
@@ -1916,7 +1952,12 @@
   },
   {
    "id": "ai.ra-help",
-   "hide": "Pyreal has no /ra help. A /ra word it doesn't answer says which words it does."
+   "name": "RynthSuite commands",
+   "summary": "List the chat commands RynthSuite answers in Pyreal.",
+   "where": [
+    "Chat command (no button)"
+   ],
+   "command": "/ra help"
   },
   {
    "id": "ai.version",
@@ -2027,7 +2068,7 @@
     "RynthSuite dashboard > MINI REMOTE drawer > Rebuff",
     "RynthSuite dashboard > MINI REMOTE drawer > Full CFB"
    ],
-   "command": "/vt forcebuff | /vt cancelforcebuff",
+   "command": "/ra forcebuff | /ra cancelforcebuff",
    "open": "window:rynthai"
   },
   {
@@ -2089,15 +2130,25 @@
   },
   {
    "id": "ai.target-bar",
-   "hide": "Pyreal's dashboard leaves out RynthAi's target bar; the HUD's own selection bar shows the target's health."
+   "summary": "Shows your target's name and health at the bottom of the dashboard: the monster Auto-Combat is fighting, or what you have selected.",
+   "where": [
+    "RynthSuite dashboard > target button"
+   ],
+   "command": "",
+   "open": "window:rynthai"
   },
   {
    "id": "ai.target-stamina-mana",
-   "hide": "Pyreal's dashboard has no target bar, and the RynthSuite Settings window has no Show Target Stamina / Mana row."
+   "hide": "The dashboard's target bar shows health alone, and the RynthSuite Settings window has no Show Target Stamina / Mana row."
   },
   {
    "id": "ai.vitals-bars",
-   "hide": "Pyreal's dashboard leaves out RynthAi's vitals bars; the HUD shows your vitals."
+   "summary": "Shows your health, stamina and mana at the bottom of the dashboard. Click HP, ST or MN to turn Replenish on or off for that vital.",
+   "where": [
+    "RynthSuite dashboard > heart button"
+   ],
+   "command": "",
+   "open": "window:rynthai"
   },
   {
    "id": "ai.ranges-drawer",
@@ -2124,7 +2175,7 @@
     "RynthSuite dashboard > LOADED FILES drawer > PROFILE",
     "RynthSuite dashboard > LOADED FILES drawer > PROFILE file menu > Import"
    ],
-   "command": "",
+   "command": "/ra settings list | /ra settings save | /ra settings loadchar <name> | /ra settings saveas <name> | /ra settings new <name>",
    "open": "window:rynthai"
   },
   {
@@ -2218,7 +2269,7 @@
     "RynthSuite Settings > Combat > Attack Power & Height",
     "RynthSuite Settings > Combat > Variable Power (monster rules)"
    ],
-   "command": "/vt setattackbar <0 to 1> | /vt opt set DefaultMeleeAttackHeight low|medium|high",
+   "command": "/ra power <0-100|auto> | /ra meleelow | /ra meleemid | /ra meleehigh | /vt setattackbar <0 to 1>",
    "open": "rsettings:combat/attack-power-height/use-recklessness"
   },
   {
@@ -2226,10 +2277,11 @@
    "summary": "Choose attack heights to apply missing Dirty Fighting effects, then use your preferred height. Requires trained Dirty Fighting.",
    "where": [
     "RynthSuite dashboard ⋯ > Dirty Fighting Heights",
+    "Dirty Fighting window > Dirty Fighting Rotation",
     "RynthSuite Settings > Combat > Dirty Fighting rotation"
    ],
-   "command": "",
-   "open": "rsettings:combat/attack-power-height/dirty-fighting-rotation"
+   "command": "/ra dfheight [on|off|status|window]",
+   "open": "window:dirty-fighting"
   },
   {
    "id": "ai.fight-the-monster-i-select",
@@ -2239,7 +2291,7 @@
     "RynthSuite dashboard ⋯ > Fight Selected Monster First",
     "RynthSuite Settings > Combat > Fight selected monster first"
    ],
-   "command": "",
+   "command": "/ra fightselected [on|off]",
    "open": "rsettings:combat/targeting/fight-the-monster-i-select"
   },
   {
@@ -2258,7 +2310,7 @@
    "where": [
     "RynthSuite Settings > Combat > Melee through walls"
    ],
-   "command": "",
+   "command": "/ra meleewalls [on|off]",
    "open": "rsettings:combat/targeting/melee-through-walls"
   },
   {
@@ -2269,7 +2321,8 @@
     "RynthSuite dashboard ⋯ > Replenish Vitals",
     "RynthSuite dashboard > RECHARGE drawer > Replenish Health",
     "RynthSuite dashboard > RECHARGE drawer > Replenish Stamina",
-    "RynthSuite dashboard > RECHARGE drawer > Replenish Mana"
+    "RynthSuite dashboard > RECHARGE drawer > Replenish Mana",
+    "RynthSuite dashboard > HP, ST or MN by the vitals bars"
    ],
    "open": "window:rynthai"
   },
@@ -2280,7 +2333,7 @@
     "RynthSuite dashboard ⋯ > Debuff Monsters First",
     "RynthSuite Settings > Combat > Debuff every monster in range before attacking"
    ],
-   "command": "",
+   "command": "/ra debuffall [on|off]",
    "open": "rsettings:combat/targeting/debuff-every-monster-in-range-before-attacking"
   },
   {
@@ -2311,7 +2364,12 @@
   },
   {
    "id": "ai.fast-weapon-swap",
-   "hide": "Pyreal has no Fast Weapon Swap option; /mt opt set FastWeaponSwap is not an option its automation has."
+   "summary": "Swap weapons without the extra stance changes.",
+   "where": [
+    "RynthSuite Settings > Combat > Fast Weapon Swap"
+   ],
+   "command": "",
+   "open": "rsettings:combat/weapon-swaps/fast-weapon-swap"
   },
   {
    "id": "ai.off-hand",
@@ -2404,8 +2462,7 @@
    "id": "ai.items-panel",
    "summary": "Manage weapons by element, shields and consumables for RynthAi. Use Add Selected to include the current selection.",
    "where": [
-    "RynthSuite dashboard > Items",
-    "RynthSuite dashboard ⋯ > Active Gear"
+    "RynthSuite dashboard > Items"
    ],
    "command": "",
    "open": "window:items"
@@ -2453,7 +2510,7 @@
    "where": [
     "RynthSuite Settings > Buffing > Buff with the best melee-defense wand"
    ],
-   "command": "",
+   "command": "/ra buffwanddefense [on|off|status]",
    "open": "rsettings:buffing/top/buff-with-the-best-melee-defense-wand"
   },
   {
@@ -2514,7 +2571,7 @@
     "RynthSuite dashboard > Char (right-click) > Spells",
     "Menu bar Spellbook > Spellbook"
    ],
-   "command": "",
+   "command": "/ra spells [show|hide]",
    "open": "window:spells"
   },
   {
@@ -2524,7 +2581,7 @@
     "RynthSuite dashboard > LOADED FILES drawer > BUFFS",
     "RynthSuite Settings > Buffing > Buff Profiles"
    ],
-   "command": "",
+   "command": "/ra buffprofile [list|<name>]",
    "open": "window:rynthai"
   },
   {
@@ -2533,7 +2590,7 @@
    "where": [
     "RynthSuite Settings > Buffing > Use Buff Items"
    ],
-   "command": "",
+   "command": "/ra buffitems [on|off|open]",
    "open": "rsettings:buffing/top/use-buff-items"
   },
   {
@@ -2644,7 +2701,7 @@
     "RynthSuite Settings > Looting > Where Is My Corpse",
     "RynthSuite Settings > Looting > Go To My Corpse"
    ],
-   "command": "",
+   "command": "/ra owncorpse [go|stop]",
    "open": "rsettings:looting/corpse-ownership/travel-back-to-my-corpse"
   },
   {
@@ -2882,7 +2939,7 @@
     "Navigation > Waypoint here",
     "Navigation > Add step"
    ],
-   "command": "",
+   "command": "/ra addnavpt",
    "open": "window:navigation",
    "summary": "Add your current position as a route waypoint or insert a portal, vendor, conversation, jump, wait, chat command or recall."
   },
@@ -2929,10 +2986,10 @@
   {
    "id": "ai.terrain-passability",
    "where": [
-    "RynthSuite Settings > Navigation > Show Terrain Passability"
+    "RynthSuite Settings > Terrain > Ground Overlays"
    ],
-   "open": "rsettings:navigation/nav-marker-display/show-terrain-passability",
-   "summary": "Highlight steep slopes in red, impassable water in blue and known traps, lava and acid floors in purple. Choose Subtle or Visible.",
+   "open": "rsettings:terrain/ground-overlays/traps-and-hazard-floors",
+   "summary": "Highlight steep slopes in red, impassable water in blue and known traps, lava and acid floors in purple. Each has its own switch, and you choose Subtle or Visible.",
    "keywords_add": [
     "can't climb",
     "deep water",
@@ -3071,7 +3128,12 @@
   },
   {
    "id": "ai.jump",
-   "hide": "Pyreal doesn't answer /ra jump or /mt jump typed. A meta's jump line works, and a route can hold a jump (Navigation > Add step > Jump here)."
+   "summary": "Jump with an optional direction, heading and hold time. A route can hold a jump too.",
+   "where": [
+    "Chat command (no button)",
+    "Navigation > Add step > Jump here"
+   ],
+   "command": "/ra jump[swzxc] [heading] [holdtime]"
   },
   {
    "id": "ai.loot-profile",
@@ -3099,7 +3161,7 @@
     "Loot Editor > Items > Try the selected item",
     "RynthSuite Settings > Looting > Why Not Looted"
    ],
-   "command": "/ra loot why",
+   "command": "/ra loot why | /ra lootcheck",
    "open": "window:loot-editor",
    "summary": "Check which rule matches the selected item and why. Use the Loot Editor's Items page to test inventory, an open chest or a corpse.",
    "keywords_add": [
@@ -3171,7 +3233,7 @@
    "where": [
     "RynthSuite Settings > Looting > Loot Nearby Chests"
    ],
-   "command": "",
+   "command": "/ra chests",
    "open": "rsettings:looting/top/loot-nearby-chests"
   },
   {
@@ -3289,7 +3351,11 @@
   },
   {
    "id": "ai.give-commands",
-   "hide": "Pyreal doesn't answer /ra give typed and has no UtilityBelt item giver (/ub ig); a meta's /mt give and /ub give lines still give items."
+   "summary": "Give items to a player by name. Add a to give all of them, or p to match part of a name.",
+   "where": [
+    "Chat command (no button)"
+   ],
+   "command": "/ra give[a][p|xp|pp] [count] <item> to <player>"
   },
   {
    "id": "ai.quick-give",
@@ -3305,7 +3371,11 @@
   },
   {
    "id": "ai.use-select-commands",
-   "hide": "Pyreal doesn't answer /ra use or /ra select typed; a meta's /mt use and /ub use lines still work."
+   "summary": "Use or select an item by name, in your packs or on the ground. Add p to match part of a name.",
+   "where": [
+    "Chat command (no button)"
+   ],
+   "command": "/ra use[i|l][p] <name> [on <name2>] | /ra select[i|l][p] <name>"
   },
   {
    "id": "ai.autostack-autocram",
@@ -3353,7 +3423,7 @@
     "RynthSuite dashboard > Char (right-click) > Item Count",
     "RynthSuite Settings > Inventory > Item Counts on Screen"
    ],
-   "command": "",
+   "command": "/ra itemhud [show|hide]",
    "open": "rsettings:inventory/packs/floating-huds",
    "summary": "Track item quantities on screen. In Inventory, right-click an item and select Count on Screen.",
    "keywords_add": [
@@ -3400,9 +3470,9 @@
    "name": "Auto-Confirm Crafting",
    "summary": "Automatically confirm manual crafting and tinkering attempts when the reported success chance meets your minimum.",
    "where": [
-    "RynthSuite dashboard > Char (right-click) > Crafting > Auto-Confirm Crafting"
+    "Menu bar Character > RynthSuite > Settings > Crafting > Auto-Confirm Crafting > Auto-Confirm Crafting"
    ],
-   "open": "window:crafting"
+   "open": "rsettings:crafting/auto-confirm-crafting/auto-confirm-crafting"
   },
   {
    "id": "ai.make-kits",
@@ -3418,9 +3488,9 @@
    "id": "ai.make-kits-when-low",
    "name": "Make Kits When Low",
    "where": [
-    "RynthSuite dashboard > Char (right-click) > Crafting > Make Kits When Low"
+    "Menu bar Character > RynthSuite > Settings > Crafting > Make Kits When Low > Make Kits When Low"
    ],
-   "open": "window:crafting",
+   "open": "rsettings:crafting/make-kits-when-low/make-kits-when-low",
    "summary": "Outside combat with no nearby monsters, the running macro crafts Plentiful Healing Kits below When Fewer Than. It stops at Make Up To and respects Min Chance."
   },
   {
@@ -3433,7 +3503,7 @@
     "RynthSuite dashboard > LOADED FILES drawer > META",
     "Meta > Save As"
    ],
-   "command": "/vt meta load <name>",
+   "command": "/ra meta load <name> | /ra meta list",
    "summary": "Manage VTank .met and RynthAi .af files in the metas folder. Load, copy, rename or move a meta to Deleted."
   },
   {
@@ -3442,7 +3512,7 @@
     "Meta > right-click a state > Make current state",
     "RynthSuite Settings > Hotkeys > Set the meta state..."
    ],
-   "command": "/vt setmetastate <state>",
+   "command": "/ra setmetastate <state>",
    "open": "window:meta",
    "summary": "Switch the active meta to a different state."
   },
@@ -3457,7 +3527,12 @@
   },
   {
    "id": "ai.meta-expressions",
-   "hide": "Pyreal doesn't answer /ra mexec or the variable lists typed; a meta's expressions still run."
+   "name": "Meta expressions",
+   "summary": "Try a meta expression and read its result in chat.",
+   "where": [
+    "Chat command (no button)"
+   ],
+   "command": "/ra mexec <expression>"
   },
   {
    "id": "ai.meta-options",
@@ -3507,7 +3582,6 @@
   {
    "id": "ai.fellowship",
    "where": [
-    "RynthSuite dashboard > Char (right-click) > Fellowship",
     "Menu bar Social > Social"
    ],
    "command": "",
@@ -3552,7 +3626,7 @@
     "RynthSuite dashboard > MINI REMOTE drawer",
     "RynthSuite dashboard > Char (right-click) > Mini Remote"
    ],
-   "command": "",
+   "command": "/ra miniremote [show|hide]",
    "open": "window:rynthai",
    "summary": "Open the UtilityBelt-style Mini Remote on the dashboard for session rates, the current target, pet selection, loot profiles, Rebuff and Full CFB."
   },
@@ -3564,7 +3638,10 @@
    "id": "ai.chat-translate",
    "summary": "Choose which channels to translate. Incoming and outgoing messages use the receive and send languages you select.",
    "where": [
-    "Chat > /ra translate window"
+    "Chat > /ra translate window",
+    "Menu bar Character > RynthSuite > Settings > Translation > Chat Translate > Translate Chat",
+    "Menu bar Character > RynthSuite > Settings > Channels > Channels > Listen On",
+    "Menu bar Character > RynthSuite > Settings > Service > Translation Service > API Key"
    ],
    "open": "window:translate"
   },
@@ -3574,17 +3651,15 @@
    "where": [
     "RynthSuite dashboard ⋯ > Active Gear"
    ],
-   "command": "",
-   "open": "window:items",
-   "summary": "Open Items to manage weapons, wands and consumables used in combat."
+   "open": "window:active-gear",
+   "summary": "See which worn items have their magic on and why the others don't, their mana and how long it lasts. Check Items identifies them again."
   },
   {
    "id": "ai.refresh-quests",
    "where": [
-    "Journal > Timers > Refresh",
-    "RynthSuite dashboard > Char (right-click) > Quest Timers"
+    "Journal > Timers > Refresh"
    ],
-   "command": "",
+   "command": "/ra myquests",
    "open": "window:journal",
    "summary": "Review quest timers on the Journal's Timers tab. On servers without automatic timer data, Refresh requests an update with /myquests."
   },
@@ -3594,7 +3669,7 @@
    "where": [
     "Menu bar System > Exit Game"
    ],
-   "command": ""
+   "command": "/ra quit"
   },
   {
    "id": "ai.timed-commands",
@@ -3633,7 +3708,7 @@
    "where": [
     "RynthSuite dashboard ⋯ > Command Buttons"
    ],
-   "command": "",
+   "command": "/ra buttons [show|hide|toggle]",
    "open": "window:command-buttons",
    "summary": "Create buttons for chat commands and emotes such as /ra start, *wave* and @home. Set their scope by character, server or all characters. Buttons can also go on the shortcut bar."
   },
@@ -3652,13 +3727,14 @@
   },
   {
    "id": "ai.day-night",
-   "name": "Time of day",
+   "name": "Day/Night Timer",
    "where": [
-    "Menu bar Travel > Map"
+    "RynthSuite dashboard > Options menu (...) > Day/Night Timer",
+    "RynthSuite Settings > Interface > Day/Night Timer"
    ],
-   "command": "",
-   "open": "window:map",
-   "summary": "Check the in-game date and time below the map, such as Morningthaw 3, 10 P.Y. and Midsong."
+   "command": "/ra daynight [show|hide|box|clear]",
+   "open": "ra:daynight show",
+   "summary": "A small timer on the screen: day or night in Dereth now, and the real time until the next dawn or dusk. Drag it to move it, use Ctrl and the mouse wheel to size it, and right-click it to hide it. /ra daynight box puts it on a dark box."
   },
   {
    "id": "ai.heal-others",
@@ -3973,7 +4049,7 @@
     "Menu bar System > Settings > Interface > Radar and Map > Markers",
     "Menu bar System > Settings > Interface > Radar and Map > Mini Map",
     "Menu bar System > Settings > Interface > Radar and Map > Radar Rings",
-    "Menu bar System > Settings > Controls > Lock Minimap North"
+    "Menu bar System > Settings > Camera > Lock Minimap North"
    ],
    "open": "settings:Interface"
   },
@@ -4027,11 +4103,13 @@
    "id": "core.sense-names",
    "plugin": "Pyreal",
    "name": "Names to look for",
-   "summary": "Add, enable or remove Sense entries. Plain text matches any part of a name. Patterns with * or ? match the entire name. Select X to remove an entry.",
+   "summary": "Add, enable or remove Sense entries. Plain text matches any part of a name. Patterns with * or ? match the entire name. Select X to remove an entry. Type /sense and a name in chat to add it there.",
    "where": [
     "Menu bar Journal > Sense > Names to look for > Add",
-    "Menu bar Journal > Sense > (a name) > X"
+    "Menu bar Journal > Sense > (a name) > X",
+    "Chat > /sense"
    ],
+   "command": "/sense <name>",
    "open": "window:journal"
   },
   {
@@ -5148,6 +5226,28 @@
    ]
   },
   {
+   "id": "py.performance-panel",
+   "name": "Performance Panel",
+   "plugin": "Pyreal",
+   "group": "Settings",
+   "summary": "Show FPS, frame times and video memory usage over the game. Show Detailed Info adds frame timing by stage, render scale and a video memory breakdown to the panel.",
+   "where": [
+    "Menu bar System > Settings > Interface > Performance Panel",
+    "Menu bar System > Settings > Interface > Performance Panel > Show Detailed Info"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "detailed performance panel",
+    "show detailed info",
+    "fps",
+    "frame rate",
+    "frame time",
+    "vram",
+    "video memory"
+   ]
+  },
+  {
    "id": "py.chat-rules",
    "name": "Chat Rules",
    "plugin": "Pyreal",
@@ -5289,6 +5389,596 @@
     "weakening curse",
     "festering curse",
     "nether"
+   ]
+  },
+  {
+   "id": "py.loot-sorting",
+   "name": "Loot Sorting",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "After looting or trading, move new items from the main pack to side packs by type, exact or partial name, or Keep and Junk marks.",
+   "where": [
+    "Inventory > Loot Sorting (button under the packs)",
+    "Inventory > right-click an item > Sort Into > Loot Sorting"
+   ],
+   "command": "",
+   "open": "window:loot-sorting",
+   "keywords": [
+    "sort loot",
+    "side packs",
+    "inventory sort",
+    "organize"
+   ]
+  },
+  {
+   "id": "py.loot-sorting-new",
+   "name": "Sort New Loot into Packs",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "Enable automatic sorting of new items from your main pack after a short delay. Creating a rule enables sorting.",
+   "where": [
+    "Loot Sorting > Sort new loot into packs",
+    "Menu bar System > Settings > Interface > HUD > Sort New Loot into Packs"
+   ],
+   "command": "",
+   "open": "window:loot-sorting",
+   "keywords": [
+    "auto sort",
+    "automatic",
+    "new items"
+   ]
+  },
+  {
+   "id": "py.loot-sorting-now",
+   "name": "Loot Sorting: Sort Now",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "Immediately sort matching items from your main pack into their assigned packs.",
+   "where": [
+    "Loot Sorting > Sort Now"
+   ],
+   "command": "",
+   "open": "window:loot-sorting",
+   "keywords": [
+    "sort once",
+    "organize now"
+   ]
+  },
+  {
+   "id": "py.loot-sorting-rules",
+   "name": "Loot Sorting: Add Rule",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "Sort loot into packs by category, exact or partial name, or item mark. The first matching rule applies. Use Move Up to change priority.",
+   "where": [
+    "Loot Sorting > Add Rule",
+    "Loot Sorting > Move Up",
+    "Inventory > right-click an item > Sort Into > a pack"
+   ],
+   "command": "",
+   "open": "window:loot-sorting",
+   "keywords": [
+    "sort rules",
+    "category",
+    "name filter",
+    "which pack"
+   ]
+  },
+  {
+   "id": "py.item-keys",
+   "name": "Item Action Keys",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "Set keys for the rows of an item's menu, such as Sell, Salvage and Equip. Select an item, then press the key. Sell and Salvage also take a group you picked. The keys start with none set.",
+   "where": [
+    "Menu bar System > Settings > Key Bindings > Item Actions"
+   ],
+   "command": "",
+   "open": "settings:Key Bindings",
+   "keywords": [
+    "hotkey",
+    "shortcut key",
+    "context menu",
+    "right-click menu",
+    "sell key",
+    "salvage key",
+    "equip",
+    "take",
+    "count on screen",
+    "paste to chat"
+   ]
+  },
+  {
+   "id": "py.sort-into",
+   "name": "Sort Into",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "Right-click an item and choose a pack under Sort Into to create a rule for that item or category. Stop Sorting It removes the rule.",
+   "where": [
+    "Inventory > right-click an item > Sort Into > a pack"
+   ],
+   "command": "",
+   "open": "window:inventory",
+   "keywords": [
+    "which pack",
+    "rule from item"
+   ]
+  },
+  {
+   "id": "py.stop-sorting",
+   "name": "Stop Sorting It",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "Loot Sorting respects manual moves. Select Stop Sorting It from the item menu to remove the matching rule.",
+   "where": [
+    "Inventory > right-click an item > Sort Into > Stop Sorting It"
+   ],
+   "command": "",
+   "open": "window:loot-sorting",
+   "keywords": [
+    "leave alone",
+    "don't move"
+   ]
+  },
+  {
+   "id": "py.rynthsort-bags",
+   "name": "Use RynthSort for Tidy Pack",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "Tidy Pack, the broom button in your inventory, sorts all your packs by RynthSort's rules, and a right-click opens RynthSort. It starts off, and the broom then tidies the open pack.",
+   "where": [
+    "Menu bar System > Settings > Interface > Built-In Integrations > Use RynthSort for Tidy Pack",
+    "Menu bar Character > RynthSuite > Settings > Sorting > Tidy Pack > Use RynthSort for Tidy Pack"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "broom",
+    "sweep",
+    "tidy",
+    "bags",
+    "packs"
+   ]
+  },
+  {
+   "id": "py.inventory-records",
+   "name": "Stale Inventory Records",
+   "plugin": "RynthInventory",
+   "group": "Inventory",
+   "summary": "Global Inventory marks a character's record as stale once it is older than the days you set. It starts at 7.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Records > Inventory Records > Mark Records Stale After"
+   ],
+   "command": "",
+   "open": "rsettings:records/inventory-records/mark-records-stale-after",
+   "keywords": [
+    "old",
+    "days",
+    "mule",
+    "global inventory"
+   ]
+  },
+  {
+   "id": "py.storage-words",
+   "name": "Storage Container Words",
+   "plugin": "RynthInventory",
+   "group": "Inventory",
+   "summary": "Global Inventory records a container you open as storage when its name has one of your words, such as vault or locker.",
+   "where": [
+    "Menu bar Character > RynthSuite > Settings > Records > Storage > Storage Container Words"
+   ],
+   "command": "",
+   "open": "rsettings:records/storage/storage-container-words",
+   "keywords": [
+    "chest",
+    "house",
+    "bank",
+    "ginv"
+   ]
+  },
+  {
+   "id": "py.tidy-pack",
+   "name": "Tidy Pack",
+   "plugin": "Pyreal",
+   "group": "Inventory",
+   "summary": "Apply loot sorting rules first, then combine partial stacks in the open pack. Sort by type and name, with Junk last.",
+   "where": [
+    "Inventory > Tidy (broom button)",
+    "Inventory > right-click a pack > Tidy Pack"
+   ],
+   "command": "",
+   "open": "window:inventory",
+   "keywords": [
+    "alphabetical",
+    "order",
+    "arrange",
+    "stack",
+    "combine stacks"
+   ]
+  },
+  {
+   "id": "py.journal",
+   "name": "Journal",
+   "plugin": "Pyreal",
+   "group": "Quests",
+   "summary": "Open the Journal to view contracts, notes, quest timers, deaths, monster spawns, Sense and Exploration Markers.",
+   "where": [
+    "Menu bar Journal > Journal"
+   ],
+   "command": "",
+   "open": "window:journal",
+   "keywords": [
+    "quest tracker",
+    "quest log",
+    "quest book",
+    "flags",
+    "myquests",
+    "character info"
+   ]
+  },
+  {
+   "id": "py.quest-log",
+   "name": "Every quest",
+   "plugin": "Pyreal",
+   "group": "Quests",
+   "summary": "View current quests, completion counts and the next time each quest is available.",
+   "where": [
+    "Journal > Timers > Every quest"
+   ],
+   "command": "",
+   "open": "window:journal",
+   "keywords": [
+    "quest list",
+    "quest timers",
+    "cooldown",
+    "flags",
+    "done quests",
+    "ready",
+    "solves",
+    "myquests",
+    "repeatable",
+    "one-time"
+   ]
+  },
+  {
+   "id": "py.quest-refresh",
+   "name": "Refresh",
+   "plugin": "Pyreal",
+   "group": "Quests",
+   "summary": "Request quest data with /myquests at most once per minute. Entering /myquests manually also updates the tab.",
+   "where": [
+    "Journal > Timers > Refresh"
+   ],
+   "command": "",
+   "open": "window:journal",
+   "keywords": [
+    "myquests",
+    "refresh quests",
+    "read flags",
+    "update",
+    "reload quests"
+   ]
+  },
+  {
+   "id": "py.quest-timer-views",
+   "name": "Timers views",
+   "plugin": "Pyreal",
+   "group": "Quests",
+   "summary": "Switch between active and recently completed timers, all current quests and kill tasks with progress counts.",
+   "where": [
+    "Journal > Timers > Running and ready",
+    "Journal > Timers > Every quest",
+    "Journal > Timers > Kill tasks"
+   ],
+   "command": "",
+   "open": "window:journal",
+   "keywords": [
+    "find quest",
+    "filter quests",
+    "kill task",
+    "kill counter",
+    "not in list",
+    "sort quests"
+   ]
+  },
+  {
+   "id": "py.contract-waypoint",
+   "name": "Set a waypoint",
+   "plugin": "Pyreal",
+   "group": "Navigation",
+   "summary": "Select a location on the Journal's Contracts tab to set it as your waypoint.",
+   "where": [
+    "Journal > Contracts > a contract > a place"
+   ],
+   "command": "",
+   "open": "window:journal",
+   "keywords": [
+    "travel to quest",
+    "directions",
+    "navigate",
+    "coords",
+    "auto travel",
+    "GoArrow",
+    "arrow"
+   ]
+  },
+  {
+   "id": "py.pin-quest-timer",
+   "name": "Pin",
+   "plugin": "Pyreal",
+   "group": "Quests",
+   "summary": "Pin up to 10 quest timers to display their remaining time in the Quest Tracker.",
+   "where": [
+    "Journal > Timers > pin button"
+   ],
+   "command": "",
+   "open": "window:journal",
+   "keywords": [
+    "favourite quest",
+    "watch quest",
+    "star",
+    "pin quest",
+    "tracked quests"
+   ]
+  },
+  {
+   "id": "py.quest-tracker",
+   "name": "Quest Tracker",
+   "plugin": "Pyreal",
+   "group": "Quests",
+   "summary": "Track pinned quest timers and receive alerts when ready. Click a timer to open it in the Journal or right-click to unpin it.",
+   "where": [
+    "HUD > Quest Tracker"
+   ],
+   "command": "",
+   "open": "",
+   "keywords": [
+    "timers",
+    "cooldowns",
+    "quest timer",
+    "countdown",
+    "ready timer",
+    "flag timers"
+   ]
+  },
+  {
+   "id": "py.quest-timer-alerts",
+   "name": "Alert me when quest timers are ready",
+   "plugin": "Pyreal",
+   "group": "Quests",
+   "summary": "Receive alerts for all quest timers. Pinned timers already notify you when ready.",
+   "where": [
+    "Journal > Timers > Alert me when quest timers are ready"
+   ],
+   "command": "",
+   "open": "window:journal",
+   "keywords": [
+    "alert",
+    "notify",
+    "reminder",
+    "timer done",
+    "quest ready",
+    "alarm"
+   ]
+  },
+  {
+   "id": "py.exploration-markers",
+   "name": "Exploration Markers",
+   "plugin": "Pyreal",
+   "group": "Quests",
+   "summary": "Track Exploration Markers discovered by this character and progress toward the next reward. Check each marker's location and level, then select Show on Map or Navigate.",
+   "where": [
+    "Journal > Exploration"
+   ],
+   "command": "",
+   "open": "window:journal",
+   "keywords": [
+    "exploration markers",
+    "explorer",
+    "marker hunt",
+    "100 markers",
+    "discover"
+   ]
+  },
+  {
+   "id": "py.character",
+   "name": "Character",
+   "plugin": "Pyreal",
+   "group": "Character",
+   "summary": "Check your level, total XP, unassigned XP and skill credits. The Profile tab also lists age, deaths and augmentations.",
+   "where": [
+    "Menu bar Character > Character",
+    "Character > Profile"
+   ],
+   "command": "",
+   "open": "window:character",
+   "keywords": [
+    "character sheet",
+    "char info",
+    "level",
+    "xp to level",
+    "skill credits",
+    "vitae",
+    "enlightenment",
+    "deaths"
+   ]
+  },
+  {
+   "id": "py.spells-in-effect",
+   "name": "Spells in effect",
+   "plugin": "Pyreal",
+   "group": "Buffs",
+   "summary": "The effect icons show the next buff and debuff to expire. Click to view all effects. Effects Ending Soon highlights those about to expire.",
+   "where": [
+    "HUD > Status Info",
+    "Menu bar System > Settings > Interface > HUD > Effects Ending Soon"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "buffs",
+    "buff timers",
+    "debuffs",
+    "spell timers",
+    "beer",
+    "house buff",
+    "rares",
+    "cloak",
+    "surge"
+   ]
+  },
+  {
+   "id": "py.augmentations",
+   "name": "Augmentations and Luminance Auras",
+   "plugin": "Pyreal",
+   "group": "Character",
+   "summary": "See your rank in each luminance aura, your Seer's auras and the augmentations you have, with what each one does.",
+   "where": [
+    "Menu bar Character > Character > Profile > Augmentations > View"
+   ],
+   "command": "",
+   "open": "window:augmentations",
+   "keywords": [
+    "augmentations",
+    "augs",
+    "aug gems",
+    "luminance augs",
+    "seer",
+    "aura",
+    "aug",
+    "auras",
+    "lum",
+    "lum aug",
+    "lum aura",
+    "lum auras",
+    "luminance",
+    "luminance aura",
+    "luminance auras",
+    "nalicana",
+    "aetheric vision",
+    "craftsman",
+    "destruction",
+    "glory",
+    "hardening",
+    "invulnerability",
+    "mana flow",
+    "mana infusion",
+    "purity",
+    "retribution",
+    "temperance",
+    "valor"
+   ]
+  },
+  {
+   "id": "py.creature-debuff-bars",
+   "name": "Creature Debuff Bars",
+   "plugin": "Pyreal",
+   "group": "Combat",
+   "summary": "Show your debuffs and their remaining durations above the creature's name and below the target bar.",
+   "where": [
+    "Menu bar System > Settings > Interface > Over Creatures > Creature Debuff Bars"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "void magic",
+    "dots",
+    "damage over time",
+    "corrosion",
+    "corruption",
+    "destructive curse",
+    "spell timers",
+    "debuff icons",
+    "debuff timers",
+    "debuffs",
+    "imperil",
+    "vulnerability",
+    "vulns"
+   ]
+  },
+  {
+   "id": "py.quest-guide",
+   "name": "Quest Guide",
+   "plugin": "RynthOracle",
+   "group": "Quests",
+   "summary": "Steps, rewards and places for quests, kill tasks, society quests and contracts, read from the AC Community Wiki once you turn its feed on. Steps your quest flags say are done are ticked. It starts off.",
+   "where": [
+    "RynthOracle > Guide",
+    "Menu bar Character > RynthSuite > Settings > Guide > AC Community Wiki > Wiki Feed"
+   ],
+   "command": "/ro guide",
+   "open": "window:rynth-oracle",
+   "keywords": [
+    "walkthrough",
+    "wiki",
+    "dailies",
+    "weekly",
+    "kill tasks",
+    "contracts",
+    "how to"
+   ]
+  },
+  {
+   "id": "py.salvage-multiple",
+   "name": "Salvage Multiple Materials at Once",
+   "plugin": "Pyreal",
+   "group": "Crafting",
+   "summary": "Put items of different materials in the Salvage window together. Turn it off to add only items of the first one's material, which picks one material out of a whole pack. It starts on.",
+   "where": [
+    "Menu bar System > Settings > Character > Salvage Multiple Materials at Once"
+   ],
+   "command": "",
+   "open": "settings:Character",
+   "keywords": [
+    "salvaging",
+    "salvage multiple types",
+    "different materials",
+    "mixed materials",
+    "ust",
+    "tinkering"
+   ]
+  },
+  {
+   "id": "py.world-time",
+   "name": "World Date and Time",
+   "plugin": "Pyreal",
+   "group": "HUD",
+   "summary": "Hover over the clock at the top right of the screen for the in-game date and time, such as Morningthaw 3, 10 P.Y. and Midsong.",
+   "where": [
+    "Top right of the screen > hover over the clock"
+   ],
+   "command": "",
+   "open": "",
+   "keywords": [
+    "time of day",
+    "date",
+    "calendar",
+    "clock",
+    "hour",
+    "month",
+    "year"
+   ]
+  },
+  {
+   "id": "py.world-markers",
+   "name": "World Markers",
+   "plugin": "RynthVision",
+   "group": "HUD",
+   "summary": "Mark a spot and see it in the world: a ring on the ground with the name and distance above it. Markers are kept for each server.",
+   "where": [
+    "RynthVision window > Markers",
+    "RynthSuite Settings > Markers"
+   ],
+   "command": "/rv mark <name>",
+   "open": "window:rynth-vision",
+   "keywords": [
+    "waypoint",
+    "pin",
+    "flag",
+    "beacon",
+    "location",
+    "mark a spot",
+    "bookmark"
    ]
   }
  ]

@@ -427,6 +427,41 @@ fn a_pack_holding_a_keep_item_asks_too() {
         .starts_with("This pack holds Black Opal, which is marked Keep."));
 }
 
+/// The main pack dragged to the salvage window puts in what lies loose in it, so it asks as a side
+/// pack does.
+#[test]
+fn salvaging_a_main_pack_that_holds_a_keep_item_or_a_set_s_piece_asks_first() {
+    use pyreal_client_contract::panels::salvage::SalvageAction;
+    let state = carrying();
+    let salvage = UiRequest::SalvageList(SalvageAction::Add(ME));
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    let held_back = |h: &mut Harness| {
+        let mut requests = vec![salvage.clone()];
+        h.ui.windows.hold_keep(&state, (0.0, 0.0), &mut requests);
+        assert_eq!(requests.is_empty(), !h.ui.windows.keep_asked.is_empty());
+        h.ui.windows.keep_asked.drain(..).next().map(|a| a.text)
+    };
+    assert_eq!(held_back(&mut h), None);
+    // A Keep item in a side pack stays where it is.
+    h.ui.windows.marks.set(&held(&state, GEM), Some(Mark::Keep));
+    assert_eq!(held_back(&mut h), None);
+    add_set(&mut h, "Tank", Choice::Wear, HELM, "Bronze Helm");
+    assert_eq!(
+        held_back(&mut h).as_deref(),
+        Some(
+            "This pack holds Bronze Helm, which is in the equipment set \"Tank\". Do you still \
+             want to salvage it?"
+        )
+    );
+    h.ui.windows
+        .marks
+        .set(&held(&state, SWORD), Some(Mark::Keep));
+    assert!(held_back(&mut h)
+        .unwrap()
+        .starts_with("This pack holds Ivory Long Sword, which is marked Keep"));
+}
+
 /// A set named `name` that does `choice` with the item `id`, known to it as `item`.
 fn add_set(h: &mut Harness, name: &str, choice: Choice, id: ObjectId, item: &str) {
     let sets = &mut h.ui.windows.equipment_sets.sets;

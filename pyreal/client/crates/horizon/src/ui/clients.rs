@@ -224,7 +224,7 @@ pub fn rows(
             requests.push(ClientsRequest::LowPower(row.pid));
         }
         if inside && ctx.input.hover(&low) {
-            kit::tooltip(p, ctx, "Low-Power", &[LOW_POWER_TIP.to_owned()]);
+            ctx.tip("Low-Power", vec![LOW_POWER_TIP.to_owned()]);
         }
         if kit::button(p, ctx, out, "Log Out", row.signed_in) && inside {
             requests.push(ClientsRequest::LogOut(row.pid));

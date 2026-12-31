@@ -174,3 +174,72 @@ fn the_ask_for_a_task_s_way_names_it() {
     assert!(watch.newest(WAY, 1) && !watch.newest(WAY, 2));
     assert!(!watch.newest(5, 1), "the last pin has a slot of its own");
 }
+
+/// `q`'s tasks on the Activity card.
+fn on_card(q: &Quests) -> Vec<&str> {
+    let (active, _) = q.kill_tasks.active(i64::from(NOW), 9);
+    active.iter().map(|t| t.id.as_str()).collect()
+}
+
+fn change(q: &mut Quests, r: W) {
+    assert!(q.hear(UPDATE, &message(8, (0, 0), vec![r]), u64::from(NOW)));
+}
+
+#[test]
+fn a_hidden_task_stays_off_the_card_while_it_goes_on_and_comes_back_when_shown() {
+    let list = |state| {
+        message(
+            8,
+            (0, 1),
+            vec![row("a", state, 0, 0, &[]), row("b", 2, 0, 0, &[])],
+        )
+    };
+    let mut q = heard(&[list(2)]);
+    q.kill_tasks.set_hidden("a", true);
+    assert_eq!(on_card(&q), ["b"]);
+    change(&mut q, row("a", 2, 0, 0, &[(2, 5, "x")]));
+    change(&mut q, row("c", 2, 0, 0, &[]));
+    q.hear(UPDATE, &list(2), 0);
+    assert_eq!(on_card(&q), ["b"], "a kill, another task and a list");
+    change(&mut q, row("a", 3, 0, 0, &[]));
+    assert_eq!(q.kill_tasks.ready(), 0);
+    q.kill_tasks.set_hidden("a", false);
+    assert_eq!(q.kill_tasks.ready(), 1);
+    // The tracker turned off and on again.
+    q.kill_tasks.set_hidden("b", true);
+    q.kill_tasks.clear();
+    q.hear(UPDATE, &list(2), 0);
+    assert_eq!(on_card(&q), ["a"]);
+}
+
+#[test]
+fn a_hidden_task_taken_again_is_back_on_the_card() {
+    // Seen turned in, waiting, open again, not taken, or gone.
+    for over in [4, 5, 6, 1, 0] {
+        let mut q = heard(&[message(8, (0, 1), vec![row("a", 2, 0, 0, &[])])]);
+        q.kill_tasks.set_hidden("a", true);
+        change(&mut q, row("a", over, 0, 0, &[]));
+        change(&mut q, row("a", 2, 0, 0, &[]));
+        assert_eq!(on_card(&q), ["a"], "after state {over}");
+    }
+    // Turned in and taken again elsewhere: only the time of the turn-in tells.
+    let mut q = heard(&[message(8, (0, 1), vec![row("a", 2, 0, 0, &[])])]);
+    q.kill_tasks.set_hidden("a", true);
+    let mut again = row("a", 2, 0, 0, &[]);
+    again.0[6..10].copy_from_slice(&NOW.to_le_bytes());
+    q.hear(UPDATE, &message(8, (0, 1), vec![again]), 0);
+    assert_eq!(on_card(&q), ["a"]);
+}
+
+/// The server names a task no guide knows only with its first kill of a login.
+#[test]
+fn a_hidden_task_no_guide_knows_is_not_taken_anew_by_its_first_kill() {
+    let mut q = heard(&[message(8, (0, 1), vec![row("#rats", 2, 4, 0, &[])])]);
+    q.kill_tasks.set_hidden("#rats", true);
+    q.hear(UPDATE, &message(8, (0, 1), vec![]), 0);
+    change(&mut q, row("#rats", 2, 4, 0, &[(3, 5, "Rat")]));
+    assert!(on_card(&q).is_empty());
+    change(&mut q, row("#rats", 0, 4, 0, &[]));
+    change(&mut q, row("#rats", 2, 4, 0, &[(1, 5, "Rat")]));
+    assert_eq!(on_card(&q), ["#rats"], "turned in, then taken again");
+}

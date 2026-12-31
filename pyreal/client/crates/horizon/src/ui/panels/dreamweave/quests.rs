@@ -1727,7 +1727,7 @@ impl Quests {
                 self.tracked = None;
                 self.log = None;
                 self.stamps = None;
-                self.kill_tasks = KillTasks::default();
+                self.kill_tasks.clear();
                 self.offer = None;
             }
             Update::Started(s) => {
@@ -2423,7 +2423,10 @@ pub(crate) mod tests {
         // Past 275 the span is DreamWeave's own chart's.
         let mut retail = vec![0; 273];
         retail.extend([184_493_669_177, 187_835_858_847, 191_226_310_247]);
-        let chart = super::super::xp::extend(&retail, 400, super::super::xp::TOTAL_CAP);
+        let chart = pyreal_client_runtime::known_servers::facts(Some("dreamweave"))
+            .levels
+            .expect("levels past the table")
+            .extend(&retail, 400);
         let span = |level: usize| chart[level + 1] - chart[level];
         assert_eq!(span(275), 3_439_410_036);
         assert_eq!(tenth.worth(span(275)), 343_941_004);

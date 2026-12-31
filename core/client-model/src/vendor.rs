@@ -562,13 +562,13 @@ pub const TYPE_FILTERS: [(&str, u32); 18] = [
 /// A component whose name the component table does not know contributes an **empty** entry
 /// rather than being skipped, because the name lookup leaves the caller's string empty and
 /// the append still runs. Reproduced: the separator is still added.
-fn add_missing_comp(cat: &crate::magic::ComponentCatalogue, wcid: u32, msg: &mut String) {
+fn add_missing_comp(name: &str, msg: &mut String) {
     if msg.is_empty() {
         msg.push_str(NOT_ENOUGH_COMPONENTS);
     } else {
         msg.push_str(", ");
     }
-    msg.push_str(cat.comp_name_from_wcid(wcid));
+    msg.push_str(name);
 }
 
 /// The client's outcome, counted rather than assumed.
@@ -578,8 +578,8 @@ fn add_missing_comp(cat: &crate::magic::ComponentCatalogue, wcid: u32, msg: &mut
 /// exactly why the client raises the same message from two places and the reader cannot tell which.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FillComponents {
-    /// How many rows `desired_comps_` held. The denominator; a run over an empty hash is not the
-    /// same as a run that found everything in stock.
+    /// How many rows `desired_comps_` held, and the Mana Stones wanted. The denominator; a run
+    /// over an empty hash is not the same as a run that found everything in stock.
     pub desired_rows: usize,
     /// Rows where `have < desired` and the category matched.
     pub short_rows: usize,
@@ -2492,7 +2492,8 @@ impl crate::world::World {
     ///   case the row is *still* bought, at the clamped count.
     ///
     /// `category` is `None` for the client's undefined component category, which means "every
-    /// category". Returns [`FillComponents`].
+    /// category". The Mana Stones wanted ([`crate::inventory::mana_stones`]) then follow the
+    /// components by the same rules. Returns [`FillComponents`].
     pub fn fill_component_list(
         &mut self,
         category: Option<u32>,
@@ -2504,16 +2505,20 @@ impl crate::world::World {
             self.refuse_shop(out, NEED_AN_OPEN_VENDOR);
             return r;
         }
-        let desired: Vec<(u32, i32)> = self
-            .player_system
-            .desired_comps
-            .iter()
-            .map(|(k, v)| (*k, *v))
+        let components = self.player_system.desired_comps.iter();
+        let stones = self.player_system.mana_stones_wanted().iter();
+        let desired: Vec<(u32, i32, bool)> = components
+            .map(|(k, v)| (*k, *v, false))
+            .chain(
+                stones
+                    .filter(|_| category.is_none())
+                    .map(|(k, v)| (*k, *v, true)),
+            )
             .collect();
         r.desired_rows = desired.len();
         let mut missing = String::new();
         let mut running = 0i32;
-        for (wcid, want_level) in desired {
+        for (wcid, want_level, stone) in desired {
             if max_price != 0 && running >= max_price {
                 self.shop.buy_list.pop();
                 r.aborted = true;
@@ -2524,18 +2529,27 @@ impl crate::world::World {
                 });
                 break;
             }
-            let have = self
-                .magic
-                .components
-                .num_component(&self.magic.catalogue, wcid);
+            let have = if stone {
+                self.mana_stones_held(wcid)
+            } else {
+                self.magic
+                    .components
+                    .num_component(&self.magic.catalogue, wcid)
+            };
             let cat = self.magic.catalogue.determine_component_category(wcid);
             if category.is_some_and(|c| c != cat) || have >= i64::from(want_level) {
                 continue;
             }
             r.short_rows += 1;
+            let name = if stone {
+                self.mana_stone_name(wcid).unwrap_or("Mana Stone")
+            } else {
+                self.magic.catalogue.comp_name_from_wcid(wcid)
+            }
+            .to_owned();
             let mut want = i32::try_from(i64::from(want_level) - have).unwrap_or(i32::MAX);
             let Some((iid, clamped)) = self.shop.shop_has_item(wcid, want) else {
-                add_missing_comp(&self.magic.catalogue, wcid, &mut missing);
+                add_missing_comp(&name, &mut missing);
                 r.not_stocked += 1;
                 continue;
             };
@@ -2544,7 +2558,7 @@ impl crate::world::World {
                 want -= *already;
             }
             if clamped < want {
-                add_missing_comp(&self.magic.catalogue, wcid, &mut missing);
+                add_missing_comp(&name, &mut missing);
                 r.short_stocked += 1;
                 want = clamped;
             }

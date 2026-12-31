@@ -435,7 +435,7 @@ impl Worlds {
                 }
             }
             if can && ctx.input.hover(&b) {
-                kit::tooltip(p, ctx, tip, &[]);
+                ctx.tip(tip, Vec::new());
             }
         }
         let area = Rect::new(
@@ -1073,7 +1073,7 @@ impl Worlds {
         p.list.pop_clip();
         if let Some(w) = hovered.and_then(|i| shown.get(i)) {
             if let Some(desc) = &w.description {
-                kit::tooltip(p, ctx, &w.name, std::slice::from_ref(desc));
+                ctx.tip(&w.name, vec![desc.clone()]);
             }
         }
         // Where the list came from, and closing.
@@ -1391,7 +1391,7 @@ impl Worlds {
             self.focus = 0;
         }
         if let Some((name, whole)) = cut {
-            kit::tooltip(p, ctx, name, &whole);
+            ctx.tip(name, whole);
         }
     }
 }
@@ -1986,7 +1986,7 @@ impl Worlds {
         }
         if described {
             let note = crate::ui::panels::options::RYNTHSUITE_NOTE.to_owned();
-            kit::tooltip(p, ctx, "RynthSuite", &[note]);
+            ctx.tip("RynthSuite", vec![note]);
         }
         let done = Rect::new(
             r.right() - 156.0 * k,
@@ -2131,7 +2131,7 @@ fn update_notice(
         requests.push(FrontDoorRequest::OpenUpdate);
     }
     if !modal && ctx.input.hover(&open) {
-        kit::tooltip(p, ctx, "Opens the release page in your browser.", &[]);
+        ctx.tip("Opens the release page in your browser.", Vec::new());
     }
 }
 

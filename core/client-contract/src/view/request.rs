@@ -781,6 +781,11 @@ pub enum UiRequest {
         wcid: u32,
         level: i32,
     },
+    /// Keep `level` Mana Stones of a class. Nothing is sent: no server keeps a count for them.
+    SetManaStoneWanted {
+        wcid: u32,
+        level: i32,
+    },
     /// Fill the component list for a category and maximum price -- the "buy the components I
     /// am short of" helper. `category` is `None` for the client's
     /// undefined spell-component category, which means every category; `max_price` of 0 is no

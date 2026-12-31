@@ -1521,6 +1521,8 @@ impl World {
     /// The `(INVALID_DID, -1)` pair is a **sentinel**: it is the only place a negative level goes
     /// on the wire, and it bypasses the desired-level setter's `level < 0` rejection by not calling
     /// it at all. `INVALID_DID` is 0.
+    ///
+    /// The wanted Mana Stones, which the server never had, are cleared with them.
     pub fn clear_desired_components(&mut self, req: &mut dyn RequestSink) {
         req.send(Request::SetDesiredComponentLevel(
             pyreal_protocol::combat::ComponentLevelRequest {
@@ -1529,6 +1531,7 @@ impl World {
             },
         ));
         self.player_system.clear_desired_comps();
+        self.player_system.mana_stones_wanted.clear();
     }
 
     /// The client's drain of its pending-components list, as a

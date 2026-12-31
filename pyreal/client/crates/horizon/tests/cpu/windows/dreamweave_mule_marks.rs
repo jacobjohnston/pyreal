@@ -853,3 +853,210 @@ fn draw_a_marked_mule_for_a_person_to_look_at() {
     picture(&h, WindowId::DreamWeave, "mule-marks-page.png");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const STATUS: &str = "This item cannot be activated.\n\n";
+/// A pair of boots' spells, as one login and the next list them.
+const SPELLS: &str = "Armor Level: 90\n\nSpells: Bane, Ward\n\nSpellcraft: 200.\n\nSpell Descriptions:\n~ Bane: Protects.\n~ Ward: Wards.";
+const TURNED: &str = "Armor Level: 90\n\nSpells: Ward, Bane\n\nSpellcraft: 200.\n\nSpell Descriptions:\n~ Ward: Wards.\n~ Bane: Protects.";
+const OTHERS: &str = "Armor Level: 90\n\nSpells: Bane, Wall\n\nSpellcraft: 200.\n\nSpell Descriptions:\n~ Bane: Protects.\n~ Wall: Walls.";
+const CAST_ON: &str = "\n\nEnchantments:\n\n~ Impenetrability: Hardens.";
+
+/// The mule holding boots at each of `rows`' ids, saying what each says.
+fn boots(state: &GameState, rows: &[(u32, &str)]) -> GameState {
+    let rows: Vec<Held> = rows
+        .iter()
+        .map(|(id, says)| {
+            let says: &'static str = Box::leak((*says).to_owned().into_boxed_str());
+            held(*id, 7897, "Steel Toe Boots", 1, says)
+        })
+        .collect();
+    vault(state, "Larkbow", &rows, true)
+}
+
+/// The boots the mule holds, and those of them marked Junk.
+type Visit<'a> = (&'a [(u32, &'a str)], &'a [u32]);
+
+/// Each of `visits` in a login of its own, with the marks it must show.
+fn logins(dir: &Path, visits: &[Visit<'_>]) {
+    for (n, (rows, want)) in visits.iter().enumerate() {
+        let mut h = harness(dir);
+        let state = on("Larkbow", WALL + 3600 * n as u64);
+        run(&mut h, &state, 2);
+        run(&mut h, &boots(&state, rows), HOLD);
+        let shown: Vec<u32> = rows.iter().map(|r| r.0).filter(|r| junk(&h, *r)).collect();
+        assert_eq!(shown, *want, "login {n}");
+        let mut gone = state.clone();
+        gone.in_world = false;
+        run(&mut h, &gone, 2);
+    }
+}
+
+#[test]
+fn a_mark_stays_when_the_spells_come_in_another_order_or_a_passing_line_comes_or_goes() {
+    for (name, then) in [
+        ("turned", TURNED.to_owned()),
+        ("status", format!("{STATUS}{SPELLS}")),
+        ("buffed", format!("{SPELLS}{CAST_ON}")),
+    ] {
+        let dir = folder(name);
+        write(&dir, BOOTS_LINE);
+        let (new, newest) = (BOOTS + 0x100, BOOTS + 0x200);
+        logins(
+            &dir,
+            &[
+                (&[(BOOTS, SPELLS), (OTHER_BOOTS, OTHERS)], &[BOOTS]),
+                (&[(new, OTHERS), (new + 1, &then)], &[new + 1]),
+                (&[(newest, SPELLS), (newest + 1, OTHERS)], &[newest]),
+                // Under the same id too.
+                (&[(newest, &then), (newest + 1, OTHERS)], &[newest]),
+            ],
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_buff_that_changes_the_armor_level_leaves_the_mark_on() {
+    let dir = folder("raised");
+    write(&dir, BOOTS_LINE);
+    let raised = format!("{}{CAST_ON}", SPELLS.replace("90", "310"));
+    logins(
+        &dir,
+        &[
+            (&[(BOOTS, &raised)], &[BOOTS]),
+            (&[(BOOTS, SPELLS)], &[BOOTS]),
+            (&[(BOOTS, &raised)], &[BOOTS]),
+            (&[(BOOTS + 0x100, TURNED)], &[BOOTS + 0x100]),
+        ],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_id_used_again_for_another_item_does_not_take_the_mark_along() {
+    let dir = folder("reused");
+    write(&dir, BOOTS_LINE);
+    let moved = BOOTS + 0x100;
+    logins(
+        &dir,
+        &[
+            (&[(BOOTS, SPELLS)], &[BOOTS]),
+            (&[(BOOTS, OTHERS), (moved, TURNED)], &[moved]),
+            (&[(BOOTS, OTHERS)], &[]),
+            (&[(moved + 1, SPELLS)], &[moved + 1]),
+        ],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_new_mark_on_an_id_used_again_counts() {
+    // By a press, and by a tool that writes another line for the id.
+    for tool in [false, true] {
+        let dir = folder(if tool { "reused-tool" } else { "reused-press" });
+        write(&dir, BOOTS_LINE);
+        logins(&dir, &[(&[(BOOTS, SPELLS)], &[BOOTS])]);
+        let mut h = harness(&dir);
+        let state = on("Larkbow", WALL + 3600);
+        run(&mut h, &state, 2);
+        let mut open = boots(&state, &[(BOOTS, OTHERS)]);
+        run(&mut h, &open, HOLD);
+        assert_eq!(mule_mark(&h, BOOTS), None);
+        if tool {
+            write(&dir, &format!("{BOOTS_LINE}{BOOTS_LINE}"));
+            open.wall += 2;
+        } else {
+            let can = mark_buttons(&h)[1];
+            press(&mut h, &selecting(&open, BOOTS), can);
+            assert_eq!(the_file(&dir), BOOTS_LINE);
+        }
+        run(&mut h, &open, HOLD);
+        assert!(junk(&h, BOOTS), "tool: {tool}");
+        let mut gone = state.clone();
+        gone.in_world = false;
+        run(&mut h, &gone, 2);
+        logins(
+            &dir,
+            &[(
+                &[(BOOTS + 0x100, OTHERS), (BOOTS + 0x101, SPELLS)],
+                &[BOOTS + 0x100],
+            )],
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn marks_kept_by_an_older_pyreal_last_through_the_update() {
+    use pyreal_horizon::ui::panels::dreamweave::mule::Detail;
+    use pyreal_horizon::ui::panels::dreamweave::mule_marks::old_look;
+    let dir = folder("updated");
+    // The marked boots are on the mule under their id, and under a newer one than the line's.
+    let lines = format!("{BOOTS_LINE}junk 80000050 7897 Steel Toe Boots\n");
+    write(&dir, &lines);
+    let said = format!("{STATUS}{SPELLS}");
+    logins(
+        &dir,
+        &[(&[(BOOTS, &said), (OTHER_BOOTS, OTHERS)], &[BOOTS])],
+    );
+    let path = dir.join(mule_file_name(ADDRESS, ACCOUNT));
+    let own = std::fs::read_to_string(&path).unwrap();
+    let mut own: serde_json::Value = serde_json::from_str(&own).unwrap();
+    let number = |id: u32| {
+        let kept = own["details"][id.to_string()].clone();
+        old_look(&serde_json::from_value::<Detail>(kept).unwrap())
+    };
+    // As 0.6.3 wrote it: the numbers under `marked` alone.
+    let marked = serde_json::json!({
+        BOOTS.to_string(): number(BOOTS),
+        0x8000_0050_u32.to_string(): number(OTHER_BOOTS),
+    });
+    let file = own.as_object_mut().unwrap();
+    assert!(file.remove("looks").is_some());
+    file.insert("marked".into(), marked);
+    std::fs::write(&path, own.to_string()).unwrap();
+    // The first visit after the update has new ids and another order of spells.
+    let new = BOOTS + 0x100;
+    logins(
+        &dir,
+        &[
+            (&[(new, TURNED), (new + 1, OTHERS)], &[new, new + 1]),
+            (&[(new, TURNED), (new + 1, OTHERS)], &[new, new + 1]),
+        ],
+    );
+    let own = std::fs::read_to_string(&path).unwrap();
+    let own: serde_json::Value = serde_json::from_str(&own).unwrap();
+    assert!(own.get("marked").is_none(), "no old numbers left");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_old_number_with_no_assessment_left_is_still_compared() {
+    use pyreal_horizon::ui::panels::dreamweave::mule::Detail;
+    use pyreal_horizon::ui::panels::dreamweave::mule_marks::old_look;
+    let dir = folder("updated-late");
+    write(&dir, BOOTS_LINE);
+    logins(&dir, &[(&[(BOOTS, SPELLS)], &[BOOTS])]);
+    let path = dir.join(mule_file_name(ADDRESS, ACCOUNT));
+    let own = std::fs::read_to_string(&path).unwrap();
+    let mut own: serde_json::Value = serde_json::from_str(&own).unwrap();
+    let kept: Detail = serde_json::from_value(own["details"][BOOTS.to_string()].clone()).unwrap();
+    let file = own.as_object_mut().unwrap();
+    file.remove("looks");
+    file.insert("details".into(), serde_json::json!({}));
+    file.insert("items".into(), serde_json::json!([]));
+    file.insert(
+        "marked".into(),
+        serde_json::json!({ BOOTS.to_string(): old_look(&kept) }),
+    );
+    std::fs::write(&path, own.to_string()).unwrap();
+    let new = BOOTS + 0x100;
+    logins(
+        &dir,
+        &[
+            (&[(new, OTHERS), (new + 1, SPELLS)], &[new + 1]),
+            (&[(new + 2, TURNED)], &[new + 2]),
+        ],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

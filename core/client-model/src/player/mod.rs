@@ -125,6 +125,9 @@ pub struct PlayerSystem {
     pub spell_filters: u32,
     /// `desired_comps_` — component `DataID` → the quantity the player wants kept in stock.
     pub desired_comps: BTreeMap<u32, i32>,
+    /// How many of each Mana Stone class the player wants kept. Never sent: a server takes a
+    /// count for spell components alone.
+    pub(crate) mana_stones_wanted: BTreeMap<u32, i32>,
     pub timestamp_format: Option<String>,
     /// The dirty flag and the time of the first un-saved change.
     dirty_since: Option<ServerTime>,
@@ -155,6 +158,7 @@ impl PlayerSystem {
             spell_tabs: vec![Vec::new(); SPELL_TABS],
             spell_filters: DEFAULT_SPELL_FILTERS,
             desired_comps: BTreeMap::new(),
+            mana_stones_wanted: BTreeMap::new(),
             timestamp_format: None,
             dirty_since: None,
             teleport_in_progress: false,
@@ -196,6 +200,8 @@ impl PlayerSystem {
             .as_ref()
             .map(|h| h.entries.iter().copied().collect())
             .unwrap_or_default();
+        // The front end gives them back once it sees this description.
+        self.mana_stones_wanted.clear();
         self.timestamp_format.clone_from(&m.timestamp_format);
         // Clear the dirty flag and the first-dirtied time.
         self.dirty_since = None;

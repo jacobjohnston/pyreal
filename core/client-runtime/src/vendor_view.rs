@@ -154,11 +154,11 @@ pub fn shop(w: &pyreal_client_model::World) -> ShopView {
         buys_magic: s.profile.magic != 0,
         // Filled where the spell table and skills are: `HudView::shop`.
         sells_scrolls: false,
-        // A class the spell-component table knows: what `/fillcomps` can buy here.
-        sells_components: s
-            .stock
-            .iter()
-            .any(|p| w.magic.catalogue.wcid_to_scid(p.pwd.wcid) != 0),
+        // A class the spell-component table knows, or a Mana Stone: what `/fillcomps` can buy.
+        sells_components: s.stock.iter().any(|p| {
+            p.pwd.obj_type & pyreal_rules::weenie::item_type::MANASTONE != 0
+                || w.magic.catalogue.wcid_to_scid(p.pwd.wcid) != 0
+        }),
         new_spells: Vec::new(),
     }
 }
@@ -323,6 +323,26 @@ mod tests {
         let v = shop(&world);
         assert_eq!(v.buy_max_value, None);
         assert!(!v.buys_magic);
+    }
+
+    #[test]
+    fn a_vendor_of_mana_stones_alone_offers_the_component_fill() {
+        let mut world = World::new();
+        world.shop.vendor_id = Some(ObjectId(1));
+        let mut sells = |obj_type| {
+            world.shop.stock = vec![ItemProfile {
+                iid: ObjectId(2),
+                amount: -1,
+                pwd: PublicWeenieDesc {
+                    wcid: 2435,
+                    obj_type,
+                    ..Default::default()
+                },
+            }];
+            shop(&world).sells_components
+        };
+        assert!(sells(pyreal_rules::weenie::item_type::MANASTONE));
+        assert!(!sells(pyreal_rules::weenie::item_type::GEM));
     }
 
     #[test]

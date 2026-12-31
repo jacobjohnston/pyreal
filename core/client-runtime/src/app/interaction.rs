@@ -294,6 +294,25 @@ impl<S: Shell> App<S> {
                 pyreal_client_contract::feedback::Feedback::LOCAL,
             );
         }
+        // `@sense` goes to the interface, which keeps the Sense list, as `@way` does.
+        for (name, window) in self.interaction.take_sense_commands() {
+            use pyreal_client_model::chat::text_type;
+            let (answer, ty) = match shell.sense_command(&name) {
+                Some(answer) if answer.is_empty() => continue,
+                Some(answer) => (answer, text_type::DEFAULT),
+                None => (
+                    "Sense needs the interface.".to_owned(),
+                    text_type::LOCAL_ERROR,
+                ),
+            };
+            self.objects.world.scroll.add_feedback_to_scroll(
+                &answer,
+                ty,
+                true,
+                window,
+                pyreal_client_contract::feedback::Feedback::LOCAL,
+            );
+        }
         // The report and the performance capture describe what this client draws, and answer
         // in the window they were typed in. Nothing is sent.
         self.report_use_time(shell);

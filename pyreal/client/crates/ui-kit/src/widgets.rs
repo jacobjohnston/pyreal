@@ -55,6 +55,12 @@ impl Ctx<'_> {
         }
         over
     }
+
+    /// Ask for a tooltip near the pointer, drawn once everything else is ([`asked_tooltip`]):
+    /// what a control under it shows, whatever clip it is drawn in. The last asked for shows.
+    pub fn tip(&mut self, title: impl Into<String>, lines: Vec<String>) {
+        self.input.tip = Some((title.into(), lines));
+    }
 }
 
 /// How much of the window behind the frame shows through the interface's own window fill.
@@ -2050,6 +2056,14 @@ pub fn tooltip(p: &mut Painter<'_>, ctx: &Ctx<'_>, title: &str, lines: &[String]
     tooltip_coloured(p, ctx, title, lines, &[]);
 }
 
+/// The tooltip a control asked for this frame ([`Ctx::tip`]), if one did: drawn after everything
+/// it stands over, with no clip in force.
+pub fn asked_tooltip(p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
+    if let Some((title, lines)) = ctx.input.tip.take() {
+        tooltip(p, ctx, &title, &lines);
+    }
+}
+
 /// A [`tooltip`] whose line `i` is drawn in `colours[i]`; a missing or clear colour keeps the
 /// tooltip's own.
 pub fn tooltip_coloured(
@@ -2636,7 +2650,7 @@ impl crate::number::Face for KitNumber<'_, '_, '_> {
         let pressed = over && self.ctx.input.down[0];
         step_box(self.p, b, !plus, true, usable, over, pressed);
         if let Some(t) = tip.filter(|_| over) {
-            tooltip(self.p, self.ctx, t, &[]);
+            self.ctx.tip(t, Vec::new());
         }
         over && self.ctx.input.clicked(&b)
     }
@@ -3877,7 +3891,7 @@ pub fn filter_box(
         };
         clear_mark(p, at, colour);
         if clear.over {
-            tooltip(p, ctx, CLEAR_TIP.0, &[CLEAR_TIP.1.to_owned()]);
+            ctx.tip(CLEAR_TIP.0, vec![CLEAR_TIP.1.to_owned()]);
         }
     }
     entered
@@ -4124,7 +4138,7 @@ fn text_box_shown(
         p.text_in(&style, area, Align::Left, &shown);
         p.list.pop_clip();
         if shown != full && ctx.input.hover(&r) {
-            tooltip(p, ctx, &full, &[]);
+            ctx.tip(full, Vec::new());
         }
         return false;
     }
@@ -4375,6 +4389,46 @@ mod tests {
             .map(|q| q.dst)
             .collect();
         (submitted, flat)
+    }
+
+    /// A control in a clipped list asks for its tooltip and draws none of it there; it is drawn
+    /// with no clip once asked for, and once only.
+    #[test]
+    fn a_control_s_tooltip_waits_for_what_is_drawn_after_it() {
+        let art = Art::empty();
+        let colours = crate::colours::Colours::default();
+        let mut list = DrawList::default();
+        let mut p = Painter {
+            list: &mut list,
+            art: &art,
+            scale: 1.0,
+            screen: (800.0, 600.0),
+            fade: 1.0,
+        };
+        let mut input = InputFrame {
+            mouse: (200.0, 22.0),
+            ..InputFrame::default()
+        };
+        let mut ctx = Ctx {
+            time: 0.0,
+            dt: 1.0 / 60.0,
+            input: &mut input,
+            colours: &colours,
+            hot: false,
+        };
+        let r = Rect::new(10.0, 10.0, 200.0, 24.0);
+        p.list.push_clip(r);
+        filter_box(&mut p, &mut ctx, r, &mut "mana".into(), &mut 0, 7, "Search");
+        p.list.pop_clip();
+        let asked = ctx.input.tip.as_ref().map(|(t, _)| t.as_str());
+        assert_eq!(asked, Some(CLEAR_TIP.0));
+        let before = p.list.quads.len();
+        asked_tooltip(&mut p, &mut ctx);
+        let tip = &p.list.quads[before..];
+        assert!(!tip.is_empty() && tip.iter().all(|q| q.clip.is_none()));
+        let after = p.list.quads.len();
+        asked_tooltip(&mut p, &mut ctx);
+        assert_eq!(p.list.quads.len(), after, "drawn once");
     }
 
     /// One frame of a combo box at (10, 10, 200, 24), its list `open`, with no art behind it.

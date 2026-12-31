@@ -25,6 +25,7 @@ pub enum Group {
     Camera,
     Combat,
     Selection,
+    Items,
     Panels,
     Chat,
     Shortcuts,
@@ -45,14 +46,12 @@ pub mod why {
     pub const REPEAT_MESSAGE: &str = "Press Up or Down in chat to recall previous messages.";
 }
 
-/// The actions with no place in the interface, which its key page leaves out: the floor view
-/// and the alternate camera its own camera has no use for, the windows and panels it does not
-/// have or opens from elsewhere, the retired interfaces' own switches, and the keys it does
+/// The actions with no place in the interface, which its key page leaves out: the windows and
+/// panels it does not have or opens from elsewhere, the retired interfaces' own switches, and the keys it does
 /// without (holding a sidestep, switching the chat line, making a shortcut, ending the session).
 /// The alternate camera's own map and the character options are left out whole.
 pub const HIDDEN: &[&str] = &[
     "MovementHoldSidestep",
-    "CameraActivateAlternateMode",
     "ToggleFellowshipPanel",
     "ToggleSpellManagementPanel",
     "ToggleSpellComponentsPanel",
@@ -70,7 +69,6 @@ pub const HIDDEN: &[&str] = &[
     "ToggleChatEntry",
     "CreateShortcut",
     "LOGOUT",
-    "CameraViewLookDown",
     "ToggleAbusePanel",
     "TogglePositiveEffectsPanel",
     "ToggleNegativeEffectsPanel",
@@ -146,6 +144,7 @@ impl Row {
             "ToggleJournalPanel" | "TogglePageListPanel" => Needs::Journal,
             "ToggleContractsPanel" => Needs::Contracts,
             "ToggleTradePanel" => Needs::Trade,
+            "ItemSalvage" => Needs::Tinkering,
             "ToggleSpellResearchPanel" => Needs::SpellResearch,
             "CombatPrevSpellTab"
             | "CombatNextSpellTab"
@@ -391,6 +390,13 @@ pub const ROWS: &[Row] = &[
     row(M::OWN, "MarkJunk", G::Selection, "Mark as Junk"),
     row(M::OWN, "TidyPack", G::Selection, "Tidy Pack"),
     row(M::OWN, "PickForPlugins", G::Selection, "Pick for Plugins"),
+    row(M::OWN, "ItemSell", G::Items, "Sell"),
+    row(M::OWN, "ItemSalvage", G::Items, "Salvage"),
+    row(M::OWN, "ItemEquip", G::Items, "Equip or Unequip"),
+    row(M::OWN, "ItemTakeOrPut", G::Items, "Take or Put in Chest"),
+    row(M::OWN, "ItemSortInto", G::Items, "Sort Into Pack"),
+    row(M::OWN, "ItemCountOnScreen", G::Items, "Count on Screen"),
+    row(M::OWN, "ItemPasteToChat", G::Items, "Paste to Chat"),
     row(M::ITEM_SELECTION, "SelectionSplitStack", G::Selection, "Split Selected"),
     row(M::ITEM_SELECTION, "SelectionPreviousSelection", G::Selection, "Previous Selection"),
     row(M::ITEM_SELECTION, "SelectionClosestCompassItem", G::Selection, "Closest Compass Item"),
@@ -664,7 +670,7 @@ mod era_tests {
             f(&mut features);
             features
         };
-        let flags: [(&str, EraFeatures); 18] = [
+        let flags: [(&str, EraFeatures); 19] = [
             (
                 "PlayerOption_FellowshipShareLoot",
                 without(|f| f.fellowship_share_loot = false),
@@ -681,6 +687,7 @@ mod era_tests {
             ("ToggleCharacterTitlePanel", without(|f| f.titles = false)),
             ("ToggleContractsPanel", without(|f| f.contracts = false)),
             ("ToggleTradePanel", without(|f| f.trade = false)),
+            ("ItemSalvage", without(|f| f.tinkering = false)),
             (
                 "PlayerOption_HearGeneralChat",
                 without(|f| f.global_chat_rooms = false),
@@ -766,7 +773,8 @@ mod tests {
                 .any(Row::shown)
         };
         assert!(shown("CameraViewDefault"));
-        assert!(!shown("CameraViewLookDown"));
+        assert!(shown("CameraViewLookDown"));
+        assert!(shown("CameraActivateAlternateMode"));
         assert!(shown("CameraViewMapMode"));
         assert!(shown("CameraViewFirstPerson"));
         assert!(shown("CameraMoveToward"));
@@ -779,7 +787,8 @@ mod tests {
     }
 
     #[test]
-    fn the_page_leaves_out_the_alternate_camera_the_character_options_and_the_dropped_keys() {
+    fn the_page_leaves_out_the_alternate_camera_s_own_keys_the_character_options_and_the_dropped_keys(
+    ) {
         let page: Vec<(InputMapId, &str)> = ROWS
             .iter()
             .filter(|r| r.shown())
@@ -789,7 +798,6 @@ mod tests {
         assert!(!page.iter().any(|(m, _)| *m == map::CHARACTER_OPTIONS));
         for name in [
             "MovementHoldSidestep",
-            "CameraActivateAlternateMode",
             "ToggleFriendsPanel",
             "ToggleChatEntry",
             "CreateShortcut",
@@ -832,7 +840,7 @@ mod tests {
             );
             assert!(!r.label.is_empty(), "{}", r.action_name);
         }
-        assert_eq!(ROWS.len(), 375);
+        assert_eq!(ROWS.len(), 382);
     }
 
     #[test]

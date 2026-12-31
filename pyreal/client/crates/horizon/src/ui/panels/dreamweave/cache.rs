@@ -112,6 +112,9 @@ pub struct SavedMule {
     pub details: BTreeMap<u32, mule::Detail>,
     /// What tells each item marked in [`super::mule_marks`] again, by the id in its file.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub looks: BTreeMap<u32, mule_marks::Seen>,
+    /// The same as Pyreal wrote it before 0.6.4, for those not assessed since.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub marked: BTreeMap<u32, u64>,
 }
 
@@ -267,7 +270,8 @@ impl DreamWeave {
             status_seen: m.status_seen,
             duels: m.duels,
             details: m.details.clone(),
-            marked: m.marks.looks.clone(),
+            looks: m.marks.looks.clone(),
+            marked: m.marks.old.clone(),
         }
     }
 
@@ -287,7 +291,8 @@ impl DreamWeave {
         m.status_seen = s.status_seen;
         m.duels = s.duels;
         m.details = s.details;
-        m.marks.looks = s.marked;
+        m.marks.looks = s.looks;
+        m.marks.old = s.marked;
     }
 
     /// The mule as the character's backup keeps it.
@@ -311,6 +316,7 @@ impl DreamWeave {
         mule.saved_at = self.cache.mule_saved_at;
         // The backup has the items' assessments whole.
         mule.details.clear();
+        mule.looks.clear();
         mule.marked.clear();
         mule.duels = None;
         Some(self.backup_part(&mule))
@@ -381,7 +387,8 @@ impl DreamWeave {
         }
         let looks = std::mem::take(&mut self.mule.marks.looks);
         let marks_path = dir.map(|d| d.join(mule_marks::file_name(address, &owner)));
-        self.mule.marks.load(marks_path, looks);
+        let old = std::mem::take(&mut self.mule.marks.old);
+        self.mule.marks.load(marks_path, looks, old);
         self.mule.settle_marks();
         self.cache.mule_path = mule_path;
         self.cache.character = name.to_owned();

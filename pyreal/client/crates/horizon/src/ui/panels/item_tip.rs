@@ -433,6 +433,18 @@ impl Windows {
         }
     }
 
+    /// Where a treasure map leads, on the server whose maps say so, as the panel's last line.
+    fn add_treasure(&self, state: &GameState, panel: &mut DetailPanel) {
+        let details = appraisals::known(state, panel.id).map(|a| &a.detail);
+        let line = details.and_then(|d| self.treasure_line(d));
+        if let Some((line, _)) = line.filter(|_| panel.state == DetailState::Ready) {
+            if !panel.lines.is_empty() {
+                panel.lines.push((String::new(), 0));
+            }
+            panel.lines.push((line, 0));
+        }
+    }
+
     /// What the item is good for and who takes it, as the panel's last lines, a blank one before
     /// each.
     fn add_notes(&self, panel: &mut DetailPanel) {
@@ -548,6 +560,7 @@ impl Windows {
         panels.insert(0, first);
         for panel in &mut panels {
             self.mark_mods(state, panel);
+            self.add_treasure(state, panel);
             self.add_notes(panel);
         }
         if !self.rarity_colours {

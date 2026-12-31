@@ -9,7 +9,7 @@
 //!
 //! A session is on DreamWeave when Pyreal's list of known servers names its host or its world
 //! ([`GameState::server_id`]). The character panel's experience past level 275 is
-//! [`xp::past_table`], applied as the game state is taken.
+//! the server's own chart ([`GameState::server_facts`]), applied as the game state is taken.
 
 pub mod abilities;
 pub mod bank;
@@ -28,7 +28,6 @@ pub mod pins;
 pub mod quests;
 pub mod server;
 pub mod web;
-pub mod xp;
 pub mod xp_bonus;
 
 use pyreal_client_model::server_feed::quest_givers::QuestMark;
@@ -398,6 +397,8 @@ impl DreamWeave {
             };
             if !self.who.is_empty() {
                 self.load_cache(dir, &state.address, &state.name, &state.account);
+                self.quests.kill_tasks.hidden =
+                    kill_tasks::hidden::Hidden::load(dir, &state.address, &state.name);
             }
         } else if !self.who.is_empty() {
             self.keep(state.wall, false);

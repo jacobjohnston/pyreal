@@ -770,6 +770,7 @@ fn the_handler_names_with_no_arm_are_exactly_these() {
         H::PerfCapture,
         H::Waypoint,
         H::Travel,
+        H::Sense,
         H::Sepaku,
     ];
 

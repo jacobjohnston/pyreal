@@ -97,6 +97,8 @@ pub enum CommandHandler {
     Saveautoui,
     Saveui,
     Say,
+    /// This client's own command that adds a name to Sense, not retail's.
+    Sense,
     Society,
     Speaker,
     Squelch,
@@ -863,6 +865,11 @@ pub const PYREAL_COMMANDS: &[CommandEntry] = &[
         handler: Some(CommandHandler::Travel),
         help: None,
     },
+    CommandEntry {
+        name: "sense",
+        handler: Some(CommandHandler::Sense),
+        help: Some("help_sense"),
+    },
 ];
 
 /// The names the Turbine-chat startup removes before re-adding, so the Turbine-chat entry wins.
@@ -982,5 +989,7 @@ pub const HELP_TEXTS: &[(&str, &[&str], &[&str])] = &[
     ("help_way", &["@way - Show the waypoint the radar points to.\n"], &["@way - Show the waypoint the radar points to.\n@way <place> <name> - Set a waypoint at a place such as 41.6N 33.9E. The name is optional.\n@way here <name> - Set a waypoint where you stand.\n@way target <name> - Set a waypoint where the selected creature, person or thing stands. It takes the selection's name unless you give one.\n@way clear - Clear the waypoint.\n@wp is a shorter way to type it.\nA waypoint can also be set by double clicking the map or from a page of the Journal's Notebook.\n"]),
     // This client's own command's help, not one of retail's.
     ("help_wp", &["@wp - Set a waypoint where you stand.\n"], &["@wp - Set a waypoint where you stand.\n@wp here <name> - Set a waypoint where you stand, with a name.\n@wp target <name> - Set a waypoint where the selected creature, person or thing stands. It takes the selection's name unless you give one.\n@wp <place> <name> - Set a waypoint at a place such as 41.6N 33.9E. The name is optional.\n@wp show - Say where the waypoint is.\n@wp clear - Clear the waypoint.\n"]),
+    // This client's own command's help, not one of retail's.
+    ("help_sense", &["@sense <name> - Add a name to your Sense list.\n"], &["@sense <name> - Add a name to your Sense list, such as @sense Olthoi Queen. Part of a name works too. A name you switched off is switched on again.\n@sense - Open the Journal's Sense tab, where you can switch names off or remove them.\n"]),
     ("help_version", &["@version - Display the current client version.\n"], &["@version - Display the current client version.\n"]),
 ];

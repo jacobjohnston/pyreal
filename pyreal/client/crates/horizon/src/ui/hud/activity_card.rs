@@ -49,6 +49,10 @@ const TASKS_TIP: [&str; 2] = [
     "To bring them back sooner, open the DreamWeave window's Quests page and choose Show on Activity Card under Kill Tasks.",
 ];
 
+/// The second line of a kill task's tooltip.
+const HIDE_TASK_TIP: &str =
+    "Right-click to hide this one until you take it again. To show it sooner, choose Show next to it there.";
+
 /// What the card drew this frame.
 #[derive(Debug, Default)]
 pub struct Drawn {
@@ -184,6 +188,7 @@ impl Hud {
                 tip = Some((section.title.clone(), says));
             }
             let mut y = top + CARD_HEAD * k;
+            let mut hide = None;
             if let Some(about) = &section.about {
                 let line = p.fit(&text, about, inner);
                 let at = Rect::new(r.x + 12.0 * k, y, inner, ABOUT * k);
@@ -292,12 +297,19 @@ impl Hud {
                     whole.h += BAR * k;
                 }
                 if ctx.over(&whole) {
-                    tip = Some((row.name.clone(), vec![row.tip.to_owned()]));
+                    let mut says = vec![row.tip.to_owned()];
+                    says.extend(row.task.as_ref().map(|_| HIDE_TASK_TIP.to_owned()));
+                    tip = Some((row.name.clone(), says));
+                }
+                if row.task.is_some() && ctx.input.right_clicked(&whole) {
+                    hide.clone_from(&row.task);
                 }
             }
-            // A right click puts the event's section away until the next event, and the kill
-            // tasks' until another is taken.
-            if ctx.input.right_clicked(&band) {
+            // A right click on a kill task's row hides that task. Elsewhere it puts the event's
+            // section away until the next event, and the kill tasks' until another is taken.
+            if let Some(id) = hide {
+                windows.dreamweave.quests.kill_tasks.set_hidden(&id, true);
+            } else if ctx.input.right_clicked(&band) {
                 match &mut self.activity.event {
                     Some(e) if event => e.hidden = true,
                     _ if tasks => windows.dreamweave.quests.kill_tasks.put_away = true,

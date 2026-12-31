@@ -84,6 +84,11 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::Camp => "camp",
         WindowId::Crafting => "crafting",
         WindowId::TradeShop => "trade-shop",
+        WindowId::RynthSort => "rynth-sort",
+        WindowId::RynthVision => "rynth-vision",
+        WindowId::RynthOracle => "rynth-oracle",
+        WindowId::QuestTimers => "quest-timers",
+        WindowId::VoidTimers => "void-timers",
         WindowId::FindFeature => "find-feature",
         WindowId::GlobalInventory => "global-inventory",
         WindowId::Translate => "translate",
@@ -91,6 +96,7 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::MetaRule => "meta-rule",
         WindowId::Lua => "lua",
         WindowId::DreamWeave => "dreamweave",
+        WindowId::Server => "server",
         WindowId::RynthAi => "rynthai",
         WindowId::Layout | WindowId::Plugin(_) => return None,
     })
@@ -128,6 +134,10 @@ pub(super) const fn reopens(id: WindowId) -> bool {
             | WindowId::Camp
             | WindowId::Crafting
             | WindowId::TradeShop
+            | WindowId::RynthSort
+            | WindowId::RynthVision
+            | WindowId::RynthOracle
+            | WindowId::QuestTimers
             | WindowId::FindFeature
             | WindowId::GlobalInventory
             | WindowId::Translate
@@ -455,9 +465,11 @@ impl Windows {
         self.item_boxes(p, ctx, state, out);
         if !self.draw_hover_details(p, ctx, state, out) {
             if let Some((title, lines)) = &self.tip {
+                ctx.input.tip = None;
                 kit::tooltip(p, ctx, title, lines);
             }
         }
+        kit::asked_tooltip(p, ctx);
         if win.closed {
             self.close(id);
         }

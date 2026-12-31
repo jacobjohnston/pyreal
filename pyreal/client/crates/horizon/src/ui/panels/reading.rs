@@ -10,6 +10,7 @@
 
 use crate::art::AcArt as _;
 use pyreal_client_contract::panels::salvage::SalvageAction;
+use pyreal_client_contract::view::PlayerOption;
 use pyreal_client_contract::UiRequest;
 
 use super::{component_watch, item_counts, WindowId, Windows};
@@ -286,11 +287,12 @@ impl Windows {
         // The instruction, broken to the window's width.
         let lh = p.line_height(&dim);
         let mut y = body.y;
-        for line in p.wrap(
-            &dim,
-            "Drag the items to salvage here. A click takes one back.",
-            body.w - 16.0 * k,
-        ) {
+        let words = if state.option(PlayerOption::SalvageMultiple) {
+            "Drag items of any material here to salvage them. A click takes one back."
+        } else {
+            "Drag items of one material here to salvage them. A click takes one back."
+        };
+        for line in p.wrap(&dim, words, body.w - 16.0 * k) {
             p.text(&dim, body.x + 8.0 * k, y, &line);
             y += lh;
         }
@@ -364,7 +366,8 @@ impl Windows {
     /// (set when the box lets the keyboard go, Escape dropping it) or stepped with the arrows
     /// beside it (by ten with Shift). The world's components are listed, at 0 for none carried;
     /// with the Show All Components box clear, only those with a warning or a wanted count. The
-    /// box is ticked while no component has either.
+    /// box is ticked while no component has either. The Mana Stones follow under their own
+    /// heading, in the same columns.
     pub(super) fn components(
         &mut self,
         p: &mut Painter<'_>,
@@ -401,7 +404,10 @@ impl Windows {
         let any_tracked = whole
             .iter()
             .flat_map(|c| c.rows.iter())
+            .chain(state.mana_stones.iter().map(|s| &s.row))
             .any(|r| component_watch::is_tracked(r, &self.component_watch))
+            // Mana Stone counts not yet given back to the game.
+            || self.component_watch.stones().next().is_some()
             // Counts Pyreal keeps for a 1999 world, before they are given back to the game.
             || state.wire_1999 && self.component_watch.wanted().next().is_some();
         let known = state.player_desc_serial.is_some();
@@ -431,8 +437,21 @@ impl Windows {
         } else {
             whole
         };
-        let rows: Vec<&pyreal_client_contract::view::ComponentRow> =
-            listed.iter().flat_map(|c| c.rows.iter()).collect();
+        let mut rows: Vec<Line<'_>> = listed
+            .iter()
+            .flat_map(|c| c.rows.iter())
+            .map(|r| Line::Counted(r, 0))
+            .collect();
+        let stones: Vec<Line<'_>> = state
+            .mana_stones
+            .iter()
+            .filter(|s| !tracked_only || component_watch::is_tracked(&s.row, &self.component_watch))
+            .map(|s| Line::Counted(&s.row, s.filled))
+            .collect();
+        if !stones.is_empty() {
+            rows.push(Line::Heading(MANA_STONES));
+            rows.extend(stones);
+        }
         let row_h = COMPONENT_ROW * k;
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * rows.len() as f32;
@@ -447,11 +466,21 @@ impl Windows {
             };
             p.text(&dim, area.x + 8.0 * k, area.y + 4.0 * k, empty);
         }
-        for (i, c) in rows.iter().enumerate() {
+        for (i, line) in rows.iter().enumerate() {
             let r = component_columns(body, k, bar, i, offset);
             if r.row.bottom() < area.y || r.row.y > area.bottom() {
                 continue;
             }
+            let (c, filled) = match line {
+                Line::Counted(c, filled) => (*c, *filled),
+                Line::Heading(text) => {
+                    let style = TextStyle::new(Family::Heading, 15.0, ctx.colours.heading())
+                        .edge(ctx.colours.edge());
+                    let at = Rect::new(r.row.x + 6.0 * k, r.row.y, r.row.w - 6.0 * k, r.row.h);
+                    p.text_in(&style, at, Align::Left, text);
+                    continue;
+                }
+            };
             // A component carried none of is drawn faint, its count 0.
             let none = c.owned <= 0;
             if let Some(icon) = c.icon.and_then(|d| p.art.ac_component(d.0)) {
@@ -465,12 +494,12 @@ impl Windows {
                     },
                 );
             }
-            p.text_in(
-                if none { &faint } else { &name },
-                r.name,
-                Align::Left,
-                &c.name,
-            );
+            let style = if none { &faint } else { &name };
+            let (shown, cut) = kit::end_ellipsis(p, style, &c.name, r.name.w);
+            p.text_in(style, r.name, Align::Left, &shown);
+            if cut && ctx.over_quiet(&area) && ctx.over_quiet(&r.name) {
+                self.tip = Some((c.name.clone(), Vec::new()));
+            }
             let warn = self.component_watch.warn_at(c.wcid);
             let carried = u32::try_from(c.owned.max(0)).unwrap_or(u32::MAX);
             let style = if warn > 0 && c.owned <= i64::from(warn) {
@@ -486,6 +515,9 @@ impl Windows {
                 Align::Right,
                 &item_counts::thousands(carried),
             );
+            if filled > 0 && ctx.over_quiet(&area) && ctx.over_quiet(&r.carried) {
+                self.tip = Some((c.name.clone(), vec![filled_line(filled, c.owned)]));
+            }
             // The warning: Pyreal's own, kept with the character.
             let range = kit::number::Range::new(0.0, MOST_WANTED.into(), 1.0);
             let id = component_field(c.wcid, true);
@@ -494,16 +526,13 @@ impl Windows {
             {
                 self.component_watch.set_warn(c.wcid, count(n));
             }
-            // Wanted: the game's, which its component buying fills to.
+            // Wanted: the game's, which its component buying fills to. A Mana Stone's is Pyreal's.
             let id = component_field(c.wcid, false);
             let wanted = c.desired.into();
             if let Some(n) =
                 kit::number_field_keyed(p, ctx, r.wanted_number, id, wanted, range, "", true)
             {
-                out.requests.push(UiRequest::SetDesiredComponentLevel {
-                    wcid: c.wcid,
-                    level: count(n),
-                });
+                out.requests.push(want(state, c.wcid, count(n)));
             }
         }
         p.list.pop_clip();
@@ -523,6 +552,7 @@ impl Windows {
             .chain(&state.components_in_world)
             .flat_map(|c| c.rows.iter())
             .chain(state.components_kept.iter().map(|(_, r)| r))
+            .chain(state.mana_stones.iter().map(|s| &s.row))
             .map(|r| (r.wcid, r.desired))
             .collect();
         for (wcid, desired) in rows {
@@ -537,11 +567,38 @@ impl Windows {
                 if warn {
                     self.component_watch.set_warn(wcid, n);
                 } else if n != desired {
-                    out.requests
-                        .push(UiRequest::SetDesiredComponentLevel { wcid, level: n });
+                    out.requests.push(want(state, wcid, n));
                 }
             }
         }
+    }
+}
+
+/// A line of the Components tab's list, each a row tall.
+enum Line<'a> {
+    Heading(&'static str),
+    /// A component or a Mana Stone, and how many of the stones carried are filled.
+    Counted(&'a pyreal_client_contract::view::ComponentRow, i64),
+}
+
+/// The heading over the Mana Stones, the game's name for them on a vendor's list.
+const MANA_STONES: &str = "Mana Stones";
+
+/// What asks the game to keep `level` of class `wcid`: a Mana Stone's count is never sent to the
+/// server, which takes one for spell components alone.
+fn want(state: &GameState, wcid: u32, level: i32) -> UiRequest {
+    if state.mana_stones.iter().any(|s| s.row.wcid == wcid) {
+        UiRequest::SetManaStoneWanted { wcid, level }
+    } else {
+        UiRequest::SetDesiredComponentLevel { wcid, level }
+    }
+}
+
+/// How many of the `owned` stones of a kind hold mana, for the tooltip on its carried count.
+fn filled_line(filled: i64, owned: i64) -> String {
+    match owned - filled {
+        0 => format!("{filled} filled."),
+        empty => format!("{filled} filled and {empty} empty."),
     }
 }
 
@@ -557,7 +614,7 @@ const WARN_TIP: &str = "When you carry this many or fewer, the component's pictu
 
 /// The Wanted label's tooltip.
 const WANTED_TIP: &str = "How many you want to keep. Fill Components at a shop that sells \
-     components puts what you lack on your shopping list.";
+     components or Mana Stones puts what you lack on your shopping list.";
 
 /// A component row's height, in layout units.
 const COMPONENT_ROW: f32 = 40.0;

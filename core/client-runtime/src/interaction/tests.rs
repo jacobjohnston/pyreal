@@ -2295,6 +2295,64 @@ fn a_line_sent_on_the_players_behalf_never_opens_a_file_it_names() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// On Hollowtide a plugin's lines wait for room, and what the player types or clicks never does.
+#[test]
+fn on_a_server_with_a_chat_limit_automation_waits_and_the_player_does_not() {
+    let said = |inter: &mut Interaction| -> Vec<String> {
+        let sent = inter.take_pending_requests();
+        sent.into_iter()
+            .filter_map(|r| match r {
+                Request::Talk(t) => Some(t.message),
+                _ => None,
+            })
+            .collect()
+    };
+    let behalf = |n: usize| UiRequest::ChatLineOnBehalf {
+        window: 0,
+        text: format!("@auto {n}"),
+    };
+    let mut game = pyreal_client_model::World::new();
+    // Anywhere else all of them go at once.
+    let mut inter = Interaction::new();
+    inter.queue_on_behalf((0..8).map(behalf).collect());
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert_eq!(said(&mut inter).len(), 8);
+
+    let mut inter = Interaction::new();
+    inter
+        .chat_pace
+        .follow(crate::known_servers::facts(Some("hollowtide")).chat);
+    inter.queue_on_behalf((0..5).map(behalf).collect());
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert_eq!(said(&mut inter), ["@auto 0", "@auto 1", "@auto 2"]);
+    // Ten typed lines, and one the interface sends for a click, all go in the same frame.
+    let mut lines: Vec<_> = (0..10)
+        .map(|n| UiRequest::ChatLine {
+            window: 0,
+            text: format!("@typed {n}"),
+        })
+        .collect();
+    lines.push(UiRequest::ChatLineOnBehalf {
+        window: 0,
+        text: "@clicked".into(),
+    });
+    inter.queue(Vec::new(), lines);
+    inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+    assert_eq!(said(&mut inter).len(), 11);
+    // The quest list is the server's own query, which it counts apart.
+    let log = UiRequest::ChatLineOnBehalf {
+        window: 0,
+        text: "@questlog".into(),
+    };
+    inter.queue_on_behalf(vec![log]);
+    inter.run_ui_requests(&mut game, false, ServerTime(3.0));
+    assert_eq!(said(&mut inter), ["@questlog"]);
+    inter.run_ui_requests(&mut game, false, ServerTime(12.5));
+    assert!(said(&mut inter).is_empty(), "the typed ones still count");
+    inter.run_ui_requests(&mut game, false, ServerTime(13.5));
+    assert_eq!(said(&mut inter), ["@auto 3", "@auto 4"], "nothing is lost");
+}
+
 #[test]
 fn a_typed_line_no_hook_claims_is_handed_to_the_hook_as_sent_and_a_line_on_behalf_is_not() {
     let mut game = pyreal_client_model::World::new();
@@ -2618,6 +2676,45 @@ fn typed_wp_and_way_are_answered_by_this_client_and_nothing_reaches_the_server()
         ]
     );
     assert_eq!(inter.stats.chat_commands_refused, 2);
+}
+
+#[test]
+fn typed_sense_is_answered_by_this_client_and_nothing_reaches_the_server() {
+    let mut game = pyreal_client_model::World::new();
+    let mut inter = Interaction::new();
+    let typed = [
+        (1, "/sense Olthoi Queen"),
+        (8, "@SENSE   drudge "),
+        (1, "/sense"),
+    ];
+    inter.queue(
+        Vec::new(),
+        typed
+            .iter()
+            .map(|(window, text)| UiRequest::ChatLine {
+                window: *window,
+                text: (*text).into(),
+            })
+            .collect(),
+    );
+    assert!(inter
+        .run_ui_requests(&mut game, false, ServerTime(1.0))
+        .is_empty());
+    assert_eq!(
+        inter.take_pending_requests(),
+        Vec::<Request>::new(),
+        "no line of @sense reaches the server"
+    );
+    assert_eq!(
+        inter.take_sense_commands(),
+        [
+            ("Olthoi Queen".to_owned(), 1),
+            ("drudge".to_owned(), 8),
+            (String::new(), 1),
+        ]
+    );
+    assert!(inter.take_sense_commands().is_empty());
+    assert!(game.scroll.drain().is_empty(), "the interface answers");
 }
 
 /// The server's walk to something the client asked to use (the player's or automation's request)
@@ -3223,4 +3320,86 @@ fn a_plugins_wield_of_a_second_ring_or_bracelet_goes_on_the_free_side() {
             );
         }
     }
+}
+
+/// The player with a gold ring, an iron helm in the pack and a sack of gold and iron things, the
+/// salvage window open; the character's Salvage Multiple option is `option_on`.
+fn salvaging_world(option_on: bool) -> pyreal_client_model::World {
+    use pyreal_client_model::objects::ObjectInventory;
+    use pyreal_client_model::weenie::Weenie;
+    let me = ObjectId(0x5000_0001);
+    let mut game = pyreal_client_model::World::new();
+    game.player = Some(me);
+    game.player_system.module = Some(Default::default());
+    game.player_system
+        .options
+        .set(option::SALVAGE_MULTIPLE, option_on);
+    game.tables.weenies.insert(me, Weenie::new(me));
+    for (id, parent, material) in [
+        (0x11, me.0, 0x3C),
+        (0x12, me.0, 0x3D),
+        (0x13, me.0, 0),
+        (0x14, 0x13, 0x3C),
+        (0x15, 0x13, 0x3D),
+    ] {
+        let mut item = Weenie::new(ObjectId(id));
+        item.valid = true;
+        item.pwd.container_id = Some(ObjectId(parent));
+        item.pwd.material_type = (material != 0).then_some(material);
+        game.tables.weenies.insert(ObjectId(id), item);
+    }
+    let mut sack = ObjectInventory::new(ObjectId(0x13));
+    sack.items = vec![ObjectId(0x14), ObjectId(0x15)];
+    game.tables.inventories.insert(ObjectId(0x13), sack);
+    game.salvage.open(ObjectId(0x99));
+    game
+}
+
+/// What the salvage window holds after `from` adds the ring, the helm and the sack.
+fn salvage_added(game: &mut pyreal_client_model::World, from: SelectionSource) -> Vec<u32> {
+    use pyreal_client_contract::panels::salvage::SalvageAction;
+    let mut inter = Interaction::new();
+    inter.queue_from(
+        [0x11, 0x12, 0x13].map(|id| UiRequest::SalvageList(SalvageAction::Add(ObjectId(id)))),
+        from,
+    );
+    inter.run_ui_requests(game, false, ServerTime(1.0));
+    assert!(inter.pending_requests().is_empty(), "nothing is sent yet");
+    game.salvage_list_view().items.iter().map(|i| i.0).collect()
+}
+
+#[test]
+fn the_salvage_window_mixes_materials_while_the_character_s_option_is_on() {
+    use pyreal_client_contract::panels::salvage::SalvageAction;
+    use pyreal_client_contract::PlayerOption;
+    for from in [
+        SelectionSource::Mouse,
+        SelectionSource::Hook(None),
+        SelectionSource::Unknown,
+    ] {
+        let one = salvage_added(&mut salvaging_world(false), from);
+        assert_eq!(one, [0x11, 0x14], "{from:?}");
+        let all = salvage_added(&mut salvaging_world(true), from);
+        assert_eq!(all, [0x11, 0x12, 0x14, 0x15], "{from:?}");
+    }
+    // Turned on from the settings, it holds for the next item, and one request takes them all.
+    let mut game = salvaging_world(false);
+    let mut inter = Interaction::new();
+    inter.queue(
+        vec![],
+        vec![UiRequest::SetPlayerOption(
+            PlayerOption::SalvageMultiple,
+            true,
+        )],
+    );
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    salvage_added(&mut game, SelectionSource::Mouse);
+    inter.queue(vec![], vec![UiRequest::SalvageList(SalvageAction::Submit)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+    let sent = inter.take_pending_requests();
+    let [Request::CreateTinkeringTool(m)] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(m.tool, ObjectId(0x99));
+    assert_eq!(m.items, [0x15, 0x14, 0x12, 0x11].map(ObjectId));
 }

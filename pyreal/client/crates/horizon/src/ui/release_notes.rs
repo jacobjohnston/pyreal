@@ -119,7 +119,7 @@ impl ReleaseNotes {
             requests.push(FrontDoorRequest::OpenWebsite);
         }
         if ctx.input.hover(&site) {
-            kit::tooltip(p, ctx, "Opens pyrealclient.app in your browser.", &[]);
+            ctx.tip("Opens pyrealclient.app in your browser.", Vec::new());
         }
         ctx.input.nav.cancel(close);
         if kit::button(p, ctx, close, "Done", true)

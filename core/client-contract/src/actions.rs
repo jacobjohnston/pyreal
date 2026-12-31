@@ -306,6 +306,21 @@ pub mod pyreal {
     pub const USE_SHORTCUT_19: super::ActionId = super::ActionId(0x2000_0074);
     /// How many shortcut slot actions follow from [`USE_SHORTCUT_19`].
     pub const SHORTCUT_SLOT_ACTIONS: u32 = 18;
+    // The item menu's rows as keys, on the item selected.
+    /// Sell the item: put it on the open shop's Sell list.
+    pub const ITEM_SELL: super::ActionId = super::ActionId(0x2000_0086);
+    /// Put the item in the Salvage window, which the Ust opens.
+    pub const ITEM_SALVAGE: super::ActionId = super::ActionId(0x2000_0087);
+    /// Put the item on, or take it off.
+    pub const ITEM_EQUIP: super::ActionId = super::ActionId(0x2000_0088);
+    /// Take the item from the open chest or corpse, or put it in.
+    pub const ITEM_TAKE_OR_PUT: super::ActionId = super::ActionId(0x2000_0089);
+    /// Open the item's list of side packs to sort it into.
+    pub const ITEM_SORT_INTO: super::ActionId = super::ActionId(0x2000_008A);
+    /// Put the item on Item Counts, or take it off.
+    pub const ITEM_COUNT: super::ActionId = super::ActionId(0x2000_008B);
+    /// Put the item's name and main numbers on the chat line.
+    pub const ITEM_PASTE: super::ActionId = super::ActionId(0x2000_008C);
 
     /// The first of the keys the player gives plugins' commands: each of these actions stands for
     /// one command line of one plugin, which the plugin host keeps by the action's index. They have
@@ -1043,6 +1058,13 @@ pub mod names {
         (super::pyreal::USE_SHORTCUT_19.0 + 15, "UseShortcutSlot_34"),
         (super::pyreal::USE_SHORTCUT_19.0 + 16, "UseShortcutSlot_35"),
         (super::pyreal::USE_SHORTCUT_19.0 + 17, "UseShortcutSlot_36"),
+        (super::pyreal::ITEM_SELL.0, "ItemSell"),
+        (super::pyreal::ITEM_SALVAGE.0, "ItemSalvage"),
+        (super::pyreal::ITEM_EQUIP.0, "ItemEquip"),
+        (super::pyreal::ITEM_TAKE_OR_PUT.0, "ItemTakeOrPut"),
+        (super::pyreal::ITEM_SORT_INTO.0, "ItemSortInto"),
+        (super::pyreal::ITEM_COUNT.0, "ItemCountOnScreen"),
+        (super::pyreal::ITEM_PASTE.0, "ItemPasteToChat"),
     ];
 
     /// Every named action: the retail table, then this client's own.

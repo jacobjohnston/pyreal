@@ -7,6 +7,7 @@ use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::{Blip, BlipKind, ChatLine, GameState, Item, Relation, Target};
 use pyreal_horizon::ui::panels::dreamweave::mule::{Level, Scope};
+use pyreal_horizon::ui::panels::dreamweave::native::mule_fighting::not_beside;
 use pyreal_horizon::ui::panels::dreamweave::native::MULE_PAGE;
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::quiet::Ask;
@@ -817,9 +818,25 @@ fn the_mule_page_and_its_reading_are_only_on_dreamweave() {
     );
 }
 
+#[test]
+fn the_fighting_view_says_where_the_items_go_while_the_storage_mule_is_near() {
+    let mut state = on(Some("dreamweave"));
+    let away = "Your fighting mule is not nearby.";
+    assert_eq!(not_beside(&state)[0], away);
+    // Another character's storage is not it.
+    state.targets = vec![blip(0x8000_0010, "Borin's Vault", BlipKind::Npc)];
+    assert_eq!(not_beside(&state)[0], away);
+    state
+        .targets
+        .push(blip(0x8000_0012, "Ethanbow's Vault", BlipKind::Npc));
+    let said = not_beside(&state);
+    assert!(said[0].contains("here for storage"), "{said:?}");
+    assert!(said[1].contains("Shop window"), "{said:?}");
+}
+
 /// An instrument: the Mule page's Form and Fighting views at two scales with sample answers, the
-/// mule near, then recovering after a lost duel, into
-/// `<PYREAL_UI_SHOTS>/dreamweave-mule-{form,near,lost}-{100,150}.png`.
+/// mule near, the storage mule near, then recovering after a lost duel, into
+/// `<PYREAL_UI_SHOTS>/dreamweave-mule-{form,near,storage,lost}-{100,150}.png`.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_the_fighting_view_for_a_person_to_look_at() {
@@ -849,7 +866,7 @@ fn draw_the_fighting_view_for_a_person_to_look_at() {
                 "Monster kills: 1873. Mule duel wins: 6.",
             ],
         ));
-        for name in ["form", "form-body", "near", "lost"] {
+        for name in ["form", "form-body", "near", "storage", "lost"] {
             // The frame as it stands with a body in it, which only the device draws.
             h.ui.windows.dreamweave.mule_figure_shown = name == "form-body";
             match name {
@@ -864,9 +881,12 @@ fn draw_the_fighting_view_for_a_person_to_look_at() {
                         ..Target::default()
                     });
                 }
+                "storage" => {
+                    state.targets = vec![blip(0x8000_0012, "Ethanbow's Vault", BlipKind::Npc)];
+                    state.target = None;
+                }
                 "lost" => {
                     state.targets.clear();
-                    state.target = None;
                     h.frame(&says(&state, &[SLAIN]));
                     state.wall += 14;
                 }

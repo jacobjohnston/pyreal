@@ -84,6 +84,8 @@ pub enum ItemAct {
     TidyChest,
     TidyChestPack,
     TidyWholeChest,
+    /// A row the custom server's own module adds: its number and label.
+    Server(u32, &'static str),
 }
 
 impl ItemAct {
@@ -130,18 +132,20 @@ impl ItemAct {
             Self::TidyChest => "Tidy Chest",
             Self::TidyChestPack => "Tidy Pack",
             Self::TidyWholeChest => "Tidy Chest and Its Packs",
+            Self::Server(_, label) => label,
         }
     }
 
     /// The key action that does the same to the selection, whose key its row shows.
-    const fn key_action(self) -> Option<u32> {
+    pub(super) const fn key_action(self) -> Option<u32> {
+        use pyreal_client_contract::actions::pyreal as own;
         Some(match self {
             Self::Use | Self::Open => crate::ui::hud::ACTION_USE,
             Self::PickUp => crate::ui::hud::ACTION_PICK_UP,
             Self::Examine => 0x1000_002B,
             Self::Split => crate::ui::hud::ACTION_SPLIT,
-            Self::Give => 0x1000_0040,
-            Self::Drop => 0x1000_0041,
+            Self::Give => crate::ui::hud::ACTION_GIVE,
+            Self::Drop => crate::ui::hud::ACTION_DROP,
             Self::SetToHotbar => 0x1000_010D,
             Self::MarkKeep => pyreal_client_contract::actions::pyreal::MARK_KEEP.0,
             Self::MarkJunk => pyreal_client_contract::actions::pyreal::MARK_JUNK.0,
@@ -149,6 +153,13 @@ impl ItemAct {
                 pyreal_client_contract::actions::pyreal::TIDY_PACK.0
             }
             Self::LootAll => pyreal_client_contract::actions::pyreal::LOOT_ALL.0,
+            Self::Sell | Self::SellContents => own::ITEM_SELL.0,
+            Self::Salvage => own::ITEM_SALVAGE.0,
+            Self::Equip | Self::Unequip => own::ITEM_EQUIP.0,
+            Self::Take | Self::Put => own::ITEM_TAKE_OR_PUT.0,
+            Self::SortInto => own::ITEM_SORT_INTO.0,
+            Self::CountOnScreen | Self::StopCounting => own::ITEM_COUNT.0,
+            Self::PasteToChat => own::ITEM_PASTE.0,
             _ => return None,
         })
     }
@@ -241,6 +252,9 @@ pub struct EquipWaiting {
 
 /// How long a thing to put on waits for what is in its places to come off, in seconds.
 const EQUIP_WAIT: f64 = 5.0;
+
+/// How long the Ust is given to open the salvage window before it is used again, in seconds.
+const SALVAGE_WAIT: f64 = 3.0;
 
 /// Put `item` on: what is worn in any of its places comes off to the pack first, and the item
 /// goes on once all of that is off (see [`equip_step`]).
@@ -530,14 +544,16 @@ impl Windows {
     }
 
     /// The menu a right-click in the world asked for, once its thing is the selection.
+    #[cfg_attr(not(feature = "tablet"), allow(unused_variables))]
     fn follow_world_menu_ask(&mut self, ctx: &Ctx<'_>, state: &GameState, out: &mut Outcome) {
-        use crate::ui::game::Relation;
         let Some((id, frames)) = self.world_menu_asked.take() else {
             return;
         };
         match state.target.as_ref().filter(|t| t.id == id) {
             // Under a finger anything else is examined at once: a tap and Use do the rest.
+            #[cfg(feature = "tablet")]
             Some(t) if crate::scale::touch() => {
+                use crate::ui::game::Relation;
                 use crate::ui::wheel::Held;
                 self.wheel_asked = match t.relation {
                     Relation::Player => Some(Held::Player(t.id, t.name.clone())),
@@ -571,13 +587,13 @@ impl Windows {
                 self.equip_waiting = Some(waiting);
             }
         }
-        if let Some(item) = self
-            .salvage_waiting
-            .filter(|_| self.is_open(WindowId::Salvage))
-        {
-            self.salvage_waiting = None;
-            out.requests
-                .push(UiRequest::SalvageList(SalvageAction::Add(item)));
+        if self.is_open(WindowId::Salvage) {
+            let waiting = std::mem::take(&mut self.salvage_waiting);
+            out.requests.extend(
+                waiting
+                    .into_iter()
+                    .map(|item| UiRequest::SalvageList(SalvageAction::Add(item))),
+            );
         }
         // The Sort Into list closes with the inventory it was opened in.
         if !self.is_open(WindowId::Inventory) {
@@ -615,6 +631,102 @@ impl Windows {
         });
     }
 
+    /// The menu's rows on `item`, and whether each can be chosen; on the selection in the world
+    /// when `world`.
+    pub(super) fn menu_rows(
+        &self,
+        state: &GameState,
+        item: &Item,
+        world: bool,
+    ) -> Vec<(ItemAct, bool)> {
+        let at = Situation {
+            shop: self.is_open(WindowId::Vendor),
+            salvaging: self.is_open(WindowId::Salvage),
+        };
+        let mut list = if world {
+            world_acts(state)
+        } else {
+            acts(state, item, at)
+        };
+        if !world && carried(state, item.id) {
+            use super::marks::Mark;
+            let in_a_pack = item.worn == 0
+                && !item.container
+                && state
+                    .pack
+                    .iter()
+                    .chain(state.side_packs.iter().flat_map(|(_, items)| items.iter()))
+                    .any(|i| i.id == item.id);
+            if in_a_pack && super::group::allowed(state) {
+                list.push(if self.picked.contains(&item.id) {
+                    (ItemAct::TakeFromGroup, true)
+                } else {
+                    (ItemAct::AddToGroup, true)
+                });
+            }
+            if state.allows_feature(super::item_counts::FEATURE) && !item.container {
+                list.push(if self.item_counts.has(&item.name) {
+                    (ItemAct::StopCounting, true)
+                } else {
+                    (
+                        ItemAct::CountOnScreen,
+                        self.item_counts.counted.len() < super::item_counts::MOST,
+                    )
+                });
+            }
+            let side_pack = state.side_packs.iter().any(|(p, _)| p.id == item.id);
+            if state.allows_feature(super::sort::FEATURE) && item.worn == 0 {
+                if side_pack {
+                    list.push((ItemAct::SortRules, true));
+                } else if !item.container {
+                    list.push((ItemAct::SortInto, true));
+                }
+            }
+            if side_pack {
+                list.push((ItemAct::Rename, true));
+            }
+            let mark = self.marks.get(item);
+            if mark != Some(Mark::Keep) {
+                list.push((ItemAct::MarkKeep, true));
+            }
+            if mark != Some(Mark::Junk) {
+                list.push((ItemAct::MarkJunk, true));
+            }
+            if mark.is_some() {
+                list.push((ItemAct::ClearMark, true));
+            }
+            let own = self.server_window.item_acts(state, item);
+            list.extend(own.into_iter().map(|(n, l)| (ItemAct::Server(n, l), true)));
+        }
+        // An unknown scroll carried reads them all, after Use.
+        if !world && state.unknown_scrolls.contains(&item.id) {
+            let at = list
+                .iter()
+                .position(|(act, _)| *act == ItemAct::Use)
+                .map_or(0, |i| i + 1);
+            list.insert(at, (ItemAct::LearnAll, state.item_run.is_none()));
+        }
+        // A pack, the main one or a side pack, is tidied from its menu.
+        if let Some(index) = Self::pack_index(state, item.id)
+            .filter(|_| !world && item.worn == 0 && state.allows_feature(super::tidy::FEATURE))
+        {
+            list.push(if super::tidy::tidying(state) {
+                (ItemAct::StopTidying, true)
+            } else {
+                (ItemAct::TidyPack, self.tidy_request(state, index).is_some())
+            });
+        }
+        // Under a finger Examine is always the first row, but for what a chest offers.
+        if crate::scale::touch() {
+            list.sort_by_key(|(act, _)| *act != ItemAct::Examine);
+        }
+        // What the open chest offers for it, a pack or the chest, comes first.
+        if !world {
+            list.splice(0..0, self.chest_rows(state, item.id));
+        }
+        list
+    }
+
     /// The item menu: a small list on the soft notice ground beside the item, the item's name
     /// over its rows, the row the focus is on lit as a hotbar slot's name is. The pad's cancel,
     /// or the focus leaving it, closes it.
@@ -638,89 +750,7 @@ impl Windows {
             out.watch_appraisals.push(menu.item.id);
         }
         let k = p.scale;
-        let at = Situation {
-            shop: self.is_open(WindowId::Vendor),
-            salvaging: self.is_open(WindowId::Salvage),
-        };
-        let mut list = if menu.world {
-            world_acts(state)
-        } else {
-            acts(state, &menu.item, at)
-        };
-        if !menu.world && carried(state, menu.item.id) {
-            use super::marks::Mark;
-            let in_a_pack = menu.item.worn == 0
-                && !menu.item.container
-                && state
-                    .pack
-                    .iter()
-                    .chain(state.side_packs.iter().flat_map(|(_, items)| items.iter()))
-                    .any(|i| i.id == menu.item.id);
-            if in_a_pack && super::group::allowed(state) {
-                list.push(if self.picked.contains(&menu.item.id) {
-                    (ItemAct::TakeFromGroup, true)
-                } else {
-                    (ItemAct::AddToGroup, true)
-                });
-            }
-            if state.allows_feature(super::item_counts::FEATURE) && !menu.item.container {
-                list.push(if self.item_counts.has(&menu.item.name) {
-                    (ItemAct::StopCounting, true)
-                } else {
-                    (
-                        ItemAct::CountOnScreen,
-                        self.item_counts.counted.len() < super::item_counts::MOST,
-                    )
-                });
-            }
-            let side_pack = state.side_packs.iter().any(|(p, _)| p.id == menu.item.id);
-            if state.allows_feature(super::sort::FEATURE) && menu.item.worn == 0 {
-                if side_pack {
-                    list.push((ItemAct::SortRules, true));
-                } else if !menu.item.container {
-                    list.push((ItemAct::SortInto, true));
-                }
-            }
-            if side_pack {
-                list.push((ItemAct::Rename, true));
-            }
-            let mark = self.marks.get(&menu.item);
-            if mark != Some(Mark::Keep) {
-                list.push((ItemAct::MarkKeep, true));
-            }
-            if mark != Some(Mark::Junk) {
-                list.push((ItemAct::MarkJunk, true));
-            }
-            if mark.is_some() {
-                list.push((ItemAct::ClearMark, true));
-            }
-        }
-        // An unknown scroll carried reads them all, after Use.
-        if !menu.world && state.unknown_scrolls.contains(&menu.item.id) {
-            let at = list
-                .iter()
-                .position(|(act, _)| *act == ItemAct::Use)
-                .map_or(0, |i| i + 1);
-            list.insert(at, (ItemAct::LearnAll, state.item_run.is_none()));
-        }
-        // A pack, the main one or a side pack, is tidied from its menu.
-        if let Some(index) = Self::pack_index(state, menu.item.id).filter(|_| {
-            !menu.world && menu.item.worn == 0 && state.allows_feature(super::tidy::FEATURE)
-        }) {
-            list.push(if super::tidy::tidying(state) {
-                (ItemAct::StopTidying, true)
-            } else {
-                (ItemAct::TidyPack, self.tidy_request(state, index).is_some())
-            });
-        }
-        // Under a finger Examine is always the first row, but for what a chest offers.
-        if crate::scale::touch() {
-            list.sort_by_key(|(act, _)| *act != ItemAct::Examine);
-        }
-        // What the open chest offers for it, a pack or the chest, comes first.
-        if !menu.world {
-            list.splice(0..0, self.chest_rows(state, menu.item.id));
-        }
+        let list = self.menu_rows(state, &menu.item, menu.world);
         // Drawn as a dropdown's open list hanging from the item: the same plain dark ground,
         // rows and highlight, under the item (over it where there is no room below); for the
         // selection in the world, a little right of the middle of the screen.
@@ -871,6 +901,18 @@ impl Windows {
         self.item_menu = None;
         // The press that chose it does not close what it opens.
         self.press_at = None;
+        self.do_act(ctx, state, &menu, act, out);
+    }
+
+    /// Carry out `act` of the item menu `menu`.
+    pub(super) fn do_act(
+        &mut self,
+        ctx: &Ctx<'_>,
+        state: &GameState,
+        menu: &ItemMenu,
+        act: ItemAct,
+        out: &mut Outcome,
+    ) {
         let it = &menu.item;
         let id = it.id;
         match act {
@@ -933,8 +975,17 @@ impl Windows {
                     out.requests
                         .push(UiRequest::SalvageList(SalvageAction::Add(id)));
                 } else if let Some(ust) = ust(state) {
-                    out.requests.push(UiRequest::Use(ust));
-                    self.salvage_waiting = Some(id);
+                    // A second item goes in with the first: the Ust used again would shut it.
+                    if self.salvage_waiting.is_empty()
+                        || ctx.time - self.salvage_asked_at > SALVAGE_WAIT
+                    {
+                        out.requests.push(UiRequest::Use(ust));
+                        self.salvage_asked_at = ctx.time;
+                        self.salvage_waiting.clear();
+                    }
+                    if !self.salvage_waiting.contains(&id) {
+                        self.salvage_waiting.push(id);
+                    }
                 }
             }
             ItemAct::Examine => {
@@ -976,6 +1027,11 @@ impl Windows {
                 let now = held_now(state, id).unwrap_or(it).clone();
                 self.paste_item(ctx, state, &now, out);
             }
+            ItemAct::Server(which, _) => {
+                let now = held_now(state, id).unwrap_or(it);
+                out.chat
+                    .extend(self.server_window.item_act(which, now, ctx.time));
+            }
             ItemAct::LearnAll => self.ask_learning(state),
             ItemAct::LootAll
             | ItemAct::LootPack
@@ -986,6 +1042,7 @@ impl Windows {
             | ItemAct::TidyChestPack
             | ItemAct::TidyWholeChest => out.requests.extend(self.chest_act(state, act, id)),
             // The main pack stands for the character: bound, it is what an armed use goes on.
+            #[cfg(feature = "tablet")]
             ItemAct::SetToHotbar if crate::scale::touch() => {
                 self.wheel_asked = Some(crate::ui::wheel::Held::Put(id));
             }

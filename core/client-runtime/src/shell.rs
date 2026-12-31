@@ -238,6 +238,11 @@ pub trait Shell: Sized {
     ) -> Option<String> {
         None
     }
+    /// A typed `@sense`: add `name` to the Sense list the interface keeps, or open the Sense tab
+    /// when it is empty. The answer to print; `None` from a front end that has no Sense.
+    fn sense_command(&mut self, name: &str) -> Option<String> {
+        None
+    }
     /// Close the examination panel.
     fn close_examine_panel(&mut self) {}
     /// The toolbar's split-stack notice for `selected`.

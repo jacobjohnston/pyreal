@@ -174,7 +174,7 @@ pub fn frame(
         asks.push(Ask::CopyReport);
     }
     if ctx.over(&copy) {
-        kit::tooltip(p, ctx, COPY_REPORT, &[COPY_REPORT_TIP.to_owned()]);
+        ctx.tip(COPY_REPORT, vec![COPY_REPORT_TIP.to_owned()]);
     }
     let b = Rect::new(copy.right() + 8.0 * k, copy.y, half, copy.h);
     ctx.input.nav.cancel(b);
@@ -217,7 +217,7 @@ pub fn corner(
         if over {
             let title =
                 crate::ui::hud::with_shortcut(name, keys, [crate::ui::hud::window_key_action(id)]);
-            kit::tooltip(p, ctx, &title, &[]);
+            ctx.tip(title, Vec::new());
         }
         if ctx.input.clicked(&r) {
             *asked = true;

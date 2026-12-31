@@ -343,3 +343,33 @@ fn typing_with_the_account_list_open_marks_a_match_or_keeps_a_new_name() {
     let asked = key(&mut h, vk::ENTER);
     assert_eq!(signed_in_as(&asked).0, "zed", "the new name signs in");
 }
+
+/// Move Up and Move Down are named over the list of servers under them.
+#[test]
+fn a_server_s_move_buttons_are_named_over_the_list() {
+    let mut v = view(vec![kept("admin", true)]);
+    for name in ["first", "last"] {
+        let mut w = v.worlds[0].clone();
+        w.slug = name.into();
+        w.name = name.into();
+        v.worlds.insert(if name == "first" { 0 } else { 2 }, w);
+    }
+    let mut h = at_world_list(v);
+    let arrows: Vec<Rect> = h
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .map(|t| t.rect)
+        .filter(|r| (r.w - 28.0).abs() < 0.5 && (r.h - 28.0).abs() < 0.5)
+        // The list's own, not the sign-in's on the right.
+        .filter(|r| r.right() < h.screen.0 / 2.0)
+        .collect();
+    assert_eq!(arrows.len(), 2, "{arrows:?}");
+    for r in arrows {
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        h.frame(&GameState::default());
+        h.tooltip_over_all(&format!("{r:?}"));
+    }
+}

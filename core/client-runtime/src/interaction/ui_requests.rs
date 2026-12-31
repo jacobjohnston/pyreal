@@ -166,13 +166,12 @@ feedback,channel: 0x1A, text},
                 // writes: the tell destination of talk focus 2, and the object the squelch row
                 // and the window's sweep ask about.
                 UiRequest::Tell { target, text } => {
-                    pyreal_client_model::RequestSink::send(
-                        &mut req,
+                    let tell =
                         Request::TalkDirect(pyreal_protocol::comms::CommunicationTalkDirect {
                             message: text,
                             target,
-                        }),
-                    );
+                        });
+                    self.send_chat(vec![tell], from, game, &mut req);
                     self.stats.ui_requests_handled += 1;
                     continue;
                 }
@@ -657,16 +656,18 @@ feedback,channel: 0x1A, text},
                             continue;
                         }
                     }
+                    let mut said = RecordingRequests::default();
                     self.dispatch_chat_outcome(
                         outcome,
                         window,
                         game,
-                        &mut req,
+                        &mut said,
                         &mut out,
                         now,
                         player_desc_received,
                         chat_focus,
                     );
+                    self.send_chat(said.0, from, game, &mut req);
                     self.stats.chat_lines_sent += 1;
                     self.stats.ui_requests_handled += 1;
                     continue;
@@ -1055,6 +1056,11 @@ feedback,channel: 0x1A, text},
                     } else if !(0..pyreal_client_model::magic::MAX_DESIRED_COMP_LEVEL)
                         .contains(&level)
                     {
+                        self.stats.requests_refused += 1;
+                    }
+                }
+                UiRequest::SetManaStoneWanted { wcid, level } => {
+                    if !game.player_system.set_mana_stone_wanted(wcid, level) {
                         self.stats.requests_refused += 1;
                     }
                 }
@@ -1651,8 +1657,36 @@ feedback,channel: 0x1A, text},
         game.item_run_step(&mut req, &mut out, now);
         // And a sale that splits stacks first.
         game.advance_split_sale(&mut req, &mut out, now);
+        // Automation's waiting lines go once this frame's own are counted.
+        self.chat_pace.note(&req.0, now.0);
+        req.0.extend(self.chat_pace.release(now.0));
         self.absorb(game, out, req);
         unowned
+    }
+
+    /// Send what a chat line became: at once, but for automation's chat on a server that takes
+    /// only so many lines, which waits its turn.
+    fn send_chat(
+        &mut self,
+        said: Vec<Request>,
+        from: SelectionSource,
+        game: &mut pyreal_client_model::World,
+        req: &mut RecordingRequests,
+    ) {
+        let waits = self.chat_pace.on() && matches!(from, SelectionSource::Hook(_));
+        for r in said {
+            if !waits || !self.chat_pace.counts(&r) {
+                req.0.push(r);
+            } else if !self.chat_pace.offer(r) {
+                game.scroll.add_feedback_to_scroll(
+                    "This server limits how fast you may chat, and too many automatic lines are waiting. Some were left out.",
+                    pyreal_client_model::chat::text_type::LOCAL_ERROR,
+                    true,
+                    0,
+                    pyreal_client_contract::feedback::Feedback::LOCAL,
+                );
+            }
+        }
     }
 
     /// A plugin's inventory operation: the game operation the matching drag ends in, quietly (a

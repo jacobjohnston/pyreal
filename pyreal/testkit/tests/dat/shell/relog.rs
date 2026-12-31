@@ -605,13 +605,15 @@ pub(super) fn every_deferred_change_is_saved_at_the_log_off_and_found_by_the_nex
 /// and the departure itself still goes.
 pub(super) fn a_session_that_changed_nothing_deferred_saves_nothing_at_the_log_off() {
     let mut shard = RelogShard::new();
-    // The interface keeps Show Allegiance Logons on, and it is saved with the rest at the way
-    // out: a character that has it on already changes nothing deferred by coming in.
+    // The interface keeps Show Allegiance Logons on and turns Salvage Multiple Materials on once,
+    // and both are saved with the rest at the way out: a character that has them on already
+    // changes nothing deferred by coming in.
     let mut o = pyreal_client_model::player::options::Options {
         options: shard.module.options,
         options2: shard.module.options2,
     };
     o.set(relog_option::DISPLAY_ALLEGIANCE_LOGON_NOTIFICATIONS, true);
+    o.set(relog_option::SALVAGE_MULTIPLE, true);
     shard.module.options = o.options;
     shard.module.options2 = o.options2;
     let (mut c, _peer) = a_relog_client(&shard);

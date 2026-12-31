@@ -9,7 +9,7 @@
 //! inquiries are written against [`quality::QualityRead`], which the object model implements.
 //!
 //! It holds the XP curves and attribute raise costs, the skill formula, burden and load, vendor
-//! prices, the fellowship split, enchantment stacking ([`enchant`]), the name filter ([`taboo`]),
+//! prices, the Mana Stones vendors sell, the fellowship split, enchantment stacking ([`enchant`]), the name filter ([`taboo`]),
 //! chess, the slot tables, the character-creation credits, and a weenie's look as a server
 //! describes it ([`appearance`]).
 
@@ -33,6 +33,7 @@ pub mod enchant;
 pub mod fellowship;
 /// The spell-formula rules: power levels and the scarab-only (foci) formula.
 pub mod magic;
+pub mod mana_stones;
 /// The movement system's run rate, jump height and jump stamina cost (one implementation).
 pub mod movement;
 pub mod names;

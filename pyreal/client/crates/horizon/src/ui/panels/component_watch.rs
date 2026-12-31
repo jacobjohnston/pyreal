@@ -1,20 +1,25 @@
-//! Spell component warnings, and the wanted counts on a world whose server keeps none: both kept
-//! per world and character in a small text file in the client's settings folder ([`file_name`]),
-//! one line per component class, `691 20 50` (class, warn at, wanted), and [`TRACKED`] with `1` or
-//! `0` once the player has cleared or ticked the Components tab's Show All Components box.
+//! Spell component and Mana Stone warnings, the wanted counts on a world whose server keeps none,
+//! and the wanted Mana Stones: all kept per world and character in a small text file in the
+//! client's settings folder ([`file_name`]). It has one line per class, `691 20 50` (class, warn
+//! at, wanted), [`STONE`] with a Mana Stone's class and its wanted count, and [`TRACKED`] with `1`
+//! or `0` once the player has cleared or ticked the Components tab's Show All Components box.
 //!
 //! A component carried at or below its warning shows on the HUD's status row. A world speaking
 //! the 1999 protocol keeps no wanted counts, so they are given back to the game after each player
-//! description and written out whenever the game's counts change.
+//! description and written out whenever the game's counts change. No server keeps a count for a
+//! Mana Stone, so those go the same way on every world.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use pyreal_client_contract::view::{ComponentCategory, ComponentRow};
+use pyreal_client_contract::view::{ComponentCategory, ComponentRow, ManaStoneRow};
 use pyreal_client_contract::UiRequest;
 
 /// The file's word for the Show All Components box, followed by `1` (clear) or `0` (ticked).
 pub const TRACKED: &str = "tracked";
+
+/// The file's word for a wanted Mana Stone count, followed by its class and the count.
+pub const STONE: &str = "stone";
 
 /// The highest warning, the same bound as a wanted count.
 pub const MOST_WARN: i32 = 5000;
@@ -42,18 +47,51 @@ pub struct LowComponent {
 #[derive(Debug, Default)]
 pub struct ComponentWatch {
     entries: BTreeMap<u32, Watch>,
+    /// The wanted Mana Stone counts, by class.
+    stones: BTreeMap<u32, i32>,
     path: Option<PathBuf>,
     loaded_for: Option<String>,
-    /// The player description the wanted counts were last given back after.
-    restored_after: Option<u64>,
-    /// The game's wanted counts when last looked at.
-    seen: Vec<(u32, i32)>,
+    components_followed: Followed,
+    stones_followed: Followed,
     /// Whether the player last cleared Show All Components; `None` before they have set it.
     tracked_choice: Option<bool>,
     /// The box is ticked because nothing was tracked, over what the player last set.
     all_held: bool,
     /// The player cleared the box with nothing tracked.
     cleared_empty: bool,
+}
+
+/// Wanted counts the game holds only while it runs, as they were last seen there.
+#[derive(Debug, Default)]
+struct Followed {
+    /// The player description the counts were last given back after.
+    restored_after: Option<u64>,
+    /// The game's counts when last looked at.
+    seen: Vec<(u32, i32)>,
+}
+
+/// What [`Followed::step`] asks for.
+enum Follow {
+    /// A new player description: give the kept counts back to the game.
+    GiveBack,
+    /// The game's counts changed: keep them.
+    Keep,
+    Nothing,
+}
+
+impl Followed {
+    fn step(&mut self, serial: u64, now: &[(u32, i32)]) -> Follow {
+        if self.restored_after != Some(serial) {
+            self.restored_after = Some(serial);
+            self.seen = now.to_vec();
+            Follow::GiveBack
+        } else if self.seen != now {
+            self.seen = now.to_vec();
+            Follow::Keep
+        } else {
+            Follow::Nothing
+        }
+    }
 }
 
 impl ComponentWatch {
@@ -128,6 +166,11 @@ impl ComponentWatch {
             .map(|(id, w)| (*id, w.wanted))
     }
 
+    /// The wanted Mana Stone counts.
+    pub fn stones(&self) -> impl Iterator<Item = (u32, i32)> + '_ {
+        self.stones.iter().map(|(id, n)| (*id, *n))
+    }
+
     /// The list for character `name` on the world at `address`, read from `dir` once per
     /// character.
     pub fn load_for(&mut self, dir: Option<&Path>, address: &str, name: &str) {
@@ -142,6 +185,7 @@ impl ComponentWatch {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .unwrap_or_default();
         self.entries = parse(&text);
+        self.stones = parse_stones(&text);
         self.tracked_choice =
             text.lines()
                 .find_map(|l| match l.trim().strip_prefix(TRACKED)?.trim() {
@@ -152,8 +196,8 @@ impl ComponentWatch {
         self.all_held = false;
         self.cleared_empty = false;
         self.loaded_for = Some(key);
-        self.restored_after = None;
-        self.seen.clear();
+        self.components_followed = Followed::default();
+        self.stones_followed = Followed::default();
     }
 
     /// Keep the wanted counts on a world whose server keeps none (`keeps_none`): after each
@@ -168,24 +212,46 @@ impl ComponentWatch {
         let Some(serial) = desc.filter(|_| keeps_none && self.loaded_for.is_some()) else {
             return Vec::new();
         };
-        if self.restored_after != Some(serial) {
-            self.restored_after = Some(serial);
-            self.seen = desired.to_vec();
-            return self
-                .wanted()
-                .map(|(wcid, level)| UiRequest::SetDesiredComponentLevel { wcid, level })
-                .collect();
+        match self.components_followed.step(serial, desired) {
+            Follow::GiveBack => {
+                return self
+                    .wanted()
+                    .map(|(wcid, level)| UiRequest::SetDesiredComponentLevel { wcid, level })
+                    .collect();
+            }
+            Follow::Keep => {
+                for w in self.entries.values_mut() {
+                    w.wanted = 0;
+                }
+                for (wcid, level) in desired {
+                    self.entries.entry(*wcid).or_default().wanted = (*level).max(0);
+                }
+                self.tidy();
+                self.save();
+            }
+            Follow::Nothing => {}
         }
-        if self.seen != desired {
-            self.seen = desired.to_vec();
-            for w in self.entries.values_mut() {
-                w.wanted = 0;
+        Vec::new()
+    }
+
+    /// Keep the wanted Mana Stone counts (`wanted`, the game's) as [`Self::follow_wanted`] keeps
+    /// the components' on a 1999 world.
+    pub fn follow_stones(&mut self, desc: Option<u64>, wanted: &[(u32, i32)]) -> Vec<UiRequest> {
+        let Some(serial) = desc.filter(|_| self.loaded_for.is_some()) else {
+            return Vec::new();
+        };
+        match self.stones_followed.step(serial, wanted) {
+            Follow::GiveBack => {
+                return self
+                    .stones()
+                    .map(|(wcid, level)| UiRequest::SetManaStoneWanted { wcid, level })
+                    .collect();
             }
-            for (wcid, level) in desired {
-                self.entries.entry(*wcid).or_default().wanted = (*level).max(0);
+            Follow::Keep => {
+                self.stones = wanted.iter().copied().filter(|(_, n)| *n > 0).collect();
+                self.save();
             }
-            self.tidy();
-            self.save();
+            Follow::Nothing => {}
         }
         Vec::new()
     }
@@ -203,6 +269,9 @@ impl ComponentWatch {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| {
                 let mut text = to_text(&self.entries);
+                for (id, wanted) in &self.stones {
+                    text.push_str(&format!("{STONE} {id} {wanted}\n"));
+                }
                 if let Some(on) = self.tracked_choice {
                     text.push_str(&format!("{TRACKED} {}\n", u8::from(on)));
                 }
@@ -243,6 +312,19 @@ pub fn parse(text: &str) -> BTreeMap<u32, Watch> {
                 wanted: wanted.max(0),
             };
             (w.warn > 0 || w.wanted > 0).then_some((id, w))
+        })
+        .collect()
+}
+
+/// The wanted Mana Stone counts in a file's text; a line it cannot read is passed over.
+#[must_use]
+pub fn parse_stones(text: &str) -> BTreeMap<u32, i32> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.trim().strip_prefix(STONE)?.split_whitespace();
+            let id = parts.next()?.parse::<u32>().ok()?;
+            let wanted = parts.next()?.parse::<i32>().ok()?.min(MOST_WARN);
+            (wanted > 0).then_some((id, wanted))
         })
         .collect()
 }
@@ -323,11 +405,16 @@ pub fn tracked(list: &[ComponentCategory], watch: &ComponentWatch) -> Vec<Compon
         .collect()
 }
 
-/// The components carried at or below their warning, in the list's order.
+/// The components and then the Mana Stones carried at or below their warning, in the list's order.
 #[must_use]
-pub fn low(rows: &[ComponentCategory], watch: &ComponentWatch) -> Vec<LowComponent> {
+pub fn low(
+    rows: &[ComponentCategory],
+    stones: &[ManaStoneRow],
+    watch: &ComponentWatch,
+) -> Vec<LowComponent> {
     rows.iter()
         .flat_map(|c| c.rows.iter())
+        .chain(stones.iter().map(|s| &s.row))
         .filter_map(|r| {
             let warn = watch.warn_at(r.wcid);
             (warn > 0 && r.owned <= i64::from(warn)).then(|| LowComponent {
@@ -470,6 +557,49 @@ mod tests {
     }
 
     #[test]
+    fn wanted_mana_stones_are_given_back_after_each_description_and_kept_when_changed() {
+        let dir = std::env::temp_dir().join(format!("pyreal-stones-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let load = || {
+            let mut w = ComponentWatch::default();
+            w.load_for(Some(&dir), "127.0.0.1:9000", "Tester");
+            w
+        };
+        let mut w = load();
+        w.set_warn(691, 5);
+        assert!(w.follow_stones(None, &[]).is_empty());
+        assert!(w.follow_stones(Some(1), &[]).is_empty(), "none kept");
+        w.follow_stones(Some(1), &[(2435, 6), (9060, 2)]);
+        let text =
+            std::fs::read_to_string(dir.join(file_name("127.0.0.1:9000", "Tester"))).unwrap();
+        assert_eq!(text, "691 5 0\nstone 2435 6\nstone 9060 2\n");
+        // A new login's game holds none until they are given back, once for each description.
+        let mut w = load();
+        let back = vec![
+            UiRequest::SetManaStoneWanted {
+                wcid: 2435,
+                level: 6,
+            },
+            UiRequest::SetManaStoneWanted {
+                wcid: 9060,
+                level: 2,
+            },
+        ];
+        assert_eq!(w.follow_stones(Some(1), &[]), back);
+        assert!(w.follow_stones(Some(1), &[]).is_empty());
+        assert_eq!(w.follow_stones(Some(2), &[]), back);
+        // Another world's wanted components are written beside them and leave them be.
+        w.follow_wanted(true, Some(1), &[]);
+        w.follow_wanted(true, Some(1), &[(691, 9)]);
+        assert_eq!(load().stones().collect::<Vec<_>>(), [(2435, 6), (9060, 2)]);
+        w.follow_stones(Some(2), &[(2435, 6), (9060, 2)]);
+        w.follow_stones(Some(2), &[]);
+        assert_eq!(load().stones().count(), 0, "cleared");
+        assert_eq!(load().warn_at(691), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_file_keeps_each_class_s_warning_and_wanted_count() {
         let mut e = BTreeMap::new();
         e.insert(
@@ -511,11 +641,22 @@ mod tests {
             category: 0,
             rows: vec![row(1, "Lead Scarab", 10), row(2, "Iron Scarab", 11)],
         }];
-        let low = low(&rows, &w);
+        let stone = |wcid, owned| ManaStoneRow {
+            row: row(wcid, "Mana Stone", owned),
+            filled: 0,
+        };
+        let low = low(&rows, &[stone(2435, 0)], &w);
         assert_eq!(low.len(), 1);
         assert_eq!((low[0].wcid, low[0].carried, low[0].warn), (1, 10, 10));
         w.set_warn(1, 0);
-        assert!(super::low(&rows, &w).is_empty(), "0 takes the warning off");
+        assert!(
+            super::low(&rows, &[], &w).is_empty(),
+            "0 takes the warning off"
+        );
+        w.set_warn(2435, 3);
+        let low = super::low(&rows, &[stone(2435, 3), stone(2434, 0)], &w);
+        assert_eq!((low.len(), low[0].wcid), (1, 2435), "a Mana Stone too");
+        w.set_warn(2435, 0);
         assert_eq!(w.kept().collect::<Vec<_>>(), vec![2]);
     }
 

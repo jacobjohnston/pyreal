@@ -31,6 +31,25 @@ pub fn fighter(state: &GameState) -> Option<&Blip> {
         .find(|b| matches!(b.kind, BlipKind::Creature | BlipKind::Npc) && b.name == name)
 }
 
+/// What the view says with no fighting mule near: the storage the mule opens in town is another
+/// creature, and takes its items in the Shop window.
+#[must_use]
+pub fn not_beside(state: &GameState) -> [&'static str; 2] {
+    let vault = mule::vault_name(&state.name);
+    if state
+        .targets
+        .iter()
+        .any(|b| matches!(b.kind, BlipKind::Creature | BlipKind::Npc) && b.name == vault)
+    {
+        [
+            "Your mule is here for storage, not to fight.",
+            "Use it, then drag items to Sell in its Shop window.",
+        ]
+    } else {
+        ["Your fighting mule is not nearby.", ""]
+    }
+}
+
 #[allow(clippy::cast_precision_loss)]
 // LINT-OK: seconds of an hour at most.
 pub(super) fn left(seconds: u64) -> String {
@@ -145,7 +164,10 @@ impl DreamWeave {
             let text = format!("Your mule is recovering. Summon it again in {}.", left(s));
             p.text_in(&warn, row, Align::Left, &text);
         } else {
-            p.text_in(&st.dim, row, Align::Left, "Your mule is not nearby.");
+            let [first, second] = not_beside(state);
+            p.text_in(&st.dim, row, Align::Left, &p.fit(&st.dim, first, w));
+            let row = Rect::new(x, row.bottom() + 4.0 * k, w, 16.0 * k);
+            p.text_in(&st.dim, row, Align::Left, &p.fit(&st.dim, second, w));
         }
         let health = Rect::new(x, row.bottom() + 8.0 * k, w, 16.0 * k);
         match selected.and_then(|t| t.health) {

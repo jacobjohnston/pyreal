@@ -485,6 +485,9 @@ pub struct KeepAsked {
     pub title: &'static str,
     pub text: String,
     pub at: (f32, f32),
+    /// The Give Selected or Drop Selected key it was asked for, which a yes carries out in place
+    /// of the request.
+    pub key: Option<u32>,
 }
 
 /// Whether `request` drops an item on the world, to be picked for what is under the pointer.
@@ -517,6 +520,7 @@ impl Windows {
                     title,
                     text,
                     at,
+                    key: None,
                 }),
                 None => kept.push((r, at)),
             }
@@ -537,11 +541,19 @@ impl Windows {
         let (item, verb) = guarded(request)?;
         let marked = |i: &Item| self.marks.get(i) == Some(Mark::Keep);
         let sets = |i: &Item| self.sets_with(i);
-        let keep = first_in(state, item, marked);
+        // The main pack dragged to the salvage window puts in what lies loose in it.
+        let salvaged = matches!(request, UiRequest::SalvageList(_));
+        let loose: &[Item] = if salvaged && state.player_id == Some(item) {
+            &state.pack
+        } else {
+            &[]
+        };
+        let keep = first_in(state, item, marked).or_else(|| loose.iter().find(|i| marked(i)));
         // Of a pack's things, the Keep item is named for its set before another is.
         let piece = keep
             .filter(|i| !sets(i).is_empty())
-            .or_else(|| self.piece_in(state, item));
+            .or_else(|| self.piece_in(state, item))
+            .or_else(|| loose.iter().find(|i| !sets(i).is_empty()));
         let own = |i: &Item| i.id == item;
         let what = match (keep, piece) {
             (None, None) => return None,
@@ -589,6 +601,49 @@ impl Windows {
         Some((title, format!("{what} Do you still want to {act}?")))
     }
 
+    /// The Give Selected or Drop Selected key `action`: the game's own, asked about first when the
+    /// selection is a Keep item or a set's piece.
+    pub fn give_or_drop_key(
+        &mut self,
+        state: &GameState,
+        action: u32,
+        at: (f32, f32),
+        out: &mut Outcome,
+    ) {
+        let question = state.target.as_ref().and_then(|t| {
+            let request = if action == crate::ui::hud::ACTION_GIVE {
+                UiRequest::GiveTo {
+                    item: t.id,
+                    target: ObjectId(0),
+                    amount: 1,
+                }
+            } else {
+                UiRequest::PutInWorld(t.id)
+            };
+            let (title, text) = self.keep_text(state, &request)?;
+            Some(KeepAsked {
+                request,
+                title,
+                text,
+                at,
+                key: Some(action),
+            })
+        });
+        match question {
+            Some(asked) => self.keep_asked.push(asked),
+            None => out.actions.push(action),
+        }
+    }
+
+    /// Carry out the Give or Drop key said yes to, while its item is still the selection.
+    pub fn follow_keep_key(&mut self, state: &GameState, out: &mut Outcome) {
+        if let Some((action, item)) = self.keep_key_released.take() {
+            if state.target.as_ref().is_some_and(|t| t.id == item) {
+                out.actions.push(action);
+            }
+        }
+    }
+
     /// The equipment set's piece `item` is, or that it holds when it is a side pack.
     pub(super) fn piece_in<'s>(&self, state: &'s GameState, item: ObjectId) -> Option<&'s Item> {
         first_in(state, item, |i| !self.sets_with(i).is_empty())
@@ -625,7 +680,10 @@ impl Windows {
         {
             let asked = self.keep_asked.remove(0);
             if b == 0 {
-                self.keep_released.push((asked.request, asked.at));
+                match (asked.key, guarded(&asked.request)) {
+                    (Some(key), Some((item, _))) => self.keep_key_released = Some((key, item)),
+                    _ => self.keep_released.push((asked.request, asked.at)),
+                }
             }
         }
     }

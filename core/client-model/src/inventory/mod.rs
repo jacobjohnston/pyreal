@@ -8,6 +8,7 @@ pub mod equip_set;
 /// Loot All over the open ground container.
 pub mod item_run;
 pub mod loot_all;
+pub mod mana_stones;
 pub mod requests;
 pub mod salvage;
 pub mod scrolls;

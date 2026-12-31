@@ -146,6 +146,39 @@ impl Sense {
         true
     }
 
+    /// Add a name typed as `@sense <name>`, or turn it on where it is on the list switched off;
+    /// the line to print.
+    pub fn add_typed(&mut self, name: &str) -> String {
+        let name = name.trim();
+        if name.chars().count() > LONGEST_NAME {
+            return format!(
+                "That name is too long for Sense. A name can have up to {LONGEST_NAME} characters."
+            );
+        }
+        if let Some((kept, on)) = self
+            .names
+            .iter_mut()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        {
+            if *on {
+                return format!("{kept} is already on your Sense list.");
+            }
+            *on = true;
+            let line =
+                format!("{kept} was on your Sense list but switched off. It is switched on again.");
+            self.save();
+            return line;
+        }
+        if self.add(name) {
+            format!("Added {name} to your Sense list.")
+        } else {
+            format!(
+                "Your Sense list is full. It holds {MOST_NAMES} names. Remove one in the Journal's \
+                 Sense tab first."
+            )
+        }
+    }
+
     /// What the game has sent whose name has a name on the list, within [`REACH`], nearest first;
     /// none where the world turns Sense off. A world that keeps plugins to the radar's reach keeps
     /// Sense to it.
@@ -516,5 +549,75 @@ mod tests {
         assert!(sense.add(" Olthoi "));
         assert!(!sense.add("olthoi"));
         assert!(!sense.add("   "));
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pyreal-sense-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        dir
+    }
+
+    #[test]
+    fn a_typed_name_is_added_with_its_spaces_and_kept() {
+        let dir = folder("added");
+        let mut sense = Sense::default();
+        sense.load(Some(&dir));
+        assert_eq!(
+            sense.add_typed(" Olthoi Queen "),
+            "Added Olthoi Queen to your Sense list."
+        );
+        assert_eq!(
+            sense.add_typed("olthoi queen"),
+            "Olthoi Queen is already on your Sense list."
+        );
+        assert_eq!(sense.names, [("Olthoi Queen".to_owned(), true)]);
+        let mut again = Sense::default();
+        again.load(Some(&dir));
+        assert_eq!(again.names, sense.names);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_typed_name_switched_off_on_the_list_is_switched_on_again() {
+        let dir = folder("off");
+        let mut sense = Sense::default();
+        sense.load(Some(&dir));
+        sense.add("Drudge");
+        sense.names[0].1 = false;
+        assert_eq!(
+            sense.add_typed("drudge"),
+            "Drudge was on your Sense list but switched off. It is switched on again."
+        );
+        let mut again = Sense::default();
+        again.load(Some(&dir));
+        assert_eq!(again.names, [("Drudge".to_owned(), true)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_typed_name_too_long_or_past_a_full_list_is_refused() {
+        let mut sense = Sense::default();
+        let longest = "x".repeat(LONGEST_NAME);
+        assert_eq!(
+            sense.add_typed(&format!("{longest}x")),
+            "That name is too long for Sense. A name can have up to 64 characters."
+        );
+        assert!(sense.names.is_empty());
+        assert!(sense.add_typed(&longest).starts_with("Added "));
+        for i in 1..MOST_NAMES {
+            assert!(sense.add(&format!("name {i}")));
+        }
+        assert_eq!(
+            sense.add_typed("Olthoi"),
+            "Your Sense list is full. It holds 250 names. Remove one in the Journal's Sense tab \
+             first."
+        );
+        assert_eq!(sense.names.len(), MOST_NAMES);
+        // One already there is still found on a full list.
+        assert_eq!(
+            sense.add_typed("Name 1"),
+            "name 1 is already on your Sense list."
+        );
     }
 }

@@ -1,9 +1,12 @@
 //! The Spellbook's Components tab: column labels, the count to warn at and the wanted count,
 //! rows kept when none is carried, the warning on the HUD's status row, Fill Components at a
-//! vendor that sells components, and the wanted counts Pyreal keeps for a 1999 world.
+//! vendor that sells components, the wanted counts Pyreal keeps for a 1999 world, and the Mana
+//! Stones under their own heading.
 
 use pyreal_client_contract::combat_mode::MAGIC;
-use pyreal_client_contract::view::{ComponentCategory, ComponentRow, ShopRow, ShopView};
+use pyreal_client_contract::view::{
+    ComponentCategory, ComponentRow, ManaStoneRow, ShopRow, ShopView,
+};
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
@@ -517,4 +520,219 @@ fn the_box_starts_ticked_when_nothing_is_tracked() {
         }),
         "the world's components are listed"
     );
+}
+
+const MANA_STONE: u32 = 2435;
+const TITAN_CHARGE: u32 = 9060;
+
+/// One component wanted, and two kinds of Mana Stone: three carried with one filled, and none.
+fn with_stones(wanted: i32) -> GameState {
+    let mut state = caster();
+    state.player_desc_serial = Some(1);
+    state.mana_stones = vec![
+        ManaStoneRow {
+            row: row(MANA_STONE, "Mana Stone", 3, wanted),
+            filled: 1,
+        },
+        ManaStoneRow {
+            row: row(TITAN_CHARGE, "Titan Mana Charge", 0, 0),
+            filled: 0,
+        },
+    ];
+    if wanted > 0 {
+        state.mana_stones_wanted = vec![(MANA_STONE, wanted)];
+    }
+    state
+}
+
+#[test]
+fn mana_stones_follow_the_components_under_a_heading_and_ask_for_their_own_count() {
+    let dir = settings_folder("stones");
+    let state = with_stones(0);
+    let mut h = on_components(&dir, &state);
+    // The Lead Scarab has a wanted count, so the box starts clear and no stone is listed.
+    let (heading, first, second) = (columns(&h, 1), columns(&h, 2), columns(&h, 3));
+    assert!(click(&mut h, &state, centre(first.up)).is_empty());
+    flip_the_box(&mut h, &state);
+    assert!(
+        click(&mut h, &state, centre(heading.up)).is_empty(),
+        "the heading is no row"
+    );
+    let ask = |wcid, level| vec![UiRequest::SetManaStoneWanted { wcid, level }];
+    assert_eq!(
+        click(&mut h, &state, centre(first.up)),
+        ask(MANA_STONE, 1),
+        "never the count the server keeps for components"
+    );
+    let typed = type_into(&mut h, &state, second.wanted, "12");
+    assert!(typed.is_empty(), "{typed:?}");
+    h.input.keys = vec![pyreal_horizon::ui::input::vk::ENTER];
+    assert_eq!(h.frame(&state).requests, ask(TITAN_CHARGE, 12));
+    // The tooltip on the carried count tells the filled ones apart.
+    h.move_to(centre(first.carried).0, centre(first.carried).1);
+    h.frame(&state);
+    h.frame(&state);
+    let tip = h.ui.windows.tip().cloned();
+    assert_eq!(
+        tip,
+        Some(("Mana Stone".into(), vec!["1 filled and 2 empty.".into()]))
+    );
+}
+
+#[test]
+fn a_mana_stone_with_a_count_is_listed_with_the_box_clear_and_its_count_outlives_the_login() {
+    let dir = settings_folder("stones-kept");
+    let mut state = with_stones(0);
+    state.components[0].rows[0].desired = 0;
+    let mut h = on_components(&dir, &state);
+    let kept = with_stones(5);
+    h.frame(&kept);
+    // The next login gives the count back once the description comes, before the game has it.
+    state.player_desc_serial = None;
+    let mut h = Harness::new(Default::default());
+    h.ui.hud.settings_dir = Some(dir.clone());
+    assert!(h.frame(&state).requests.is_empty());
+    state.player_desc_serial = Some(1);
+    assert_eq!(
+        h.frame(&state).requests,
+        [UiRequest::SetManaStoneWanted {
+            wcid: MANA_STONE,
+            level: 5
+        }]
+    );
+    // Clear, the box leaves the stone with the count alone, under its heading.
+    let mut kept = kept;
+    kept.components[0].rows[0].desired = 0;
+    let mut h = on_components(&dir, &kept);
+    let (first, second) = (centre(columns(&h, 1).up), centre(columns(&h, 2).up));
+    assert_eq!(
+        click(&mut h, &kept, first),
+        [UiRequest::SetManaStoneWanted {
+            wcid: MANA_STONE,
+            level: 6
+        }]
+    );
+    assert!(click(&mut h, &kept, second).is_empty());
+}
+
+/// A caster with more components than the tab shows at once, each with both counts set.
+fn many_rows() -> GameState {
+    let mut state = caster();
+    state.components[0].rows = (0..30)
+        .map(|i| row(LEAD_SCARAB + i, &format!("Scarab {i}"), 3, 10))
+        .collect();
+    state
+}
+
+/// The Components tab's number boxes' minus and plus boxes in sight among the pad's `targets`,
+/// at scale `k` in the window's `inside`.
+fn step_boxes(targets: &[pyreal_ui_kit::nav::Target], inside: Rect, k: f32) -> Vec<Rect> {
+    let list = pyreal_horizon::ui::panels::component_list_rect(inside, k);
+    targets
+        .iter()
+        .map(|t| t.rect)
+        .filter(|r| (r.w - r.h).abs() < 1.0 && (r.h - 28.0 * k).abs() < 1.5)
+        .filter(|r| list.contains(centre(*r).0, centre(*r).1))
+        .collect()
+}
+
+/// The window's body in its frame `r`.
+fn inside(r: Rect, k: f32) -> Rect {
+    Rect::new(
+        r.x + 12.0 * k,
+        r.y + BODY_TOP * k,
+        r.w - 24.0 * k,
+        r.h - (BODY_TOP + 10.0) * k,
+    )
+}
+
+/// The tooltip on a count's minus and plus is whole and over the rows drawn after it, on the first
+/// rows in sight and the last, at `scale` on a `screen` it fits, with the window in the open and
+/// in the screen's corner.
+fn step_tips_are_whole(scale: f32, screen: (f32, f32)) {
+    let state = many_rows();
+    let mut h = Harness::with_built_in_art();
+    h.ui.options.scale = Some(scale);
+    h.screen = screen;
+    h.frame(&state);
+    for r in &state.components[0].rows {
+        h.ui.windows.component_watch.set_warn(r.wcid, 5);
+    }
+    h.ui.windows
+        .ask(pyreal_horizon::ui::panels::info::Ask::Components, 0.0);
+    let k = h.ui.layout_scale(screen);
+    assert!((k - scale).abs() < 0.01, "drawn at {k}");
+    let ((w, wh), _) = WindowId::Actions.geometry();
+    for pos in [(200.0, 100.0), (screen.0 / k - w, screen.1 / k - wh)] {
+        let mut s = h.ui.windows.state(WindowId::Actions);
+        s.pos = Some(pos);
+        h.ui.windows.set_state(WindowId::Actions, s);
+        h.move_to(1.0, 1.0);
+        for _ in 0..3 {
+            h.frame(&state);
+        }
+        let at =
+            h.ui.windows
+                .rects(k)
+                .into_iter()
+                .find(|(w, _)| *w == WindowId::Actions)
+                .map(|(_, r)| r)
+                .expect("the Spellbook");
+        let boxes = step_boxes(&h.input.nav.last.targets, inside(at, k), k);
+        assert!(boxes.len() >= 16, "{boxes:?}");
+        for b in boxes[..8].iter().chain(&boxes[boxes.len() - 8..]) {
+            h.move_to(centre(*b).0, centre(*b).1);
+            h.frame(&state);
+            let ground = h.tooltip_over_all(&format!("{pos:?} {b:?}"));
+            assert!(ground.w > 100.0 * k, "{ground:?} holds the whole line");
+        }
+    }
+}
+
+#[test]
+fn a_step_boxs_tooltip_is_whole_and_over_every_row() {
+    step_tips_are_whole(1.0, (1920.0, 1080.0));
+}
+
+#[test]
+fn a_step_boxs_tooltip_is_whole_at_one_and_a_half_times_the_size() {
+    step_tips_are_whole(1.5, (2880.0, 1620.0));
+}
+
+#[test]
+fn a_step_boxs_tooltip_is_whole_at_twice_the_size() {
+    step_tips_are_whole(2.0, (3840.0, 2160.0));
+}
+
+/// The same in a window of its own, which the tooltip stays on.
+#[test]
+fn a_step_boxs_tooltip_is_whole_in_a_popped_out_spellbook() {
+    use super::popout::{hosted_frame, pane, popped};
+    let state = GameState {
+        connected: true,
+        ..many_rows()
+    };
+    let mut h = Harness::with_built_in_art();
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    for r in &state.components[0].rows {
+        h.ui.windows.component_watch.set_warn(r.wcid, 5);
+    }
+    h.ui.windows
+        .ask(pyreal_horizon::ui::panels::info::Ask::Components, 0.0);
+    h.frame(&state);
+    popped(&mut h, &state, WindowId::Actions);
+    let p = pane(&mut h, WindowId::Actions);
+    #[allow(clippy::cast_precision_loss)]
+    let screen = (p.size.0 as f32, p.size.1 as f32);
+    let body = inside(Rect::new(0.0, 0.0, screen.0, screen.1), 1.0);
+    let boxes = step_boxes(&p.input.nav.last.targets, body, 1.0);
+    assert!(boxes.len() >= 16, "{boxes:?}");
+    for b in boxes[..8].iter().chain(&boxes[boxes.len() - 8..]).copied() {
+        pane(&mut h, WindowId::Actions).input.mouse = centre(b);
+        hosted_frame(&mut h, &state);
+        let list = &pane(&mut h, WindowId::Actions).list;
+        let ground = crate::tooltip_over_all(list, screen, &format!("popped out {b:?}"));
+        assert!(ground.w > 100.0, "{ground:?} holds the whole line");
+    }
 }

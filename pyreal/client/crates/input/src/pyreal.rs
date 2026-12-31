@@ -138,6 +138,17 @@ pub const ACTIONS: &[DerethAction] = {
         one_shot(a::TOGGLE_RYNTHSUITE, class::INTERFACE, "RynthSuite"),
         one_shot(a::PICK_FOR_PLUGINS, class::INTERFACE, "Pick for Plugins"),
         one_shot(a::TOGGLE_DREAMWEAVE, class::INTERFACE, "DreamWeave"),
+        one_shot(a::ITEM_SELL, class::INTERFACE, "Sell"),
+        one_shot(a::ITEM_SALVAGE, class::INTERFACE, "Salvage"),
+        one_shot(a::ITEM_EQUIP, class::INTERFACE, "Equip or Unequip"),
+        one_shot(
+            a::ITEM_TAKE_OR_PUT,
+            class::INTERFACE,
+            "Take or Put in Chest",
+        ),
+        one_shot(a::ITEM_SORT_INTO, class::INTERFACE, "Sort Into Pack"),
+        one_shot(a::ITEM_COUNT, class::INTERFACE, "Count on Screen"),
+        one_shot(a::ITEM_PASTE, class::INTERFACE, "Paste to Chat"),
         one_shot(a::USE_SPELL_SLOT_13, class::INTERFACE, "Spell Slot 13"),
         one_shot(
             ActionId(a::USE_SPELL_SLOT_13.0 + 1),
@@ -620,6 +631,18 @@ mod tests {
             DEFAULT_KEYS.len(),
             "no two defaults share a chord"
         );
+    }
+
+    #[test]
+    fn the_item_actions_are_listed_together_and_have_no_default_key() {
+        use crate::presentation::{Group, ROWS};
+        let rows: Vec<_> = ROWS.iter().filter(|r| r.group == Group::Items).collect();
+        assert_eq!(rows.len(), 7);
+        for row in rows {
+            let action = row.action();
+            assert!(name(action).is_some(), "{}", row.label);
+            assert!(DEFAULT_KEYS.iter().all(|k| k.2 != action), "{}", row.label);
+        }
     }
 
     #[test]

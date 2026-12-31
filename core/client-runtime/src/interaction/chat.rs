@@ -934,6 +934,12 @@ impl Interaction {
                 self.chat.current_command_source,
             )),
 
+            // **`@sense`**, this client's own, handled as `@travel` is: the interface keeps the
+            // Sense list and answers. Nothing is sent.
+            H::Sense => self
+                .pending_senses
+                .push((joined.trim().to_owned(), self.chat.current_command_source)),
+
             H::Moon => match pyreal_client_model::cmd::moon::parse(args) {
                 Ok(command) => self
                     .pending_moons

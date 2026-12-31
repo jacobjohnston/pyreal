@@ -6,7 +6,7 @@ use pyreal_client_model::server_feed::FeedMessage;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::panels::dreamweave::native::kill_tasks_page::{
-    DIRECTIONS, SHOW_ON_CARD, STOP,
+    DIRECTIONS, HIDE, SHOW, SHOW_ON_CARD, STOP,
 };
 use pyreal_horizon::ui::panels::dreamweave::native::{KILL_TASKS_VIEW, PINS_VIEW, QUESTS_PAGE};
 use pyreal_horizon::ui::panels::dreamweave::quests::{
@@ -210,7 +210,8 @@ fn the_kill_tasks_have_a_view_once_the_server_sends_them() {
     // Only a task the server knows a way for has the button.
     button(&h, "Olthoi Ripper Hunt", DIRECTIONS);
     let buttons = &h.ui.windows.dreamweave.kill_buttons;
-    assert!(buttons.iter().all(|(id, ..)| id != "Tusker Guard Cull"));
+    let of = buttons.iter().filter(|(id, ..)| id == "Tusker Guard Cull");
+    assert_eq!(of.map(|(_, l, _)| *l).collect::<Vec<_>>(), [HIDE]);
 }
 
 #[test]
@@ -438,6 +439,84 @@ fn kill_tasks_put_away_come_back_to_the_card_from_their_view() {
     assert!(!offered(&h));
 }
 
+/// A right click on the card's line that begins with `line`.
+fn right_click(h: &mut Harness, state: &GameState, line: &str) {
+    let drawn = &h.ui.hud.activity_drawn.texts;
+    let found = drawn.iter().find(|(t, _)| t.starts_with(line));
+    let r = found.unwrap_or_else(|| panic!("no {line}")).1;
+    h.move_to(r.x + 4.0, r.y + 4.0);
+    h.input.pressed[1] = true;
+    h.frame(state);
+    h.input.pressed[1] = false;
+    h.frame(state);
+}
+
+#[test]
+fn a_right_click_on_a_task_s_line_hides_that_task_and_its_row_shows_it_again() {
+    let mut state = on();
+    push(&mut state, UPDATE, tasks(true, &SAMPLE));
+    let mut h = open(&state, KILL_TASKS_VIEW);
+    right_click(&mut h, &state, "Gromnie Cull");
+    let left = [
+        "Kill Tasks",
+        "Olthoi Ripper Hunt: 34 / 50",
+        "Tusker Guard Cull: 4 / 25",
+        "Ready to turn in: 1",
+    ];
+    assert_eq!(card(&h), left);
+    assert!(!h.ui.windows.dreamweave.quests.kill_tasks.put_away);
+    let b = button(&h, "Gromnie Cull", SHOW);
+    assert!(click(&mut h, &state, b).is_empty(), "nothing is asked");
+    assert_eq!(card(&h).len(), 5);
+    let b = button(&h, "Drudge Lurker Hunt", HIDE);
+    click(&mut h, &state, b);
+    assert_eq!(card(&h).len(), 4, "one ready to turn in is not counted");
+    let all = &h.ui.windows.dreamweave.kill_buttons;
+    assert!(all.iter().all(|(id, l, _)| id != "Mite Hunt" || *l != HIDE));
+    right_click(&mut h, &state, "Kill Tasks");
+    assert!(card(&h).is_empty(), "its title puts them all away");
+}
+
+/// A client started again as `name` on the world at `address`, its settings in `dir`.
+fn login(dir: &std::path::Path, address: &str, name: &str) -> (Harness, GameState) {
+    let mut state = on();
+    (state.address, state.name) = (address.into(), name.into());
+    push(&mut state, UPDATE, tasks(true, &SAMPLE));
+    let mut h = Harness::with_built_in_art();
+    h.ui.hud.settings_dir = Some(dir.to_owned());
+    h.frame(&state);
+    h.frame(&state);
+    (h, state)
+}
+
+#[test]
+fn a_hidden_task_is_kept_for_its_character_on_its_world() {
+    let dir = std::env::temp_dir().join(format!("pyreal-hidden-tasks-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let (first, second) = ("one.example:9000", "two.example:9000");
+    let shows = |h: &Harness| card(h).contains(&"Gromnie Cull: 12 / 50");
+    let (mut h, mut state) = login(&dir, first, "Tester");
+    right_click(&mut h, &state, "Gromnie Cull");
+    assert!(!shows(&h));
+    // Out to the character list and in again.
+    state.in_world = false;
+    h.frame(&state);
+    state.in_world = true;
+    push(&mut state, UPDATE, tasks(true, &SAMPLE));
+    h.frame(&state);
+    h.frame(&state);
+    assert!(!shows(&h) && card(&h).len() == 4);
+    let (h, _) = login(&dir, first, "Tester");
+    assert!(!shows(&h) && card(&h).len() == 4, "started again");
+    assert!(shows(&login(&dir, first, "Other").0));
+    assert!(shows(&login(&dir, second, "Tester").0));
+    let (mut h, _) = login(&dir, first, "Tester");
+    let tasks = &mut h.ui.windows.dreamweave.quests.kill_tasks;
+    tasks.set_hidden("Gromnie Cull", false);
+    assert!(shows(&login(&dir, first, "Tester").0), "shown again");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// An instrument: the kill tasks, the offer, a step's parts and the card, into
 /// `<PYREAL_UI_SHOTS>/dreamweave-*.png`.
 #[test]
@@ -476,6 +555,13 @@ fn draw_the_kill_tasks_for_a_person_to_look_at() {
     let title = h.ui.hud.activity_drawn.texts[0].1;
     h.move_to(title.x + 4.0, title.y + 4.0);
     shot(&mut h, &state, "kill-tasks-card-tip");
+    let row = h.ui.hud.activity_drawn.texts[1].1;
+    h.move_to(row.x + 4.0, row.y + 4.0);
+    shot(&mut h, &state, "kill-tasks-row-tip");
+    right_click(&mut h, &state, "Gromnie Cull");
+    let b = button(&h, "Gromnie Cull", SHOW);
+    h.move_to(b.x + 5.0, b.y + 5.0);
+    shot(&mut h, &state, "kill-tasks-hidden");
     h.move_to(5.0, 5.0);
     push(&mut state, UPDATE, three_keys(1));
     h.ui.windows.dreamweave.quest_view = 0;

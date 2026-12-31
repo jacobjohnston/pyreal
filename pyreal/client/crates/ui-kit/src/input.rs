@@ -88,6 +88,9 @@ pub struct InputFrame {
     pub pad: PadFrame,
     /// What answers the pointer this frame, for the pad's focus to move over.
     pub nav: crate::nav::NavFrame,
+    /// The tooltip a control asked for this frame, its title and lines
+    /// ([`crate::widgets::Ctx::tip`]).
+    pub tip: Option<(String, Vec<String>)>,
 }
 
 /// A surface the interface draws: the HUD's elements, each window, what stands over every
@@ -193,6 +196,7 @@ impl InputFrame {
     pub fn next_frame(&mut self) {
         self.popups_last = std::mem::take(&mut self.popups);
         self.surface = Surface::default();
+        self.tip = None;
         self.pressed = [false; 3];
         self.released = [false; 3];
         self.wheel = 0.0;

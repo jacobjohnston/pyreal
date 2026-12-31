@@ -401,6 +401,21 @@ fn the_game_puts_a_pack_moved_along_the_column_in_the_place_it_was_put_down_on()
             );
         }
     }
+    // On a free place after them each goes last, and the last stays where it is.
+    for place in [packs.len() + 1, packs.len() + 4] {
+        for (from, pack) in packs.iter().enumerate() {
+            let last = from + 1 == packs.len();
+            assert_eq!(
+                sent_place(&state, *pack, place).is_none(),
+                last,
+                "pack {from} on column place {place}"
+            );
+            if !last {
+                let sent = sent_place(&state, *pack, place).unwrap();
+                assert!(sent as usize >= packs.len() - 1, "pack {from}: {sent}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -590,6 +605,136 @@ fn a_click_on_a_pack_opens_its_grid_and_every_one_of_eight_is_in_the_window() {
         .is_empty(),
         "the last pack's grid is open"
     );
+}
+
+/// The free pack places drawn under the packs in the pack column, top first: the main pack's own
+/// tile and the rest of the column's square places that put things in the character.
+fn free_places(h: &Harness) -> Vec<Rect> {
+    let mut places: Vec<Rect> = zones(h, |t| *t == DropTarget::Container(ME))
+        .into_iter()
+        .filter(|r| (r.w - r.h).abs() < 1.0)
+        .collect();
+    places.sort_by(|a, b| a.y.total_cmp(&b.y));
+    places.remove(0);
+    places
+}
+
+#[test]
+fn the_pack_column_shows_a_free_place_for_each_pack_the_character_can_still_carry() {
+    for (carried, places, free) in [
+        (3, Some(7), 4),
+        (3, Some(8), 5),
+        (7, Some(7), 0),
+        // The Shadow of the Seventh Mule's eighth place, under seven packs.
+        (7, Some(8), 1),
+        (8, Some(8), 0),
+        (8, Some(7), 0),
+        (3, None, 0),
+    ] {
+        let mut state = carrying(carried);
+        state.side_pack_places = places;
+        let mut h = open(&state, &[WindowId::Inventory]);
+        let what = format!("{carried} packs carried of {places:?}");
+        let drawn = free_places(&h);
+        assert_eq!(drawn.len(), free, "{what}");
+        let inventory = window(&h, WindowId::Inventory);
+        let last = state.side_packs.last().map(|(p, _)| p.id).unwrap();
+        for r in &drawn {
+            assert!(r.y > pack_tile(&h, last).1, "{what}: under the packs");
+            assert!(r.bottom() <= inventory.bottom(), "{what}: in the window");
+        }
+        // A click on a free place opens nothing: the main pack stays the one shown.
+        if let Some(r) = drawn.last() {
+            click(&mut h, &state, centre(*r));
+            assert!(
+                !zones(
+                    &h,
+                    |t| matches!(t, DropTarget::ItemListSlot { container, .. } if *container == ME)
+                )
+                .is_empty(),
+                "{what}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_free_pack_place_shows_as_soon_as_the_game_gives_the_character_one_more() {
+    let mut state = carrying(7);
+    state.side_pack_places = Some(7);
+    let mut h = open(&state, &[WindowId::Inventory]);
+    assert_eq!(free_places(&h).len(), 0);
+    state.side_pack_places = Some(8);
+    h.frame(&state);
+    assert_eq!(free_places(&h).len(), 1);
+}
+
+#[test]
+fn a_pack_let_go_on_a_free_place_is_carried_last_and_an_item_goes_in_the_main_pack() {
+    let bag = ObjectId(0x8000_0070);
+    let last_place = DropTarget::ItemListSlot {
+        container: ME,
+        under: None,
+        index: 3,
+        num_ui_items: 3,
+        dragged_is_container: true,
+        container_list: true,
+    };
+    let mut state = carrying(3);
+    state.side_pack_places = Some(8);
+    state.loot = Some((
+        CORPSE,
+        "Chest".into(),
+        vec![
+            item(GEM, "Gem"),
+            Item {
+                container: true,
+                ..item(bag, "Bag")
+            },
+        ],
+    ));
+    let mut h = open(&state, &[WindowId::Loot, WindowId::Inventory]);
+    let free = centre(free_places(&h)[1]);
+    let loot = |h: &Harness, n: u32| {
+        centre(
+            zones(
+                h,
+                |t| matches!(t, DropTarget::ItemListSlot { container, index, .. } if *container == CORPSE && *index == n),
+            )[0],
+        )
+    };
+    let (gem, bag_at) = (loot(&h, 0), loot(&h, 1));
+    // A pack already carried, and one from a chest.
+    let sack = pack_tile(&h, SACK);
+    for (from, moved) in [(sack, SACK), (bag_at, bag)] {
+        let requests = drag(&mut h, &state, from, free);
+        assert!(
+            requests.contains(&UiRequest::DragDrop {
+                item: moved,
+                target: last_place,
+            }),
+            "{requests:?}"
+        );
+    }
+    let requests = drag(&mut h, &state, gem, free);
+    assert!(
+        requests.contains(&UiRequest::DragDrop {
+            item: GEM,
+            target: DropTarget::Container(ME),
+        }),
+        "{requests:?}"
+    );
+    // The pad's confirm puts down the pack it is moving.
+    h.ui.windows.moving_pack = Some(SACK);
+    let requests = click(&mut h, &state, free);
+    assert!(
+        requests.contains(&UiRequest::DragDrop {
+            item: SACK,
+            target: last_place,
+        }),
+        "{requests:?}"
+    );
+    assert_eq!(h.ui.windows.moving_pack, None, "put down");
 }
 
 #[test]

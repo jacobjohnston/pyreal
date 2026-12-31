@@ -156,3 +156,49 @@ fn import_adds_a_picked_sense_list_to_the_names() {
     assert!(h.ui.windows.exchange.requests.is_empty());
     let _ = FileRequest::Import(Subject::Sense, &["txt"]);
 }
+
+#[test]
+fn a_name_typed_in_chat_is_looked_for_at_once_and_none_opens_the_sense_tab() {
+    let mut h = Harness::new(Default::default());
+    let state = near_olthoi();
+    h.frame(&state);
+    assert_eq!(
+        h.ui.windows.sense_command("Olthoi Soldier", None, 0.0),
+        "Added Olthoi Soldier to your Sense list."
+    );
+    assert!(!h.ui.windows.is_open(WindowId::Journal));
+    let told = h.frame(&state).requests;
+    assert!(
+        told.iter().any(|r| matches!(
+            r,
+            UiRequest::DisplayChatText { text, .. } if text.contains("Olthoi Soldier")
+        )),
+        "{told:?}"
+    );
+    // With no name the tab opens, and stays open when typed again.
+    for _ in 0..2 {
+        assert_eq!(h.ui.windows.sense_command("", None, 0.0), "");
+        h.frame(&state);
+        assert!(h.ui.windows.is_open(WindowId::Journal));
+        assert_eq!(h.ui.windows.journal_page(), JournalTab::Sense);
+    }
+}
+
+#[test]
+fn a_name_typed_in_chat_is_refused_where_the_world_turns_sense_off() {
+    use pyreal_plugin_api::{FeatureRule, WorldPolicy};
+    let mut h = Harness::new(Default::default());
+    let mut state = near_olthoi();
+    let mut policy = WorldPolicy::published(std::collections::BTreeMap::new());
+    policy.features.insert("sense".into(), FeatureRule::Deny);
+    state.world_policy = std::sync::Arc::new(policy);
+    h.frame(&state);
+    let why = state.feature_refusal("sense");
+    assert!(why.is_some());
+    for typed in ["Olthoi", ""] {
+        let said = h.ui.windows.sense_command(typed, why.clone(), 0.0);
+        assert_eq!(Some(said), why, "{typed:?}");
+    }
+    assert!(h.ui.windows.sense.names.is_empty());
+    assert!(!h.ui.windows.is_open(WindowId::Journal));
+}

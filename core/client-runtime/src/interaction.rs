@@ -41,6 +41,7 @@
 
 mod actions;
 mod chat;
+mod chat_gate;
 mod combat;
 mod dialogs;
 mod events;
@@ -295,6 +296,8 @@ pub struct Interaction {
     /// mark it put on it ([`Self::queue_marked_on_behalf`]), or a sender that did not say
     /// ([`Self::queue_from`]).
     ui_requests: Vec<(UiRequest, SelectionSource)>,
+    /// Automation's chat lines on a server that takes only so many.
+    pub(crate) chat_pace: chat_gate::ChatGate,
     /// The marked request being carried out, while one is.
     acting_for: Option<RequestTag>,
     /// Objects a plugin or automation selected this frame: selecting them is not the player
@@ -411,6 +414,9 @@ pub struct Interaction {
     /// The waypoint commands typed this frame, each with the chat window it came from. The
     /// interface keeps the waypoint and answers in that window.
     pending_waypoints: Vec<(pyreal_client_model::cmd::waypoint::WaypointCommand, u32)>,
+    /// The names typed after `@sense` this frame (empty for `@sense` alone), each with the chat
+    /// window it came from. The interface keeps the Sense list and answers in that window.
+    pending_senses: Vec<(String, u32)>,
     /// The `here` and `target` waypoints typed this frame, with their names and chat windows.
     /// App reads where they are.
     pending_waypoint_spots: Vec<(
@@ -1096,6 +1102,8 @@ impl Interaction {
     /// * **The extension command verbs** — they belong to the installed frame hook, which lives as
     ///   long as the process, not to the character.
     /// * **The Dereth extensions** — the connection's, agreed before any character enters.
+    /// * **[`Interaction::chat_pace`]** — the server's limits and what it has counted; lines that
+    ///   wait are the character's and go.
     /// * **[`Interaction::chat_pose_table`]** — a process-lifetime cached dat table.
     ///   The original pose path re-fetches enum
     ///   `(7, 2, 0x11)` on every call and fails when absent; session cleanup does not
@@ -1122,11 +1130,14 @@ impl Interaction {
         let chat_pose_table = self.chat_pose_table.take();
         let extension_verbs = std::mem::take(&mut self.extension_verbs);
         let extensions = std::mem::take(&mut self.extensions);
+        let mut chat_pace = std::mem::take(&mut self.chat_pace);
+        chat_pace.end_character();
         let (health_bars_off, health_watch_off_sent) =
             (self.health_bars_off, self.health_watch_off_sent);
         *self = Self {
             extension_verbs,
             extensions,
+            chat_pace,
             health_bars_off,
             health_watch_off_sent,
             chat,
@@ -1329,6 +1340,12 @@ impl Interaction {
         &mut self,
     ) -> Vec<(pyreal_client_model::cmd::waypoint::WaypointCommand, u32)> {
         std::mem::take(&mut self.pending_waypoints)
+    }
+
+    /// The names typed after `@sense` since the last call, in command order, each with the chat
+    /// window its answer goes to.
+    pub fn take_sense_commands(&mut self) -> Vec<(String, u32)> {
+        std::mem::take(&mut self.pending_senses)
     }
 
     /// The `here` and `target` waypoints typed since the last call, in command order, each with

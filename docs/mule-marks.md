@@ -73,19 +73,26 @@ when the server restarts. So:
   its present id counts, else the last.
 - After ids change, a mark shows once Pyreal has assessed the item again. It does this by itself
   while the mule is open, a few items a second, starting with those that may be marked.
+- The order the server lists an item's spells in does not matter. Neither do spells cast on the
+  item for a time, or the lines about the character looking at it, such as "This item cannot be
+  activated."
+- An id can come back for another item. A line whose item's assessment Pyreal remembers does not
+  mark another item that has the id now, even one of the same class and name. To mark the new item,
+  add a line for the id at the end, also when it is the same as the old one. The old line's item
+  then goes unmarked, since the file has one mark for an id, so add a line for its new id too.
 - Pyreal can only remember an item it has assessed. Items with an entry in the JSON's `details` are.
 
 ## What ends a mark
 
 - The player takes it off in the Shop window, its line is taken out, or the file is deleted.
 - The id is still in use and the line's class number or name is not that item's.
+- The id now belongs to another item and the marked item is no longer on the mule.
 - The item is no longer on the mule. The line does no harm and may stay. If the same item comes
   back with the same assessment, it has its mark again.
-- An update of Pyreal words the item's assessment another way after the id has changed. Mark the
-  item again.
+- An update of Pyreal or the server words the item's assessment another way. Mark the item again.
 
-An item whose class number, name and assessment (apart from value and burden) are the same as a
-marked item's counts as marked too.
+An item whose class number, name and assessment are the same as a marked item's counts as marked
+too. Its value and burden may differ, and so may what "Item ids change" says does not matter.
 
 ## What a mark does
 

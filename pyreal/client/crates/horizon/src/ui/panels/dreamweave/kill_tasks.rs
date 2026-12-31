@@ -2,7 +2,10 @@
 //! list, in parts, and then each row that changed. The way to a task's NPC comes from the route
 //! feed ([`WAY`]).
 
+pub mod hidden;
+
 use super::quests::{asks_again, Error, Reader, Route, ID_BYTES};
+use hidden::Hidden;
 
 /// The most rows a message holds, and the most counters a row does.
 pub const MAX_ROWS: usize = 256;
@@ -192,6 +195,8 @@ pub struct KillTasks {
     /// The player put the Activity card's kill tasks away, until another is taken or they are
     /// shown on it again from their view.
     pub put_away: bool,
+    /// The tasks the player keeps off the Activity card.
+    pub hidden: Hidden,
     /// The rows of a whole list come so far, with the time and the number of its parts and the
     /// part due next.
     coming: Option<((u32, u8), u8, Vec<Task>)>,
@@ -225,6 +230,7 @@ impl KillTasks {
             let (_, _, rows) = self.coming.take().unwrap_or_default();
             self.rows.clear();
             for t in rows {
+                self.hidden.follow(&t);
                 self.set(t);
             }
             self.heard = true;
@@ -243,6 +249,11 @@ impl KillTasks {
         if t.state == TaskState::InProgress && was != TaskState::InProgress {
             self.put_away = false;
         }
+        // Taken anew, a task shows again. One no guide knows only comes with its first kill.
+        if was == TaskState::Gone && !t.id.starts_with('#') {
+            self.hidden.show(&t.id);
+        }
+        self.hidden.follow(&t);
         self.set(t);
     }
 
@@ -258,6 +269,22 @@ impl KillTasks {
         self.rows.iter().find(|t| t.id == id)
     }
 
+    /// Keep task `id` off the Activity card, or show it there again.
+    pub fn set_hidden(&mut self, id: &str, hide: bool) {
+        match self.rows.iter().find(|t| t.id == id) {
+            Some(t) if hide => self.hidden.hide(t),
+            _ => self.hidden.show(id),
+        }
+    }
+
+    /// The server has the quest tracker off: only what the player hides is kept.
+    pub fn clear(&mut self) {
+        *self = Self {
+            hidden: std::mem::take(&mut self.hidden),
+            ..Self::default()
+        };
+    }
+
     /// The tasks in the states `of`, by when they open again and then by name.
     #[must_use]
     pub fn standing(&self, of: &[TaskState]) -> Vec<&Task> {
@@ -269,17 +296,25 @@ impl KillTasks {
         found
     }
 
-    /// The `most` tasks in progress credited last, by name, at `now` on the server's clock; and
-    /// how many more there are.
+    /// The `most` tasks in progress credited last, by name, at `now` on the server's clock, but
+    /// for the hidden ones; and how many more there are.
     #[must_use]
     pub fn active(&self, now: i64, most: usize) -> (Vec<&Task>, usize) {
         let mut found = self.standing(&[TaskState::InProgress]);
+        found.retain(|t| !self.hidden.has(&t.id));
         found.retain(|t| t.touched_at == 0 || now - i64::from(t.touched_at) < STALE_SECONDS);
         found.sort_by_key(|t| std::cmp::Reverse(t.touched_at));
         let more = found.len().saturating_sub(most);
         found.truncate(most);
         found.sort_by_key(|t| t.name().to_lowercase());
         (found, more)
+    }
+
+    /// How many tasks not hidden are ready to turn in.
+    #[must_use]
+    pub fn ready(&self) -> usize {
+        let ready = self.standing(&[TaskState::Ready]);
+        ready.iter().filter(|t| !self.hidden.has(&t.id)).count()
     }
 
     /// Whether the way to a task's NPC is shown or being worked out.

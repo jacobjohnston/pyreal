@@ -17,6 +17,14 @@ pub const STOP: &str = "Stop";
 pub const SHOW_ON_CARD: &str = "Show on Activity Card";
 const SHOW_ON_CARD_TIP: &str =
     "Lists your kill tasks in progress on the Activity card again. You put them away with a right-click.";
+/// A row's button that hides its task from the Activity card, and the one that shows it again.
+pub const HIDE: &str = "Hide";
+pub const SHOW: &str = "Show";
+const HIDE_TIP: &str =
+    "Keeps this kill task off the Activity card until you take it again. Your count goes on.";
+const SHOW_TIP: &str = "Lists this kill task on the Activity card again.";
+/// What the line under a hidden task's name begins with.
+const HIDDEN: &str = "Hidden from the Activity card";
 /// The groups, in their order.
 pub const GROUPS: [(&str, &[TaskState]); 5] = [
     ("Ready to Turn In", &[TaskState::Ready]),
@@ -250,6 +258,24 @@ impl DreamWeave {
                 self.kill_way(&t.id, out);
             }
         }
+        // What is under way can be hidden from the Activity card, while the card is on.
+        let hides = pg.activity_card && matches!(t.state, TaskState::InProgress | TaskState::Ready);
+        let hidden = hides && self.quests.kill_tasks.hidden.has(&t.id);
+        let hide = Rect::new(button.x - 62.0 * k, button.y, 58.0 * k, button.h);
+        if hides && whole {
+            let (label, says) = if hidden {
+                (SHOW, SHOW_TIP)
+            } else {
+                (HIDE, HIDE_TIP)
+            };
+            self.kill_buttons.push((t.id.clone(), label, hide));
+            if ctx.over_quiet(&hide) {
+                self.tip = Some((label.to_owned(), vec![says.to_owned()]));
+            }
+            if kit::button(p, ctx, hide, label, true) {
+                self.quests.kill_tasks.set_hidden(&t.id, !hidden);
+            }
+        }
         let wait = self.quests.until(t.available_at, pg.state.wall);
         let (says, colour) = match (t.state, wait) {
             (TaskState::Ready, _) => ("Ready".to_owned(), GREEN),
@@ -263,14 +289,24 @@ impl DreamWeave {
             ),
             _ => (String::new(), st.dim.colour),
         };
-        let right = button.x - 10.0 * k;
+        let right = if hides { hide.x } else { button.x } - 10.0 * k;
         let said = p.measure(&st.card, &says);
         let at = Rect::new(right - said, row.y + 4.0 * k, said, 18.0 * k);
         p.text_in(&st.card.colour(colour), at, Align::Left, &says);
         let x = row.x + 32.0 * k;
-        let name = kit::end_ellipsis(p, &st.card, t.name(), at.x - x - 10.0 * k).0;
-        p.text(&st.card, x, row.y + 4.0 * k, &name);
-        let line = kit::end_ellipsis(p, &st.dim, &about(t), right - x).0;
+        let title = if hidden {
+            st.card.colour(st.dim.colour)
+        } else {
+            st.card
+        };
+        let name = kit::end_ellipsis(p, &title, t.name(), at.x - x - 10.0 * k).0;
+        p.text(&title, x, row.y + 4.0 * k, &name);
+        let line = match about(t) {
+            line if !hidden => line,
+            line if line.is_empty() => HIDDEN.to_owned(),
+            line => format!("{HIDDEN}  ·  {line}"),
+        };
+        let line = kit::end_ellipsis(p, &st.dim, &line, right - x).0;
         p.text(&st.dim, x, row.y + 22.0 * k, &line);
         if let (TaskState::InProgress, Some(count)) = (t.state, t.count()) {
             let bar = Rect::new(x, row.y + 40.0 * k, right - x, 4.0 * k);

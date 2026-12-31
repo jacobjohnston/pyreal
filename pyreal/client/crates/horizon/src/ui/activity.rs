@@ -13,7 +13,7 @@ pub mod lines;
 
 use crate::ui::game::GameState;
 use crate::ui::panels::dreamweave::from_server;
-use crate::ui::panels::dreamweave::kill_tasks::{share, KillTasks, TaskState};
+use crate::ui::panels::dreamweave::kill_tasks::{share, KillTasks};
 pub use lines::Place;
 use lines::{EventLine, Line, ThreadLine, WaveLine};
 
@@ -200,6 +200,8 @@ pub struct Row {
     pub share: Option<f32>,
     /// The row's tooltip.
     pub tip: &'static str,
+    /// The kill task it tells of, by its id.
+    pub task: Option<String>,
 }
 
 impl Row {
@@ -210,6 +212,7 @@ impl Row {
             tone,
             share: None,
             tip,
+            task: None,
         }
     }
 
@@ -905,7 +908,7 @@ impl Activity {
     }
 }
 
-/// The kill tasks in progress at `now` on the server's clock, the last credited ones; none when
+/// The kill tasks in progress at `now` on the server's clock, the last credited ones not hidden; none when
 /// there are none or the player put them away.
 #[must_use]
 pub fn kill_tasks_section(tasks: &KillTasks, now: i64) -> Option<Section> {
@@ -916,11 +919,17 @@ pub fn kill_tasks_section(tasks: &KillTasks, now: i64) -> Option<Section> {
     let mut rows: Vec<Row> = active
         .iter()
         .map(|t| {
-            let Some(count) = t.count() else {
-                return Row::new(t.name(), "", Tone::Plain, TASK_TIP);
+            let row = match t.count() {
+                Some(count) => {
+                    let value = format!("{} / {}", count.0, count.1);
+                    Row::new(t.name(), value, Tone::Plain, TASK_TIP).share(share(count))
+                }
+                None => Row::new(t.name(), "", Tone::Plain, TASK_TIP),
             };
-            let value = format!("{} / {}", count.0, count.1);
-            Row::new(t.name(), value, Tone::Plain, TASK_TIP).share(share(count))
+            Row {
+                task: Some(t.id.clone()),
+                ..row
+            }
         })
         .collect();
     if more > 0 {
@@ -932,7 +941,7 @@ pub fn kill_tasks_section(tasks: &KillTasks, now: i64) -> Option<Section> {
             MORE_TASKS_TIP,
         ));
     }
-    let ready = tasks.standing(&[TaskState::Ready]).len();
+    let ready = tasks.ready();
     if ready > 0 {
         let ready = ready.to_string();
         rows.push(Row::new(

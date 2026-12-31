@@ -123,7 +123,7 @@ pub fn component_tip(c: &crate::ui::panels::component_watch::LowComponent) -> Ve
     vec![
         carried,
         format!("You asked to be warned at {}.", c.warn),
-        "Click to see your spell components.".to_owned(),
+        "Click to open the Components tab.".to_owned(),
     ]
 }
 

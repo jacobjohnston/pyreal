@@ -167,3 +167,21 @@ fn a_server_s_own_options_are_found_only_where_they_show() {
         assert!(!has(found(&in_world(), true, words), id), "{words}");
     }
 }
+
+/// A player looking for the game's salvage setting finds where it is.
+#[test]
+fn the_salvage_setting_s_words_find_it() {
+    use pyreal_horizon::ui::panels::find_feature::catalog::{search, CATALOG};
+    for words in [
+        "salvage multiple",
+        "salvage multiple types",
+        "salvage multiple materials at once",
+    ] {
+        let hits = search(&CATALOG, words);
+        assert_eq!(
+            hits.first().map(|(e, _)| e.id.as_str()),
+            Some("py.salvage-multiple"),
+            "{words}"
+        );
+    }
+}

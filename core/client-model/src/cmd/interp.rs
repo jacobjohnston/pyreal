@@ -557,6 +557,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn sense_is_this_clients_own_command_with_the_words_after_it_as_one_name() {
+        let mut c = CommandInterp::new();
+        c.add_turbine_chat_commands();
+        for (line, name) in [
+            ("/sense Olthoi Queen", "Olthoi Queen"),
+            ("@SENSE  Olthoi   Queen ", "Olthoi Queen"),
+            ("/sense \"Olthoi*\"", "\"Olthoi*\""),
+            ("@sense", ""),
+        ] {
+            match c.on_chat_command(line, 1, TalkFocus::Say) {
+                CommandOutcome::Handled { handler, args, .. } => {
+                    assert_eq!(handler, CommandHandler::Sense, "{line}");
+                    assert_eq!(join_args(&args), name, "{line}");
+                }
+                other => panic!("{line}: {other:?}"),
+            }
+        }
+        // A longer word is still the server's.
+        assert_eq!(
+            c.on_chat_command("@sensei", 1, TalkFocus::Say),
+            CommandOutcome::ForwardVerbatim("@sensei".into())
+        );
+        let help = c.help(Some("/sense"));
+        assert!(help.contains("@sense <name> - "), "{help}");
+        assert!(help.contains("\n@sense - "), "{help}");
+    }
+
     /// Oracle: the recovered command-interpreter behavior §2 — only windows 1 and 8 are routed by talk focus.
     #[test]
     fn only_two_windows_honour_the_talk_focus() {

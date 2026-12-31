@@ -11,8 +11,10 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use pyreal_presentation::equip::{CANNOT_ACTIVATE, CANNOT_EQUIP};
 use pyreal_primitives::ObjectId;
 use pyreal_rules::vendor::split_vault_count;
+use serde::{Deserialize, Serialize};
 
 use super::mule::{Detail, Stored};
 use crate::ui::game::{GameState, Item};
@@ -48,10 +50,9 @@ fn same(m: &Marked, it: &Stored) -> bool {
     m.wcid == it.wcid && bare(&m.name) == bare(&it.name)
 }
 
-/// The row `it`'s [`look`], when the `detail` kept for its id is its own.
-fn seen(it: &Stored, detail: Option<&Detail>) -> Option<u64> {
-    let d = detail?;
-    (bare(&d.name) == bare(&it.name)).then(|| look(d))
+/// The `detail` kept for the row `it`'s id, when it is its own.
+fn own<'a>(it: &Stored, detail: Option<&'a Detail>) -> Option<&'a Detail> {
+    detail.filter(|d| bare(&d.name) == bare(&it.name))
 }
 
 /// The file's size and time, which tell of a change.
@@ -61,17 +62,113 @@ fn stamp_of(path: &Path) -> Option<(u64, SystemTime)> {
     Some((meta.len(), time))
 }
 
+/// FNV-1a's start, and `h` with `bytes` and a line's end added.
+const FNV: u64 = 0xcbf2_9ce4_8422_2325;
+fn fnv(h: u64, bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .chain(b"\n")
+        .fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The headings of an assessment's paragraphs of spells: the item's own, and those cast on it.
+const SPELLS: &str = "Spell Descriptions:";
+const BUFFS: &str = "Enchantments:";
+
+/// Whether a line goes with a stack's count, tells of the character looking, or lists the spells
+/// the item's [`SPELLS`] name again.
+fn passing(line: &str) -> bool {
+    [CANNOT_EQUIP, CANNOT_ACTIVATE].contains(&line)
+        || [
+            "Value:",
+            "Burden:",
+            "Spells:",
+            "Casts the following spells:",
+            "You already know this spell",
+            "You do not know this spell",
+            "You are not trained in ",
+        ]
+        .iter()
+        .any(|p| line.starts_with(p))
+}
+
+/// Whether a spell is cast on the item for a time, which may change its other lines.
+fn buffed(d: &Detail) -> bool {
+    d.lines.iter().any(|(l, _)| l == BUFFS)
+}
+
 /// What an item's assessment says of it, as one number that stays the same from one login and
-/// one Pyreal to the next. Its value and burden go with a stack's count and are left out.
+/// one character to the next. Its spells count in any order, as the server lists them in none.
+/// Spells cast on it for a time, blank lines and [`passing`] lines are left out.
 #[must_use]
 pub fn look(d: &Detail) -> u64 {
+    let mut h = FNV;
+    let mut spells: Vec<String> = Vec::new();
+    // The paragraph of spells the line is in, and whether its first spell has come.
+    let mut within: Option<(&str, bool)> = None;
+    for line in d.lines.iter().map(|(l, _)| l.as_str()) {
+        match (line, &mut within) {
+            (SPELLS | BUFFS, _) => within = Some((line, false)),
+            // A blank line under the heading does not end it.
+            ("", Some((_, false))) => {}
+            ("", _) => within = None,
+            (_, Some((heading, begun))) => {
+                *begun = true;
+                if *heading == SPELLS {
+                    match spells.last_mut().filter(|_| !line.starts_with("~ ")) {
+                        Some(spell) => *spell += line,
+                        None => spells.push(line.to_owned()),
+                    }
+                }
+            }
+            (_, None) if passing(line) => {}
+            (_, None) => h = fnv(h, line.as_bytes()),
+        }
+    }
+    spells.sort_unstable();
+    spells.iter().fold(h, |h, s| fnv(h, s.as_bytes()))
+}
+
+/// What [`look`] was before 0.6.4: the lines as they came, all but the value and burden.
+#[must_use]
+pub fn old_look(d: &Detail) -> u64 {
     let lines = d.lines.iter().map(|(l, _)| l.as_str());
-    let kept = lines.filter(|l| !l.starts_with("Value:") && !l.starts_with("Burden:"));
-    // FNV-1a.
-    kept.flat_map(|l| l.bytes().chain(*b"\n"))
-        .fold(0xcbf2_9ce4_8422_2325, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        })
+    lines
+        .filter(|l| !l.starts_with("Value:") && !l.starts_with("Burden:"))
+        .fold(FNV, |h, l| fnv(h, l.as_bytes()))
+}
+
+/// What is kept of the item a line of the file marks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Seen {
+    /// Its [`look`].
+    pub look: u64,
+    /// What the file said of its id then ([`Line::said`]); none once the line was gone.
+    pub line: u64,
+    /// It was [`buffed`] then.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub buffed: bool,
+}
+
+impl Seen {
+    fn of(d: &Detail, line: u64) -> Self {
+        Self {
+            look: look(d),
+            line,
+            buffed: buffed(d),
+        }
+    }
+}
+
+/// The mark the file gives an id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    /// The line's number.
+    pub at: usize,
+    /// The id's lines as one number, which another line for it changes.
+    pub said: u64,
+    pub marked: Marked,
 }
 
 /// The mark one line of the file puts on.
@@ -81,11 +178,11 @@ fn parse_line(line: &str) -> Option<(ObjectId, Marked)> {
         .filter(|(_, m)| m.wcid != 0 && !m.name.is_empty())
 }
 
-/// The marks in a file's text, each with its line's number, and how many lines could not be read.
+/// The marks in a file's text, and how many lines could not be read.
 /// Empty lines and lines that start with `#` are passed over; a later line for an id counts.
 #[must_use]
-pub fn parse(text: &str) -> (BTreeMap<ObjectId, (usize, Marked)>, usize) {
-    let mut found = BTreeMap::new();
+pub fn parse(text: &str) -> (BTreeMap<ObjectId, Line>, usize) {
+    let mut found: BTreeMap<ObjectId, Line> = BTreeMap::new();
     let mut unread = 0;
     for (at, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = line.trim();
@@ -93,8 +190,10 @@ pub fn parse(text: &str) -> (BTreeMap<ObjectId, (usize, Marked)>, usize) {
             continue;
         }
         match parse_line(line) {
-            Some((id, m)) => {
-                found.insert(id, (at, m));
+            Some((id, marked)) => {
+                let said = format!("{:?} {} {}", marked.mark, marked.wcid, bare(&marked.name));
+                let said = fnv(found.get(&id).map_or(FNV, |l| l.said), said.as_bytes());
+                found.insert(id, Line { at, said, marked });
             }
             None => unread += 1,
         }
@@ -126,8 +225,8 @@ fn bytes_of(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// A line's number, its item's [`look`] and its mark.
-type Known = (usize, u64, Mark);
+/// A line's number, its item's [`look`] when it is known, and its mark.
+type Known = (usize, Option<u64>, Mark);
 
 /// The marks on the account's mule, as the file last had them.
 #[derive(Debug, Clone, Default)]
@@ -140,10 +239,15 @@ pub struct MuleMarks {
     warned: bool,
     /// What the file held, for the marks to last while the client runs without one.
     text: Vec<u8>,
-    marks: BTreeMap<ObjectId, (usize, Marked)>,
-    /// What each marked item's assessment said ([`look`]), by the id in the file. Kept with the
-    /// mule's own file.
-    pub looks: BTreeMap<u32, u64>,
+    marks: BTreeMap<ObjectId, Line>,
+    /// What each marked item's assessment said, by the id in the file. Kept with the mule's own
+    /// file.
+    pub looks: BTreeMap<u32, Seen>,
+    /// The [`old_look`] of those not assessed since Pyreal was updated.
+    pub old: BTreeMap<u32, u64>,
+    /// The rows marked here since the login, which may show an earlier item's details until they
+    /// are assessed.
+    pressed: BTreeSet<u32>,
     /// The rows marked, those bought since among them.
     rows: BTreeMap<u32, Mark>,
     /// The purchases seen, and the items bought from marked rows not in a pack yet.
@@ -152,17 +256,24 @@ pub struct MuleMarks {
 }
 
 impl MuleMarks {
-    /// Read the marks kept at `path`, with the `looks` kept from before.
-    pub fn load(&mut self, path: Option<PathBuf>, looks: BTreeMap<u32, u64>) {
+    /// Read the marks kept at `path`, with the `looks` and `old` looks kept from before.
+    pub fn load(
+        &mut self,
+        path: Option<PathBuf>,
+        looks: BTreeMap<u32, Seen>,
+        old: BTreeMap<u32, u64>,
+    ) {
         *self = Self {
             path,
             looks,
+            old,
             ..Self::default()
         };
         if self.read() {
             let marks = &self.marks;
             self.looks
                 .retain(|id, _| marks.contains_key(&ObjectId(*id)));
+            self.old.retain(|id, _| marks.contains_key(&ObjectId(*id)));
         }
     }
 
@@ -209,6 +320,11 @@ impl MuleMarks {
     fn take(&mut self, bytes: Vec<u8>) {
         let (marks, unread) = parse(&String::from_utf8_lossy(&bytes));
         self.marks = marks;
+        for (id, seen) in &mut self.looks {
+            if !self.marks.contains_key(&ObjectId(*id)) {
+                seen.line = 0;
+            }
+        }
         self.text = bytes;
         if unread > 0 {
             self.refuse(&format!("{unread} of its lines are not marks"));
@@ -228,9 +344,10 @@ impl MuleMarks {
                 return false;
             }
         };
-        let now = seen(it, detail);
+        let now = own(it, detail).map(look);
         let about = |id: ObjectId, m: &Marked| {
-            id.0 == it.id || (same(m, it) && now.is_some() && self.looks.get(&id.0).copied() == now)
+            let known = self.looks.get(&id.0).map(|s| s.look);
+            id.0 == it.id || (same(m, it) && now.is_some() && known == now)
         };
         let mut text = Vec::with_capacity(bytes.len() + 64);
         for line in bytes.split_inclusive(|b| *b == b'\n') {
@@ -262,6 +379,13 @@ impl MuleMarks {
             }
             self.stamp = stamp_of(&path);
         }
+        self.looks.remove(&it.id);
+        self.old.remove(&it.id);
+        if mark.is_some() {
+            self.pressed.insert(it.id);
+        } else {
+            self.pressed.remove(&it.id);
+        }
         self.take(text);
         true
     }
@@ -275,6 +399,62 @@ impl MuleMarks {
         }
     }
 
+    /// The looks kept from before an update, as they are now, for the `items` assessed.
+    fn renew(&mut self, items: &[Stored], details: &BTreeMap<u32, Detail>) {
+        if self.old.is_empty() {
+            return;
+        }
+        let kinds: BTreeSet<(u32, &str)> = self
+            .old
+            .keys()
+            .filter_map(|id| self.marks.get(&ObjectId(*id)))
+            .map(|l| (l.marked.wcid, bare(&l.marked.name)))
+            .collect();
+        let now: BTreeMap<u64, &Detail> = items
+            .iter()
+            .filter(|it| kinds.contains(&(it.wcid, bare(&it.name))))
+            .filter_map(|it| own(it, details.get(&it.id)))
+            .map(|d| (old_look(d), d))
+            .collect();
+        self.old.retain(|id, look| {
+            let (Some(d), Some(l)) = (now.get(look), self.marks.get(&ObjectId(*id))) else {
+                return true;
+            };
+            self.looks.insert(*id, Seen::of(d, l.said));
+            false
+        });
+    }
+
+    /// The mark the file gives the row `it` by its id, when `detail` does not show another item
+    /// under an id used again. With `None` for the mark, it may be known once assessed.
+    fn by_id(&mut self, it: &Stored, detail: Option<&Detail>) -> Option<Option<Mark>> {
+        let line = self.marks.get(&ObjectId(it.id))?;
+        if !same(&line.marked, it) {
+            return None;
+        }
+        let mark = Some(line.marked.mark);
+        // A line written since the item was last seen is about the row that has the id now.
+        let kept = self.looks.get(&it.id).filter(|s| s.line == line.said);
+        let known = kept.is_some() || self.old.contains_key(&it.id);
+        let pressed = self.pressed.contains(&it.id);
+        let Some(d) = own(it, detail) else {
+            return Some(mark.filter(|_| !known || pressed));
+        };
+        let now = Seen::of(d, line.said);
+        if known && !pressed {
+            let fits = kept.is_some_and(|k| k.look == now.look || k.buffed || now.buffed);
+            if !fits {
+                return None;
+            }
+            if now.buffed {
+                return Some(mark);
+            }
+        }
+        self.looks.insert(it.id, now);
+        self.old.remove(&it.id);
+        Some(mark)
+    }
+
     /// Work out which of the mule's `items` are marked: by id, class and name, else as the same
     /// item under a new id, by class, name and what its assessment says. Returns the rows that may
     /// yet turn out to be, once assessed.
@@ -283,33 +463,30 @@ impl MuleMarks {
             self.rows.clear();
             return BTreeSet::new();
         }
-        let by_id = |marks: &BTreeMap<ObjectId, (usize, Marked)>, it: &Stored| {
-            let (_, m) = marks.get(&ObjectId(it.id))?;
-            same(m, it).then_some(m.mark)
-        };
-        for it in items.iter().filter(|it| by_id(&self.marks, it).is_some()) {
-            if let Some(l) = seen(it, details.get(&it.id)) {
-                self.looks.insert(it.id, l);
-            }
-        }
+        self.renew(items, details);
+        let by_id: Vec<Option<Option<Mark>>> = items
+            .iter()
+            .map(|it| self.by_id(it, details.get(&it.id)))
+            .collect();
         let mut kinds: BTreeMap<(u32, &str), Vec<Known>> = BTreeMap::new();
-        for (id, (at, m)) in &self.marks {
-            if let Some(l) = self.looks.get(&id.0) {
+        for (id, Line { at, marked: m, .. }) in &self.marks {
+            let look = self.looks.get(&id.0).map(|s| s.look);
+            if look.is_some() || self.old.contains_key(&id.0) {
                 let kind = kinds.entry((m.wcid, bare(&m.name))).or_default();
-                kind.push((*at, *l, m.mark));
+                kind.push((*at, look, m.mark));
             }
         }
         let mut unsure = BTreeSet::new();
-        for it in items {
-            let mut mark = by_id(&self.marks, it);
+        for (it, by_id) in items.iter().zip(by_id) {
+            let mut mark = by_id.flatten();
             if let Some(kind) = kinds
                 .get(&(it.wcid, bare(&it.name)))
                 .filter(|_| mark.is_none())
             {
-                match seen(it, details.get(&it.id)) {
+                match own(it, details.get(&it.id)).map(look) {
                     // The latest line about the item counts.
                     Some(l) => {
-                        let lines = kind.iter().filter(|(_, look, _)| *look == l);
+                        let lines = kind.iter().filter(|(_, look, _)| *look == Some(l));
                         mark = lines.max_by_key(|(at, ..)| *at).map(|(.., m)| *m);
                     }
                     None => {

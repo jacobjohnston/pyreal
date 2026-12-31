@@ -8,6 +8,7 @@ mod details;
 mod filter;
 mod group;
 mod inventory;
+mod keys;
 mod live_loot;
 mod loot_slots;
 mod looted;

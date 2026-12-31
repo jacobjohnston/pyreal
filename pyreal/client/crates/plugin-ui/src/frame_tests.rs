@@ -895,6 +895,31 @@ fn a_tooltip_goes_when_its_control_is_declared_away_or_its_plugin_draws_nothing(
     }
 }
 
+/// A number's own tooltip and what its step boxes say of Shift are one tooltip: over its plus it
+/// is longer than over its middle.
+#[test]
+fn a_number_s_tooltip_holds_its_step_s_line() {
+    let number = node("number")
+        .with("id", "n")
+        .with("value", 4_i64)
+        .with("max", 100_i64)
+        .with("tooltip", "Kits to keep");
+    let views = [view(crate::kit_tests::window("main", vec![number]), 1)];
+    let letters = |i: usize| {
+        let mut h = Harness::with_art(eight_wide_art());
+        h.frame(&views);
+        let r = crate::kit_tests::controls(&h)[i];
+        h.input.mouse = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        for _ in 0..60 {
+            h.frame(&views);
+        }
+        assert!(h.input.tip.is_none(), "nothing is left to draw over it");
+        tooltip_letters(&h)
+    };
+    let (middle, plus) = (letters(1), letters(2));
+    assert!(middle > 0 && plus > middle, "{middle} {plus}");
+}
+
 /// A control declared again under the pointer with the same id keeps its tooltip showing, though
 /// it moved in the tree, with no new wait; the tooltip says the text declared now, and a control
 /// declared again with no tooltip shows none.

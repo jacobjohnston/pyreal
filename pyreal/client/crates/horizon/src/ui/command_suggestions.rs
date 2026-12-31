@@ -58,6 +58,26 @@ pub fn known() -> Vec<Command> {
     list
 }
 
+/// The commands another custom server's module lists, each its name with a `/`, what follows it
+/// and what it does; for the chat line one word is a command, and its first row tells of it.
+#[must_use]
+pub fn of_server(commands: &[(&str, &str, &str)]) -> Vec<Command> {
+    let mut list: Vec<Command> = Vec::new();
+    for (name, usage, does) in commands {
+        let name = name.trim_start_matches('/');
+        let (word, rest) = name.split_once(' ').unwrap_or((name, ""));
+        if !list.iter().any(|c| c.name.eq_ignore_ascii_case(word)) {
+            list.push(Command {
+                name: word.to_owned(),
+                usage: format!("{rest} {usage}").trim().to_owned(),
+                does: (*does).to_owned(),
+            });
+        }
+    }
+    list.sort_by_key(|c| c.name.to_ascii_lowercase());
+    list
+}
+
 /// The commands of a `0x44570008` body: the version, the length in bytes and the JSON. One whose
 /// name could not be typed, or is listed already, is left out. `None` when the body is broken.
 #[must_use]
@@ -284,6 +304,8 @@ mod tests {
         assert_eq!(join.usage, "<channel tag>");
         assert!(join.does.starts_with("Allows you to hear"), "{join:?}");
         assert!(all.iter().any(|c| c.name == "weather"), "Pyreal's own");
+        let sense = all.iter().find(|c| c.name == "sense").expect("sense");
+        assert_eq!(sense.usage, "<name>");
         assert!(all
             .iter()
             .all(|c| !c.does.is_empty() && !c.name.contains(' ')));

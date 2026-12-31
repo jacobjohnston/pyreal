@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// Day or night in the world now, and how long until the next dawn or dusk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayClock {
+    pub day: bool,
+    /// The name of the hour now ("Gloaming").
+    pub hour: String,
+    /// The name of the hour the change comes at ("Dawnsong" or "Evensong").
+    pub next_hour: String,
+    /// The real seconds until the change, rounded up.
+    pub left: u32,
+}
+
 pub trait GameView: std::fmt::Debug {
     /// What the world's era means for what can be shown ([`EraView`]); `None` from a view that
     /// has no world.
@@ -283,6 +295,10 @@ pub trait GameView: std::fmt::Debug {
     fn game_date_time(&self) -> Option<(String, String)> {
         None
     }
+    /// Day or night now and how long until it changes, off the same clock.
+    fn day_clock(&self) -> Option<DayClock> {
+        None
+    }
     /// The is-player-outside test, which is
     /// also what picks the radar's 75-vs-25 range and the chat sweep's radius.
     ///
@@ -561,6 +577,22 @@ pub trait GameView: std::fmt::Debug {
     /// The luminance the character has earned this login, where the server keeps that count for
     /// the client (64-bit quality 9102, a baseline of 0 at login and a new total on each gain).
     fn luminance_earned(&self) -> Option<i64> {
+        None
+    }
+
+    /// The character's own integer quality `property`, by number, where the server sent it:
+    /// custom servers push numbers of their own.
+    fn own_int(&self, _property: u32) -> Option<i32> {
+        None
+    }
+
+    /// The character's own 64-bit quality `property`, as [`Self::own_int`].
+    fn own_int64(&self, _property: u32) -> Option<i64> {
+        None
+    }
+
+    /// The character's own string quality `property`, as [`Self::own_int`].
+    fn own_string(&self, _property: u32) -> Option<String> {
         None
     }
 
@@ -978,6 +1010,17 @@ pub trait GameView: std::fmt::Debug {
     /// [`Self::spell_components`].
     fn spell_components_in_world(&self) -> Vec<ComponentCategory> {
         self.spell_components()
+    }
+
+    /// The Mana Stones of the world's era, carried or not, and any other kind carried or on the
+    /// open vendor's list.
+    fn mana_stones(&self) -> Vec<ManaStoneRow> {
+        Vec::new()
+    }
+
+    /// Every wanted Mana Stone count above none, by class.
+    fn mana_stones_wanted(&self) -> Vec<(u32, i32)> {
+        Vec::new()
     }
 
     /// The enchantment registry's cooldown test on the **player's own** registry, for the

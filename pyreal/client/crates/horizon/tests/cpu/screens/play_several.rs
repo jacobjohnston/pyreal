@@ -418,3 +418,21 @@ fn characters_of_one_account_say_how_to_add_another() {
     let h = at_play_several(view(Vec::new(), ClientsView::default()));
     assert!(!texts(&h).iter().any(|t| t == worlds::ONE_ACCOUNT));
 }
+
+/// Low-Power's tooltip on a client's row stands over the rows drawn after it and past the list.
+#[test]
+fn low_power_s_tooltip_is_whole_and_over_the_rows_under_it() {
+    let clients = ClientsView {
+        rows: (0..4)
+            .map(|i| row(201 + i, &format!("Mira {i}"), "Playing"))
+            .collect(),
+        background_low_power: false,
+    };
+    let mut h = at_play_several(view(Vec::new(), clients));
+    for pid in 201..205 {
+        let at = control(&h, &format!("Low-Power {pid}"));
+        h.move_to(at.x + at.w / 2.0, at.y + at.h / 2.0);
+        h.frame(&GameState::default());
+        h.tooltip_over_all(&format!("Low-Power {pid}"));
+    }
+}

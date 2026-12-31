@@ -77,12 +77,13 @@ fn group_index(group: Group) -> usize {
         Group::Camera => 1,
         Group::Combat => 2,
         Group::Selection => 3,
-        Group::Panels => 4,
-        Group::Chat => 5,
-        Group::Shortcuts => 6,
-        Group::CharacterOptions => 7,
-        Group::Emotes => 8,
-        Group::Other => 9,
+        Group::Items => 4,
+        Group::Panels => 5,
+        Group::Chat => 6,
+        Group::Shortcuts => 7,
+        Group::CharacterOptions => 8,
+        Group::Emotes => 9,
+        Group::Other => 10,
     }
 }
 

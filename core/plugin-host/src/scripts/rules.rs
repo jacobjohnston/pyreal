@@ -411,6 +411,7 @@ fn command(handler: CommandHandler, args: &str) -> Class {
         | H::Off
         | H::On
         | H::Render
+        | H::Sense
         | H::Title
         | H::Tod
         | H::Travel
@@ -435,6 +436,7 @@ fn command(handler: CommandHandler, args: &str) -> Class {
 pub fn word(word: &Word) -> Class {
     match word {
         Word::MetaLine(line) => runner_line(line),
+        Word::Window(line) if crate::botwords::window_word_acts(line) => Needs(Act),
         Word::Get(_)
         | Word::GetSetting(_)
         | Word::Noted(_)
@@ -447,7 +449,8 @@ pub fn word(word: &Word) -> Class {
         | Word::VendorOption(..)
         | Word::AutoTrade(_)
         | Word::TradeShop(_)
-        | Word::AutoConfirm(_) => Needs(Items),
+        | Word::AutoConfirm(_)
+        | Word::Profile(_) => Needs(Items),
         Word::Loot(LootWord::SalvageCarried(_)) => Needs(Items),
         Word::Loot(LootWord::Set(key, _) | LootWord::Now(key)) if loses_items(key) => Needs(Items),
         Word::Setting(key, _) if loses_items(key) => Needs(Items),
