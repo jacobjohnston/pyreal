@@ -171,24 +171,19 @@ pub fn experience(world: &pyreal_client_model::World) -> Option<(i64, i64)> {
 }
 
 /// The experience the player still needs for its next level; `None` without the experience
-/// table. DreamWeave's levels go on past the table, so there it is the server's own chart's
-/// ([`pyreal_rules::advancement::level_span_past_table`]).
+/// table. Where the server's levels go on past the table it is the server's own chart's
+/// ([`pyreal_rules::advancement::LevelsPastTable`]).
 #[must_use]
 pub fn experience_to_level(
     world: &pyreal_client_model::World,
     view: &dyn pyreal_client_contract::GameView,
 ) -> Option<i64> {
     let header = view.experience_header()?;
-    let past = u32::try_from(header.level)
-        .ok()
-        .filter(|_| world.server_feed.dreamweave)
-        .and_then(|level| {
-            pyreal_rules::advancement::level_span_past_table(
-                view.level_totals(),
-                header.total,
-                level,
-            )
-        });
+    let past = u32::try_from(header.level).ok().and_then(|level| {
+        world
+            .levels_past_table?
+            .span(view.level_totals(), header.total, level)
+    });
     let owed = past.map_or(header.to_level, |(into, span)| span.saturating_sub(into));
     Some(i64::try_from(owed).unwrap_or(i64::MAX))
 }
@@ -933,7 +928,8 @@ mod tests {
         let mut world = pyreal_client_model::World::new();
         let late = at(344, 600_303_541_190, 0);
         assert_eq!(super::experience_to_level(&world, &late), Some(0));
-        world.server_feed.dreamweave = true;
+        world.levels_past_table =
+            pyreal_client_runtime::known_servers::facts(Some("dreamweave")).levels;
         assert_eq!(
             super::experience_to_level(&world, &late),
             Some(2_512_986_244)

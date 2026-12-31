@@ -32,10 +32,11 @@ use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
 
-/// A fellow's share of shared experience as their row shows it: retail's whole percent, and on
-/// DreamWeave the server's share to the tenth.
+/// A fellow's share of shared experience as their row shows it: retail's whole percent, and on a
+/// server with shares of its own that share to the tenth.
 fn share_text(state: &GameState, m: &pyreal_client_contract::view::FellowEntry) -> String {
-    if !super::dreamweave::on_dreamweave(state) {
+    use pyreal_rules::fellowship::EvenShares;
+    if state.server_facts().fellowship.shares == EvenShares::Retail {
         return format!("{}%", m.xp_percent);
     }
     let (whole, tenth) = (m.xp_permille / 10, m.xp_permille % 10);
@@ -180,6 +181,11 @@ impl Windows {
                     Rect::new(body.x, top + 96.0 * k, body.w, 120.0 * k),
                     out,
                 );
+                let own_h = self.server_window.fellowship_row_h(None) * k;
+                if own_h > 0.0 {
+                    let r = Rect::new(body.x, top + 152.0 * k, body.w, own_h - 4.0 * k);
+                    self.server_fellowship_row(p, ctx, state, r, out);
+                }
                 // DreamWeave's fellowships to join take the room AI Players have elsewhere.
                 if self.dreamweave_shown(state) {
                     let finder = Rect::new(
@@ -189,6 +195,15 @@ impl Windows {
                         foot + BUTTON_H * k - top - 162.0 * k,
                     );
                     self.fellowship_finder(p, ctx, finder, out);
+                    return;
+                }
+                let finder = Rect::new(
+                    body.x,
+                    top + 162.0 * k + own_h,
+                    body.w,
+                    foot + BUTTON_H * k - top - 162.0 * k - own_h,
+                );
+                if self.server_finder(p, ctx, state, finder, out) {
                     return;
                 }
                 self.ai_followers(
@@ -211,24 +226,28 @@ impl Windows {
             };
             // The leader of a fellowship with AI Players in it has their controls.
             let ai_controls = leader && f.members.iter().any(|m| ai_fellow(m.id).is_some());
-            // DreamWeave's own tools take a strip over the options.
+            // DreamWeave's own tools take a strip over the options, or another server's row.
             let strip = self.fellowship_strip_shown(state, f);
             let strip_h = if strip {
                 super::fellowship_tools::STRIP_H * k
             } else {
-                0.0
+                self.server_window.fellowship_row_h(Some(&f.name)) * k
             };
+            // One the server runs is its own: a member can only quit.
+            let own = !self.server_window.runs_fellowship(&f.name);
             let controls_h = strip_h + if ai_controls { AI_CONTROLS_H * k } else { 0.0 };
             p.text(&name, body.x + 8.0 * k, top, &f.name);
+            let open = if f.open_fellow { "  ·  open" } else { "" };
             p.text_in(
                 &dim,
                 Rect::new(body.x, top, body.w - 8.0 * k, 18.0 * k),
                 Align::Right,
-                &format!(
-                    "{} of {limit}{}",
-                    f.members.len(),
-                    if f.open_fellow { "  ·  open" } else { "" }
-                ),
+                &match limit {
+                    pyreal_rules::fellowship::NO_LIMIT => {
+                        format!("{} members{open}", f.members.len())
+                    }
+                    limit => format!("{} of {limit}{open}", f.members.len()),
+                },
             );
             // The members scroll in their own list above the options, which keeps its presses.
             let list = Rect::new(
@@ -316,6 +335,9 @@ impl Windows {
             if strip {
                 let r = Rect::new(body.x, foot - 78.0 * k - strip_h, body.w, strip_h - 4.0 * k);
                 self.fellowship_strip(p, ctx, state, f, r, out);
+            } else if strip_h > 0.0 {
+                let r = Rect::new(body.x, foot - 78.0 * k - strip_h, body.w, strip_h - 4.0 * k);
+                self.server_fellowship_row(p, ctx, state, r, out);
             }
             if ai_controls {
                 let strip = Rect::new(
@@ -342,7 +364,8 @@ impl Windows {
                 .as_ref()
                 .map(|(id, _)| *id)
                 .filter(|id| !f.members.iter().any(|m| m.id == *id));
-            let full = f.members.len() >= limit;
+            // A limit the server may have changed is the server's to refuse on.
+            let full = f.members.len() >= limit && state.server_facts().fellowship.max_is_sure;
             let buttons: [(&str, bool, Option<UiRequest>); 6] = [
                 (
                     "Recruit",
@@ -385,11 +408,12 @@ impl Windows {
             for (i, (label, enabled, request)) in shown.enumerate() {
                 #[allow(clippy::cast_precision_loss)]
                 let r = Rect::new(body.x + i as f32 * (bw + 6.0 * k), foot, bw, BUTTON_H * k);
-                if kit::button(p, ctx, r, label, enabled) {
+                if kit::button(p, ctx, r, label, enabled && (own || label == "Quit")) {
                     out.requests.extend(request);
                 }
             }
             if recruit_target.is_none()
+                && own
                 && ctx.input.hover(&Rect::new(body.x, foot, bw, BUTTON_H * k))
             {
                 self.tip = Some(("Recruit".into(), vec!["Select a player to invite.".into()]));
@@ -1213,9 +1237,8 @@ impl Windows {
         y + (BUTTON_H + 10.0) * k
     }
 
-    /// Ask the game's question before an allegiance action: its words filled with the other
-    /// player's name, found by the shell in the game's string table.
     /// The question before an oath to `who`, as the Allegiance window's Swear asks it.
+    #[cfg(feature = "tablet")]
     pub(crate) fn ask_to_swear(&mut self, out: &mut Outcome, id: ObjectId, who: &str) {
         self.ask_allegiance(
             out,
@@ -1226,6 +1249,8 @@ impl Windows {
         );
     }
 
+    /// Ask the game's question before an allegiance action: its words filled with the other
+    /// player's name, found by the shell in the game's string table.
     fn ask_allegiance(
         &mut self,
         out: &mut Outcome,
@@ -1489,6 +1514,8 @@ mod tests {
         assert_eq!(share_text(&state, &fellow(44, 450)), "45%");
         assert_eq!(share_text(&state, &fellow(13, 135)), "13.5%");
         assert_eq!(share_text(&state, &fellow(30, 300)), "30%");
+        state.server_id = Some("infinite-leaftide".to_owned());
+        assert_eq!(share_text(&state, &fellow(24, 248)), "24.8%");
     }
 
     fn member(id: u32, cp_tithed: u32) -> AllegianceEntry {

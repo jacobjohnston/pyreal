@@ -33,3 +33,45 @@ world_names = ["DreamWeave", "Dream Weave", "DreamWeave-Stage"]
 source = "https://github.com/acresources/serverslist"
 said = "PvE server pushing unmodified end-of-retail ToD to the limit."
 checked = "2026-12-13"
+
+# The five below have facts of their own (`pyreal-client-runtime`'s `known_servers`). None has a
+# policy row: a player asks the server.
+[[server]]
+id = "infinite-leaftide"
+name = "Infinite Leaftide"
+hosts = ["infiniteleaftide.online", "game.infiniteleaftide.online"]
+world_names = ["InfiniteLeaftide", "Infinite Leaftide"]
+source = "https://github.com/rkroska/ACECustom"
+checked = "2026-12-29"
+
+[[server]]
+id = "conquest"
+name = "Conquest"
+hosts = ["ACConquest.ddns.net"]
+world_names = ["Conquest", "ConquestAC"]
+source = "https://github.com/xxtindalexx/Conquest-ACE"
+checked = "2026-12-29"
+
+[[server]]
+id = "hollowtide"
+name = "Hollowtide"
+hosts = ["hollowtide.org"]
+world_names = ["Hollowtide", "Hollowtide PK"]
+source = "https://github.com/FtuoilXelrash/hollowtide-server"
+checked = "2026-12-29"
+
+[[server]]
+id = "jawntide"
+name = "JawnTide"
+hosts = ["play.jawntide.com"]
+world_names = ["JawnTide"]
+source = "https://github.com/AzraelTL/JawnTide"
+checked = "2026-12-29"
+
+# The name it gives at login is not known.
+[[server]]
+id = "dark-destiny"
+name = "Dark Destiny"
+hosts = ["darkdestiny.xyz"]
+source = "https://github.com/sedrosken/DarkDestiny"
+checked = "2026-12-29"

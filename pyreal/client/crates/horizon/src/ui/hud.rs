@@ -176,8 +176,6 @@ const FRAME_RISE: f32 = 2.0;
 const TAB: (f32, f32, f32) = (16.0, 2.0, 7.0);
 /// The spell bar's plate: its ground, its edge and the faint line inside the edge.
 const PLATE: (u32, u32, u32) = (0xC014_2448, 0xE070_A8F0, 0x5070_A8F0);
-/// The spell bar's plate's edge dims and comes back: how far it dims, and its pace.
-const PULSE: (f32, f64) = (0.5, 1.6);
 /// The spell bar's slots: deep blue recesses, cooled frames and a pale rim.
 const SPELL_SLOT: kit::SlotLook = kit::SlotLook {
     well: 0xF014_2040,
@@ -374,10 +372,8 @@ pub struct Hud {
     pub awareness: crate::ui::awareness::Settings,
     /// The land drawn under the radar.
     ground: crate::ui::awareness::Ground,
-    /// The world from above the radar asks the presentation for this frame, and the ask it
-    /// keeps while that still serves.
-    pub above_ask: Option<pyreal_client_contract::overlay::AboveAsk>,
-    above_last: Option<pyreal_client_contract::overlay::AboveAsk>,
+    /// The square of the world map it is cut from.
+    pub radar_land: crate::ui::awareness::Land,
     /// What the health bars over creatures remember.
     pub plates: crate::ui::plates::Plates,
     /// The game was last told the health bars are off; it takes them as on until told.
@@ -456,8 +452,8 @@ pub struct Hud {
     sense_drawn: Vec<(pyreal_primitives::ObjectId, sense_marks::Drawn)>,
 }
 
-/// What a new player is asked about the keys, once in the world.
-pub const KEY_LAYOUT_QUESTION: &str = "Which keys would you like to play with? Modern uses W, A, S and D to move and Q and E to sidestep. Classic uses the original game's keys, with Z and C to sidestep and X to walk backwards. You can change this later in Settings under Key Bindings.";
+/// What a new player is asked about the keys and movement, once in the world.
+pub const KEY_LAYOUT_QUESTION: &str = "Which keys and movement would you like to play with?\n\nModern uses W, A, S and D to move and Q and E to sidestep, and the camera comes round behind you as you move.\n\nClassic uses the original game's keys, with Z and C to sidestep and X to walk backwards, and a closer camera that trails you and stays on the side you turn it to.\n\nYou can change the keys later in Settings under Key Bindings, and the movement under Camera.";
 
 /// The action that logs the character out (Shift+Escape), and the one that also quits.
 pub const ACTION_LOG_OUT: u32 = 0x1000_0026;
@@ -470,6 +466,10 @@ pub const ESCAPE_KEY_NAME: &str = "Esc";
 pub const ACTION_USE: u32 = 0x1000_0025;
 /// Split Selected: the stack splitter, with the keyboard in its number.
 pub const ACTION_SPLIT: u32 = 0x1000_002D;
+/// Give Selected and Drop Selected, which the interface asks about first for a Keep item or a
+/// set's piece.
+pub const ACTION_GIVE: u32 = 0x1000_0040;
+pub const ACTION_DROP: u32 = 0x1000_0041;
 /// The game's own actions the use key hands on: pick up the selection, and select the nearest
 /// thing on the compass.
 pub const ACTION_PICK_UP: u32 = 0x1000_002C;
@@ -518,6 +518,8 @@ const MENU_BUTTON: f32 = 34.0;
 
 /// How far the menu bar stands from the screen's right edge and its foot, layout units.
 const MENU_MARGIN: f32 = 14.0;
+/// The title of the top right clock's tooltip.
+pub const WORLD_TIME: &str = "World Date and Time";
 
 /// The side of the icon left of each sub-menu entry's name, layout units.
 const MENU_ROW_ICON: f32 = 20.0;
@@ -645,7 +647,8 @@ pub fn window_for_action(action: u32) -> Option<WindowId> {
         // Navigate's key, offered with RynthSuite's Navigation window.
         a if a == pyreal_client_contract::actions::pyreal::NAVIGATE.0 => WindowId::Navigation,
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE.0 => WindowId::RynthAi,
-        // Offered only on DreamWeave, so the key does nothing elsewhere.
+        // Offered only on DreamWeave; on another server with a window it opens that
+        // ([`server_key_window`]), and elsewhere it does nothing.
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE.0 => {
             WindowId::DreamWeave
         }
@@ -674,6 +677,27 @@ pub fn offer_dreamweave_key(keys: &mut crate::ui::game::KeyBindingsView, shown: 
     if !shown {
         let dreamweave = pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE.0;
         keys.rows.retain(|r| r.action != dreamweave);
+    }
+}
+
+/// On another custom server with a window, `server` by name, the DreamWeave window's key is that
+/// window's, and its row carries the name.
+pub fn name_server_key(keys: &mut crate::ui::game::KeyBindingsView, server: Option<&str>) {
+    let action = pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE.0;
+    if let Some(name) = server {
+        for row in keys.rows.iter_mut().filter(|r| r.action == action) {
+            name.clone_into(&mut row.caption);
+        }
+    }
+}
+
+/// The window the DreamWeave window's key shows: the server's own on another custom server.
+#[must_use]
+pub fn server_key_window(id: WindowId, windows: &Windows) -> WindowId {
+    if id == WindowId::DreamWeave && windows.server_window.offered {
+        WindowId::Server
+    } else {
+        id
     }
 }
 
@@ -788,6 +812,10 @@ impl Hud {
         out: &mut Outcome,
     ) {
         use pyreal_ui_logic::shortcuts::{shortcut_action, ShortcutAction};
+        windows.follow_keep_key(state, out);
+        if let Some(why) = windows.item_key_said.take() {
+            push_notice(&mut self.notices, &why, ctx.time);
+        }
         for action in std::mem::take(&mut ctx.input.actions) {
             // A later spell bar row's key casts from that row, in the magic stance and while the
             // row is shown.
@@ -845,6 +873,7 @@ impl Hud {
                     }
                 }
             } else if let Some(id) = window_for_action(action) {
+                let id = server_key_window(id, windows);
                 // A key for a system the world lacks does nothing.
                 if action == pyreal_client_contract::actions::pyreal::TOGGLE_DEATH_RECAP.0 {
                     windows.toggle_deaths(ctx.time);
@@ -889,6 +918,12 @@ impl Hud {
                     .request(crate::ui::panels::automation::AutomationRequest::Panic);
             } else if let Some(mark) = crate::ui::panels::marks::mark_for_action(action) {
                 windows.mark_key(state, mark);
+            } else if crate::ui::panels::item_keys::is_item_key(action) {
+                windows.press_item_key(action);
+            } else if action == ACTION_GIVE || action == ACTION_DROP {
+                if !windows.questions_open() {
+                    windows.give_or_drop_key(state, action, ctx.input.mouse, out);
+                }
             } else if action == ACTION_SPLIT {
                 let typing = self.log.has_text_focus() || self.other_text_focus;
                 if !typing && !windows.is_open(WindowId::Layout) {
@@ -1070,8 +1105,8 @@ impl Hud {
         }
     }
 
-    /// The question a new player is asked once in the world, until they answer: which keys to
-    /// play with.
+    /// The question a new player is asked once in the world, until they answer: which keys and
+    /// movement to play with.
     pub fn key_layout_question(
         &mut self,
         p: &mut Painter<'_>,
@@ -1090,14 +1125,17 @@ impl Hud {
         if let (Some(b), _) = crate::ui::pregame::dialog_box_keyed(
             p,
             ctx,
-            ("Key Layout", KEY_LAYOUT_QUESTION),
+            ("Keys and Movement", KEY_LAYOUT_QUESTION),
             &names,
             true,
             0,
             enter,
         ) {
+            let layout = KeyLayout::ALL[b];
+            let movement = crate::options::movement_word(layout.movement());
             out.settings
-                .push(("key-layout".into(), KeyLayout::ALL[b].word().into()));
+                .push(("key-layout".into(), layout.word().into()));
+            out.settings.push(("movement".into(), movement.into()));
         }
     }
 
@@ -1200,12 +1238,14 @@ impl Hud {
         if self.sign_in_ask.due(state, ctx.time) {
             windows.ask_quests = true;
         }
+        windows.rynth_oracle_follow(state, ctx.time, out);
+        windows.rynth_vision_follow(state, ctx.time, out);
         if std::mem::take(&mut windows.ask_quests) {
-            let quiet = state.allows_feature("quiet_replies");
-            if self
-                .quiet
-                .ask(crate::ui::quiet::Ask::Quests, ctx.time, quiet, out)
-            {
+            let shown = std::mem::take(&mut windows.ask_quests_shown);
+            let quiet = state.allows_feature("quiet_replies") && !shown;
+            let ask = crate::ui::quiet::Ask::Quests;
+            let command = state.server_facts().quests.command();
+            if self.quiet.ask_as(ask, command, ctx.time, quiet, out) {
                 windows.asked_quiet = quiet;
             }
         }
@@ -1222,7 +1262,27 @@ impl Hud {
                 }
             }
         }
+        // Another server window's asks go the same way.
+        let server = windows.server_window.offered;
+        if server && state.in_world && !state.teleporting {
+            let open = dw_open(&self.quiet);
+            let bars = self.awareness.health_bars != crate::ui::awareness::HealthBars::Off;
+            let health = self.awareness.nearby_health && bars;
+            windows.server_window.nearby_health(health, ctx.time);
+            if let Some((a, text)) = windows.server_window.next_ask(ctx.time, open) {
+                let quiet = state.allows_feature("quiet_replies");
+                if self.quiet.ask_as(a, &text, ctx.time, quiet, out) {
+                    windows.server_window.asks.sent(a, ctx.time);
+                }
+            }
+        }
+        self.quiet.quests_wait = state.server_facts().quests_wait;
         let quiet = self.quiet.sort(&state.new_chat, ctx.time);
+        if server {
+            windows.hear_server(state, ctx.time);
+            let book = &mut windows.appraisals;
+            windows.server_window.assess(state, book, ctx.time, out);
+        }
         if dreamweave {
             windows.hear_dreamweave(state, ctx.time, out);
             // A leech prevention warning comes up as a notice, and stays up longer.
@@ -1232,9 +1292,10 @@ impl Hud {
             }
         }
         for answer in self.quiet.finished(ctx.time) {
-            self.sign_in_ask.answered(&state.address, &answer);
+            self.sign_in_ask.answered(&state.address, &answer, ctx.time);
             windows.answered(&answer, state);
             windows.dreamweave.answered(answer.ask, answer.gave_up);
+            windows.server_window.answered(&answer, ctx.time);
         }
         windows.asking_quests = self.quiet.asking(crate::ui::quiet::Ask::Quests);
         windows.dreamweave.asking = self
@@ -1261,6 +1322,7 @@ impl Hud {
                     && !crate::ui::panels::commerce::vendor_notice(line)
             },
             |line| dw.retold(state, line).filter(|_| dreamweave),
+            |text| windows.server_window.chat_links(text),
         );
         out.requests.extend(alert);
         if let Some(text) = self.ending.step(&state.effects, ctx.time) {
@@ -1304,6 +1366,12 @@ impl Hud {
             state.player_desc_serial,
             &state.desired_components,
         ));
+        // No world's server keeps wanted Mana Stone counts.
+        out.requests.extend(
+            windows
+                .component_watch
+                .follow_stones(state.player_desc_serial, &state.mana_stones_wanted),
+        );
         let editing = windows.is_open(WindowId::Layout);
         self.layout.editing = editing;
         self.layout.outlines.clear();
@@ -1365,6 +1433,7 @@ impl Hud {
         };
         self.marks_quests = self.awareness.quest_markers(state) && windows.dreamweave_shown(state);
         self.procs.take(state, ctx.time);
+        self.plates.longer = windows.server_window.longer();
         self.plates.follow(state, ctx.time, p.art);
         self.plates.landed(&self.procs.landed, ctx.time, p.art);
         self.kills.follow(state, ctx.time);
@@ -1425,14 +1494,28 @@ impl Hud {
         element!("target", self.target_bar(p, ctx, state, windows));
         let low = windows.options_page.low_health.share().unwrap_or(0.25);
         element!("party", self.party_list(p, ctx, state, low, out));
-        let sent_from = out.requests.len();
+        let (sent_from, said_from) = (out.requests.len(), out.chat.len());
         element!("chat", self.log.frame(p, ctx, state, out));
         // A command the player sent that a quiet ask is waiting on shows its answer.
         for r in &out.requests[sent_from..] {
             if let UiRequest::ChatLine { text, .. } = r {
                 self.quiet.typed(text);
+                windows.rynth_oracle.typed(text, state);
                 if windows.dreamweave_shown(state) {
                     windows.dreamweave.typed(text, ctx.time);
+                }
+                if windows.server_window.offered {
+                    if let Some(ask) = windows.server_window.typed(text, ctx.time) {
+                        self.quiet.follow(ask, ctx.time);
+                    }
+                }
+            }
+        }
+        // A server's link clicked there sends its line the same way.
+        if windows.server_window.offered {
+            for text in &out.chat[said_from..] {
+                if let Some(ask) = windows.server_window.typed(text, ctx.time) {
+                    self.quiet.follow(ask, ctx.time);
                 }
             }
         }
@@ -1497,6 +1580,16 @@ impl Hud {
                 self.tip(title, lines);
             }
         });
+        let mut touch = crate::ui::layout::Touch::default();
+        element!("day-night", {
+            let mut tip = None;
+            touch = windows.day_night(p, ctx, state, &mut tip);
+            if let Some((title, lines)) = tip {
+                self.tip(title, lines);
+            }
+        });
+        self.layout
+            .hold(crate::ui::panels::day_night::ELEMENT, touch, p, ctx);
         for ask in self.asks.drain(..) {
             windows.ask(ask, ctx.time);
         }
@@ -1527,8 +1620,7 @@ impl Hud {
                 }),
         );
         let fixed = windows
-            .pad_box
-            .into_iter()
+            .over_boxes()
             .chain(self.pad_menu_rect)
             .chain(windows.plugins.ui.choice_rect(p));
         let open = windows.surfaces(p.scale);
@@ -1592,6 +1684,7 @@ impl Hud {
         if !open && self.layout_open {
             self.layout.revert();
             self.log.revert_places();
+            windows.map_size.revert();
             self.rows_edit = None;
             self.action_rows_edit = None;
         }
@@ -1726,6 +1819,7 @@ impl Hud {
         if kit::button(p, ctx, b, "Default", true) {
             self.layout.reset();
             self.log.reset_places();
+            windows.map_size.reset();
             self.rows_edit = Some(SPELL_ROWS.0);
             self.action_rows_edit = Some(ACTION_ROWS.0);
         }
@@ -1733,9 +1827,9 @@ impl Hud {
             state.open = false;
         }
         // Save is lit while there is something to save.
-        let unsaved = self.layout_unsaved();
+        let unsaved = self.layout_unsaved() || windows.map_size.unsaved();
         if kit::button_lit(p, ctx, save, "Save", unsaved, unsaved) {
-            self.keep_layout();
+            self.keep_layout(windows);
         }
         windows.set_state(WindowId::Layout, state);
     }
@@ -1770,7 +1864,8 @@ impl Hud {
     }
 
     /// The HUD Layout window's Save: the layout as it stands is kept.
-    fn keep_layout(&mut self) {
+    fn keep_layout(&mut self, windows: &mut Windows) {
+        windows.map_size.save();
         if let Err(e) = self.layout.save() {
             tracing::warn!("the HUD layout was not saved: {e}");
         }
@@ -1796,7 +1891,7 @@ impl Hud {
         match ask {
             HudAsk::Keep => {
                 if windows.is_open(WindowId::Layout) {
-                    self.keep_layout();
+                    self.keep_layout(windows);
                     windows.close(WindowId::Layout);
                 }
             }
@@ -1813,6 +1908,7 @@ impl Hud {
     ) {
         // Kept until the next frame starts, so what was shown can be asked for.
         if let Some(tip) = &self.tip {
+            ctx.input.tip = None;
             let icon = |i: &Option<(QuestMark, bool)>| {
                 let (mark, dim) = (*i)?;
                 let sprite = p.piece(crate::ui::quest_marks::medallion(mark))?;
@@ -2590,12 +2686,8 @@ impl Hud {
         );
         let (ground, edge, inner) = PLATE;
         p.fill(plate, ground);
-        // The whole edge, the unshown tabs' too, dims at once and comes back every four seconds
-        // or so.
-        let (depth, pace) = PULSE;
-        let lit = 1.0 - depth * crate::ui::wave(ctx.time, pace);
-        p.outline(plate, 1.5 * k, with_alpha(edge, lit));
-        p.outline(plate.inset(3.0 * k), k, with_alpha(inner, lit));
+        p.outline(plate, 1.5 * k, edge);
+        p.outline(plate.inset(3.0 * k), k, inner);
         let mid = (plate.y + plate.bottom()) / 2.0;
         glyphs::draw(
             p,
@@ -2630,7 +2722,7 @@ impl Hud {
             let colours = if on {
                 (0xF0C8_9A3C, 0xFFF8_E0A0)
             } else {
-                (ground, with_alpha(edge, lit))
+                (ground, edge)
             };
             self.tab_shape.draw(p, tab, (round, k), colours);
             p.text_in(&style, tab, Align::Centre, &(t + 1).to_string());
@@ -3650,47 +3742,21 @@ impl Hud {
             RADAR_REACH
         } * self.zoom();
         let radius = d / 2.0 - 16.0 * k;
-        let at = state
-            .cell
-            .zip(state.local)
-            .map(|(cell, (x, y, z))| pyreal_primitives::Position {
-                cell: pyreal_primitives::CellId(cell),
-                frame: pyreal_primitives::Frame::new(
-                    pyreal_primitives::Vec3::new(x, y, z),
-                    pyreal_primitives::Quat::IDENTITY,
-                ),
-            });
-        // Nothing while the world is hidden for a portal, and a fresh picture once it is back.
+        // Nothing while the world is hidden for a portal, and nothing till the map is built.
         let land_shown = land && !state.teleporting;
-        if !land_shown {
-            self.above_last = None;
-            self.above_ask = None;
+        let map = windows.map_view.world_map().filter(|_| land_shown);
+        if map.is_none() {
+            self.radar_land.let_go();
         }
-        match (land_shown, state.here) {
-            (true, Some(here)) => {
+        match (map, state.here) {
+            (Some(map), Some(here)) => {
                 let (r, reach) = (radius + 2.0 * k, range * (radius + 2.0 * k) / radius);
-                // The world from above once it is drawn about here; nothing till then.
-                if let Some(at) = at {
-                    let ask = crate::ui::awareness::above_ask(self.above_last, at, reach, r);
-                    self.above_last = Some(ask);
-                    self.above_ask = Some(ask);
-                }
-                let above = state.above.as_ref().and_then(|a| {
-                    let offset = crate::ui::awareness::above_offset(a, &at?, reach)?;
-                    Some((a, offset))
-                });
-                if let Some((picture, offset)) = above {
-                    let from = crate::ui::awareness::above_name(picture);
-                    self.ground.draw(
-                        p,
-                        ((here.0 * 240.0, here.1 * 240.0), from),
-                        centre,
-                        (r, reach, heading),
-                        || crate::ui::awareness::above_round(picture, offset, reach, r),
-                    );
-                } else {
-                    self.ground.let_go(p.art);
-                }
+                let at = (here.0 * 240.0, here.1 * 240.0);
+                let land = self.radar_land.follow(map, at, reach, r);
+                self.ground
+                    .draw(p, (at, land.serial), centre, (r, reach, heading), || {
+                        land.round(at, reach, r)
+                    });
             }
             _ if self.awareness.dungeon_floor(state) && !state.teleporting => {
                 use crate::ui::dungeon::Look;
@@ -4111,29 +4177,41 @@ impl Hud {
         self.ground.is_drawn()
     }
 
-    fn server_info(&mut self, p: &mut Painter<'_>, _ctx: &mut Ctx<'_>, state: &GameState) {
+    /// The top right line: the player's own clock, the server's name and the ping, then a lamp for
+    /// the link. The clock's tooltip gives the world's date and time, the rest's the connection.
+    fn server_info(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, state: &GameState) {
         let k = p.scale;
         let (sw, _) = p.screen;
         let style = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF).edge(0xFF00_0000);
-        let mut parts = Vec::new();
-        if let Some(w) = &state.world {
-            parts.push(w.clone());
-        }
-        // The player's own clock.
-        if let Some(t) = &state.local_time {
-            parts.push(t.clone());
-        }
-        // The link: the last round trip and the loss, and a lamp for how lately the server was
-        // heard (green, then amber after two seconds, red after five or when it is not).
-        if let Some(ms) = state.ping_ms {
-            parts.push(format!("{ms:.0} ms"));
-        }
-        let text = parts.join("  |  ");
+        let clock = state.local_time.as_deref().filter(|t| !t.is_empty());
+        // The link's last round trip.
+        let ping = state.ping_ms.map(|ms| format!("{ms:.0} ms"));
+        let link = [state.world.as_deref(), ping.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" - ");
+        let text = [clock.unwrap_or_default(), &link]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
         let w = p.measure(&style, &text);
-        self.server_left = sw - w - 30.0 * k;
+        let left = sw - w - 30.0 * k;
+        self.server_left = left;
         let ty = 5.0 * k;
-        p.text(&style, sw - w - 30.0 * k, ty, &text);
+        p.text(&style, left, ty, &text);
+        let (top, tall) = (3.0 * k, 25.0 * k);
+        let clock_w = clock.map_or(0.0, |t| p.measure(&style, t));
+        let clock_at = Rect::new(left, top, clock_w, tall);
+        let says = state.world_time();
+        if !says.is_empty() && ctx.input.hover(&clock_at) {
+            self.tip(WORLD_TIME, says);
+        }
         if state.in_world {
+            // How lately the server was heard: green, then amber after two seconds, red after five
+            // or when it is not.
             let lamp = match state.link_quiet {
                 Some(s) if s < 2.0 => 0xFF6E_CB5C,
                 Some(s) if s < 5.0 => 0xFFE8_B84A,
@@ -4149,8 +4227,8 @@ impl Hud {
             let l = Rect::new(sw - 24.0 * k, ty + mid - d / 2.0, d, d);
             p.fill(l, 0xFF14_100C);
             p.fill(l.inset(1.5 * k), lamp);
-            let hover = Rect::new(sw - w - 30.0 * k, 8.0 * k, w + 30.0 * k, 20.0 * k);
-            if _ctx.input.hover(&hover) {
+            let from = sw - 30.0 * k - p.measure(&style, &link);
+            if ctx.input.hover(&Rect::new(from, top, sw - from, tall)) {
                 let mut lines = Vec::new();
                 if let Some(ms) = state.ping_ms {
                     lines.push(format!("Round trip: {ms:.0} ms"));
@@ -4366,6 +4444,7 @@ impl Hud {
     ) {
         let k = p.scale;
         let (sw, _) = p.screen;
+        let server = windows.server_window.name().unwrap_or("Server");
         // Character, Journal, Spellbook, Travel, Social, Allegiance, System: the menu's seven
         // medallions.
         let menus: [(&str, &[(&str, MenuAction)]); 7] = [
@@ -4376,6 +4455,7 @@ impl Hud {
                     ("Inventory", MenuAction::Open(WindowId::Inventory)),
                     ("RynthSuite", MenuAction::Open(WindowId::RynthAi)),
                     ("DreamWeave", MenuAction::Open(WindowId::DreamWeave)),
+                    (server, MenuAction::Open(WindowId::Server)),
                 ],
             ),
             (
@@ -5477,7 +5557,7 @@ impl MenuAction {
             Self::Open(WindowId::Character) => "menu.character",
             Self::Open(WindowId::Inventory) => "menu.inventory",
             Self::Open(WindowId::RynthAi) => "icon.rynth",
-            Self::Open(WindowId::DreamWeave) => "icon.globe",
+            Self::Open(WindowId::DreamWeave | WindowId::Server) => "icon.globe",
             Self::Open(WindowId::Map) => "menu.map",
             Self::Open(WindowId::House) => "icon.house",
             Self::Open(WindowId::Admin) => "icon.crown",
@@ -5515,7 +5595,9 @@ pub fn window_key_action(id: WindowId) -> Option<u32> {
         WindowId::Admin => pyreal_client_contract::actions::pyreal::TOGGLE_ADMIN_WINDOW.0,
         WindowId::BugReport => pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0,
         WindowId::RynthAi => pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE.0,
-        WindowId::DreamWeave => pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE.0,
+        WindowId::DreamWeave | WindowId::Server => {
+            pyreal_client_contract::actions::pyreal::TOGGLE_DREAMWEAVE.0
+        }
         _ => return None,
     })
 }
@@ -5531,6 +5613,8 @@ pub enum LinkTarget {
     QuestTimer(u32),
     /// Sets the waypoint to this place, as it was written (`12.3N, 45.6E`).
     Place(String),
+    /// Sends this line, as if typed: a link of the custom server's own.
+    Say(String),
 }
 
 /// The link put after a line that gives a quest timer.

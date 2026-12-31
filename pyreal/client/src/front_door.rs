@@ -336,6 +336,7 @@ impl FrontDoor {
     }
 
     /// The folder of ClassicDereth's files, when it is known.
+    #[cfg(test)]
     fn classicdereth_dir(&self) -> Option<PathBuf> {
         self.state
             .dat_sets
@@ -844,6 +845,16 @@ impl FrontDoor {
                     .retain(|s| !(s.kind == kind_of(release) && s.origin == DatOrigin::Shared)),
             }
         }
+        for (id, _) in pyreal_primitives::era::UNLISTED_DATS {
+            let found = ended.unlisted.iter().find(|s| s.id == id).cloned();
+            let kept = self.state.dat_sets.iter().find(|s| s.id == id);
+            let unread = ended.late
+                && found.is_none()
+                && kept.is_some_and(|s| again || s.path.starts_with(&ended.root));
+            if !unread {
+                self.state.keep_set(id, found);
+            }
+        }
         self.state.dat_folder = Some(ended.root.clone());
         self.scanned = Some(ended);
         self.save();
@@ -1059,10 +1070,13 @@ impl FrontDoor {
             .world(slug)
             .ok_or_else(|| "That world is no longer on the list.".to_owned())?
             .to_world();
-        // ClassicDereth's folder is read again: its files may have changed since it was chosen.
-        if let (Some(own), Some(later)) = (self.classicdereth_dir(), self.dat_dirs().0) {
-            if pyreal_launch::choices::own_set(&self.state, &world).is_some() {
-                check_classicdereth(&own, &later)?;
+        if let Some(own) = pyreal_launch::choices::own_set(&self.state, &world) {
+            if own.id != CLASSICDERETH_SET {
+                return Ok(world);
+            }
+            // ClassicDereth's folder is read again: its files may have changed since it was chosen.
+            if let Some(later) = self.dat_dirs().0 {
+                check_classicdereth(&own.path, &later)?;
                 return Ok(world);
             }
         }
@@ -1071,7 +1085,7 @@ impl FrontDoor {
             .shared_set()
             .and_then(|set| pyreal_launch::choices::files_refused(&world, set));
         match refused {
-            Some(why) => Err(why.to_owned()),
+            Some(why) => Err(why),
             None => Ok(world),
         }
     }
@@ -1533,11 +1547,15 @@ fn kept_set(state: &LauncherState, release: Release) -> Option<&DatSet> {
     }
 }
 
-/// The folders of the sets kept, the End of Retail one first.
+/// The folders of the sets kept, the End of Retail one first and those no row tells of last.
 fn sets_in_use(state: &LauncherState) -> Vec<PathBuf> {
+    let unlisted = pyreal_primitives::era::UNLISTED_DATS
+        .into_iter()
+        .filter_map(|(id, _)| state.dat_sets.iter().find(|s| s.id == id));
     Release::ALL
         .into_iter()
         .filter_map(|r| kept_set(state, r))
+        .chain(unlisted)
         .map(|s| s.path.clone())
         .collect()
 }
@@ -2848,6 +2866,81 @@ mod tests {
         choose(&mut door, &root);
         assert_eq!(door.classicdereth_dir(), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A world with files of its own is refused before a sign-in until they are in the data files
+    /// folder. Then it alone plays over them, and the Data Files screen says nothing of them.
+    #[test]
+    fn worlds_sign_in_with_their_own_files_which_data_files_does_not_show() {
+        let customdm = (20_044, 20_011, 20_011);
+        for (name, id, (portal, cell, local), profile) in [
+            (
+                "Dark Destiny",
+                "0c4eec44-a1cc-44b9-84b3-9df3e283e54b",
+                (10_084, 10_009, 10_002),
+                "dark-destiny",
+            ),
+            (
+                "Dekarutide",
+                "4db379b0-587a-4775-9b7f-879e0f15ba4b",
+                customdm,
+                "classicace-customdm",
+            ),
+            (
+                "Unfamiliar Shores",
+                "3f1f41ec-c7fd-4ed9-b47d-25b0d94219c1",
+                customdm,
+                "classicace-customdm",
+            ),
+        ] {
+            let root = tmp(&format!("own-files-{portal}-{}", name.len()));
+            let [m, _, _] = three_sets(&root);
+            let own = root.join("own");
+            let dir = root.join("Pyreal");
+            let list = format!(
+                "<ArrayOfServerItem><ServerItem><id>{id}</id><name>{name}</name><emu>ACE</emu>\
+                 <server_host>own.example</server_host><server_port>9000</server_port>\
+                 </ServerItem></ArrayOfServerItem>"
+            );
+            let copy = pyreal_launch::serverlist::ListCache {
+                fetched_at: 1,
+                list,
+                ..Default::default()
+            };
+            std::fs::create_dir_all(&dir).unwrap();
+            copy.save(&dir).unwrap();
+            let mut door = FrontDoor::open(&dir, None, Box::new(MemoryVault::default()), None);
+            choose(&mut door, &root);
+            let link = name.replace(' ', "%20");
+            door.add_join_link(&format!(
+                "pyreal://join?host=own.example&port=9000&name={link}"
+            ));
+            door.add_join_link("pyreal://join?host=127.0.0.1&port=9000&name=Home");
+            let slugs: Vec<String> = door.view().worlds.into_iter().map(|w| w.slug).collect();
+            let why = door.world_to_play(&slugs[0]).unwrap_err();
+            assert!(why.starts_with(&format!("{name} needs ")), "{why}");
+            let shown = door.dats_view(true).sets;
+            pyreal_launch::testing::write_dat_set(
+                &own,
+                pyreal_launch::Iterations {
+                    portal: Some(portal),
+                    cell: Some(cell),
+                    local: Some(local),
+                    highres: None,
+                },
+            );
+            choose(&mut door, &root);
+            assert_eq!(door.dats_view(true).sets, shown, "no row tells of them");
+            let world = door.world_to_play(&slugs[0]).unwrap();
+            assert_eq!(world.world_profile.as_deref(), Some(profile));
+            assert_eq!(door.dat_dirs_for(&world).unwrap().dat_dir, own);
+            let home = door.world_to_play(&slugs[1]).unwrap();
+            assert_eq!(door.dat_dirs_for(&home).unwrap().dat_dir, PathBuf::from(&m));
+            std::fs::remove_dir_all(&own).unwrap();
+            choose(&mut door, &root);
+            assert!(door.world_to_play(&slugs[0]).is_err(), "gone again");
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     /// A door whose world `custom-1` and its account `lark` came from the old launcher, whose

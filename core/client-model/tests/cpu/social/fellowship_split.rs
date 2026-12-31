@@ -49,6 +49,7 @@ fn a_fellow_levelling_leaves_the_flag_of_a_server_that_sends_it() {
     assert_eq!(w.fellowship_rules, Rules::RETAIL, "retail's until told");
     w.fellowship_rules = Rules {
         max_members: 20,
+        max_is_sure: true,
         shares: EvenShares::Plateau { total: 2.7 },
         even: EvenSplit::AsSent,
     };

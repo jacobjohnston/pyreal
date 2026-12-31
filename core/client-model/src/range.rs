@@ -312,6 +312,13 @@ pub trait ObjectRangeGeometry {
         use_radii: bool,
         ignore_z_delta: bool,
     ) -> Option<f32>;
+
+    /// How far `player` is from an object the client knows that has no place in the world, such
+    /// as a container listed in a pack that isn't carried: the distance to the empty position.
+    /// Only a use radius made to reach anywhere covers it.
+    fn placeless_distance(&self, _player: ObjectId) -> Option<f32> {
+        None
+    }
 }
 
 /// The comparison half of [`objects_in_range`]: `distance <= range`, with a missing body counting as
@@ -442,7 +449,15 @@ impl crate::world::World {
         let mut list = std::mem::take(&mut self.object_range_checks);
         let fired = list.step(now.0, &mut |e| {
             stats.polled += 1;
+            // An object the server deleted has no weenie left, and is out of range.
             objects_in_range(geometry, player, e)
+                || player.is_some_and(|p| {
+                    self.weenie(e.object).is_some()
+                        && geometry
+                            .distance(e.object, p, e.use_radii, e.ignore_z_delta)
+                            .is_none()
+                        && objects_in_range_distance(geometry.placeless_distance(p), e.range)
+                })
         });
         // Put the list back **before** dispatching, so a handler that registers (the selection's
         // re-arm) inserts into the live list exactly as the client's does.

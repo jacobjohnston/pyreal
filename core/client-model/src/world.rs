@@ -138,6 +138,8 @@ pub struct World {
     pub selected_meters: crate::combat::SelectedMeters,
     /// Every creature's health share, from a world with the health bars extension.
     pub healths: crate::combat::Healths,
+    /// Each body's health share as last told by `0x01C0`, from any world.
+    pub told_healths: std::collections::BTreeMap<ObjectId, f32>,
     /// The hits the player dealt and took, from a world with the damage dealt extension.
     pub damage_feed: crate::combat::DamageFeed,
     /// The Dirty Fighting effects the world showed landing, by body.
@@ -238,6 +240,8 @@ pub struct World {
     pub fellowship: Option<pyreal_rules::fellowship::Fellowship>,
     /// The server's fellowship rules: retail's unless the host knows the server's own.
     pub fellowship_rules: pyreal_rules::fellowship::Rules,
+    /// How the server's levels go on past the experience table's last; `None` where they end there.
+    pub levels_past_table: Option<pyreal_rules::advancement::LevelsPastTable>,
     /// The AI Players in the player's company and their modes, from the world's `Py_AiFellows`; empty
     /// from a world without the extension.
     pub ai_fellows: Vec<crate::dereth_extensions::AiFellow>,
@@ -390,6 +394,7 @@ impl World {
             combat: crate::combat::CombatState::default(),
             selected_meters: crate::combat::SelectedMeters::default(),
             healths: crate::combat::Healths::default(),
+            told_healths: std::collections::BTreeMap::new(),
             damage_feed: crate::combat::DamageFeed::default(),
             proc_scripts: crate::combat::ProcScripts::default(),
             player_system: crate::player::PlayerSystem::new(),
@@ -422,6 +427,7 @@ impl World {
             player_initialized: false,
             fellowship: None,
             fellowship_rules: pyreal_rules::fellowship::Rules::RETAIL,
+            levels_past_table: None,
             ai_fellows: Vec::new(),
             trade: crate::trade::TradeSystem::default(),
             shop: crate::vendor::Shop::default(),
@@ -1526,6 +1532,7 @@ impl World {
         self.opened_corpses.remove(&id);
         self.loot_memory.forget_container(id);
         self.healths.forget(id);
+        self.told_healths.remove(&id);
         let physical = self.tables.physics.remove(id).is_some()
             | self.tables.null_physics.remove(id).is_some();
         if physical {

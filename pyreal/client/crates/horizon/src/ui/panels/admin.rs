@@ -695,7 +695,7 @@ fn typed_location(text: &str) -> bool {
 }
 
 /// Where `(ns, ew)` is from the nearest town of `places`, in words: `South of Zaikhal`.
-fn near_town(places: &[Place], ns: f64, ew: f64) -> Option<String> {
+pub(super) fn near_town(places: &[Place], ns: f64, ew: f64) -> Option<String> {
     let distance = |p: &Place| math::hypot(p.ns - ns, p.ew - ew);
     let town = places
         .iter()

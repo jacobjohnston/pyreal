@@ -123,6 +123,9 @@ pub struct CustomDats {
     pub sha256: Option<String>,
     pub size: Option<u64>,
     pub iterations: Iterations,
+    /// Files of a later release do as well.
+    #[serde(default)]
+    pub or_later: bool,
     pub license_note: Option<String>,
 }
 

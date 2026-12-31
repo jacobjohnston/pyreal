@@ -5,7 +5,7 @@
 use pyreal_client_contract::view::{FellowEntry, FellowshipView};
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
-use pyreal_horizon::ui::game::{ChatLine, GameState};
+use pyreal_horizon::ui::game::{ChatLine, GameState, Vital};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_primitives::ObjectId;
 
@@ -30,7 +30,7 @@ fn on(server: Option<&str>) -> GameState {
 /// A sharing fellowship of `count` led by `leader`, each with the share `count` gives on the
 /// server.
 fn fellowship(state: &GameState, count: u32, leader: ObjectId) -> FellowshipView {
-    let rules = pyreal_client_runtime::known_servers::fellowship_rules(state.server_id.as_deref());
+    let rules = state.server_facts().fellowship;
     let share = f64::from(rules.even_share(count as usize));
     #[allow(clippy::cast_possible_truncation)]
     let (xp_percent, xp_permille) = ((share * 100.0) as i32, (share * 1000.0).round() as i32);
@@ -64,11 +64,13 @@ fn fellowship(state: &GameState, count: u32, leader: ObjectId) -> FellowshipView
         members: (0..count)
             .map(|i| FellowEntry {
                 id: ObjectId(ME.0 + i),
-                name: NAMES[i as usize % NAMES.len()].into(),
+                name: NAMES
+                    .get(i as usize)
+                    .map_or_else(|| format!("Fellow {}", i + 1), |n| (*n).to_owned()),
                 level: 275 + i * 7,
                 xp_percent,
                 xp_permille,
-                current_health: 300 - i * 9,
+                current_health: 300 - i * 5,
                 max_health: 300,
                 current_stamina: 400 - i * 5,
                 max_stamina: 400,
@@ -397,6 +399,38 @@ fn draw_dreamweave_s_fellowship_window_for_a_person_to_look_at() {
             settle(&mut h, &state);
             shot(&h, "fellowship-password.png", Some(window(&h)));
         }
+    }
+    for (server, count) in [
+        ("infinite-leaftide", 12),
+        ("infinite-leaftide", 30),
+        ("conquest", 14),
+        ("hollowtide", 9),
+    ] {
+        let mut there = on(Some(server));
+        let view = fellowship(&there, count, ME);
+        there.fellowship = view
+            .members
+            .iter()
+            .map(|m| {
+                let part = |current, max| Vital { current, max };
+                (
+                    m.name.clone(),
+                    part(m.current_health, m.max_health),
+                    part(m.current_stamina, m.max_stamina),
+                    part(m.current_mana, m.max_mana),
+                    m.id == ME,
+                )
+            })
+            .collect();
+        there.fellowship_view = Some(view);
+        let mut h = opened(&there);
+        settle(&mut h, &there);
+        shot(&h, &format!("{server}-{count}-screen.png"), None);
+        shot(
+            &h,
+            &format!("{server}-{count}-window.png"),
+            Some(window(&h)),
+        );
     }
     state.fellowship_view = None;
     let mut h = opened(&state);

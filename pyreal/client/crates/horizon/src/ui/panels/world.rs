@@ -174,6 +174,7 @@ impl Windows {
             WindowId::Scribe => false,
             id if id.is_rynthsuite() && !self.rynthsuite => false,
             WindowId::DreamWeave => self.on_dreamweave,
+            WindowId::Server => self.server_window.offered,
             _ => self.world.features.is_none_or(|f| id.offered(&f)),
         }
     }

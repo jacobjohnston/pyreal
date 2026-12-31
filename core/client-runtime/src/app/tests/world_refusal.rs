@@ -383,7 +383,7 @@ thread_local! {
 }
 
 /// The disk, with the per-user cache in [`CACHE`].
-fn keep_cache_in(dir: &Path) {
+pub(super) fn keep_cache_in(dir: &Path) {
     CACHE.with(|c| *c.borrow_mut() = Some(dir.to_path_buf()));
     crate::platform::files::install(crate::platform::files::FileHost {
         cache_dir: || CACHE.with(|c| c.borrow().clone()),

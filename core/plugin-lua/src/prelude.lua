@@ -7377,13 +7377,18 @@ builtin["dereth.expr"] = function()
 		local f = fellowship()
 		return f ~= nil and f.open == true
 	end
+	-- Nine where the server's limit isn't known, and 0 is no limit.
+	local function fellowship_has_room(f)
+		local limit = f.limit or 9
+		return limit == 0 or #f.members < limit
+	end
 	fns.getfellowshipisfull = function()
 		local f = fellowship()
-		return f ~= nil and #f.members >= 9
+		return f ~= nil and not fellowship_has_room(f)
 	end
 	fns.getfellowshipcanrecruit = function()
 		local f = fellowship()
-		return f ~= nil and #f.members < 9 and (f.open == true or f.leader == api.game.player.id)
+		return f ~= nil and fellowship_has_room(f) and (f.open == true or f.leader == api.game.player.id)
 	end
 	fns.getfellownames = function()
 		local out = {}

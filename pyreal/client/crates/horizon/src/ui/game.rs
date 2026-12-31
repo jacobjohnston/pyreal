@@ -231,6 +231,8 @@ pub struct Examined {
     /// The first lines under the rule, and their colours: a spell scroll's known spell and its
     /// untrained school.
     pub notes: Vec<(String, u8)>,
+    /// Where a treasure map leads, north and east, as Conquest's own properties say.
+    pub leads_to: Option<(f64, f64)>,
     /// What is examined, for the administrator's commands on it.
     pub examinee: pyreal_client_model::cmd::admin::Examinee,
 }
@@ -560,6 +562,9 @@ pub struct GameState {
     pub account_has_tod: bool,
     /// How many items the main pack holds, as the game has the player's capacity.
     pub pack_capacity: Option<u32>,
+    /// How many side packs the character has places for, when the game says: seven, and an eighth
+    /// with the Shadow of the Seventh Mule.
+    pub side_pack_places: Option<usize>,
     /// The account's first free character slot, when it has one.
     pub free_slot: Option<i32>,
     /// The game's last verification answer to a character sent, and how many it has had.
@@ -619,6 +624,8 @@ pub struct GameState {
     pub luminance: (i64, i64),
     /// The luminance earned this login as the server counts it; `None` where it sends no count.
     pub luminance_earned: Option<i64>,
+    /// The properties of the character's own that the server's window reads, by number.
+    pub own_properties: OwnProperties,
     /// Experience needed for the next level, from the level table.
     pub xp_next: Option<u64>,
     /// Experience at which this level began.
@@ -651,6 +658,10 @@ pub struct GameState {
     pub title: String,
     pub attributes: Vec<(String, u32)>,
     pub skills: Vec<Skill>,
+    /// The game's spells, for RynthOracle.
+    pub spell_table: Option<std::sync::Arc<pyreal_assets::tables::SpellTable>>,
+    /// The character's counts RynthOracle's augmentations go by, by property.
+    pub oracle_ints: std::collections::BTreeMap<u32, i32>,
     /// The attributes and vitals with their raise costs, in the character window's order.
     pub stats: Vec<StatRow>,
     /// The skill credits the player has to train skills with.
@@ -682,6 +693,8 @@ pub struct GameState {
     /// creature's health (the health bars extension, or DreamWeave for monsters and pets); empty
     /// from any other.
     pub healths: std::collections::HashMap<ObjectId, f32>,
+    /// The health share last told of each creature with a name over it, by any world.
+    pub told_healths: std::collections::HashMap<ObjectId, f32>,
     /// The world sends every creature's health and players' too (the health bars extension).
     pub health_feed: bool,
     /// Everyone's debuffs on the bodies with a name over them and the selection, each spell and
@@ -777,6 +790,10 @@ pub struct GameState {
     /// Components carried none of that stay listed, for a warning or a wanted count, each with
     /// its category.
     pub components_kept: Vec<(u32, pyreal_client_contract::view::ComponentRow)>,
+    /// The Mana Stones the Components tab lists under the components.
+    pub mana_stones: Vec<pyreal_client_contract::view::ManaStoneRow>,
+    /// The wanted Mana Stone counts above none, by class.
+    pub mana_stones_wanted: Vec<(u32, i32)>,
     /// The wanted component counts above none, by class.
     pub desired_components: Vec<(u32, i32)>,
     /// The player descriptions arrived since entering the world, once one has.
@@ -854,9 +871,6 @@ pub struct GameState {
     pub travel: crate::ui::travel::TravelState,
     /// Where the viewer stands in that cell's landblock, in metres east, north and up.
     pub local: Option<(f32, f32, f32)>,
-    /// The world from straight above about the player, as the presentation last drew it for
-    /// the radar.
-    pub above: Option<std::sync::Arc<pyreal_client_contract::overlay::AbovePicture>>,
     /// The objects in the world named as the player's corpse.
     pub own_corpses: Vec<crate::ui::corpse::Lying>,
     /// The last outside death the game keeps for the character.
@@ -885,6 +899,8 @@ pub struct GameState {
     pub fellowship: Vec<(String, Vital, Vital, Vital, bool)>,
     /// The in-game date and time of day, as the game words them.
     pub game_time: Option<(String, String)>,
+    /// Day or night in the world now, and how long until it changes.
+    pub day_clock: Option<pyreal_client_contract::view::DayClock>,
     /// Chat lines received this frame.
     pub new_chat: Vec<ChatLine>,
     /// This frame's melee and missile combat lines, as the game composes them from its combat
@@ -906,6 +922,8 @@ pub struct GameState {
     pub era: Option<pyreal_primitives::EraFeatures>,
     /// The era the world plays.
     pub era_id: pyreal_primitives::EraId,
+    /// The skills character creation offers in this world; `None` for every one in the files.
+    pub creation_skills: Option<&'static [u32]>,
     /// The world speaks the November 1999 client's protocol: leave out what its server does not
     /// take.
     pub wire_1999: bool,
@@ -966,12 +984,26 @@ pub struct KeyRow {
     pub changed: bool,
 }
 
+/// Properties of the character's own by number, for a custom server that pushes its own: only the
+/// ones that server's module watches ([`crate::ui::panels::servers::Watches`]), and of those only
+/// the ones it sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnProperties {
+    pub ints: std::collections::BTreeMap<u32, i32>,
+    pub int64s: std::collections::BTreeMap<u32, i64>,
+    pub strings: std::collections::BTreeMap<u32, String>,
+}
+
+/// The group of the item menu's rows as keys.
+pub const ITEM_ACTIONS: &str = "Item Actions";
+
 /// The key bindings page's tabs, in the order the rows' groups come.
-pub const KEY_GROUPS: [&str; 10] = [
+pub const KEY_GROUPS: [&str; 11] = [
     "Movement",
     "Camera",
     "Combat",
     "Selection",
+    ITEM_ACTIONS,
     "Windows",
     "Chat",
     "Shortcuts",
@@ -1022,13 +1054,49 @@ pub enum KeyRequest {
     MouseTurningKeys,
 }
 
+/// Why `policy` turns the feature `key` off, with its own note after; `None` while it allows it.
+#[must_use]
+pub fn feature_refusal(policy: &pyreal_plugin_api::WorldPolicy, key: &str) -> Option<String> {
+    if policy.allows_feature(key) {
+        return None;
+    }
+    let mut why = "Disabled by the server.".to_owned();
+    if let Some(note) = policy.notes.as_deref().map(str::trim) {
+        if !note.is_empty() {
+            why.push(' ');
+            why.push_str(note);
+        }
+    }
+    Some(why)
+}
+
 impl GameState {
+    /// The world's date and time of day, a line each; none before the world has given them. The
+    /// game writes a name too long for its own line as a space, and that one is left out.
+    #[must_use]
+    pub fn world_time(&self) -> Vec<String> {
+        let Some((date, time)) = &self.game_time else {
+            return Vec::new();
+        };
+        [("Date", date), ("Time", time)]
+            .into_iter()
+            .filter(|(_, said)| !said.trim().is_empty())
+            .map(|(what, said)| format!("{what}: {said}"))
+            .collect()
+    }
+
     /// Whether the world lets the client offer its own feature `key`, a key of
     /// [`pyreal_plugin_api::CLIENT_FEATURES`]. A feature the world turns off draws nothing and
     /// does nothing, and its row in Settings is greyed with [`GameState::feature_refusal`].
     #[must_use]
     pub fn allows_feature(&self, key: &str) -> bool {
         self.world_policy.allows_feature(key)
+    }
+
+    /// What Pyreal knows of the server's own rules; the original game's on any other.
+    #[must_use]
+    pub fn server_facts(&self) -> &'static pyreal_client_runtime::known_servers::ServerFacts {
+        pyreal_client_runtime::known_servers::facts(self.server_id.as_deref())
     }
 
     /// What a tooltip over the pyreal total adds: on DreamWeave the server counts the pyreals
@@ -1042,17 +1110,7 @@ impl GameState {
     /// the world allows it.
     #[must_use]
     pub fn feature_refusal(&self, key: &str) -> Option<String> {
-        if self.allows_feature(key) {
-            return None;
-        }
-        let mut why = "Disabled by the server.".to_owned();
-        if let Some(note) = self.world_policy.notes.as_deref().map(str::trim) {
-            if !note.is_empty() {
-                why.push(' ');
-                why.push_str(note);
-            }
-        }
-        Some(why)
+        feature_refusal(&self.world_policy, key)
     }
 
     /// A sample player for looking at the HUD with no server: what `--horizon-screen game` draws when

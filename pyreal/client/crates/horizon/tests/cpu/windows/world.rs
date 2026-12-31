@@ -574,6 +574,10 @@ fn a_fellowship_of_nine_recruits_on_dreamweave_and_is_full_on_another_server() {
     assert!(recruits(Some("dreamweave"), 9));
     assert!(recruits(Some("dreamweave"), 19));
     assert!(!recruits(Some("dreamweave"), 20), "the server's twenty");
+    // A limit the live server may have changed is left to the server.
+    for server in ["infinite-leaftide", "conquest", "hollowtide", "jawntide"] {
+        assert!(recruits(Some(server), 20), "{server}");
+    }
 }
 
 /// A full fellowship's rows keep to the list above the options: Quit, the options and the ground

@@ -153,6 +153,9 @@ pub struct AppraisalView {
     /// The other two values are not carried: the original uses them only as presence
     /// gates, then format this value directly without consulting a clock or computing a remainder.
     pub remaining_lifespan: Option<i32>,
+    /// Where a treasure map leads, north and east with south and west negative: the float
+    /// properties 9014 and 9015, which Conquest sends. Present only when both are.
+    pub leads_to: Option<(f64, f64)>,
     /// String property `0x10` `LongDesc` — the description block.
     pub long_desc: Option<String>,
     /// String property `0x0F` `ShortDesc` — the fallback read only when LongDesc is absent.

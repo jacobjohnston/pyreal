@@ -24,7 +24,7 @@ const USE_RADIUS: f32 = 3.0;
 /// implements over `pyreal_physics::math`. A missing entry is a missing physics body, which
 /// the weenie's objects-in-range walk answers as out of range.
 #[derive(Default)]
-struct Distances(std::collections::BTreeMap<u32, f32>);
+struct Distances(std::collections::BTreeMap<u32, f32>, Option<f32>);
 
 impl Distances {
     fn at(&mut self, id: ObjectId, d: f32) {
@@ -35,6 +35,10 @@ impl Distances {
 impl ObjectRangeGeometry for Distances {
     fn distance(&self, object: ObjectId, _player: ObjectId, _r: bool, _z: bool) -> Option<f32> {
         self.0.get(&object.0).copied()
+    }
+
+    fn placeless_distance(&self, _player: ObjectId) -> Option<f32> {
+        self.1
     }
 }
 

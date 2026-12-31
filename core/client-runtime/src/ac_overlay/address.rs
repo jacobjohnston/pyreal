@@ -154,6 +154,12 @@ impl Base {
         format!("{}/manifest", self.url())
     }
 
+    /// Where the server hears that this address shows its records.
+    #[must_use]
+    pub fn hello_url(&self) -> String {
+        format!("{}/hello", self.url())
+    }
+
     /// Where record `id` is.
     #[must_use]
     pub fn record_url(&self, id: u32) -> String {

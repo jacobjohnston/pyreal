@@ -169,6 +169,7 @@ impl DreamWeave {
             Ask::MarketVault => "Loading items from your mule".to_owned(),
             Ask::MarketMine => "Loading your listings".to_owned(),
             Ask::MarketHistory => "Loading your market history".to_owned(),
+            Ask::Server(ask, _) => ask.reads.to_owned(),
         }
     }
 

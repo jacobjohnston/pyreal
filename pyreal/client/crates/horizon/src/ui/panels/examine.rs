@@ -316,6 +316,16 @@ impl Windows {
                         lines.push((signature.clone(), ctx.colours.dim(), None));
                     }
                 }
+                if let Some((line, link)) = self.treasure_line(e) {
+                    if !lines.is_empty() {
+                        lines.push((String::new(), 0, None));
+                    }
+                    links.extend(link.map(|mut l| {
+                        l.line = lines.len();
+                        l
+                    }));
+                    lines.push((line, ctx.colours.text(), None));
+                }
                 let aura = self.mod_note(state, e.look.as_ref(), runs());
                 let rumor = e.look.as_ref().and_then(|i| self.item_notes.rumor(i));
                 let turn_in = e.look.as_ref().and_then(|i| self.item_notes.turn_in(i));
@@ -331,8 +341,10 @@ impl Windows {
                     }
                     if let Some(t) = turn_in.as_ref().filter(|t| t.line == line) {
                         let wrapped = lines[first..].iter().map(|l| l.0.as_str());
-                        links = self.taker_links(p.art, state, e.look.as_ref(), t, wrapped);
-                        links.iter_mut().for_each(|l| l.line += first);
+                        let mut takers =
+                            self.taker_links(p.art, state, e.look.as_ref(), t, wrapped);
+                        takers.iter_mut().for_each(|l| l.line += first);
+                        links.extend(takers);
                     }
                 }
             }

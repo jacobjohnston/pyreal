@@ -1921,6 +1921,17 @@ fn healths(full: bool, list: &[(u32, f32)]) -> pyreal_protocol::extensions::Heal
 }
 
 #[test]
+fn a_body_s_told_health_is_kept_by_any_world_until_the_body_goes() {
+    let mut w = World::new();
+    let drudge = ObjectId(0x8000_0100);
+    assert!(!w.update_object_health(drudge, 0.4), "not the selection");
+    assert_eq!(w.told_healths.get(&drudge), Some(&0.4));
+    assert_eq!(w.healths.share(drudge), None, "no feed of the world's");
+    w.delete_object_with_dispatch(drudge, ServerTime(1.0), &mut |_, _| {});
+    assert!(w.told_healths.is_empty());
+}
+
+#[test]
 fn every_creature_s_health_is_kept_from_a_world_that_sends_it() {
     let mut w = World::new();
     let (drudge, mite) = (ObjectId(0x8000_0100), ObjectId(0x8000_0101));

@@ -1,12 +1,17 @@
 //! The directory: `BTree`, `BTNode`, `BTEntry`.
 //!
 //! An order-62 B-tree: at most 61 keys and 62 children per node, keys sorted ascending by `GID_`.
-//! A zero first child pointer marks a leaf.
+//! A zero first child pointer marks a leaf. Dark Destiny's portal file has leaves whose child
+//! pointers are all [`FILL`], which the tool that wrote it left there.
 //!
 //! See `docs/formats/01-dat-container.md`.
 
 use crate::error::DatError;
 use crate::layout::{ContainerLayout, EntryLayout};
+
+/// What fills the child pointers a node does not use. No block starts there: it is no multiple of
+/// a block's size.
+pub const FILL: u32 = 0xCDCD_CDCD;
 
 /// `BTEntry`, 24 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +116,7 @@ impl BtEntry {
 /// `BTNode`, `0x6B4` = 1716 bytes, stored as a block chain like any other file.
 #[derive(Debug, Clone)]
 pub struct BtNode {
-    /// The 62 child block pointers; `children[0] == 0` means this is a leaf.
+    /// The 62 child block pointers; `children[0] == 0`, or [`FILL`], means this is a leaf.
     pub children: [u32; 62],
     /// The entries, as many as the node's entry count, 0..=61.
     pub entries: Vec<BtEntry>,
@@ -127,7 +132,7 @@ pub const CLASSIC_NODE_SIZE: usize = 62 * 4 + 4 + 61 * 12;
 impl BtNode {
     #[must_use]
     pub fn is_leaf(&self) -> bool {
-        self.children[0] == 0
+        matches!(self.children[0], 0 | FILL)
     }
 
     /// Parse a node from its `NODE_SIZE` payload bytes.
@@ -206,6 +211,16 @@ mod tests {
         assert_eq!(e.version(), 1);
         assert!(!e.compressed());
         assert_eq!(e.reserved(), 0);
+    }
+
+    #[test]
+    fn a_node_whose_children_are_all_fill_is_a_leaf() {
+        let mut buf = vec![0xCD; NODE_SIZE];
+        buf[248..252].copy_from_slice(&1u32.to_le_bytes());
+        let node = BtNode::parse(&buf, 0x400).unwrap();
+        assert!(node.is_leaf());
+        buf[..4].copy_from_slice(&0x1C00u32.to_le_bytes());
+        assert!(!BtNode::parse(&buf, 0x400).unwrap().is_leaf());
     }
 
     #[test]

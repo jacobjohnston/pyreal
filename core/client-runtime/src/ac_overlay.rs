@@ -18,6 +18,10 @@
 //!   `<base>/patch` is never asked for.
 //! - **Stricter than the patch.** Every record must carry its SHA-256, the manifest must end in
 //!   its `END` line, and a record line that does not read whole refuses the manifest.
+//! - **Under its own name.** A server may take log-ons only from addresses that show its records,
+//!   and learns them from `hello` ([`hello_for`](crate::ac_overlay::hello_for)). This client sends
+//!   it as `Pyreal`, once it has a manifest it lays, and only to servers on the signed list, whose
+//!   keeper has agreed to it.
 //! - **No address from a server.** The paths asked for are made here from the base and a record's
 //!   id; nothing a server sends names one.
 
@@ -59,9 +63,47 @@ pub fn base_for(
     }
 }
 
+/// The `hello` owed to the game at `host`:`port` before the log-on: for a server on `list` whose
+/// records are read from `base`, where the list says they are. Records at the game's own address
+/// need none, since the server sees them asked for.
+#[must_use]
+pub fn hello_for(
+    list: Option<&list::ServerList>,
+    host: &str,
+    port: u32,
+    base: &Base,
+) -> Option<String> {
+    let port = u16::try_from(port).ok()?;
+    let at_game = Base::at_game_address(host, port).ok()?;
+    let listed = list?.find(host, port)?;
+    (listed.base == *base && at_game != *base).then(|| at_game.hello_url())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hello_is_owed_only_to_a_listed_server_whose_listed_records_are_read() {
+        let list = list::bundled();
+        let owed = |setting: Option<&str>, host: &str| {
+            let base = base_for(setting, list, host, 9020)?;
+            hello_for(list, host, 9020, &base)
+        };
+        assert_eq!(
+            owed(None, "Aelrynth.com").as_deref(),
+            Some("http://aelrynth.com:9020/ac-overlay/hello")
+        );
+        assert_eq!(
+            owed(None, "144.217.84.148").as_deref(),
+            Some("http://144.217.84.148:9020/ac-overlay/hello")
+        );
+        assert_eq!(owed(Some("off"), "aelrynth.com"), None);
+        assert_eq!(owed(Some("game"), "aelrynth.com"), None);
+        let elsewhere = Some("https://files.example.org/x");
+        assert_eq!(owed(elsewhere, "aelrynth.com"), None);
+        assert_eq!(owed(elsewhere, "play.example.org"), None);
+    }
 
     #[test]
     fn the_setting_wins_over_the_list_and_off_is_none() {

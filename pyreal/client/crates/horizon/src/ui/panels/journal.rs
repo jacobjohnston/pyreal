@@ -7,6 +7,7 @@
 use pyreal_client_contract::journal::JournalAction;
 use pyreal_client_contract::view::CharacterInfo;
 use pyreal_client_contract::UiRequest;
+use pyreal_client_runtime::known_servers::QuestCommand;
 use pyreal_primitives::EraFeatures;
 
 use super::Windows;
@@ -673,6 +674,11 @@ impl Windows {
         if answer.ask != Ask::Quests {
             return;
         }
+        if answer.later.is_some() {
+            self.asked_note =
+                Some("The server was not ready to list your quests. Try again in a moment.".into());
+            return;
+        }
         let now = i64::try_from(state.wall).unwrap_or(0);
         let at = crate::chat_settings::Timestamps::Minutes
             .write(now + i64::from(state.utc_offset))
@@ -726,7 +732,7 @@ impl Windows {
     }
 
     /// The Timers tab's top: the views, and on a world without the quest-timers extension
-    /// Refresh, which sends `/myquests` at most once a minute. What the tab's foot says of it.
+    /// Refresh, which sends `/myquests` or the server's own command at most once a minute. What the tab's foot says of it.
     fn timers_strip(
         &mut self,
         p: &mut Painter<'_>,
@@ -775,21 +781,26 @@ impl Windows {
             .my_quests_asked
             .map_or(0.0, |at| REFRESH_SECONDS - (ctx.time - at))
             .max(0.0);
+        let command = state.server_facts().quests;
+        let sent = command.command();
         let status = if j.quests_refused {
-            "This server disables /myquests.".to_owned()
+            format!("This server disables {sent}.")
         } else if wait > 0.0 {
             format!("Refresh works again in {} seconds.", wait.ceil())
         } else if let Some(at) = j.quests_read {
             format!(
-                "Read with /myquests {}",
+                "Read with {sent} {}",
                 super::monsters_tab::ago(state.wall.saturating_sub(at))
             )
         } else {
-            "Press Refresh to read your quests with /myquests.".to_owned()
+            format!("Press Refresh to read your quests with {sent}.")
         };
         self.timers_parts.push((caption.to_owned(), button));
         if ctx.input.hover(&button) {
-            let mut lines = vec!["Sends /myquests to the world and reads your quests from its answer, which shows in chat.".to_owned()];
+            let mut lines = vec![match command {
+                QuestCommand::MyQuests => "Sends /myquests to the world and reads your quests from its answer, which shows in chat.".to_owned(),
+                QuestCommand::QuestLog => format!("Sends {sent} to the world and reads your quests from its answer."),
+            }];
             if wait > 0.0 {
                 lines.push(status.clone());
             }
@@ -797,7 +808,11 @@ impl Windows {
         }
         if kit::button(p, ctx, button, caption, wait <= 0.0 && !j.quests_refused) {
             self.my_quests_asked = Some(ctx.time);
-            out.chat.push("/myquests".to_owned());
+            match command {
+                QuestCommand::MyQuests => out.chat.push(sent.to_owned()),
+                // Its answer is written for a program to read.
+                QuestCommand::QuestLog => self.ask_quests = true,
+            }
         }
         Some(status)
     }

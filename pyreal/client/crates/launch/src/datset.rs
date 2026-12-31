@@ -558,6 +558,22 @@ pub(crate) fn classicdereth_of(path: &Path, files: Vec<DatFileState>) -> Result<
     })
 }
 
+/// The set of certain listed worlds' own files ([`pyreal_primitives::era::UNLISTED_DATS`]) that the
+/// folder's `files`, already read, make under `id`: the portal, cell and local files, whole.
+pub(crate) fn unlisted_of(path: &Path, id: &str, files: Vec<DatFileState>) -> Option<DatSet> {
+    let needed = [DatRole::Portal, DatRole::Cell, DatRole::Local].map(DatRole::file_name);
+    whole_files(path, &files, &needed).ok()?;
+    Some(DatSet {
+        id: id.to_owned(),
+        path: path.to_path_buf(),
+        kind: SetKind::Modern,
+        origin: DatOrigin::Unassigned,
+        files,
+        last_patched_by_server: None,
+        created_by_launcher: false,
+    })
+}
+
 /// The files of a set of `kind` there are in the folder `path`, each one read.
 fn read_folder(
     kind: SetKind,

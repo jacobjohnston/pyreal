@@ -238,9 +238,9 @@ impl RawNode {
         self.set_dword(i * 4, v);
     }
 
-    /// A first child link of 0 marks a leaf.
+    /// A first child link of 0, or of [`FILL`](crate::btree::FILL), marks a leaf.
     fn is_leaf(&self) -> bool {
-        self.child(0) == 0
+        matches!(self.child(0), 0 | crate::btree::FILL)
     }
 
     fn num_entries(&self, offset: u32) -> Result<usize, DatError> {

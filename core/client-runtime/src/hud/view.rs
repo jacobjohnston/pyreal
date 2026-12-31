@@ -861,6 +861,10 @@ impl GameView for HudView<'_> {
     fn game_date_time(&self) -> Option<(String, String)> {
         self.hud.game_date_time.clone()
     }
+    /// See [`Hud::day_clock`].
+    fn day_clock(&self) -> Option<pyreal_client_contract::view::DayClock> {
+        self.hud.day_clock.clone()
+    }
 
     fn player_heading(&self) -> f32 {
         self.hud.heading
@@ -1425,6 +1429,32 @@ impl GameView for HudView<'_> {
             _ => 0,
         };
         (int64(AVAILABLE_LUMINANCE), int64(MAXIMUM_LUMINANCE))
+    }
+
+    /// Read from the player description, which each private update writes to.
+    fn own_int(&self, property: u32) -> Option<i32> {
+        let key = pyreal_client_model::StatKey::new(pyreal_client_model::StatType::Int, property);
+        match self.player_desc()?.get(key) {
+            Some(pyreal_client_model::StatValue::Int(n)) => Some(n),
+            _ => None,
+        }
+    }
+
+    fn own_int64(&self, property: u32) -> Option<i64> {
+        let key = pyreal_client_model::StatKey::new(pyreal_client_model::StatType::Int64, property);
+        match self.player_desc()?.get(key) {
+            Some(pyreal_client_model::StatValue::Int64(n)) => Some(n),
+            _ => None,
+        }
+    }
+
+    fn own_string(&self, property: u32) -> Option<String> {
+        let key =
+            pyreal_client_model::StatKey::new(pyreal_client_model::StatType::String, property);
+        match self.player_desc()?.get(key) {
+            Some(pyreal_client_model::StatValue::Str(s)) => Some(s),
+            _ => None,
+        }
     }
 
     /// Int64 quality 9102, where a server sends it.
@@ -2457,6 +2487,7 @@ impl GameView for HudView<'_> {
             remaining_lifespan: am::inq::int(p, ex::LIFESPAN)
                 .and_then(|_| am::inq::int(p, ex::CREATION_TIMESTAMP))
                 .and_then(|_| am::inq::int(p, ex::REMAINING_LIFESPAN)),
+            leads_to: am::inq::float(p, 9014).zip(am::inq::float(p, 9015)),
             long_desc: am::inq::string(p, am::property::string::LONG_DESC),
             short_desc: am::inq::string(p, ex::SHORT_DESC),
             augmentation_cost: am::inq::int64(p, 3),
@@ -2794,6 +2825,15 @@ impl GameView for HudView<'_> {
             .filter(|(_, n)| **n > 0)
             .map(|(w, n)| (*w, *n))
             .collect()
+    }
+
+    fn mana_stones(&self) -> Vec<pyreal_client_contract::view::ManaStoneRow> {
+        self.world.mana_stones(self.hud.era.era)
+    }
+
+    fn mana_stones_wanted(&self) -> Vec<(u32, i32)> {
+        let wanted = self.world.player_system.mana_stones_wanted();
+        wanted.iter().map(|(w, n)| (*w, *n)).collect()
     }
 
     fn player_desc_serial(&self) -> Option<u64> {

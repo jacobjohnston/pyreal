@@ -22,6 +22,7 @@ use crate::ui::surface;
 use crate::ui::Outcome;
 use pyreal_client_contract::view::ItemRunKind;
 
+mod active_gear;
 pub mod admin;
 mod art_packs;
 mod augments;
@@ -29,11 +30,14 @@ pub mod automation;
 pub mod away_report;
 pub mod bug_report;
 pub mod camp;
+pub mod cast_warning;
 pub mod chest;
 pub mod command_buttons;
 pub(crate) mod commerce;
 pub mod component_watch;
 pub mod crafting;
+pub mod day_night;
+pub mod dirty_fighting;
 pub mod dreamweave;
 pub mod dungeon_window;
 mod enlighten;
@@ -49,6 +53,7 @@ pub mod group;
 pub(crate) mod hotkey_actions;
 pub mod info;
 pub mod item_counts;
+pub mod item_keys;
 pub mod item_rules;
 pub mod item_tip;
 mod items;
@@ -70,6 +75,7 @@ pub mod loot_editor;
 pub mod lua_window;
 pub mod map;
 pub mod map_pins;
+pub mod map_size;
 mod map_spawns;
 pub mod map_teleport;
 pub mod marks;
@@ -86,12 +92,18 @@ pub mod pack_search;
 pub mod pad_items;
 pub mod places;
 pub mod popout;
+pub mod ra_windows;
 mod reading;
 pub mod recap;
+pub mod rynth_oracle;
 pub mod rynth_settings;
+pub mod rynth_sort;
+pub mod rynth_vision;
 pub mod rynthai;
+pub mod salvage_multiple;
 pub mod scribe;
 mod sense;
+pub mod servers;
 mod social;
 pub mod spell_filters;
 pub use social::ALLEGIANCE_REFRESH_SECONDS;
@@ -173,6 +185,8 @@ pub enum WindowId {
     CommandButtons,
     /// The DreamWeave window, only on DreamWeave, whether RynthSuite is on or not.
     DreamWeave,
+    /// The window of another custom server, only on that server ([`servers`]).
+    Server,
     /// RynthSuite's Meta panel: the meta chosen, its switch, and its rules by state.
     Meta,
     /// RynthSuite's Edit Meta Rule window: the Meta panel's rule editor on its own.
@@ -195,6 +209,16 @@ pub enum WindowId {
     Translate,
     /// RynthSuite's Trade Shop: the player's own shop run from tells.
     TradeShop,
+    /// RynthSuite's RynthSort: the packs kept tidy by rules.
+    RynthSort,
+    /// RynthSuite's RynthVision: ground overlays, light, markers and gains.
+    RynthVision,
+    /// RynthSuite's RynthOracle: the quest list, the wiki's guide and the character.
+    RynthOracle,
+    /// RynthOracle's small window of the quests tracked.
+    QuestTimers,
+    /// RynthOracle's small window of the target's Void spells.
+    VoidTimers,
     /// The luminance auras and augmentations the character has.
     Augmentations,
     /// RynthLua's window: the scripts, their editor and their consoles.
@@ -205,7 +229,7 @@ pub enum WindowId {
 }
 
 impl WindowId {
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 58] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -264,6 +288,7 @@ impl WindowId {
         Self::RynthOracle,
         Self::QuestTimers,
         Self::VoidTimers,
+        Self::RynthVision,
     ];
 
     /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
@@ -290,6 +315,11 @@ impl WindowId {
                 | Self::GlobalInventory
                 | Self::Translate
                 | Self::TradeShop
+                | Self::RynthSort
+                | Self::RynthOracle
+                | Self::QuestTimers
+                | Self::VoidTimers
+                | Self::RynthVision
         )
     }
 
@@ -338,7 +368,13 @@ impl WindowId {
             "global-inventory" | "ginv" => Self::GlobalInventory,
             "translate" => Self::Translate,
             "trade-shop" | "tradeshop" => Self::TradeShop,
+            "rynth-sort" | "rynthsort" => Self::RynthSort,
+            "rynth-vision" | "vision" => Self::RynthVision,
+            "rynth-oracle" | "rynthoracle" | "oracle" => Self::RynthOracle,
+            "quest-timers" => Self::QuestTimers,
+            "void-timers" => Self::VoidTimers,
             "dreamweave" => Self::DreamWeave,
+            "server" => Self::Server,
             _ => return None,
         })
     }
@@ -396,7 +432,14 @@ impl WindowId {
             Self::GlobalInventory => "Global Inventory",
             Self::Translate => "Chat Translate",
             Self::TradeShop => "Trade Shop",
+            Self::RynthSort => "RynthSort",
+            Self::RynthVision => "RynthVision",
+            Self::RynthOracle => "RynthOracle",
+            Self::QuestTimers => "Quest Timers",
+            Self::VoidTimers => "Void",
             Self::DreamWeave => "DreamWeave",
+            // Its bar carries the server's name ([`Windows::window_title`]).
+            Self::Server => "Server",
             Self::Plugin(_) => "Plugin",
         }
     }
@@ -481,6 +524,13 @@ impl WindowId {
             Self::Translate => ((520.0, 420.0), (440.0, 280.0)),
             // RynthAi's own size for it: the sale, the listings, payment and adverts.
             Self::TradeShop => ((600.0, 560.0), (560.0, 320.0)),
+            // The main pack, two side packs abreast and the plan beside them.
+            Self::RynthSort => ((980.0, 640.0), (380.0, 120.0)),
+            Self::RynthVision => ((380.0, 460.0), (420.0, 200.0)),
+            // RynthOracle's own sizes for its three.
+            Self::RynthOracle => ((700.0, 600.0), (420.0, 120.0)),
+            Self::QuestTimers => ((310.0, 220.0), (60.0, 300.0)),
+            Self::VoidTimers => ((220.0, 150.0), (60.0, 540.0)),
             // RynthSuite's Meta panel's size: the file bar, and room for a condition and its action.
             Self::Meta => ((560.0, 560.0), (600.0, 120.0)),
             // RynthSuite's Edit Meta Rule window's size, beside the Meta panel.
@@ -488,7 +538,7 @@ impl WindowId {
             // RynthCore's Lua window's size.
             Self::Lua => ((420.0, 560.0), (620.0, 140.0)),
             // The card's commands with their words beside them, and room for its nine tabs.
-            Self::DreamWeave => ((900.0, 620.0), (500.0, 110.0)),
+            Self::DreamWeave | Self::Server => ((900.0, 620.0), (500.0, 110.0)),
             // Sized by its nodes and placed in turn: [`Windows::geometry_of`].
             Self::Plugin(n) => {
                 #[allow(clippy::cast_precision_loss)]
@@ -555,13 +605,13 @@ const TOP_SLOTS: [(&str, u32); 3] = {
 const LEFT_SLOTS: [(&str, u32); 8] = {
     use pyreal_rules::slots::loc;
     [
-        ("Chest Armour", loc::CHEST_ARMOR),
-        ("Upper Arm Armour", loc::UPPER_ARM_ARMOR),
-        ("Lower Arm Armour", loc::LOWER_ARM_ARMOR),
+        ("Chest Armor", loc::CHEST_ARMOR),
+        ("Upper Arm Armor", loc::UPPER_ARM_ARMOR),
+        ("Lower Arm Armor", loc::LOWER_ARM_ARMOR),
         ("Hands", loc::HAND_WEAR),
-        ("Abdomen Armour", loc::ABDOMEN_ARMOR),
-        ("Upper Leg Armour", loc::UPPER_LEG_ARMOR),
-        ("Lower Leg Armour", loc::LOWER_LEG_ARMOR),
+        ("Abdomen Armor", loc::ABDOMEN_ARMOR),
+        ("Upper Leg Armor", loc::UPPER_LEG_ARMOR),
+        ("Lower Leg Armor", loc::LOWER_LEG_ARMOR),
         ("Feet", loc::FOOT_WEAR),
     ]
 };
@@ -689,6 +739,8 @@ pub struct CharacterOption {
 pub struct Windows {
     /// The Journal's Timers asked for the character's quests, for the HUD to send.
     pub ask_quests: bool,
+    /// That ask's reply shows in the chat.
+    pub ask_quests_shown: bool,
     /// That ask is waiting for its answer, and whether it went quietly.
     pub asking_quests: bool,
     pub asked_quiet: bool,
@@ -734,8 +786,10 @@ pub struct Windows {
     pub on_top: Vec<Rect>,
     /// A spell was chosen with the pad: the focus goes on to what acts on it.
     pub focus_spell_details: bool,
-    /// A thing to salvage, waiting for the salvage window the Ust was used to open.
-    pub salvage_waiting: Option<pyreal_primitives::ObjectId>,
+    /// The things to salvage, waiting for the salvage window the Ust was used to open, and when
+    /// it was used.
+    pub salvage_waiting: Vec<pyreal_primitives::ObjectId>,
+    salvage_asked_at: f64,
     /// A thing to put on once what is worn in its places has come off.
     pub equip_waiting: Option<pad_items::EquipWaiting>,
     /// A pack picked up with the pad to be put down at another place among the packs, and its
@@ -768,6 +822,8 @@ pub struct Windows {
     /// Auto-Loot asked for the main pack to be tidied.
     pub auto_tidy: bool,
     keep_released: Vec<(pyreal_client_contract::UiRequest, (f32, f32))>,
+    /// A Give Selected or Drop Selected key the player said yes to, and the item it was for.
+    keep_key_released: Option<(u32, pyreal_primitives::ObjectId)>,
     /// When Add Junk last asked for a Junk item's appraisal.
     junk_asked_at: f64,
     /// Each cooling item's countdown, run down every frame between the game's reports.
@@ -843,9 +899,9 @@ pub struct Windows {
     /// How far the Spellbook's list of plugin commands is scrolled.
     plugin_commands_scroll: f32,
     actions_selected: Option<u32>,
-    /// The spells the character knew last frame, once the spellbook has come: a spell new to it
-    /// opens the Spellbook on it.
-    known_spells: Option<std::collections::BTreeSet<u32>>,
+    /// The spells the character knew last frame, in the book's order, once the spellbook has come:
+    /// a spell new to it opens the Spellbook on it.
+    known_spells: Option<Vec<u32>>,
     forget_asked: Option<u32>,
     /// The social windows: whether the game is keeping the fellowship and the allegiance up to
     /// date, what is being typed for a new fellowship and a new friend, which text box has the
@@ -971,6 +1027,9 @@ pub struct Windows {
     appraisals_login: Option<u64>,
     /// The item the pointer rests on, and the details drawn for it this frame.
     item_hover: Option<item_tip::Hover>,
+    /// The item keys pressed this frame, and what the last one said when it did nothing.
+    item_keys_pressed: Vec<u32>,
+    pub item_key_said: Option<String>,
     /// The item of the shortcut the HUD's pointer is on this frame, for its details.
     shortcut_item: Option<Item>,
     /// What this window's pointer rests on, for asking the game about it.
@@ -1068,6 +1127,8 @@ pub struct Windows {
     pub dreamweave: dreamweave::DreamWeave,
     /// The session is on DreamWeave, in the world: its window is offered.
     pub on_dreamweave: bool,
+    /// The window of another custom server, and what that server has said this login.
+    pub server_window: servers::ServerWindow,
     pub buttons_editing: bool,
     buttons_scroll: f32,
     buttons_list: Option<command_buttons::ScopeList>,
@@ -1091,6 +1152,7 @@ pub struct Windows {
     pub dirty_fighting: dirty_fighting::DirtyFightingWindow,
     /// The Camp window.
     pub camp: camp::CampWindow,
+    pub cast_warning: cast_warning::CastWarningWindow,
     /// The Crafting window: the number box being typed into, Make Kits waiting for its second
     /// press, and its controls this frame by name, for tests.
     crafting_typing: Option<crafting::CraftTyping>,
@@ -1108,6 +1170,12 @@ pub struct Windows {
     pub translate: translate::Translate,
     /// The Trade Shop window.
     pub trade_shop: trade_shop::TradeShopWindow,
+    /// RynthVision's window and markers.
+    pub vision: rynth_vision::VisionWindow,
+    /// RynthSort's window.
+    pub rynth_sort: rynth_sort::RynthSortWindow,
+    /// RynthOracle and its three windows.
+    pub rynth_oracle: rynth_oracle::RynthOracle,
     /// RynthLua's window.
     pub lua: lua_window::LuaWindow,
     /// The Meta panel, RynthCore's MetaFace, and the Edit Meta Rule window, a second one that
@@ -1120,6 +1188,8 @@ pub struct Windows {
     pub meta_rule_controls: Vec<(String, Rect)>,
     pub sorter: sort::Sorter,
     pub sort_loot: bool,
+    /// The inventory's broom sorts by RynthSort's rules.
+    pub rynthsort_bags: bool,
     pub sort_menu: Option<sort::SortMenu>,
     sort_scroll: f32,
     sort_list: Option<sort::SortList>,
@@ -1180,17 +1250,22 @@ pub struct Windows {
     /// screen: its close button would be off it. `None` for no limit.
     pub canvas: Option<(f32, f32)>,
     /// What a finger was held on in the world, whose wheel is to open.
+    #[cfg(feature = "tablet")]
     pub wheel_asked: Option<crate::ui::wheel::Held>,
     /// What is typed into the spellbook's search.
     spell_search: String,
     /// Which of the Spellbook's filters are off on each school's tab.
     pub spell_filters: spell_filters::SpellFilters,
+    /// The salvage setting, which starts on, and whether the player turned it off.
+    pub salvage_multiple: salvage_multiple::SalvageMultiple,
     /// The spell the spell information window shows, and whether it is an effect in force.
     info_spell: Option<(u32, bool)>,
     /// Where the map window's picture of the world was drawn this frame, while it is open.
     pub map_picture: Option<Rect>,
     /// Which part of the picture the map window shows.
     pub map_view: map::MapView,
+    /// The size the player gave the map window.
+    pub map_size: map_size::MapSize,
     /// Navigate's plan waited for.
     pub navigate: crate::ui::travel::Navigate,
     /// Sense's names and what it has told.
@@ -1296,10 +1371,26 @@ impl Windows {
             .collect()
     }
 
-    /// [`Self::rects`] by each window's surface.
+    /// What each open window covers, bottom first: [`Self::rects`], but the dashboard only where it,
+    /// its tabs and its drawers are drawn. What lies between them is not the dashboard's.
+    #[must_use]
+    pub fn covers(&self, scale: f32) -> Vec<(WindowId, Rect)> {
+        let parts = self.dashboard_parts();
+        let of = |(id, r)| match id {
+            WindowId::RynthAi
+                if !rynthai::FRAMED && !parts.is_empty() && !self.retail_at.contains_key(&id) =>
+            {
+                parts.iter().map(|r| (id, *r)).collect()
+            }
+            _ => vec![(id, r)],
+        };
+        self.rects(scale).into_iter().flat_map(of).collect()
+    }
+
+    /// [`Self::covers`] by each window's surface.
     #[must_use]
     pub fn surfaces(&self, scale: f32) -> Vec<(u64, Rect)> {
-        let rects = self.rects(scale).into_iter();
+        let rects = self.covers(scale).into_iter();
         rects
             .map(|(id, r)| (surface::window(id, 0).key, r))
             .collect()
@@ -1321,6 +1412,12 @@ impl Windows {
         }
     }
 
+    /// [`Self::size_of`] window `id`, of the interface's.
+    #[allow(clippy::cast_precision_loss)] // LINT-OK: a percent.
+    fn own_scale(&self, id: WindowId) -> f32 {
+        self.size_of(id).clamp(50, 200) as f32 / 100.0
+    }
+
     /// [`Self::size_of`] the window being drawn.
     pub(super) fn drawn_size(&self) -> u32 {
         self.drawing
@@ -1334,6 +1431,7 @@ impl Windows {
         match id {
             WindowId::Plugin(n) => (self.plugin_sizes.get(&n).copied().unwrap_or(size), pos),
             WindowId::Loot => (self.loot_size.unwrap_or(size), pos),
+            WindowId::Map => (self.map_size.shown(self.is_popped(id)), pos),
             WindowId::RynthAi => (self.rynthai.size.unwrap_or(size), pos),
             // Beside the half moon, clear of the vitals and the chat.
             WindowId::DungeonMap if self.dungeon_window.settings.small() => {
@@ -1341,14 +1439,21 @@ impl Windows {
             }
             // Its body draws at the dashboard's size, so it grows and shrinks with it.
             id if rynthai::follows_size(id) => {
-                #[allow(clippy::cast_precision_loss)] // LINT-OK: a percent.
-                let k = self.size_of(id).clamp(50, 200) as f32 / 100.0;
-                let size = match self.rynthai.state.prefs.lua {
-                    #[allow(clippy::cast_precision_loss)] // LINT-OK: a window's size.
-                    Some((w, h)) if id == WindowId::Lua => {
-                        lua_window::at_least((w as f32, h as f32))
+                let k = self.own_scale(id);
+                let prefs = &self.rynthai.state.prefs;
+                #[allow(clippy::cast_precision_loss)] // LINT-OK: a window's size.
+                let left = |at: (i32, i32)| (at.0 as f32, at.1 as f32);
+                let size = match id {
+                    WindowId::Lua => prefs.lua.map_or(size, |s| lua_window::at_least(left(s))),
+                    WindowId::RynthSort => {
+                        prefs.sort.map_or(size, |s| rynth_sort::at_least(left(s)))
                     }
-                    _ => size,
+                    id => match rynth_oracle::pane_of(id) {
+                        Some(pane) => {
+                            prefs.oracle[pane as usize].map_or(size, |s| pane.at_least(left(s)))
+                        }
+                        None => size,
+                    },
                 };
                 ((size.0 * k, size.1 * k), pos)
             }
@@ -1449,7 +1554,7 @@ impl Windows {
             return;
         }
         if let Some((top, _)) = self
-            .rects(scale)
+            .covers(scale)
             .into_iter()
             .rev()
             .find(|(id, r)| r.contains(mx, my) || on_popup(surface::window(*id, 0).key))
@@ -1583,6 +1688,7 @@ impl Windows {
             WindowId::MetaRule => self.meta_rule.takes_escape(),
             WindowId::Lua => self.lua.takes_escape(),
             WindowId::RynthSort => self.rynth_sort.takes_escape(),
+            WindowId::RynthVision => self.vision.takes_escape(),
             WindowId::RynthOracle => self.rynth_oracle.takes_escape(),
             WindowId::DirtyFighting => self.dirty_fighting.takes_escape(),
             WindowId::Camp => self.camp.takes_escape(),
@@ -1605,6 +1711,7 @@ impl Windows {
             WindowId::Monsters => self.monster_rules.leave_page(),
             WindowId::LootEditor => self.loot_editor.leave_page(),
             WindowId::DungeonMap => self.dungeon_window.leave_page(),
+            WindowId::RynthVision => self.vision_escape(),
             _ => false,
         }
     }
@@ -1857,11 +1964,13 @@ impl Windows {
                 }
             }
         }
+        self.map_size.follow_screen(p);
         self.raise_pressed(ctx.input, p.scale);
         if let Some(r) = ctx.input.pad.raise.take() {
             self.raise_at(r, p.scale);
         }
         let rects = self.rects(p.scale);
+        let covers = self.covers(p.scale);
         // Last frame's lists and menus stand where the windows that opened them stand now.
         for popup in &mut ctx.input.popups_last {
             if let Some(at) = rects
@@ -1919,12 +2028,14 @@ impl Windows {
                 .iter()
                 .position(|(w, _)| *w == id)
                 .unwrap_or(rects.len());
-            ctx.input.occluders = rects.iter().skip(at + 1).map(|(_, r)| *r).collect();
+            let over = covers.iter().rposition(|(w, _)| *w == id);
+            let over = over.map_or(covers.len(), |i| i + 1);
+            ctx.input.occluders = covers[over..].iter().map(|(_, r)| *r).collect();
             ctx.input.surface = surface::window(id, at);
             // So do the parts of the HUD kept always on top.
             ctx.input.occluders.extend_from_slice(&self.on_top);
             // The pad's item options and split box are over every window.
-            ctx.input.occluders.extend(self.pad_box);
+            ctx.input.occluders.extend(self.over_boxes());
             ctx.input.occluders.extend(self.pad_menu);
             // An open plugin choice's list is over every window.
             ctx.input.occluders.extend(self.plugins.ui.choice_rect(p));
@@ -1962,6 +2073,15 @@ impl Windows {
                     None => size,
                 },
                 WindowId::Lua => self.lua_resize(ctx, &s, size, (pos.0 * k, pos.1 * k), k),
+                WindowId::RynthSort => {
+                    self.rynth_sort_resize(ctx, &s, size, (pos.0 * k, pos.1 * k), k)
+                }
+                WindowId::RynthOracle | WindowId::QuestTimers | WindowId::VoidTimers => {
+                    self.rynth_oracle_resize(id, ctx, &s, size, (pos.0 * k, pos.1 * k), k)
+                }
+                WindowId::Map if pinned.is_none() => {
+                    self.map_resize(p, ctx, &mut s, (pos.0 * k, pos.1 * k))
+                }
                 _ => size,
             };
             s.pop_out = self.can_pop_out(id);
@@ -1974,7 +2094,16 @@ impl Windows {
             let win = if id == WindowId::RynthAi && !rynthai::FRAMED {
                 let saved = self.rynthai.state.prefs.at;
                 let keep = rynthai::keep(&self.rynthai.state);
-                rynthai::bare_window(p, ctx, &mut s, size, (pos.0 * k, pos.1 * k), saved, keep)
+                rynthai::bare_window(
+                    p,
+                    ctx,
+                    &mut s,
+                    size,
+                    (pos.0 * k, pos.1 * k),
+                    saved,
+                    keep,
+                    &mut self.rynthai.down,
+                )
             } else if let Some(glyph) = rynthai::flat_glyph(id) {
                 let frame = pyreal_rynthai_panel::flat::Frame {
                     title: &title,
@@ -2052,12 +2181,17 @@ impl Windows {
                 }
             }
             self.whole_window_drop(ctx, state, id, win.rect);
+            let first = p.list.mark();
             self.window_body(p, ctx, state, id, win.body, out);
             if id == WindowId::DungeonMap && std::mem::take(&mut self.dungeon_window.carried) {
                 let (mx, my) = ctx.input.mouse;
                 if let Some(s) = self.states.get_mut(&id) {
                     s.grab = Some((mx - win.rect.x, my - win.rect.y));
                 }
+            }
+            if id == WindowId::Map && pinned.is_none() {
+                self.map_size.drawn(&mut p.list.quads[first..]);
+                self.map_size_marks(p, ctx, win.rect);
             }
             if win.pop_out {
                 self.pop_out(id);
@@ -2165,10 +2299,16 @@ impl Windows {
             WindowId::GlobalInventory => self.global_inventory_window(p, ctx, state, body),
             WindowId::Translate => self.translate_window(p, ctx, body),
             WindowId::TradeShop => self.trade_shop_window(p, ctx, body),
+            WindowId::RynthSort => self.rynth_sort_window(p, ctx, state, body, out),
+            WindowId::RynthVision => self.rynth_vision_window(p, ctx, state, body, out),
+            WindowId::RynthOracle | WindowId::QuestTimers | WindowId::VoidTimers => {
+                self.rynth_oracle_window(id, p, ctx, state, body, out);
+            }
             WindowId::Meta => self.meta_window(p, ctx, state, body),
             WindowId::MetaRule => self.meta_rule_window(p, ctx, state, body),
             WindowId::Lua => self.lua_window(p, ctx, body),
             WindowId::DreamWeave => self.dreamweave_window(p, ctx, state, body, out),
+            WindowId::Server => self.server_panel(p, ctx, state, body, out),
             WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
         }
     }
@@ -2182,6 +2322,9 @@ impl Windows {
         state: &GameState,
         out: &mut Outcome,
     ) {
+        self.cast_warning_window(p, ctx);
+        let middle = (p.screen.0 / 2.0, p.screen.1 / 2.0);
+        self.follow_item_keys(ctx, state, middle, out);
         self.pad_item_boxes(p, ctx, state, out);
         // A pack being moved, carried where the pad's focus is.
         if self.moving_pack.is_none() {
@@ -2194,6 +2337,8 @@ impl Windows {
         let covers = crate::scale::touch() && self.item_menu.is_some();
         if !self.draw_item_details(p, ctx, state, out) && !covers {
             if let Some((title, lines)) = &self.tip {
+                // The windows' own says more than a control's in it.
+                ctx.input.tip = None;
                 match &self.tip_alert {
                     Some(alert) => {
                         let mut all = lines.clone();
@@ -2209,7 +2354,7 @@ impl Windows {
     }
 
     /// The title on window `id`'s bar, `width` wide: its name, but for a book, which carries the
-    /// title of the work, cut to fit between the bar's ends.
+    /// title of the work, and a custom server's window, cut to fit between the bar's ends.
     fn window_title(p: &Painter<'_>, state: &GameState, id: WindowId, width: f32) -> String {
         let work = match id {
             WindowId::Book => state
@@ -2217,6 +2362,7 @@ impl Windows {
                 .as_ref()
                 .map(|b| b.title.trim())
                 .filter(|t| !t.is_empty()),
+            WindowId::Server => servers::about(state.server_id.as_deref()).map(|a| a.name),
             _ => None,
         };
         work.map_or_else(
@@ -2597,8 +2743,8 @@ impl Windows {
         out: &mut Outcome,
     ) {
         let k = p.scale;
-        // The packs down the left, as the game's pack column: the main pack, then each side pack
-        // and focus in the order they are carried.
+        // The packs down the left, as the game's pack column: the main pack, each side pack and
+        // focus in the order they are carried, then the character's free pack places.
         let packs: Vec<(Option<pyreal_primitives::ObjectId>, Option<&Item>)> =
             std::iter::once((state.player_id, None))
                 .chain(
@@ -2617,8 +2763,11 @@ impl Windows {
         let foot_top = body.bottom() - FOOT_ROOM * k;
         // Down to the foot, clear of the splitter; it scrolls only past the most packs carried.
         let column = Rect::new(body.x, body.y, slot + 8.0 * k, foot_top - 4.0 * k - body.y);
+        let free = state
+            .side_pack_places
+            .map_or(0, |c| c.saturating_sub(state.side_packs.len()));
         #[allow(clippy::cast_precision_loss)]
-        let column_content = packs.len() as f32 * pitch - gap;
+        let column_content = (packs.len() + free) as f32 * pitch - gap;
         let column_offset = kit::scroll(p, ctx, column, column_content, &mut self.packs_scroll);
         // The clip leaves the tiles' frames, which stand a little outside them, whole.
         let margin = 4.0 * k;
@@ -2676,6 +2825,20 @@ impl Windows {
                     p.fill(r, SEARCH_DIM);
                 }
             }
+        }
+        for i in packs.len()..packs.len() + free {
+            #[allow(clippy::cast_precision_loss)]
+            let r = Rect::new(
+                column.x,
+                column.y + i as f32 * pitch - column_offset,
+                slot,
+                slot,
+            );
+            if r.bottom() < column.y || r.y > column.bottom() {
+                ctx.input.nav.note_hidden(r);
+                continue;
+            }
+            self.free_pack_place(p, ctx, state, r, i, out);
         }
         p.list.pop_clip();
         // The pad's shoulder buttons step through the packs.
@@ -3097,6 +3260,41 @@ impl Windows {
         }
     }
 
+    /// A free place at `index` of the pack column: a pack let go on it is carried last, and
+    /// anything else goes in the main pack.
+    fn free_pack_place(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        r: Rect,
+        index: usize,
+        out: &mut Outcome,
+    ) {
+        use pyreal_client_contract::view::DropTarget;
+        let pack = ctx
+            .drag
+            .as_ref()
+            .filter(|d| d.look.as_ref().is_some_and(|l| l.container))
+            .map(|d| d.item);
+        let target = pack.map_or(
+            DropTarget::Container(state.player_id.unwrap_or_default()),
+            |pack| pack_place(state, pack, index),
+        );
+        ctx.drops.push((r, Some(target.into())));
+        if kit::icon_slot(p, ctx, r, None, WHITE) {
+            if let Some(moving) = self.moving_pack.take() {
+                out.requests.push(pack_move(state, moving, index));
+            }
+        }
+        if ctx.input.hover(&r) {
+            self.tip = Some((
+                "Empty pack slot".to_owned(),
+                vec!["Drop a pack here to carry it.".to_owned()],
+            ));
+        }
+    }
+
     // -----------------------------------------------------------------------------------------
     // Spellbook
     // -----------------------------------------------------------------------------------------
@@ -3164,6 +3362,7 @@ impl Windows {
             for o in options {
                 if y + row_h >= area.y && y <= area.bottom() {
                     let cb = Rect::new(area.x + 16.0 * k, y + 2.0 * k, 24.0 * k, 24.0 * k);
+                    self.options_page.controls.push((o.label.clone(), cb));
                     if let Some(on) = kit::checkbox(p, ctx, cb, state.option(o.option)) {
                         out.requests.push(UiRequest::SetPlayerOption(o.option, on));
                     }
@@ -3414,7 +3613,7 @@ mod slot_tests {
         doll.sort_unstable();
         assert_eq!(ours, doll);
         assert_eq!(slots_of(loc::CHEST_WEAR | loc::UPPER_ARM_WEAR), ["Shirt"]);
-        assert_eq!(slots_of(loc::CHEST_ARMOR), ["Chest Armour"]);
+        assert_eq!(slots_of(loc::CHEST_ARMOR), ["Chest Armor"]);
     }
 
     #[test]

@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 /// The capacity test returns `count > 8`, i.e. the maximum fellowship is **9**.
 pub const MAX_MEMBERS: usize = 9;
 
+/// The most members of a shard whose fellowships have no limit.
+pub const NO_LIMIT: usize = usize::MAX;
+
 /// How a sharing fellowship's even split follows its member count.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EvenShares {
@@ -17,6 +20,8 @@ pub enum EvenShares {
     Retail,
     /// Retail's table to eight members; from nine up, `total` divided among them.
     Plateau { total: f32 },
+    /// A table of the shard's own from one member up, and `past` for any count after it.
+    Table { shares: &'static [f32], past: f32 },
 }
 
 /// When a sharing fellowship splits evenly.
@@ -32,7 +37,11 @@ pub enum EvenSplit {
 /// shard's they are.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rules {
+    /// The most members, or [`NO_LIMIT`].
     pub max_members: usize,
+    /// Whether `max_members` is sure enough to refuse a recruit on. Where it is a setting the
+    /// shard may have changed, the shard refuses.
+    pub max_is_sure: bool,
     pub shares: EvenShares,
     pub even: EvenSplit,
 }
@@ -41,6 +50,7 @@ impl Rules {
     /// Retail's: nine members, its table, its level test.
     pub const RETAIL: Self = Self {
         max_members: MAX_MEMBERS,
+        max_is_sure: true,
         shares: EvenShares::Retail,
         even: EvenSplit::ByLevel,
     };
@@ -54,6 +64,10 @@ impl Rules {
                 let members = member_count as f32;
                 total / members
             }
+            EvenShares::Table { shares, past } => match member_count.checked_sub(1) {
+                None => 0.0,
+                Some(i) => shares.get(i).copied().unwrap_or(past),
+            },
             _ => even_split_xp_percentage(member_count),
         }
     }
@@ -288,6 +302,7 @@ mod tests {
     /// A shard with a plateau: its limit, its total held from nine members up, and its own flag.
     const PLATEAU: Rules = Rules {
         max_members: 20,
+        max_is_sure: true,
         shares: EvenShares::Plateau { total: 2.7 },
         even: EvenSplit::AsSent,
     };
@@ -325,6 +340,29 @@ mod tests {
         assert_eq!(Rules::RETAIL.even_share(9).to_bits(), 0x3E9F_49F4);
         assert_eq!(Rules::RETAIL.even_share(11), 0.0);
         assert_eq!(Rules::default(), Rules::RETAIL);
+    }
+
+    /// A shard's own table: its shares to its end, one share for any count past it.
+    #[test]
+    fn a_shard_s_own_table_ends_in_one_share_for_the_rest() {
+        let own = Rules {
+            max_members: NO_LIMIT,
+            max_is_sure: false,
+            shares: EvenShares::Table {
+                shares: &[1.0, 0.75, 0.5],
+                past: 0.125,
+            },
+            even: EvenSplit::AsSent,
+        };
+        assert_eq!(
+            [0, 1, 2, 3, 4, 500].map(|n| own.even_share(n)),
+            [0.0, 1.0, 0.75, 0.5, 0.125, 0.125]
+        );
+        let mut f = Fellowship::default();
+        for i in 0..200u32 {
+            f.members.insert(ObjectId(i), fellow(10));
+        }
+        assert!(!f.is_full(&own), "no limit");
     }
 
     /// Where the shard decides, a level spread that fails retail's test leaves its flag alone.

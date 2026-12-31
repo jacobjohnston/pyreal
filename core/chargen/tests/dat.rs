@@ -674,6 +674,39 @@ fn a_2005_world_on_the_later_files_is_sent_only_what_its_server_takes() {
     }
 }
 
+/// Dark Destiny offers its 41 skills and no other, the five later ones trained and sent among the
+/// 55 entries its server takes. Its own files name all 41; the end of retail's have none of the
+/// old weapon skills, so February 2005's stand beside them here.
+#[test]
+fn dark_destiny_offers_its_41_skills_and_is_sent_the_later_five() {
+    use pyreal_primitives::EraId;
+    use SkillAdvancementClass::{Inactive, Trained, Untrained};
+    let mut t = tables(false);
+    for (id, skill) in tables(true).skills.skills {
+        t.skills.skills.entry(id).or_insert(skill);
+    }
+    let rules = pyreal_rules::world::profile_rules(pyreal_rules::world::DARK_DESTINY).unwrap();
+    let mut s = CharGenState::with_policy(CreationPolicy::Modern);
+    s.begin_creation(&t, CreationEntry::Normal, false);
+    s.set_era_skills(&t, rules.skills_offered(EraId::Infiltration));
+    s.template = -1;
+    s.reset_skill_levels(&t.chargen, &t.skills);
+    let offered: Vec<u32> = (0u32..)
+        .zip(&s.skill_levels)
+        .filter(|(_, l)| **l != Inactive)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(offered, pyreal_rules::world::DARK_DESTINY_SKILLS);
+    for id in 48..=52 {
+        assert_eq!(s.skill_level(id), Untrained);
+        s.set_skill_level(&t.chargen, &t.skills, id, Trained);
+    }
+    let sent = s.result_for_server(&t.chargen).skill_advancement_classes;
+    assert_eq!(sent.len(), 55);
+    assert!(sent[48..=52].iter().all(|c| *c == Trained as i32));
+    assert_eq!((sent[44], sent[54]), (0, 0), "Heavy Weapons, Summoning");
+}
+
 /// Oracle: ACE's `CharacterCreateEx` refuses a name any word of which the shipped taboo table
 /// matches; no generated name is one.
 #[test]

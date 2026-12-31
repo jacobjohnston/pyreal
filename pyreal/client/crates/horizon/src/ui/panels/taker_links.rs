@@ -1,12 +1,14 @@
 //! The names in the examine window's `Give this to` line as links: a click sets the waypoint to
-//! where that person stands.
+//! where that person stands. So does the place a treasure map leads to.
 
 use std::ops::Range;
+
+use pyreal_client_model::cmd::waypoint::place_text;
 
 use super::Windows;
 use crate::art::{AcArt as _, Art};
 use crate::draw::Rect;
-use crate::ui::game::{GameState, Item};
+use crate::ui::game::{Examined, GameState, Item};
 use crate::ui::item_notes::takers::Way;
 use crate::ui::item_notes::TurnIn;
 use crate::ui::kit::Ctx;
@@ -75,6 +77,27 @@ impl Windows {
             }
         }
         out
+    }
+
+    /// The line of `item`'s details that says where a treasure map leads, on the server whose maps
+    /// say so, and the line's link. No link in Exploration Mode, which has no waypoints.
+    pub(super) fn treasure_line(&self, details: &Examined) -> Option<(String, Option<TakerLink>)> {
+        let (ns, ew) = self.server_window.leads_to(details)?;
+        let place = place_text(ns, ew);
+        let line = format!("Treasure: {place}");
+        let link = (!self.waypoints.exploring()).then(|| TakerLink {
+            line: 0,
+            at: line.len() - place.len()..line.len(),
+            way: Way {
+                who: details.title.clone(),
+                ns,
+                ew,
+                inside: None,
+            },
+            of: 1,
+            nearest: false,
+        });
+        Some((line, link))
     }
 
     /// `line` drawn from the left of `area` at `y`, its `links` as links.

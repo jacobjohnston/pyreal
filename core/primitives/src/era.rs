@@ -117,7 +117,7 @@ impl EraId {
     }
 
     /// Whether Pyreal plays files with these iterations: an era's set, or a listed world's own
-    /// ([`CLASSICDERETH_DATS`]).
+    /// ([`CLASSICDERETH_DATS`], [`UNLISTED_DATS`]).
     #[must_use]
     pub fn plays_dats(
         container: crate::ContainerEra,
@@ -127,6 +127,9 @@ impl EraId {
     ) -> bool {
         Self::of_dats(container, portal, cell, local).is_some()
             || CLASSICDERETH_DATS.admits(container, portal, cell)
+            || UNLISTED_DATS
+                .iter()
+                .any(|(_, d)| d.admits(container, portal, cell))
     }
 
     /// How much experience wins back a point of vitae in the era.
@@ -147,6 +150,32 @@ pub const CLASSICDERETH_DATS: ExpectedDats = ExpectedDats {
     cell: Some((4, 4)),
     local: None,
 };
+
+/// Dark Destiny's files: those its page linked on 2026-12-29, and any with higher counts, as a later
+/// release is taken to have. ClassicACE's own (10006 and 10001) are below them, and its CustomDM
+/// worlds' (20044 and 20011) above.
+pub const DARK_DESTINY_DATS: ExpectedDats = ExpectedDats {
+    container: crate::ContainerEra::Modern,
+    portal: Some((10_084, 19_999)),
+    cell: Some((10_009, 19_999)),
+    local: Some((10_002, 19_999)),
+};
+
+/// ClassicACE's CustomDM files, which Dekarutide and Unfamiliar Shores play over: the counts its
+/// source names, and any higher.
+pub const CUSTOMDM_DATS: ExpectedDats = ExpectedDats {
+    container: crate::ContainerEra::Modern,
+    portal: Some((20_044, 29_999)),
+    cell: Some((20_011, 29_999)),
+    local: Some((20_011, 29_999)),
+};
+
+/// The files only certain listed worlds play over, by the id their set is kept under. A scan takes
+/// them without a word: the Data Files screen has no row for them.
+pub const UNLISTED_DATS: [(&str, ExpectedDats); 2] = [
+    ("dark-destiny", DARK_DESTINY_DATS),
+    ("customdm", CUSTOMDM_DATS),
+];
 
 /// The February 2005 skill table's 36: the old weapon skills without Sling, none from 2010 on.
 pub const INFILTRATION_SKILLS: [u32; 36] = [
@@ -1023,6 +1052,13 @@ mod tests {
         assert!(plays(Modern, Some(2072), Some(4), Some(994)));
         assert!(plays(Modern, Some(2072), Some(982), Some(994)));
         assert!(!plays(Modern, Some(2072), Some(5), Some(994)));
+        // Dark Destiny's, and a later release of them; ClassicACE's own are not played.
+        assert!(plays(Modern, Some(10_084), Some(10_009), Some(10_002)));
+        assert!(plays(Modern, Some(10_090), Some(10_009), Some(10_002)));
+        assert!(!plays(Modern, Some(10_006), Some(10_001), Some(10_002)));
+        // The CustomDM worlds', and not an earlier release.
+        assert!(plays(Modern, Some(20_044), Some(20_011), Some(20_011)));
+        assert!(!plays(Modern, Some(20_043), Some(20_011), Some(20_011)));
     }
 
     #[test]

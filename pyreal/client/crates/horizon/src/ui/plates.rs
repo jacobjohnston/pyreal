@@ -53,12 +53,27 @@ pub struct Debuff {
     pub lasts: f64,
 }
 
+/// How much longer a server makes the player's debuffs than the game does.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Longer {
+    /// What its own augmentations add, as a part of the spell's duration.
+    pub added: f64,
+    /// Its damage over time spells last longer too. One cast again while it runs lasts its plain
+    /// duration, and only where that is more than what is left.
+    pub over_time: bool,
+}
+
+/// The ranks of Archmage's Endurance, each a fifth longer for the player's own spells.
+const ENDURANCE: u32 = 238;
+
 /// A spell's facts a debuff needs.
 #[derive(Debug, Clone, Copy)]
 struct SpellFacts {
     icon: u32,
     category: u32,
     duration: f64,
+    /// It does damage over time, which Archmage's Endurance does not make longer.
+    over_time: bool,
     beneficial: bool,
     flies: Flies,
 }
@@ -112,6 +127,8 @@ pub struct Plates {
     spells: Option<Arc<HashMap<String, SpellFacts>>>,
     /// The same facts and each spell's name by its id, for the debuffs a world sends.
     by_id: Option<Arc<HashMap<u32, (String, SpellFacts)>>>,
+    /// What the server the session is on adds to the player's debuffs.
+    pub longer: Longer,
 }
 
 /// Spells DreamWeave sends for its own class abilities, by the ability's name.
@@ -139,6 +156,7 @@ impl Plates {
                 icon,
                 category,
                 duration,
+                over_time: name.contains(CURSE),
                 beneficial: false,
                 flies: Flies::Not,
             };
@@ -201,7 +219,9 @@ impl Plates {
                         .is_some_and(|by| self.debuffs.iter().any(|d| d.on == on && d.spell == by))
                 };
                 if let Some(on) = on.filter(|on| !under(*on)) {
-                    self.put(on, spell, f, time);
+                    if let Some(f) = self.lasting(on, spell, f, state, time) {
+                        self.put(on, spell, f, time);
+                    }
                 }
             }
         }
@@ -225,6 +245,32 @@ impl Plates {
                 self.put(l.on, spell, f, time);
             }
         }
+    }
+
+    /// `f` with the time `spell` lasts on `on` as the player cast it at `time`; `None` where one
+    /// that runs there already lasts longer.
+    fn lasting(
+        &self,
+        on: ObjectId,
+        spell: &str,
+        f: SpellFacts,
+        state: &GameState,
+        time: f64,
+    ) -> Option<SpellFacts> {
+        if f.over_time && !self.longer.over_time {
+            return Some(f);
+        }
+        let mut running = self.debuffs.iter().filter(|d| d.on == on);
+        if let Some(d) = running.find(|d| f.over_time && d.spell == spell) {
+            return (time + f.duration > d.ends).then_some(f);
+        }
+        let info = state.character_info.as_ref();
+        let ranks = info.and_then(|c| c.aug_ints.get(&ENDURANCE).copied());
+        let times = 1.0 + f64::from(ranks.unwrap_or(0).max(0)) * 0.2 + self.longer.added;
+        Some(SpellFacts {
+            duration: f.duration * times,
+            ..f
+        })
     }
 
     /// Put `spell` on `on` from `time`, in place of one of its category there.
@@ -423,6 +469,8 @@ impl Plates {
         let feed = state.health_feed;
         // A pet that can't be fought has one where DreamWeave sends its health.
         let pet = !feed && state.healths.contains_key(&plate.id);
+        let hostile = plate.kind == BlipKind::Creature
+            || target.is_some_and(|t| matches!(t.relation, Relation::Hostile | Relation::Engaged));
         let creature = match plate.kind {
             BlipKind::Creature => true,
             BlipKind::Player | BlipKind::Fellow => feed,
@@ -469,7 +517,11 @@ impl Plates {
         // Only a share the world sends now: the target's, or any from a world with the feed.
         let share = target
             .and_then(|t| t.health)
-            .or_else(|| state.healths.get(&plate.id).copied());
+            .or_else(|| state.healths.get(&plate.id).copied())
+            .or_else(|| {
+                let told = state.told_healths.get(&plate.id);
+                told.filter(|_| settings.nearby_health && hostile).copied()
+            });
         let numbers = share.zip(assessed.max_health).map(|(s, max)| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: health.
             let now = (s.clamp(0.0, 1.0) * max as f32).round() as u32;
@@ -509,6 +561,9 @@ pub fn cast_on(text: &str) -> Option<(&str, &str)> {
     (on != "yourself" && !on.is_empty() && !spell.is_empty()).then_some((spell, on))
 }
 
+/// The damage over time spell that lands on what it is cast at.
+const CURSE: &str = "Destructive Curse";
+
 /// Each spell's name and facts by `key` of its id and name, from the spell table of the data the
 /// art holds.
 fn spell_facts<K: Eq + std::hash::Hash>(
@@ -530,6 +585,7 @@ fn spell_facts<K: Eq + std::hash::Hash>(
                     icon: s.icon,
                     category: s.category,
                     duration: s.lasts().unwrap_or(0.0),
+                    over_time: s.is_enchantment_bolt() || s.name.contains(CURSE),
                     beneficial: s.bitfield & BENEFICIAL != 0,
                     flies: match s.is_enchantment_bolt() {
                         false => Flies::Not,
@@ -585,6 +641,7 @@ mod tests {
             icon: 0x0600_1234,
             category: 2,
             duration: 60.0,
+            over_time: false,
             beneficial: false,
             flies: Flies::Not,
         };
@@ -704,6 +761,7 @@ mod tests {
             icon: 0x0600_1234,
             category,
             duration,
+            over_time: true,
             beneficial: false,
             flies,
         };
@@ -761,6 +819,58 @@ mod tests {
             .into_iter()
             .map(|d| (d.spell, d.seconds.unwrap_or(-1.0).round()))
             .collect()
+    }
+
+    /// The character has two ranks of Archmage's Endurance.
+    fn enduring(state: &mut GameState) {
+        let mut info = pyreal_client_contract::view::CharacterInfo::default();
+        info.aug_ints.insert(ENDURANCE, 2);
+        state.character_info = Some(info);
+    }
+
+    #[test]
+    fn archmage_s_endurance_makes_a_debuff_last_longer_and_no_damage_over_time() {
+        let mut plates = knowing_imperil();
+        let mut state = raveners(&[7]);
+        enduring(&mut state);
+        let imperil = ["You cast Imperil Other VI on Drudge Ravener"];
+        say(&mut plates, &mut state, 1.0, &imperil);
+        let lasts = |left| [("Imperil Other VI".to_owned(), left)];
+        assert_eq!(on(&plates, &state, 7, 1.0), lasts(84.0));
+        // A server's own augmentations add to it.
+        plates.longer.added = 0.3;
+        say(&mut plates, &mut state, 2.0, &imperil);
+        assert_eq!(on(&plates, &state, 7, 2.0), lasts(102.0));
+
+        let mut plates = knowing_void();
+        let curse = ["You cast Destructive Curse V on Drudge Ravener"];
+        say(&mut plates, &mut state, 1.0, &curse);
+        let lasts = |left| [("Destructive Curse V".to_owned(), left)];
+        assert_eq!(on(&plates, &state, 7, 1.0), lasts(30.0));
+    }
+
+    #[test]
+    fn where_damage_over_time_lasts_longer_one_cast_again_early_changes_nothing() {
+        let mut plates = knowing_void();
+        plates.longer = Longer {
+            added: 0.3,
+            over_time: true,
+        };
+        let mut state = raveners(&[7]);
+        enduring(&mut state);
+        let curse = ["You cast Destructive Curse V on Drudge Ravener"];
+        let lasts = |left| [("Destructive Curse V".to_owned(), left)];
+        say(&mut plates, &mut state, 0.0, &curse);
+        assert_eq!(on(&plates, &state, 7, 0.0), lasts(51.0));
+        // 41 seconds are left, more than the spell's own 30.
+        say(&mut plates, &mut state, 10.0, &curse);
+        assert_eq!(on(&plates, &state, 7, 10.0), lasts(41.0));
+        // 11 are left: it lasts its own 30 from here.
+        say(&mut plates, &mut state, 40.0, &curse);
+        assert_eq!(on(&plates, &state, 7, 40.0), lasts(30.0));
+        // Once it has ended, it is a first cast again.
+        say(&mut plates, &mut state, 71.0, &curse);
+        assert_eq!(on(&plates, &state, 7, 71.0), lasts(51.0));
     }
 
     #[test]
@@ -1025,6 +1135,19 @@ mod tests {
         };
         assert_eq!(away(7, &state), Some((None, None, Some(48))));
         assert_eq!(away(8, &state), Some((None, None, None)));
+        // What the world last told of it counts only while the player asked for that.
+        state.told_healths.insert(ObjectId(7), 0.3);
+        assert_eq!(away(7, &state), Some((None, None, Some(48))));
+        let asked = Settings {
+            nearby_health: true,
+            ..settings
+        };
+        let nearby = |kind, state: &GameState| {
+            let bar = plates.bar(&plate(7, "Flamma", kind, false), state, asked, 2.0);
+            bar.and_then(|b| b.share)
+        };
+        assert_eq!(nearby(BlipKind::Creature, &state), Some(0.3));
+        assert_eq!(nearby(BlipKind::Player, &state), None);
         // A pet is no monster, and has none by default.
         state.pets_near.insert(ObjectId(8), false);
         assert_eq!(away(8, &state), None);

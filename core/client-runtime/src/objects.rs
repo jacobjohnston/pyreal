@@ -2082,6 +2082,7 @@ impl ObjectStream {
                 };
                 // Sent again, it is at full health until the world says otherwise.
                 self.world.healths.forget(m.0.id);
+                self.world.told_healths.remove(&m.0.id);
                 self.create(&m.0, false, now, arrived, dispatch);
             }
             Opcode::ITEM_UPDATE_OBJECT => {
@@ -3465,6 +3466,7 @@ impl ObjectStream {
         // The server is the session's, not the character's.
         fresh.server_feed.dreamweave = self.world.server_feed.dreamweave;
         fresh.fellowship_rules = self.world.fellowship_rules;
+        fresh.levels_past_table = self.world.levels_past_table;
         // The kept assessments are written by the runtime once the character has gone.
         self.world
             .close_appraisals(pyreal_client_model::appraisal_store::Owner::Character);

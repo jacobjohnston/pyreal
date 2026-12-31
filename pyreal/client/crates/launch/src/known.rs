@@ -36,6 +36,8 @@ pub struct KnownWorld {
     pub world_base: &'static str,
     /// What its own files report, file by file.
     pub expected: Iterations,
+    /// Whether files with higher counts than these do too, for a world that goes on releasing them.
+    pub or_later: bool,
     /// The client rules it plays by (`--world-profile`).
     pub profile: &'static str,
     /// Where its own files come from, for the player.
@@ -43,7 +45,7 @@ pub struct KnownWorld {
     pub files_note: &'static str,
 }
 
-/// The two ClassicACE CustomDM worlds' files.
+/// The two ClassicACE CustomDM worlds' files, as ClassicACE's source names them.
 const CUSTOMDM_FILES: Iterations = Iterations {
     portal: Some(20044),
     cell: Some(20011),
@@ -73,6 +75,22 @@ const CUSTOMDM_FEATURES: EraFeatures = EraFeatures {
     ..EraFeatures::INFILTRATION
 };
 
+/// Dark Destiny's files, as its page linked them on 2026-12-29.
+const DARK_DESTINY_FILES: Iterations = Iterations {
+    portal: Some(10084),
+    cell: Some(10009),
+    local: Some(10002),
+    highres: Some(497),
+};
+
+/// The systems Dark Destiny has: Infiltration's, with a second weapon, trinkets and augmentations.
+const DARK_DESTINY_FEATURES: EraFeatures = EraFeatures {
+    dual_wield: true,
+    trinkets: true,
+    augmentations: true,
+    ..EraFeatures::INFILTRATION
+};
+
 /// Every world the launcher knows this way.
 pub const KNOWN_WORLDS: &[KnownWorld] = &[
     KnownWorld {
@@ -85,10 +103,12 @@ pub const KNOWN_WORLDS: &[KnownWorld] = &[
         features: CUSTOMDM_FEATURES,
         world_base: "modern",
         expected: CUSTOMDM_FILES,
+        or_later: true,
         profile: "classicace-customdm",
-        files_url: "https://www.dekarutide.com/",
-        files_note: "Download the ClassicACE CustomDM files from Dekarutide's download page. \
-                     Extract them to a separate folder and select it here.",
+        files_url: "https://github.com/bDekaru/ClassicACE#required-data-files",
+        files_note: "Dekarutide needs the ClassicACE CustomDM data files. Follow the CustomDM \
+                     download link on the ClassicACE project page, extract the files to a folder \
+                     of their own in your data files folder, then click Rescan in Data Files.",
     },
     KnownWorld {
         list_id: "3f1f41ec-c7fd-4ed9-b47d-25b0d94219c1",
@@ -100,11 +120,13 @@ pub const KNOWN_WORLDS: &[KnownWorld] = &[
         features: CUSTOMDM_FEATURES,
         world_base: "modern",
         expected: CUSTOMDM_FILES,
+        or_later: true,
         profile: "classicace-customdm",
         files_url: "https://github.com/bDekaru/ClassicACE#required-data-files",
-        files_note: "Unfamiliar Shores requires ClassicACE CustomDM. Follow the CustomDM download \
-                     link on the ClassicACE project page, extract the files to a separate folder \
-                     and select it here.",
+        files_note: "Unfamiliar Shores needs the ClassicACE CustomDM data files. Follow the \
+                     CustomDM download link on the ClassicACE project page, extract the files to a \
+                     folder of their own in your data files folder, then click Rescan in Data \
+                     Files.",
     },
     KnownWorld {
         list_id: "394c58d0-885d-466b-b17f-d7e0b96fe3e2",
@@ -116,6 +138,7 @@ pub const KNOWN_WORLDS: &[KnownWorld] = &[
         features: EraFeatures::INFILTRATION,
         world_base: "modern",
         expected: CLASSICDERETH_FILES,
+        or_later: false,
         profile: "classicdereth",
         files_url: CLASSICDERETH_URL,
         files_note: "Seedsow requires ClassicDereth 1.0's portal and cell files. Download Classic \
@@ -132,12 +155,30 @@ pub const KNOWN_WORLDS: &[KnownWorld] = &[
         features: EraFeatures::INFILTRATION,
         world_base: "modern",
         expected: CLASSICDERETH_FILES,
+        or_later: false,
         profile: "classicdereth",
         files_url: CLASSICDERETH_URL,
         files_note:
             "Snowreap requires ClassicDereth 1.0's portal and cell files. Download Classic \
                      Dereth - Portal and Cell 1.0 from the ACCPP archive, extract it to your \
                      data files folder, then click Rescan in Data Files.",
+    },
+    KnownWorld {
+        list_id: "0c4eec44-a1cc-44b9-84b3-9df3e283e54b",
+        name: "Dark Destiny",
+        emulator: Emulator::ClassicAce,
+        logon_version: "c118",
+        logon_confirmed: true,
+        era: EraId::Infiltration,
+        features: DARK_DESTINY_FEATURES,
+        world_base: "modern",
+        expected: DARK_DESTINY_FILES,
+        or_later: true,
+        profile: "dark-destiny",
+        files_url: "https://github.com/sedrosken/DarkDestiny#readme",
+        files_note: "Dark Destiny needs its own data files. Follow the download link on the Dark \
+                     Destiny project page, extract the files to a folder of their own in your data \
+                     files folder, then click Rescan in Data Files.",
     },
 ];
 
@@ -238,6 +279,7 @@ pub fn apply(w: &mut World) {
         sha256: None,
         size: None,
         iterations: k.expected,
+        or_later: k.or_later,
         license_note: Some(k.files_note.to_owned()),
     });
 }
@@ -274,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_holds_the_four_worlds_with_their_servers_logon_files_and_rules() {
+    fn the_table_holds_the_five_worlds_with_their_servers_logon_files_and_rules() {
         let row = |name: &str| *KNOWN_WORLDS.iter().find(|k| k.name == name).unwrap();
         let d = row("Dekarutide");
         assert_eq!(
@@ -298,6 +340,19 @@ mod tests {
                 "the server answered a 1802 logon with an account refusal, not a version one"
             );
             assert_eq!(g.expected.label(), "2072/4/-/-");
+        }
+        let d5 = row("Dark Destiny");
+        assert_eq!((d5.logon_version, d5.profile), ("c118", "dark-destiny"));
+        assert!(d5.features.dual_wield && d5.features.augmentations && d5.or_later);
+        for k in KNOWN_WORLDS.iter().filter(|k| k.or_later) {
+            let sets = pyreal_primitives::era::UNLISTED_DATS;
+            let container = pyreal_primitives::ContainerEra::Modern;
+            assert!(
+                sets.iter()
+                    .any(|(_, d)| d.admits(container, k.expected.portal, k.expected.cell)),
+                "a scan finds the files {}'s sign-in wants",
+                k.name
+            );
         }
         for k in KNOWN_WORLDS {
             assert_eq!((k.era, k.world_base), (EraId::Infiltration, "modern"));

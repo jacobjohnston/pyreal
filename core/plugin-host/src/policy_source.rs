@@ -307,6 +307,35 @@ mod tests {
         assert_eq!(by_world.map(|s| s.id.as_str()), Some("dreamweave"));
     }
 
+    /// The servers whose own rules Pyreal knows are in the list, and matched by host or world.
+    #[test]
+    fn each_server_with_rules_of_its_own_is_known_by_its_host_and_its_world_name() {
+        use pyreal_client_runtime::known_servers::{facts, identify};
+        let ids = super::server_identities();
+        for (id, host, world) in [
+            ("dreamweave", "play.acdreamweave.com", "DreamWeave"),
+            (
+                "infinite-leaftide",
+                "game.infiniteleaftide.online",
+                "InfiniteLeaftide",
+            ),
+            ("conquest", "acconquest.ddns.net", "Conquest"),
+            ("hollowtide", "hollowtide.org", "Hollowtide PK"),
+            ("jawntide", "play.jawntide.com", "JawnTide"),
+        ] {
+            for (host, world) in [(host, None), ("10.0.0.2", Some(world))] {
+                let found = identify(&ids, host, world).map(|s| s.id.as_str());
+                assert_eq!(found, Some(id), "{host} {world:?}");
+                assert_eq!(facts(found).id, id);
+            }
+        }
+        // Dark Destiny by its host alone.
+        let dark = identify(&ids, "darkdestiny.xyz", None).map(|s| s.id.as_str());
+        assert_eq!(dark, Some("dark-destiny"));
+        assert_eq!(facts(dark).id, "dark-destiny");
+        assert_eq!(facts(Some("levistras")).id, "", "no rules of its own known");
+    }
+
     #[test]
     fn the_known_servers_list_reads_and_every_policy_row_is_a_policy() {
         let rows = known_servers();

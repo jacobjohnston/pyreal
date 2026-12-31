@@ -111,7 +111,7 @@ pub fn field(frame: &HookFrame<'_>, key: &str) -> Option<Value> {
                 })
                 .collect(),
         ),
-        "fellowship" => fellowship(view),
+        "fellowship" => fellowship(frame.world, view),
         "allegiance" => allegiance(view),
         "monarch" => Value::from(view.allegiance_monarch_quality().map(|m| m.0)),
         "titles" => {
@@ -279,12 +279,17 @@ fn vitals(cur: u32, max: u32) -> Value {
 }
 
 /// The fellowship the character is in, or nil: `{ name, leader, share_xp, even_split, open,
-/// locked, members }`, each member `{ id, name, level, xp_percent, health, stamina, mana }`.
+/// locked, limit, members }`, each member `{ id, name, level, xp_percent, health, stamina, mana }`.
 #[must_use]
-pub fn fellowship(view: &dyn GameView) -> Value {
+pub fn fellowship(world: &pyreal_client_model::World, view: &dyn GameView) -> Value {
     let Some(f) = view.fellowship() else {
         return Value::Nil;
     };
+    // DreamWeave gives its own limit in its chat, which is not read here.
+    let limit = (!world.server_feed.dreamweave).then(|| match world.fellowship_rules.max_members {
+        pyreal_rules::fellowship::NO_LIMIT => 0,
+        n => i64::try_from(n).unwrap_or(0),
+    });
     Value::map()
         .with("name", f.name.as_str())
         .with("leader", f.leader.0)
@@ -292,6 +297,7 @@ pub fn fellowship(view: &dyn GameView) -> Value {
         .with("even_split", f.even_xp_split)
         .with("open", f.open_fellow)
         .with("locked", f.locked)
+        .with("limit", limit)
         .with(
             "members",
             Value::List(

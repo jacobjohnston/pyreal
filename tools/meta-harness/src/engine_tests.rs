@@ -463,6 +463,18 @@ fn a_containers_slots_are_those_of_the_container_given() {
     ]);
 }
 
+/// A fellowship of three is full only where the server's limit is three; 0 is no limit.
+#[test]
+fn a_fellowship_is_full_at_the_server_s_limit() {
+    for (limit, full) in [(None, "False"), (Some(0), "False"), (Some(3), "True")] {
+        let mut vm = a_game();
+        let player = std::mem::take(&mut vm.host.world.player);
+        let fellowship = player.get("fellowship").clone();
+        vm.host.world.player = player.with("fellowship", fellowship.with("limit", limit));
+        assert_eq!(read(&mut vm, &["getfellowshipisfull[]"]), [full]);
+    }
+}
+
 #[test]
 fn the_functions_that_read_the_game_answer_as_rynthais_do() {
     each_reads(&[

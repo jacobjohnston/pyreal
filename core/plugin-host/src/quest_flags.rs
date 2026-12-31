@@ -22,6 +22,9 @@
 //! as it does on a server that answers no unknown command. A server that answers nothing within
 //! that time does not share the list.
 //!
+//! A server with a quest log of its own ([`ASK_LOG`]) answers one marked line per flag and marks
+//! the last, so nothing is asked behind it.
+//!
 //! The player's own `@myquests` is left in the chat; the flags its lines name are taken in as they
 //! come (its end is not known, so it replaces nothing).
 
@@ -29,6 +32,8 @@ use pyreal_plugin_api::Value;
 
 /// What the host sends to ask for the list.
 pub const ASK: &str = "@myquests";
+/// What it sends instead to a server that lists quests with it.
+pub const ASK_LOG: &str = "@questlog";
 /// The command the host sends right behind it, which no server has: its answer ends the list.
 pub const BOUND: &str = "@quests-end";
 /// A server's answer to [`BOUND`], naming it: the end of the list. An answer naming no command is
@@ -95,7 +100,7 @@ pub enum Line {
     Empty,
     /// The server does not share the list.
     NotEnabled,
-    /// The answer to [`BOUND`]: the list has ended.
+    /// The answer to [`BOUND`], or a quest log's own last line: the list has ended.
     End,
 }
 
@@ -112,7 +117,31 @@ pub fn read_line(text: &str) -> Option<Line> {
     if text == BOUND_ANSWER {
         return Some(Line::End);
     }
-    read_flag(text).map(Line::Flag)
+    read_log_line(text).or_else(|| read_flag(text).map(Line::Flag))
+}
+
+/// A line of the answer to [`ASK_LOG`].
+fn read_log_line(text: &str) -> Option<Line> {
+    use pyreal_client_contract::journal::{quest_log_line, MyQuestsLine};
+    match quest_log_line(text)? {
+        MyQuestsLine::Quest {
+            name,
+            solves,
+            last,
+            message,
+            max_solves,
+            min_delta,
+        } => Some(Line::Flag(Flag {
+            name,
+            solves,
+            last_solved: i64::try_from(last).unwrap_or(0),
+            message: (!message.is_empty()).then_some(message),
+            max_solves: Some(i64::from(max_solves)),
+            delay: Some(i64::from(min_delta)),
+        })),
+        MyQuestsLine::End => Some(Line::End),
+        MyQuestsLine::Empty | MyQuestsLine::Refused => None,
+    }
 }
 
 fn read_flag(text: &str) -> Option<Flag> {
@@ -478,6 +507,27 @@ mod tests {
         assert_eq!(h.hide, [0, 1]);
         match r.answer() {
             Some(Answer::Shared { flags, .. }) => assert_eq!(flags.len(), 1),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_quest_log_is_read_to_its_own_last_line() {
+        let mut r = Reader::default();
+        r.ask(0.0, w(1));
+        let lines = [
+            (0, "\u{7}QL|depotquest|3|500|-1|72000|Depot run"),
+            (0, "\u{7}QL|bare|1|0|-1|0|"),
+            (0, "\u{7}QL|END"),
+        ];
+        let h = r.hear(0.5, 100, lines);
+        assert_eq!(h.hide, [0, 1, 2]);
+        assert_eq!(h.settled.len(), 1);
+        match r.answer() {
+            Some(Answer::Shared { flags, .. }) => {
+                assert_eq!((flags[0].name.as_str(), &flags[0].message), ("bare", &None));
+                assert_eq!(flags[1].ready_at(), Some(72_500));
+            }
             other => panic!("{other:?}"),
         }
     }

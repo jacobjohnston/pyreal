@@ -25,6 +25,7 @@ pub mod dungeon_view;
 pub mod edit;
 pub mod exploration;
 pub mod explore;
+pub mod gains;
 pub mod game;
 pub mod hide;
 pub mod hotkeys;
@@ -38,6 +39,7 @@ pub mod low_power;
 pub mod monsters;
 pub mod nav;
 pub mod on_top;
+#[cfg(feature = "tablet")]
 mod orb;
 pub mod paint;
 pub mod panels;
@@ -56,10 +58,12 @@ pub mod session_rates;
 pub mod spawns;
 pub mod spell_places;
 pub mod surface;
+#[cfg(feature = "tablet")]
 pub mod touch;
 pub mod travel;
 pub mod turn;
 pub mod waypoint;
+#[cfg(feature = "tablet")]
 pub mod wheel;
 pub mod worlds;
 
@@ -259,6 +263,7 @@ pub struct HorizonUi {
     /// Low-Power Mode's card: the last tells.
     pub low_power: low_power::CardMemory,
     /// The touch screen's controls.
+    #[cfg(feature = "tablet")]
     pub touch: touch::Touch,
     /// Seconds since the interface came up.
     pub time: f64,
@@ -369,14 +374,9 @@ impl HorizonUi {
                 .to_owned();
         };
         let want = target.unwrap_or(state.level + 1);
-        let chart = if panels::dreamweave::on_dreamweave(state) {
-            panels::dreamweave::xp::extend(
-                &state.level_totals,
-                usize::try_from(want).unwrap_or(0),
-                panels::dreamweave::xp::TOTAL_CAP,
-            )
-        } else {
-            state.level_totals.to_vec()
+        let chart = match state.server_facts().levels {
+            Some(past) => past.extend(&state.level_totals, usize::try_from(want).unwrap_or(0)),
+            None => state.level_totals.to_vec(),
         };
         session_rates::xp_report(&rates, state.level, state.total_xp, target, &chart)
     }
@@ -444,6 +444,7 @@ impl HorizonUi {
         self.windows.options_page.nav_marks = self.options.nav_marks;
         self.windows.options_page.rynth_colours = self.options.rynth_colours;
         self.windows.options_page.land_view = self.options.land_view;
+        self.windows.options_page.vision = self.options.vision;
         self.windows.dungeon.follow(
             state,
             &self.art,
@@ -552,6 +553,7 @@ impl HorizonUi {
         windows.rarity_colours = options.rarity_colours;
         windows.sets_shown = options.equipment_sets;
         windows.server_interfaces = options.server_interfaces;
+        windows.server_window.switches = options.server_windows;
         windows.vendor_terms = options.vendor_terms;
         windows.monster_weaknesses = options.monster_weaknesses;
         windows.corpse_loot = options.corpse_loot;
@@ -579,6 +581,7 @@ impl HorizonUi {
             popouts_offered: false,
             panes: panels::popout::Panes::default(),
             low_power: low_power::CardMemory::default(),
+            #[cfg(feature = "tablet")]
             touch: touch::Touch::default(),
             time: 0.0,
             asks_player: false,
@@ -697,6 +700,7 @@ impl HorizonUi {
         self.follow_waypoint(state, &mut out);
         self.windows
             .follow_dreamweave(state, self.hud.settings_dir.as_deref(), &mut out);
+        self.windows.follow_server(state, self.time);
         self.hud
             .follow_activity(state, &mut self.windows, self.time, &mut out);
         self.windows.navigate.controls.clear();
@@ -735,6 +739,12 @@ impl HorizonUi {
             self.windows
                 .spell_filters
                 .load_for(dir, &state.address, &state.name);
+            self.windows
+                .salvage_multiple
+                .load_for(dir, &state.address, &state.name);
+            self.windows
+                .salvage_multiple
+                .follow(state, &mut out.requests);
             // Marks of items gone are dropped once the character's items have had time to come.
             let settled = self
                 .in_world_since
@@ -796,6 +806,7 @@ impl HorizonUi {
                 .follow_sort(state, self.time, settled, dragging, &mut out);
         } else {
             self.windows.marks.left_world();
+            self.windows.salvage_multiple.left_world();
             self.windows.monsters.left_world();
             self.windows.exploration.left_world();
             self.windows.keep_places_now();
@@ -925,7 +936,7 @@ impl HorizonUi {
                 let occluders = std::mem::replace(
                     &mut ctx.input.occluders,
                     self.windows
-                        .rects(scale)
+                        .covers(scale)
                         .into_iter()
                         .map(|(_, r)| r)
                         .collect(),
@@ -962,7 +973,7 @@ impl HorizonUi {
                 let occluders = std::mem::replace(
                     &mut ctx.input.occluders,
                     self.windows
-                        .rects(scale)
+                        .covers(scale)
                         .into_iter()
                         .map(|(_, r)| r)
                         .collect(),
@@ -1123,10 +1134,10 @@ impl HorizonUi {
                 ctx.input.surface = surface::hud("hud");
                 ctx.input.occluders = self
                     .windows
-                    .rects(scale)
+                    .covers(scale)
                     .into_iter()
                     .map(|(_, r)| r)
-                    .chain(self.windows.pad_box)
+                    .chain(self.windows.over_boxes())
                     .chain(self.hud.pad_menu_rect)
                     .collect();
                 // The log window's popped-out tabs are over the HUD too.
@@ -1155,8 +1166,10 @@ impl HorizonUi {
                     .pad_world(&mut ctx, state, &mut self.windows, &mut out);
                 self.hud
                     .game_keys(&mut ctx, state, &mut self.windows, &mut out);
+                #[cfg(feature = "tablet")]
                 self.touch
                     .frame(&mut p, state, &mut self.windows, self.time, &mut out);
+                #[cfg(feature = "tablet")]
                 if self.touch.on {
                     self.touch.wheels.load_for(
                         self.hud.settings_dir.as_deref(),
@@ -1175,10 +1188,10 @@ impl HorizonUi {
                 let hud_occluders = std::mem::take(&mut ctx.input.occluders);
                 ctx.input.occluders = self
                     .windows
-                    .rects(scale)
+                    .covers(scale)
                     .into_iter()
                     .map(|(_, r)| r)
-                    .chain(self.windows.pad_box)
+                    .chain(self.windows.over_boxes())
                     .chain(self.hud.pad_menu_rect)
                     .chain(self.windows.plugins.ui.choice_rect(&p))
                     .chain(self.hud.layout.top.cover().iter().copied())
@@ -1240,6 +1253,8 @@ impl HorizonUi {
                 self.windows.options_page.equipment_sets = self.options.equipment_sets;
                 self.windows.server_interfaces = self.options.server_interfaces;
                 self.windows.options_page.server_interfaces = self.options.server_interfaces;
+                self.windows.server_window.switches = self.options.server_windows;
+                self.windows.options_page.server_windows = self.options.server_windows;
                 self.windows.vendor_terms = self.options.vendor_terms;
                 self.windows.options_page.vendor_terms = self.options.vendor_terms;
                 self.windows.monster_weaknesses = self.options.monster_weaknesses;
@@ -1250,6 +1265,8 @@ impl HorizonUi {
                 self.windows.options_page.learned_spell_opens = self.options.learned_spell_opens;
                 self.windows.options_page.announce_places = self.options.announce_places;
                 self.windows.show_item_counts = self.options.item_counts;
+                self.windows.rynthsort_bags = self.options.rynthsort_bags;
+                self.windows.options_page.rynthsort_bags = self.options.rynthsort_bags;
                 self.windows.sort_loot = self.options.sort_loot;
                 self.windows.options_page.sort_loot = self.options.sort_loot;
                 self.windows.options_page.item_counts = self.options.item_counts;
@@ -1274,10 +1291,17 @@ impl HorizonUi {
                 self.windows.options_page.nav_marks = self.options.nav_marks;
                 self.windows.options_page.rynth_colours = self.options.rynth_colours;
                 self.windows.options_page.land_view = self.options.land_view;
+                self.windows.options_page.vision = self.options.vision;
+                self.hud.combat_numbers.gains =
+                    crate::ui::gains::Gains::of(&self.options.vision, self.options.rynthsuite);
                 self.hud.waypoint_style = self.options.waypoint_style;
                 self.hud.awareness = self.options.awareness;
                 // Under Show DreamWeave Interface, as the quest markers are.
                 self.hud.awareness.all_debuffs &= self.options.server_interfaces;
+                self.hud.awareness.nearby_health &= self
+                    .options
+                    .server_windows
+                    .shows(Some(crate::ui::panels::servers::leaftide::ID));
                 self.windows.options_page.awareness = self.options.awareness;
                 self.windows.options_page.chat = self.hud.log.tabs.clone();
                 self.windows
@@ -1292,7 +1316,11 @@ impl HorizonUi {
                 self.windows.options_page.key_layout = self.options.key_layout_in_effect();
                 self.windows.options_page.inverted_camera_keys = self.options.inverted_camera_keys;
                 self.hud.log.style = self.options.chat_style;
-                self.hud.log.server_commands = self.windows.dreamweave.commands.clone();
+                self.hud.log.server_commands = if self.windows.server_window.offered {
+                    self.windows.server_window.commands.clone()
+                } else {
+                    self.windows.dreamweave.commands.clone()
+                };
                 self.windows
                     .options_page
                     .chat_look
@@ -1303,10 +1331,10 @@ impl HorizonUi {
                 ctx.input.surface = surface::OVERLAYS;
                 ctx.input.occluders = self
                     .windows
-                    .rects(scale)
+                    .covers(scale)
                     .into_iter()
                     .map(|(_, r)| r)
-                    .chain(self.windows.pad_box)
+                    .chain(self.windows.over_boxes())
                     .chain(self.hud.pad_menu_rect)
                     .chain(self.hud.layout.top.cover().iter().copied())
                     .collect();
@@ -1376,7 +1404,8 @@ impl HorizonUi {
                 if let Some(text) = out.chat_prefill.take() {
                     self.hud.open_chat(text);
                 }
-                if let Some(text) = out.chat_paste.take() {
+                let paste = out.chat_paste.take();
+                if let Some(text) = paste.or_else(|| self.windows.server_window.paste()) {
                     self.hud.log.paste(&text, &state.chat_draft);
                 }
                 if let Some(line) = out.chat_item.take() {
@@ -1448,6 +1477,18 @@ impl HorizonUi {
                 }
                 if std::mem::take(&mut self.hud.log.why_asked) {
                     out.requests.push(self.windows.automation_why());
+                }
+                for (word, rest) in std::mem::take(&mut self.hud.log.windows_asked) {
+                    if let Some(text) =
+                        self.windows
+                            .ra_window_word((word, &rest), state, self.time, &mut out)
+                    {
+                        out.requests.push(UiRequest::DisplayChatText {
+                            feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                            channel: pyreal_client_model::chat::text_type::DEFAULT,
+                            text,
+                        });
+                    }
                 }
                 if let Some(asked) = self.hud.log.mob_asked.take() {
                     let name = if asked.is_empty() {
@@ -1648,6 +1689,7 @@ impl HorizonUi {
         if let Some(reply) = seat.host.take_reply() {
             out.host_reply = Some(reply);
         }
+        kit::asked_tooltip(&mut p, &mut ctx);
         hud::pad::overlays(&mut p, &mut ctx);
         self.drops = std::mem::take(&mut ctx.drops);
         self.asks_player = !state.prompts.is_empty()
@@ -1664,6 +1706,7 @@ impl HorizonUi {
                 .as_ref()
                 .is_some_and(panels::popout::Ghost::over_popped_out)
             && ctx.drag.as_ref().is_some_and(Drag::lands_in_world);
+        #[cfg(feature = "tablet")]
         if self.touch.on && self.screen == Screen::Game {
             let finger = self.touch.finger.take();
             self.touch.wheels.frame(
@@ -1677,7 +1720,8 @@ impl HorizonUi {
             );
         }
         self.text_focus = ctx.input.text_focus;
-        if self.text_focus && crate::scale::touch() {
+        #[cfg(feature = "tablet")]
+        if self.text_focus {
             if let Some((before, after)) = ctx.input.edit.shown() {
                 touch::typing(&mut p, &before, &after);
             }
@@ -1781,6 +1825,9 @@ pub fn takes_action(action: u32) -> bool {
         || action == hud::ACTION_QUIT
         || action == hud::ACTION_USE
         || action == hud::ACTION_SPLIT
+        || action == hud::ACTION_GIVE
+        || action == hud::ACTION_DROP
+        || panels::item_keys::is_item_key(action)
         || action == hud::ACTION_NEXT_MONSTER
         || action == hud::ACTION_PREVIOUS_MONSTER
         || action == pyreal_client_contract::actions::pyreal::HIDE_INTERFACE.0

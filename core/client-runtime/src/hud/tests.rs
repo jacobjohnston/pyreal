@@ -96,6 +96,32 @@ fn appraisal_display_facts_survive_the_live_projection_and_snapshot() {
 }
 
 #[test]
+fn an_appraisal_says_where_a_treasure_map_leads_only_with_both_its_coordinates() {
+    use pyreal_client_model::{Weenie, World};
+    use pyreal_protocol::{archive::PackedHash, types::appraisal::AppraisalProfile};
+    let id = ObjectId(7);
+    let mut world = World::new();
+    world.tables.weenies.insert(id, Weenie::new(id));
+    let hud = Hud::new();
+    let mut leads_to = |entries: Vec<(u32, f64)>| {
+        let mut profile = AppraisalProfile::default();
+        profile.tables.floats = Some(PackedHash {
+            table_size: 8,
+            entries,
+        });
+        world.appraisal.set(id, profile);
+        let world = &world;
+        let view = HudView { hud: &hud, world };
+        view.appraisal(id).unwrap().leads_to
+    };
+    let both = leads_to(vec![(9014, 10.5), (9015, -34.5)]);
+    assert_eq!(both, Some((10.5, -34.5)));
+    assert_eq!(leads_to(vec![(9014, 10.5)]), None);
+    assert_eq!(leads_to(vec![(9015, -34.5)]), None);
+    assert_eq!(leads_to(Vec::new()), None);
+}
+
+#[test]
 fn oath_cost_reads_live_breaks_and_survives_the_snapshot() {
     use pyreal_client_contract::snapshot::GameSnapshot;
     use pyreal_client_model::{StatKey, StatType, StatValue, Weenie, World};
@@ -157,6 +183,43 @@ fn oath_cost_reads_live_breaks_and_survives_the_snapshot() {
     assert_eq!(view.experience_header().unwrap().level_span, 0);
     assert_eq!(view.oath_xp_cost(), Some(6250));
     assert_eq!(GameSnapshot::from_view(&view).oath_xp_cost(), Some(6250));
+}
+
+/// A custom server's own properties read by number, and one it has not sent is absent.
+#[test]
+fn the_character_s_own_properties_read_by_number_once_sent() {
+    use pyreal_client_model::{Qualities, StatKey, StatType, StatValue, Weenie, World};
+    let player = ObjectId(1);
+    let mut world = World::new();
+    world.player = Some(player);
+    let mut own = Qualities::new();
+    own.set(StatKey::new(StatType::Int, 9043), StatValue::Int(7));
+    let banked = StatValue::Int64(5_000_000_000);
+    own.set(StatKey::new(StatType::Int64, 9004), banked);
+    let bounty = StatValue::Str("Olthoi".into());
+    own.set(StatKey::new(StatType::String, 57702), bounty);
+    let mut row = Weenie::new(player);
+    row.qualities = Some(own);
+    world.tables.weenies.insert(player, row);
+    let mut hud = Hud::new();
+    let view = |hud: &Hud| {
+        let view = HudView { hud, world: &world };
+        (
+            view.own_int(9043),
+            view.own_int64(9004),
+            view.own_string(57702),
+        )
+    };
+    assert_eq!(view(&hud), (None, None, None), "not described yet");
+    hud.player_desc_received = true;
+    let want = (Some(7), Some(5_000_000_000), Some("Olthoi".to_owned()));
+    assert_eq!(view(&hud), want);
+    let view = HudView {
+        hud: &hud,
+        world: &world,
+    };
+    assert_eq!(view.own_int64(9043), None, "another kind of property");
+    assert_eq!(view.own_int64(9005), None);
 }
 
 /// The era every front end reads comes from the world's own tables: February 2005's 126
@@ -2599,7 +2662,7 @@ fn a_fellowship_s_even_shares_follow_the_server_s_rules() {
         (f.members[0].xp_percent, f.members[0].xp_permille)
     };
     assert_eq!(shares(&world), (0, 0), "retail's table ends at ten");
-    world.fellowship_rules = crate::known_servers::DREAMWEAVE_FELLOWSHIP;
+    world.fellowship_rules = crate::known_servers::facts(Some("dreamweave")).fellowship;
     assert_eq!(shares(&world), (13, 135));
     let drop_to = |world: &mut World, n: u32| {
         let f = world.fellowship.as_mut().expect("a fellowship");
@@ -2609,6 +2672,8 @@ fn a_fellowship_s_even_shares_follow_the_server_s_rules() {
     assert_eq!(shares(&world), (27, 270));
     drop_to(&mut world, 9);
     assert_eq!(shares(&world), (30, 300), "the server's 0.3 at nine");
+    world.fellowship_rules = crate::known_servers::facts(Some("conquest")).fellowship;
+    assert_eq!(shares(&world), (31, 320), "Conquest's at nine");
     world.fellowship_rules = pyreal_rules::fellowship::Rules::RETAIL;
     assert_eq!(shares(&world), (31, 311), "retail's 31.11% at nine");
     drop_to(&mut world, 6);

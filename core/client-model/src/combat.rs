@@ -2336,6 +2336,9 @@ impl World {
     pub fn update_object_health(&mut self, object: ObjectId, health: f32) -> bool {
         // A world with the health bars extension keeps every bar; this one is the newest.
         self.healths.note(object, health);
+        if health.is_finite() {
+            self.told_healths.insert(object, health.clamp(0.0, 1.0));
+        }
         if self.selected != Some(object) {
             return false;
         }

@@ -28,6 +28,8 @@ pub struct JournalStore {
     wall: u64,
     /// The game's clock at the last line of an answer to `/myquests`.
     my_quests_at: Option<f64>,
+    /// The world lists its quests with `@questlog`.
+    quest_log: bool,
 }
 
 impl JournalStore {
@@ -158,6 +160,18 @@ impl JournalStore {
         self.state.quests_sent = sent;
     }
 
+    /// Whether the world lists its quests with `@questlog`, where `/myquests` is off; kept for
+    /// every character on it.
+    pub fn set_quest_log(&mut self, on: bool) {
+        self.quest_log = on;
+    }
+
+    /// Whether the world lists its quests with `@questlog`.
+    #[must_use]
+    pub const fn quest_log(&self) -> bool {
+        self.quest_log
+    }
+
     /// A chat line from the world read as a line of its answer to `/myquests` at the game's
     /// `now`: a quest's timer kept for the Timers tab. Lines more than a few seconds after the
     /// last begin a new answer, which replaces the list. Whether it was one.
@@ -170,8 +184,11 @@ impl JournalStore {
         self.my_quests_at = Some(now);
         let wall = self.wall;
         match line {
-            MyQuestsLine::Refused => self.state.quests_refused = true,
-            MyQuestsLine::Empty => {
+            // A world with a quest log answers there.
+            MyQuestsLine::Refused => self.state.quests_refused = !self.quest_log,
+            // The list's own end says something only when nothing came before it.
+            MyQuestsLine::End if !fresh => {}
+            MyQuestsLine::Empty | MyQuestsLine::End => {
                 self.state.quests.clear();
                 self.state.quests_known = true;
                 self.state.quests_read = Some(wall);
@@ -944,6 +961,37 @@ mod tests {
         assert!(store.view().quests_sent);
         store.set_quests_sent(false);
         assert!(!store.view().quests_sent);
+    }
+
+    #[test]
+    fn a_quest_log_fills_the_quest_timers_and_its_end_alone_is_an_empty_list() {
+        let mut store = JournalStore::default();
+        store.set_quest_log(true);
+        store.tick(100.0, 1_000_000);
+        assert!(store.read_my_quests("\u{7}QL|depotquest|3|999000|-1|86400|Depot run", 100.0));
+        assert!(store.read_my_quests("\u{7}QL|bare|1|0|-1|0|", 100.0));
+        assert!(store.read_my_quests("\u{7}QL|END", 100.1));
+        assert_eq!(store.view().quests.len(), 2);
+        assert_eq!(store.view().quests[0].title, "Depot run");
+        // `/myquests` is off there, which says nothing about the list.
+        store.read_my_quests(
+            "The command \"myquests\" is not currently enabled on this server.",
+            200.0,
+        );
+        assert!(!store.view().quests_refused);
+        assert!(store.read_my_quests("\u{7}QL|END", 300.0));
+        assert!(store.view().quests.is_empty() && store.view().quests_known);
+    }
+
+    #[test]
+    fn a_quest_without_a_record_of_its_limits_is_listed_as_ready() {
+        let mut store = JournalStore::default();
+        store.tick(100.0, 1_000_000);
+        assert!(store.read_my_quests("customkill - 3 solves (999000)", 100.0));
+        let q = &store.view().quests[0];
+        assert_eq!((q.solves, q.max_solves, q.min_delta), (3, -1, 0));
+        assert_eq!(q.ready_at, Some(f64::NEG_INFINITY));
+        assert!(!store.read_my_quests("a word - 3 solves (4)", 100.0));
     }
 
     #[test]

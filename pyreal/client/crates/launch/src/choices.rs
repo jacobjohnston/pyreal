@@ -64,7 +64,8 @@ pub fn set_matches(world: &World, set: &DatSet) -> Result<(), String> {
     };
     let have = set.iterations();
     let c = have.compare(&custom.iterations, compared_roles(world));
-    if c.matches() {
+    let later = custom.or_later && c.missing.is_empty() && c.older.is_empty();
+    if c.matches() || later {
         return Ok(());
     }
     let mut out = format!(
@@ -81,15 +82,22 @@ pub fn set_matches(world: &World, set: &DatSet) -> Result<(), String> {
     Err(out)
 }
 
-/// Why `world` can't be played over `set`, for the player: a GDLE server compares the portal and
-/// cell files as a player signs in, and closes the connection on any but its own. `None` where the
-/// files are the world's, or nothing says they are not.
+/// Why `world` can't be played over `set`, for the player: its server compares the files as a player
+/// signs in, and closes the connection on any but its own. A ClassicACE server does so unless it is
+/// set to send its files, which none is known to be. `None` where the files are the world's, or
+/// nothing says they are not.
 #[must_use]
-pub fn files_refused(world: &World, set: &DatSet) -> Option<&'static str> {
-    (world.emulator == crate::world::Emulator::Gdle && set_matches(world, set).is_err()).then_some(
-        "This server needs the February 2005 (ClassicDereth) files. Add them to your data files \
-         folder, then click Rescan in Data Files.",
-    )
+pub fn files_refused(world: &World, set: &DatSet) -> Option<String> {
+    set_matches(world, set).err()?;
+    match world.emulator {
+        crate::world::Emulator::Gdle => Some(
+            "This server needs the February 2005 (ClassicDereth) files. Add them to your data \
+             files folder, then click Rescan in Data Files."
+                .to_owned(),
+        ),
+        crate::world::Emulator::ClassicAce => world.dats.custom.as_ref()?.license_note.clone(),
+        _ => None,
+    }
 }
 
 /// The set kept that holds the files `world` ships itself, when it ships its own.
@@ -448,11 +456,41 @@ mod tests {
         let said = files_refused(&seedsow, &s.dat_sets[0]).unwrap();
         assert!(said.contains("February 2005 (ClassicDereth)"), "{said}");
         assert!(own_set(&s, &seedsow).is_none());
-        assert_eq!(files_refused(&shores, &s.dat_sets[0]), None);
+        let said = files_refused(&shores, &s.dat_sets[0]).unwrap();
+        assert!(said.starts_with("Unfamiliar Shores needs"), "{said}");
+        let destiny = known_world("0C4EEC44-a1cc-44b9-84b3-9df3e283e54b", "Dark Destiny");
+        let said = files_refused(&destiny, &s.dat_sets[0]).unwrap();
+        assert!(said.starts_with("Dark Destiny needs its own"), "{said}");
         let mut gdle = World::new("g", "G");
         gdle.emulator = crate::world::Emulator::Gdle;
         assert_eq!(files_refused(&gdle, &s.dat_sets[0]), None, "nothing said");
         let _ = std::fs::remove_dir_all(&s.dat_sets[0].path);
+    }
+
+    #[test]
+    fn dark_destiny_takes_its_files_or_a_later_release_of_them() {
+        let destiny = known_world("0c4eec44-a1cc-44b9-84b3-9df3e283e54b", "Dark Destiny");
+        for (portal, cell, local, ok) in [
+            (10084, 10009, Some(10002), true),
+            (10091, 10012, Some(10002), true),
+            (10083, 10009, Some(10002), false),
+            (10084, 10009, None, false),
+        ] {
+            let files = Iterations {
+                portal: Some(portal),
+                cell: Some(cell),
+                local,
+                highres: Some(497),
+            };
+            let set = set_reading("dark-destiny", DatOrigin::Unassigned, files);
+            assert_eq!(
+                set_matches(&destiny, &set).is_ok(),
+                ok,
+                "{portal} {local:?}"
+            );
+            assert_eq!(files_refused(&destiny, &set).is_none(), ok);
+            let _ = std::fs::remove_dir_all(&set.path);
+        }
     }
 
     #[test]

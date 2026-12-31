@@ -333,7 +333,7 @@ runs, so a read made again in the same run (a field of `game.player` or of an ob
 | `enchantments` | the character's enchantments: `{ spell, name, beneficial, remaining, category, caster }` each (`caster`: the id of who cast it, when the world says; `remaining` in seconds, nil when it does not run out) |
 | `attributes` | the six attributes, `{ id, name, base, current, cost }` each (`strength`, `endurance`, `quickness`, `coordination`, `focus`, `self`; `current` counts enchantments; `cost` the experience to raise it one) |
 | `vital_stats` | the vitals' maximums as attributes, `{ id, name, base, current, cost }` each (`health`, `stamina`, `mana`) |
-| `fellowship` | the fellowship, or nil: `{ name, leader, share_xp, even_split, open, locked, members }`, each member `{ id, name, level, xp_percent, health, stamina, mana }` with each vital `{ current, max }` |
+| `fellowship` | the fellowship, or nil: `{ name, leader, share_xp, even_split, open, locked, limit, members }`, each member `{ id, name, level, xp_percent, health, stamina, mana }` with each vital `{ current, max }`; `limit` is the most members it holds, 0 where there is no limit and nil where the server gives its own (DreamWeave) |
 | `allegiance` | the allegiance, or nil: `{ name, members, followers, rank, monarch, patron, vassals }`, each person `{ id, name, online, rank, passed_up, level, heritage, gender, loyalty, leadership }`, where `passed_up` is the experience that person has passed up to their patron and `gender` is 1 for male and 2 for female; a vassal whose branch the Allegiance window has opened also has `followers` and their own `vassals` |
 | `monarch` | the monarch's id, or nil |
 | `titles` | `{ current, current_name, list }`: the title shown, and each earned `{ id, name }` |
@@ -438,6 +438,7 @@ answering the request from answering a command the player sent, so that line sho
 the list ends 10 seconds after the request, as it does on a server that answers no unknown command.
 The player's own `@myquests` stays in the chat, and the flags its lines
 name are taken in as they come; its end is not known, so it replaces nothing.
+Hollowtide lists them with `@questlog`, whose last line marks its own end: only that is sent there.
 
 The flags are the server's own words, in its own names: a server that does not keep them (one with
 no `@myquests`, or one that has it switched off) is `unavailable`, and the game's contracts

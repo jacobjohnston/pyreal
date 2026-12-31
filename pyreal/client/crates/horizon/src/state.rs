@@ -387,6 +387,7 @@ pub fn snapshot<S: Shell>(
     g.chargen_seeds = pregame.chargen_seeds;
     g.era = Some(pregame.era_features);
     g.era_id = pregame.era;
+    g.creation_skills = pregame.world_rules.skills_offered(pregame.era);
     g.map_places.clone_from(&pregame.map_places);
     g.new_chat = chat.into_iter().map(ChatLine::from_message).collect();
     g.explore = cx.explore_view();
@@ -429,20 +430,35 @@ pub fn snapshot<S: Shell>(
         g.xp_next = Some(xp.level_span);
         g.xp_capped = xp.shows_infinity();
         g.level_totals = shared_level_totals(v.level_totals());
-        // DreamWeave's levels go on past the table's last, by its own chart.
-        if crate::ui::panels::dreamweave::on_dreamweave(&g) {
-            if let Some((into, span)) =
-                crate::ui::panels::dreamweave::xp::past_table(v.level_totals(), xp.total, g.level)
-            {
-                g.xp_this = Some(into);
-                g.xp_next = Some(span);
-                g.xp_capped = false;
-            }
+        // Some servers' levels go on past the table's last, by a chart of their own.
+        if let Some((into, span)) = g
+            .server_facts()
+            .levels
+            .and_then(|l| l.span(v.level_totals(), xp.total, g.level))
+        {
+            g.xp_this = Some(into);
+            g.xp_next = Some(span);
+            g.xp_capped = false;
         }
     }
     g.unassigned_xp = u64::try_from(v.available_experience()).unwrap_or(0);
     g.luminance = v.luminance();
     g.luminance_earned = v.luminance_earned();
+    let ints = pyreal_rynth_oracle::augs::properties();
+    g.oracle_ints = ints.filter_map(|n| Some((n, v.own_int(n)?))).collect();
+    if let Some(about) = crate::ui::panels::servers::about(g.server_id.as_deref()) {
+        let (own, watches) = (&mut g.own_properties, about.watches);
+        let ints = watches.ints.iter();
+        own.ints = ints.filter_map(|n| Some((*n, v.own_int(*n)?))).collect();
+        let int64s = watches.int64s.iter();
+        own.int64s = int64s
+            .filter_map(|n| Some((*n, v.own_int64(*n)?)))
+            .collect();
+        let strings = watches.strings.iter();
+        own.strings = strings
+            .filter_map(|n| Some((*n, v.own_string(*n)?)))
+            .collect();
+    }
     // DreamWeave's total counts banked pyreals too: `GameState::pyreals_note` says so.
     g.pyreals = v
         .int_stat(me, int::COIN_VALUE)
@@ -554,12 +570,14 @@ pub fn snapshot<S: Shell>(
     }
     // The spellbook and the spell bar's tabs.
     let era = v.era().map(|e| e.era).unwrap_or_default();
+    let charges = v.era_features().spell_charge;
     g.spells = v
         .spellbook()
         .iter()
         .map(|s| Spell {
-            charge: v
-                .spell_charge(s.id)
+            charge: charges
+                .then(|| v.spell_charge(s.id))
+                .flatten()
                 .map(pyreal_rules::spell_charge::percent),
             id: s.id,
             name: s.name.clone(),
@@ -568,9 +586,9 @@ pub fn snapshot<S: Shell>(
             ac_icon: s.icon.map_or(0, |d| d.0),
             icon_power: s.icon_power,
             bitfield: s.bitfield,
-            topic: v.spell_category(s.id).and_then(|category| {
-                pyreal_client_contract::spellbook::spell_topic(era, s.school, category)
-            }),
+            topic: (s.category != 0)
+                .then(|| pyreal_client_contract::spellbook::spell_topic(era, s.school, s.category))
+                .flatten(),
         })
         .collect();
     // The banks the world has: the others keep their spells for a world that has them.
@@ -598,9 +616,12 @@ pub fn snapshot<S: Shell>(
         pack.decoration = Some(d);
         pack
     });
-    g.pack_capacity = v
-        .slot_decoration(me)
+    let own = v.slot_decoration(me);
+    g.pack_capacity = own
         .and_then(|d| u32::try_from(d.items_capacity).ok())
+        .filter(|c| *c > 0);
+    g.side_pack_places = own
+        .and_then(|d| usize::try_from(d.containers_capacity).ok())
         .filter(|c| *c > 0);
     g.pack = v
         .container_contents(me)
@@ -719,6 +740,7 @@ pub fn snapshot<S: Shell>(
     g.contracts = v.contracts();
     g.components = v.spell_components();
     g.components_in_world = v.spell_components_in_world();
+    g.mana_stones = v.mana_stones();
     g.titles = v.character_titles();
     g.character_info = v.character_info();
     g.packet_loss = v.packet_loss_percent();
@@ -1104,6 +1126,7 @@ pub fn examined(
             .is_some_and(|f| f.is_player)
             .then(|| name.clone())
             .filter(|_| view.player() != Some(id)),
+        leads_to: p.leads_to,
         examinee: pyreal_client_model::cmd::admin::Examinee::default(),
         // A known spell in red, so a scroll not worth buying stands out; likewise an item the
         // character cannot equip or activate.
@@ -1336,6 +1359,12 @@ pub fn target_of(
 /// The health the world sends of the bodies with a name over them. DreamWeave's has monsters and
 /// pets alone, and also stands in for the selection's own until the server answers for it.
 pub fn take_healths(g: &mut GameState, model: &pyreal_client_model::World) {
+    g.told_healths = g
+        .nameplates
+        .iter()
+        .filter(|n| matches!(n.kind, BlipKind::Creature | BlipKind::Selected))
+        .filter_map(|n| Some((n.id, *model.told_healths.get(&n.id)?)))
+        .collect();
     let every = &model.healths;
     g.health_feed = every.sent();
     if g.health_feed {
@@ -1465,18 +1494,17 @@ fn local_clock(offset_secs: i32) -> Option<String> {
     Some(format!("{h12}:{m:02} {half}"))
 }
 
-/// The next level that grants skill credits. DreamWeave's levels go on past the table, with a
-/// credit every 25 levels from level 300.
+/// The next level that grants skill credits, on a server whose levels go on past the table by its
+/// own spacing.
 fn next_skill_credit(level_credits: &[u32], g: &GameState) -> crate::ui::game::NextSkillCredit {
     use crate::ui::game::NextSkillCredit;
     use pyreal_rules::advancement;
     if level_credits.is_empty() || g.level == 0 {
         return NextSkillCredit::Unknown;
     }
-    let next = if crate::ui::panels::dreamweave::on_dreamweave(g) {
-        advancement::next_skill_credit_past_table(level_credits, g.level)
-    } else {
-        advancement::next_skill_credit(level_credits, g.level)
+    let next = match g.server_facts().levels {
+        Some(past) => past.next_skill_credit(level_credits, g.level),
+        None => advancement::next_skill_credit(level_credits, g.level),
     };
     next.map_or(NextSkillCredit::None, |(level, credits)| {
         NextSkillCredit::At { level, credits }
@@ -1544,30 +1572,16 @@ mod tests {
             );
         }
         assert_eq!(next_skill_credit(&[], &g), NextSkillCredit::Unknown);
-    }
-
-    /// The interface's chart past the table and the rules' one plugins read are the same chart.
-    #[test]
-    fn the_interface_and_the_rules_agree_on_the_levels_past_the_table() {
-        use crate::ui::panels::dreamweave::xp;
-        use pyreal_rules::advancement::{level_span_past_table, PAST_TABLE_TOTAL_CAP};
-        assert_eq!(xp::TOTAL_CAP, PAST_TABLE_TOTAL_CAP);
-        let mut retail = vec![0u64; 273];
-        retail.extend([184_493_669_177, 187_835_858_847, 191_226_310_247]);
-        let flat = [0, 10, 20];
-        for table in [&retail[..], &flat[..], &[][..], &[0, 10][..]] {
-            for level in [
-                0, 1, 2, 3, 200, 274, 275, 276, 300, 344, 999, 5_000, 100_000,
-            ] {
-                let total = 600_303_541_190;
-                assert_eq!(
-                    xp::past_table(table, total, level),
-                    level_span_past_table(table, total, level),
-                    "level {level} of a table of {}",
-                    table.len()
-                );
-            }
-        }
+        // Conquest gives one every 5 levels, to its highest.
+        g.server_id = Some("conquest".to_owned());
+        g.level = 281;
+        let at = NextSkillCredit::At {
+            level: 285,
+            credits: 1,
+        };
+        assert_eq!(next_skill_credit(&table, &g), at);
+        g.level = 300;
+        assert_eq!(next_skill_credit(&table, &g), NextSkillCredit::None);
     }
 
     #[test]

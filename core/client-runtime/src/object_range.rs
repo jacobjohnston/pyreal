@@ -125,4 +125,30 @@ impl pyreal_client_model::range::ObjectRangeGeometry for SceneRangeGeometry<'_> 
             pyreal_physics::math::distance(&obj.position, &ply.position)
         })
     }
+
+    fn placeless_distance(&self, player: ObjectId) -> Option<f32> {
+        Some(from_empty_position(&self.body(player)?.position))
+    }
+}
+
+/// How far `at` is from the empty position, which is where an object with no place counts as being.
+fn from_empty_position(at: &pyreal_primitives::Position) -> f32 {
+    use pyreal_primitives::{CellId, Frame, Position};
+    pyreal_physics::math::distance(&Position::new(CellId(0), Frame::default()), at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::from_empty_position;
+    use pyreal_primitives::{CellId, Frame, Position};
+
+    /// Infinite Leaftide's strongboxes have a use radius of 1,000,000 and no place. That covers
+    /// the whole world, and no ordinary use radius does.
+    #[test]
+    fn a_placeless_object_is_far_away_and_within_a_radius_made_to_reach_anywhere() {
+        for cell in [0x0007_0100, 0xA9B4_0019, 0xFEFE_0001] {
+            let d = from_empty_position(&Position::new(CellId(cell), Frame::default()));
+            assert!(d > 1000.0 && d < 1_000_000.0, "{cell:08X}: {d}");
+        }
+    }
 }

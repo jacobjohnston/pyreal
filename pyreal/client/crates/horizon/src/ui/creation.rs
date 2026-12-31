@@ -157,6 +157,8 @@ pub struct Creation {
     /// The world's era and systems, which choose its presets.
     era: EraId,
     features: EraFeatures,
+    /// The skills the world offers; `None` for every one in the files.
+    skills: Option<&'static [u32]>,
     /// Where the model is shown this frame.
     pub preview: Option<Rect>,
     /// The way the model faces, turned by dragging it.
@@ -359,6 +361,7 @@ impl Creation {
             profession_area: None,
             blocked_view: None,
             era: EraId::default(),
+            skills: None,
             features: EraFeatures::ALL,
             preview: None,
             turn: crate::ui::turn::Turn::default(),
@@ -385,16 +388,15 @@ impl Creation {
         state.rng = pyreal_chargen::CharGenRng::new(ran2, crt);
         state.begin_creation(&self.tables, CreationEntry::Normal, self.tod);
         self.state = state;
-        self.state
-            .set_era_skills(&self.tables, self.era.creation_skills());
+        self.state.set_era_skills(&self.tables, self.skills);
     }
 
-    /// Take the world's era: its skills are the only ones offered.
-    fn follow_era(&mut self, era: EraId) {
-        if era != self.era || self.state.era_skills != era.creation_skills() {
-            self.era = era;
-            self.state
-                .set_era_skills(&self.tables, era.creation_skills());
+    /// Take the world's era and its skills, the only ones offered.
+    fn follow_world(&mut self, state: &GameState) {
+        self.skills = state.creation_skills;
+        if state.era_id != self.era || self.state.era_skills != self.skills {
+            self.era = state.era_id;
+            self.state.set_era_skills(&self.tables, self.skills);
         }
     }
 
@@ -496,7 +498,7 @@ impl Creation {
         out: &mut Outcome,
     ) -> Option<bool> {
         self.seed(state.chargen_seeds);
-        self.follow_era(state.era_id);
+        self.follow_world(state);
         self.features = state.era.unwrap_or(EraFeatures::ALL);
         if self.step != Step::Profession {
             self.blocked_view = None;
@@ -643,7 +645,7 @@ impl Creation {
     /// town (the two that need no expansion), the rest as the wizard starts them, sent at once,
     /// unspent credits and all.
     pub fn create_now(&mut self, name: &str, state: &GameState, out: &mut Outcome) {
-        self.follow_era(state.era_id);
+        self.follow_world(state);
         if let Some(k) = self.heritage_keys().first().copied() {
             self.state.choose_heritage(&self.tables, k);
         }
@@ -2434,9 +2436,10 @@ pub(crate) mod tests {
         let mut c = creation();
         let state = GameState {
             era_id: EraId::Infiltration,
+            creation_skills: EraId::Infiltration.creation_skills(),
             ..lobby()
         };
-        c.follow_era(state.era_id);
+        c.follow_world(&state);
         let t = Rc::clone(&c.tables);
         let train = SkillAdvancementClass::Trained;
         c.state.set_skill_level(&t.chargen, &t.skills, 8, train);
@@ -2456,6 +2459,30 @@ pub(crate) mod tests {
         assert_eq!(sent.skill_advancement_classes[8], 0);
         assert_eq!(sent.skill_advancement_classes[7], train as i32);
         assert_eq!(c.state.template, -1, "the page still shows Custom");
+    }
+
+    /// Dark Destiny: a 2005 world that offers skills from after 2005 beside the era's.
+    #[test]
+    fn a_world_s_own_skills_are_offered_in_place_of_its_era_s() {
+        let mut c = creation();
+        let mut state = GameState {
+            era_id: EraId::Infiltration,
+            creation_skills: Some(&[7, 8]),
+            ..lobby()
+        };
+        let t = Rc::clone(&c.tables);
+        let train = SkillAdvancementClass::Trained;
+        c.follow_world(&state);
+        c.state.set_skill_level(&t.chargen, &t.skills, 8, train);
+        assert_eq!(c.state.skill_level(8), train);
+        c.follow_world(&state);
+        assert_eq!(c.state.skill_level(8), train, "kept from frame to frame");
+        c.seed(Some((1, 1)));
+        c.state.set_skill_level(&t.chargen, &t.skills, 8, train);
+        assert_eq!(c.state.skill_level(8), train, "and through the seeds");
+        state.creation_skills = EraId::Infiltration.creation_skills();
+        c.follow_world(&state);
+        assert_eq!(c.state.skill_level(8), SkillAdvancementClass::Inactive);
     }
 
     #[test]

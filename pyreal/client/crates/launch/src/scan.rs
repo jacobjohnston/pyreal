@@ -14,7 +14,8 @@ use pyreal_primitives::DataId;
 
 use crate::dat::{ContainerEra, DatError};
 use crate::datset::{
-    classicdereth_of, read_file, set_of, DatFileState, DatRole, DatSet, SetKind, CLASSIC_FILES,
+    classicdereth_of, read_file, set_of, unlisted_of, DatFileState, DatRole, DatSet, SetKind,
+    CLASSIC_FILES,
 };
 
 /// How many folders deep a scan goes under the folder it is given.
@@ -91,6 +92,8 @@ pub struct Scan {
     pub files: usize,
     /// In the order of [`Release::ALL`].
     pub rows: [Row; 4],
+    /// The best set of each of the listed worlds' own files, which no row tells of.
+    pub unlisted: Vec<DatSet>,
     pub done: bool,
     /// It ended at its time limit, with folders or files left.
     pub late: bool,
@@ -490,9 +493,11 @@ fn run(shown: &Mutex<Scan>, root: &Path, first: &[PathBuf], limit: Duration) {
             Err(_) => break,
         }
         let rows = judge(&folders, first);
+        let unlisted = unlisted(&folders, first);
         let mut scan = lock(shown);
         scan.files = folders.values().map(Vec::len).sum();
         scan.rows = rows;
+        scan.unlisted = unlisted;
     }
     let mut work = lock(&crew.work);
     work.stop = true;
@@ -556,6 +561,9 @@ fn judge(folders: &Folders, first: &[PathBuf]) -> [Row; 4] {
     let mut ranks: [Option<(Match, usize, usize)>; 4] = [None; 4];
     let mut seen = HashSet::new();
     for ((at, modern), read) in folders {
+        if unlisted_id(*modern, read).is_some() {
+            continue;
+        }
         let (release, set) = set_in(at, *modern, read);
         let row = &mut rows[release as usize];
         let set = match set {
@@ -598,13 +606,51 @@ fn judge(folders: &Folders, first: &[PathBuf]) -> [Row; 4] {
     rows
 }
 
-/// The release the files read in `at` are of, or are nearest to, and their set or why they make
-/// none.
-fn set_in(
-    at: &Path,
-    modern: bool,
-    read: &[(DatFileState, Print)],
-) -> (Release, Result<DatSet, String>) {
+/// The id of the listed worlds' own files, which no row tells of, that those `read` in a folder are,
+/// as far as they are read.
+fn unlisted_id(modern: bool, read: &[(DatFileState, Print)]) -> Option<&'static str> {
+    let count = |role| {
+        let file = read.iter().find(|(f, _)| f.role == role);
+        file.and_then(|(f, _)| f.iterations)
+    };
+    let (portal, cell) = (count(DatRole::Portal), count(DatRole::Cell));
+    if !modern || (portal, cell) == (None, None) {
+        return None;
+    }
+    let of = |want: Option<(u32, u32)>, have: Option<u32>| {
+        have.is_none_or(|n| want.is_some_and(|(lo, hi)| (lo..=hi).contains(&n)))
+    };
+    pyreal_primitives::era::UNLISTED_DATS
+        .iter()
+        .find(|(_, d)| of(d.portal, portal) && of(d.cell, cell))
+        .map(|(id, _)| *id)
+}
+
+/// The best whole set of each of the listed worlds' own files: the latest, then the one in use, then the
+/// nearest.
+fn unlisted(folders: &Folders, first: &[PathBuf]) -> Vec<DatSet> {
+    let mut best: BTreeMap<&str, (_, DatSet)> = BTreeMap::new();
+    for ((at, modern), read) in folders {
+        let Some(id) = unlisted_id(*modern, read) else {
+            continue;
+        };
+        let Some(set) = unlisted_of(at, id, one_of_each(read)) else {
+            continue;
+        };
+        let rank = (
+            std::cmp::Reverse(set.iterations().portal),
+            first.iter().position(|f| f == at).unwrap_or(first.len()),
+            at.components().count(),
+        );
+        if best.get(id).is_none_or(|(b, _)| rank < *b) {
+            best.insert(id, (rank, set));
+        }
+    }
+    best.into_values().map(|(_, set)| set).collect()
+}
+
+/// The files `read` in a folder, one of each role, in the order of [`DatRole::ALL`].
+fn one_of_each(read: &[(DatFileState, Print)]) -> Vec<DatFileState> {
     let mut files: Vec<DatFileState> = Vec::new();
     for (file, _) in read {
         // English over any other language's local file, as the client opens it.
@@ -616,6 +662,17 @@ fn set_in(
         }
     }
     files.sort_by_key(|f| DatRole::ALL.iter().position(|r| *r == f.role));
+    files
+}
+
+/// The release the files read in `at` are of, or are nearest to, and their set or why they make
+/// none.
+fn set_in(
+    at: &Path,
+    modern: bool,
+    read: &[(DatFileState, Print)],
+) -> (Release, Result<DatSet, String>) {
+    let files = one_of_each(read);
     if modern {
         let count = |role| {
             files
@@ -715,6 +772,39 @@ mod tests {
             assert_eq!((found.matched, found.copies), (Match::Changed, 1));
             assert!(!row.checking && row.trouble.is_none());
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Dark Destiny's files are found and no row tells of them, whole or not.
+    #[test]
+    fn a_world_s_own_files_are_found_without_a_row() {
+        let root = tmp("scan-unlisted");
+        let own = |portal| Iterations {
+            portal: Some(portal),
+            cell: Some(10_009),
+            local: Some(10_002),
+            highres: None,
+        };
+        let short = Iterations {
+            cell: None,
+            ..own(10_099)
+        };
+        fake_set(&root.join("short"), short);
+        let s = scan(&root, &[], LIMIT);
+        assert!(s.unlisted.is_empty());
+        assert_eq!(s.rows, <[Row; 4]>::default(), "and no trouble");
+        fake_set(&root.join("a/old"), own(10_084));
+        fake_set(&root.join("a/b/new"), own(10_090));
+        fake_set(&root.join("eor"), Iterations::END_OF_RETAIL);
+        let s = scan(&root, &[root.join("a/old")], LIMIT);
+        let found: Vec<_> = s.unlisted.iter().map(|d| (&*d.id, &d.path)).collect();
+        assert_eq!(
+            found,
+            [("dark-destiny", &root.join("a/b/new"))],
+            "the latest"
+        );
+        assert_eq!(at(&s, Release::EndOfRetail), Some(root.join("eor")));
+        assert!(s.rows.iter().all(|r| r.trouble.is_none()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

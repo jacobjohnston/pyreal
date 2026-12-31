@@ -104,8 +104,48 @@ fn dreamweave_s_fellowship_rules_come_with_its_world_name_and_stay_for_the_next_
     app.process_logon_event_queue(&mut NullShell, vec![world("Elsewhere")]);
     assert_eq!(app.objects.world.fellowship_rules, Rules::RETAIL);
     app.process_logon_event_queue(&mut NullShell, vec![world("DreamWeave")]);
-    let dreamweave = crate::known_servers::DREAMWEAVE_FELLOWSHIP;
+    let dreamweave = crate::known_servers::facts(Some("dreamweave")).fellowship;
     assert_eq!(app.objects.world.fellowship_rules, dreamweave);
+    assert!(app.objects.world.levels_past_table.is_some());
     app.objects.end_session();
     assert_eq!(app.objects.world.fellowship_rules, dreamweave);
+    assert!(app.objects.world.levels_past_table.is_some());
+}
+
+/// A server with rules of its own is known by its world's name, and another world's clears them.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn each_known_server_s_rules_come_with_its_world_name_and_go_with_another_s() {
+    let folder = pyreal_dat::testing::ScratchDir::new("known-servers").expect("scratch");
+    let mut app = app_over_profile(&folder.path().join("UserPreferences.ini"));
+    let row = |id: &str, name: &str| crate::known_servers::ServerIdentity {
+        id: id.into(),
+        name: name.into(),
+        hosts: Vec::new(),
+        world_names: vec![name.into()],
+    };
+    app.cfg.known_servers = vec![row("conquest", "Conquest"), row("hollowtide", "Hollowtide")];
+    let net = crate::net::ClientNetwork::new("127.0.0.1", 9000, "builder", "password", 1)
+        .expect("an endpoint");
+    assert!(app.attach_replay_network(net).is_ok());
+    let rules = |app: &App<NullShell>| {
+        let w = &app.objects.world;
+        (
+            w.fellowship_rules.max_members,
+            w.levels_past_table.and_then(|l| l.top),
+            w.journal.quest_log(),
+            app.interaction.chat_pace.on(),
+        )
+    };
+    for (name, expected) in [
+        ("Conquest", (14, Some(300), false, false)),
+        ("Hollowtide", (9, None, true, true)),
+        ("Elsewhere", (9, None, false, false)),
+    ] {
+        app.process_logon_event_queue(&mut NullShell, vec![world(name)]);
+        assert_eq!(rules(&app), expected, "{name}");
+    }
 }

@@ -19,6 +19,8 @@ use std::borrow::Cow;
 
 use pyreal_primitives::{TextKey, VitaeCurve, VitaeRecovery, WorldRules};
 
+use crate::chargen::TOTAL_NUM_SKILLS;
+
 /// One rule's value in a rule set.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RuleValue {
@@ -29,6 +31,8 @@ pub enum RuleValue {
     Choice(&'static str),
     /// A text override.
     Text(&'static str),
+    /// Skills, by number.
+    Skills(&'static [u32]),
 }
 
 /// The kind of value a rule takes, with its bounds.
@@ -48,6 +52,9 @@ pub enum RuleKind {
     Text {
         max_chars: usize,
     },
+    /// At least one skill, each once and one a new character can be sent with
+    /// ([`TOTAL_NUM_SKILLS`]).
+    Skills,
 }
 
 /// One rule.
@@ -110,6 +117,10 @@ pub const VOCABULARY: &[RuleSpec] = &[
     RuleSpec {
         key: "chargen.random_original_heritages_only",
         kind: RuleKind::Switch,
+    },
+    RuleSpec {
+        key: "chargen.skills",
+        kind: RuleKind::Skills,
     },
     RuleSpec {
         key: "equip.weapons_block_shields",
@@ -210,6 +221,15 @@ pub const CLASSICACE_CUSTOMDM: &str = "classicace-customdm";
 /// The profile for ClassicDereth's worlds (Seedsow, Snowreap). Its client changes no rule this
 /// client knows of, so it sets none; it names the worlds' set so one can be added.
 pub const CLASSICDERETH: &str = "classicdereth";
+/// The profile for Dark Destiny, a ClassicACE Infiltration world with skills from after 2005.
+pub const DARK_DESTINY: &str = "dark-destiny";
+
+/// Dark Destiny's skills: February 2005's 36, and Shield, Dual Wield, Recklessness, Sneak Attack
+/// and Dirty Fighting (sedrosken/DarkDestiny 41e9d1ca7, 2026-12-28).
+pub const DARK_DESTINY_SKILLS: [u32; 41] = [
+    1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29, 30,
+    31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 48, 49, 50, 51, 52,
+];
 
 /// The profiles compiled into the client.
 pub const PROFILES: &[Profile] = &[
@@ -310,6 +330,26 @@ pub const PROFILES: &[Profile] = &[
         name: CLASSICDERETH,
         about: "ClassicDereth worlds",
         entries: &[],
+    },
+    Profile {
+        name: DARK_DESTINY,
+        about: "Dark Destiny",
+        entries: &[
+            // The ClassicACE Infiltration client's, but for the Recklessness marker: this server
+            // has the skill.
+            ("vitae.curve", RuleValue::Choice("before_throne_of_destiny")),
+            ("appraisal.shield_shows_level", RuleValue::Switch(true)),
+            (
+                "text.appraisal.shield_unknown",
+                RuleValue::Text("Covers Front"),
+            ),
+            (
+                "chargen.random_original_heritages_only",
+                RuleValue::Switch(true),
+            ),
+            ("text.chargen.fourth_town", RuleValue::Text("Random")),
+            ("chargen.skills", RuleValue::Skills(&DARK_DESTINY_SKILLS)),
+        ],
     },
 ];
 
@@ -412,6 +452,13 @@ fn check(spec: &RuleSpec, value: RuleValue) -> Result<(), RuleError> {
             && !t.chars().any(char::is_control))
         .then_some(())
         .ok_or_else(|| RuleError::OutOfBounds(key())),
+        (RuleKind::Skills, RuleValue::Skills(s)) => {
+            let known = |id: &u32| (1..TOTAL_NUM_SKILLS).any(|n| u32::try_from(n) == Ok(*id));
+            let once = |(i, id): (usize, &u32)| !s[..i].contains(id);
+            (!s.is_empty() && s.iter().all(known) && s.iter().enumerate().all(once))
+                .then_some(())
+                .ok_or_else(|| RuleError::OutOfBounds(key()))
+        }
         _ => Err(RuleError::WrongKind(key())),
     }
 }
@@ -450,6 +497,7 @@ pub fn apply(rules: &mut WorldRules, key: &str, value: RuleValue) -> Result<(), 
         ("chargen.random_original_heritages_only", RuleValue::Switch(b)) => {
             rules.random_original_heritages_only = b;
         }
+        ("chargen.skills", RuleValue::Skills(s)) => rules.creation_skills = Some(s),
         ("equip.weapons_block_shields", RuleValue::Switch(b)) => rules.weapons_block_shields = b,
         ("equip.trinket_replaces_worn", RuleValue::Switch(b)) => rules.trinket_replaces_worn = b,
         ("chat.enchantment_expiry_line", RuleValue::Switch(b)) => {
@@ -477,6 +525,7 @@ mod tests {
                 RuleKind::Real { max, .. } => RuleValue::Real(max),
                 RuleKind::Choice(c) => RuleValue::Choice(c[0]),
                 RuleKind::Text { .. } => RuleValue::Text("x"),
+                RuleKind::Skills => RuleValue::Skills(&[1]),
             };
             let mut r = WorldRules::default();
             apply(&mut r, s.key, v).unwrap_or_else(|e| panic!("{}: {e}", s.key));
@@ -544,6 +593,27 @@ mod tests {
     }
 
     #[test]
+    fn dark_destiny_plays_by_infiltration_s_rules_with_five_skills_and_the_marker_more() {
+        let d = profile_rules(DARK_DESTINY).unwrap();
+        let i = profile_rules(CLASSICACE_INFILTRATION).unwrap();
+        assert!(d.recklessness_marker && !i.recklessness_marker);
+        assert_eq!(
+            WorldRules {
+                profile: i.profile.clone(),
+                recklessness_marker: false,
+                creation_skills: None,
+                ..d.clone()
+            },
+            i
+        );
+        let mut skills = pyreal_primitives::era::INFILTRATION_SKILLS.to_vec();
+        skills.extend(48..=52);
+        let era = pyreal_primitives::EraId::Infiltration;
+        assert_eq!(d.skills_offered(era), Some(&skills[..]));
+        assert_eq!(i.skills_offered(era), era.creation_skills());
+    }
+
+    #[test]
     fn a_set_with_any_bad_entry_is_refused_whole() {
         assert_eq!(
             rules_of(&[("burden.strength_bonus", RuleValue::Whole(5000))]),
@@ -572,6 +642,13 @@ mod tests {
             ]),
             Err(RuleError::Repeated("burden.strength_bonus".into()))
         );
+        const BAD: [&[u32]; 4] = [&[], &[0], &[55], &[6, 6]];
+        for skills in BAD {
+            assert_eq!(
+                rules_of(&[("chargen.skills", RuleValue::Skills(skills))]),
+                Err(RuleError::OutOfBounds("chargen.skills".into()))
+            );
+        }
         assert_eq!(
             rules_of(&[("movement.run_scale", RuleValue::Real(f32::NAN))]),
             Err(RuleError::OutOfBounds("movement.run_scale".into()))

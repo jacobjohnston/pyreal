@@ -136,6 +136,9 @@ A node is read through the ordinary block walk, so a node can and does span bloc
 the 1024-byte files, seven in the 256-byte cell file. A reader that assumes a node is one block works
 on the portal file and fails on the cell file.
 
+Dark Destiny's own portal file, written by another tool, has leaves whose child array is all
+`0xCDCDCDCD`, child 0 included. No block starts at that offset, so a reader takes it for a leaf too.
+
 A count above 61 cannot occur in a well-formed file. Treat it as an error: a reader that clamps it
 instead will read entries out of the child array without noticing.
 
@@ -148,7 +151,7 @@ loop:
     binary search node.entries[0 .. count) for id
     hit  -> return the entry
     miss -> i = the insertion index
-            if node.children[0] == 0: not found        # leaf
+            if node.children[0] in (0, 0xCDCDCDCD): not found        # leaf
             node = load(node.children[i])
 ```
 

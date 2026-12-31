@@ -721,7 +721,8 @@ impl<S: Shell> App<S> {
                     // The restore response flows through the character-generation response notice
                     // and updates the character row that the UI then reads back.
                     self.host_state.world_name = Some(name);
-                    // DreamWeave's own messages go only to DreamWeave, and its fellowship rules.
+                    // DreamWeave's own messages go only to DreamWeave; each known server has its
+                    // own rules.
                     let server = crate::known_servers::identify(
                         &self.cfg.known_servers,
                         &self.cfg.host,
@@ -730,8 +731,13 @@ impl<S: Shell> App<S> {
                     .map(|s| s.id.clone());
                     self.objects.world.server_feed.dreamweave =
                         server.as_deref() == Some(crate::known_servers::DREAMWEAVE);
-                    self.objects.world.fellowship_rules =
-                        crate::known_servers::fellowship_rules(server.as_deref());
+                    let facts = crate::known_servers::facts(server.as_deref());
+                    self.objects.world.fellowship_rules = facts.fellowship;
+                    self.objects.world.levels_past_table = facts.levels;
+                    self.objects.world.journal.set_quest_log(
+                        facts.quests == crate::known_servers::QuestCommand::QuestLog,
+                    );
+                    self.interaction.chat_pace.follow(facts.chat);
                     ask_characters |= self.host_state.received_set;
                 }
                 SessionEvent::CharacterScreenMessage(text) => {

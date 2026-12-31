@@ -390,9 +390,7 @@ impl Windows {
     /// The most a fellowship holds on the session's server: what DreamWeave last said, else the
     /// server's known rules, else retail's nine.
     pub(super) fn fellowship_limit(&self, state: &GameState) -> usize {
-        let known =
-            pyreal_client_runtime::known_servers::fellowship_rules(state.server_id.as_deref())
-                .max_members;
+        let known = state.server_facts().fellowship.max_members;
         self.fellowship_tools
             .limit
             .filter(|_| super::dreamweave::on_dreamweave(state))

@@ -114,11 +114,43 @@ pub enum MyQuestsLine {
     Empty,
     /// The world has the command turned off.
     Refused,
+    /// The end of a list that marks its own end (`@questlog`'s).
+    End,
 }
 
-/// Read `text` as a line of the world's answer to `/myquests`, as ACE words it.
+/// Read `text` as a line of the world's answer to `@questlog`, one marked line a quest,
+/// `QL|name|solves|last|max|delta|message` after a control character, and `QL|END` after the last.
+#[must_use]
+pub fn quest_log_line(text: &str) -> Option<MyQuestsLine> {
+    let text = text.trim_matches(|c: char| c.is_control() || c.is_whitespace());
+    let rest = text.strip_prefix("QL|")?;
+    if rest == "END" {
+        return Some(MyQuestsLine::End);
+    }
+    let mut fields = rest.splitn(6, '|');
+    let name = fields.next().filter(|n| !n.is_empty())?;
+    let solves = fields.next()?.parse().ok()?;
+    // A quest never solved has no time.
+    let last: i64 = fields.next()?.parse().ok()?;
+    let max_solves = fields.next()?.parse().ok()?;
+    let min_delta = fields.next()?.parse().ok()?;
+    Some(MyQuestsLine::Quest {
+        name: name.to_owned(),
+        solves,
+        last: u64::try_from(last).unwrap_or(0),
+        message: fields.next()?.to_owned(),
+        max_solves,
+        min_delta,
+    })
+}
+
+/// Read `text` as a line of the world's answer to `/myquests`, as ACE words it, or to
+/// `@questlog` ([`quest_log_line`]).
 #[must_use]
 pub fn my_quests_line(text: &str) -> Option<MyQuestsLine> {
+    if let Some(line) = quest_log_line(text) {
+        return Some(line);
+    }
     let text = text.trim();
     if text == "Quest list is empty." {
         return Some(MyQuestsLine::Empty);
@@ -130,14 +162,22 @@ pub fn my_quests_line(text: &str) -> Option<MyQuestsLine> {
     let (solves, rest) = rest.split_once(" solves (")?;
     // Some servers put a space between the time and the message.
     let (last, rest) = rest.split_once(')')?;
-    let rest = rest.trim_start().strip_prefix('"')?;
-    let (message, rest) = rest.rsplit_once('"')?;
-    let mut tail = rest.split_whitespace();
-    let max_solves = tail.next()?.parse().ok()?;
-    let min_delta = tail.next()?.parse().ok()?;
-    if tail.next().is_some() || name.contains(' ') {
+    if name.contains(' ') {
         return None;
     }
+    // One with no record of the quest's limits ends the line at the time.
+    let (message, max_solves, min_delta) = if rest.trim().is_empty() {
+        ("", -1, 0)
+    } else {
+        let rest = rest.trim_start().strip_prefix('"')?;
+        let (message, rest) = rest.rsplit_once('"')?;
+        let mut tail = rest.split_whitespace();
+        let limits = (tail.next()?.parse().ok()?, tail.next()?.parse().ok()?);
+        if tail.next().is_some() {
+            return None;
+        }
+        (message, limits.0, limits.1)
+    };
     Some(MyQuestsLine::Quest {
         name: name.to_owned(),
         solves: solves.trim().parse().ok()?,

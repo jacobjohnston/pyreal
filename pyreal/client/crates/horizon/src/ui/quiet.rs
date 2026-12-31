@@ -6,6 +6,8 @@
 //! the chat file.
 
 use crate::ui::game::ChatLine;
+use pyreal_client_contract::journal::{quest_log_line, MyQuestsLine};
+use pyreal_client_runtime::known_servers::QuestWait;
 
 /// How long an ask waits for its answer before it gives up, in seconds.
 pub const GIVE_UP: f64 = 5.0;
@@ -23,10 +25,14 @@ const ANSWER_TYPES: [u8; 3] = [0, 1, 0x0F];
 /// seconds: the world takes commands once the portal is left.
 pub const SIGN_IN_SETTLE: f64 = 1.0;
 
+/// How many times one sign-in asks a server that was not ready again.
+const MOST_UNREADY: u8 = 3;
+
 /// What the interface asks the world quietly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
-    /// The character's quests and their timers, with `/myquests`.
+    /// The character's quests and their timers, with `/myquests` or the server's own command
+    /// ([`pyreal_client_runtime::known_servers::QuestCommand`]).
     Quests,
     /// DreamWeave's bank, with `/b`.
     Bank,
@@ -69,6 +75,58 @@ pub enum Ask {
     MarketMine,
     /// The player's last market deals, with `/market history 25`.
     MarketHistory,
+    /// One of a server window's asks, and which of its commands.
+    Server(&'static ServerAsk, usize),
+}
+
+/// A quiet ask a server's own module defines ([`crate::ui::panels::servers`]).
+#[derive(Debug)]
+pub struct ServerAsk {
+    /// Its name among its server's asks.
+    pub key: &'static str,
+    /// What it reads, for the busy mark's tooltip: "Reading your bank".
+    pub reads: &'static str,
+    /// The command of each thing it asks: one, or one for each board of several.
+    pub commands: &'static [&'static str],
+    /// Other ways a player types a command, and which of them it is.
+    pub aliases: &'static [(&'static str, usize)],
+    /// How long it waits for its answer, in seconds.
+    pub give_up: f64,
+    /// How long until the same command may be asked again, in seconds.
+    pub rest: f64,
+    /// Whether a message is part of the answer to the command of that number, after the messages
+    /// taken so far, and whether it is the answer's last or whole ([`Ask::answers`]). A message
+    /// may hold several lines.
+    pub answers: fn(text: &str, which: usize, so_far: &[String]) -> Option<bool>,
+}
+
+/// Two are the same ask by name: a name is one server's, and a session is on one server.
+impl PartialEq for ServerAsk {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for ServerAsk {}
+
+impl ServerAsk {
+    #[must_use]
+    pub fn command(&self, which: usize) -> &'static str {
+        self.commands.get(which).copied().unwrap_or_default()
+    }
+
+    /// Which of its commands the player typing `text` sends, if any.
+    #[must_use]
+    pub fn typed_by(&self, text: &str) -> Option<usize> {
+        let words = |t: &str| -> Vec<String> {
+            let t = t.trim().trim_start_matches(['/', '@']);
+            t.split_whitespace().map(str::to_lowercase).collect()
+        };
+        let typed = words(text);
+        let own = self.commands.iter().zip(0..).map(|(c, i)| (*c, i));
+        own.chain(self.aliases.iter().copied())
+            .find_map(|(c, i)| (words(c) == typed).then_some(i))
+    }
 }
 
 use crate::ui::panels::dreamweave::{
@@ -100,6 +158,7 @@ impl Ask {
             Self::MarketVault => "/market vault",
             Self::MarketMine => "/market mine",
             Self::MarketHistory => "/market history 25",
+            Self::Server(ask, which) => ask.command(which),
         }
     }
 
@@ -126,6 +185,7 @@ impl Ask {
             Self::MarketSearch | Self::MarketVault | Self::MarketMine | Self::MarketHistory => {
                 market::GIVE_UP
             }
+            Self::Server(ask, _) => ask.give_up,
             _ => GIVE_UP,
         }
     }
@@ -146,6 +206,7 @@ impl Ask {
         let t = text.trim().trim_start_matches(['/', '@']);
         let same = |w: &str| t.eq_ignore_ascii_case(w.trim_start_matches('/'));
         match self {
+            Self::Quests => same("/myquests") || same("/questlog"),
             Self::Bank => same("/b") || same("/bank"),
             Self::Board(i) => {
                 boards::key_of_command(&format!("/{t}")) == boards::BOARDS.get(i).map(|b| b.key)
@@ -159,6 +220,7 @@ impl Ask {
             Self::AbilityInfo => t
                 .get(..13)
                 .is_some_and(|w| w.eq_ignore_ascii_case("abilities inf")),
+            Self::Server(ask, which) => ask.typed_by(t) == Some(which),
             Self::OfflineBonus => t
                 .split_whitespace()
                 .next()
@@ -184,7 +246,19 @@ impl Ask {
     /// (a refusal or an empty list, after which nothing more comes).
     #[must_use]
     pub fn answers(self, text: &str) -> Option<bool> {
+        self.answers_after(text, &[])
+    }
+
+    /// [`Self::answers`] after the messages `so_far` of the same answer.
+    fn answers_after(self, text: &str, so_far: &[String]) -> Option<bool> {
         match self {
+            Self::Server(ask, which) => {
+                if refusal(text) {
+                    Some(true)
+                } else {
+                    (ask.answers)(text, which, so_far)
+                }
+            }
             Self::Bank => bank::reply_line(text),
             Self::BankProceeds => bank::proceeds_line(text).map(|_| true),
             Self::OfflineBonus => xp_bonus::kind(text)
@@ -218,7 +292,9 @@ impl Ask {
             Self::MarketMine => market::answers("mine", text),
             Self::MarketHistory => market::answers("history", text),
             Self::Quests => {
-                if quest_line(text).is_some() {
+                if quest_log_line(text) == Some(MyQuestsLine::End) {
+                    Some(true)
+                } else if quest_line(text).is_some() {
                     Some(false)
                 } else {
                     let whole = text == "Quest list is empty."
@@ -247,6 +323,9 @@ pub struct SignInAsk {
     ready_since: Option<f64>,
     /// This sign-in's ask was decided.
     decided: bool,
+    /// When to ask again after a server that was not ready, and how often it was.
+    again: Option<f64>,
+    unready: u8,
     /// The worlds that refused or never answered the ask this run, by address.
     refused: std::collections::BTreeSet<String>,
 }
@@ -258,7 +337,15 @@ impl SignInAsk {
         if !state.in_world {
             self.ready_since = None;
             self.decided = false;
+            self.again = None;
+            self.unready = 0;
             return false;
+        }
+        let j = &state.journal;
+        if self.again.is_some_and(|at| now >= at) && !state.teleporting {
+            self.again = None;
+            // Another ask's answer may have filled the list meanwhile.
+            self.decided = j.quests_read.is_some();
         }
         if self.decided {
             return false;
@@ -271,20 +358,23 @@ impl SignInAsk {
             return false;
         }
         self.decided = true;
-        let j = &state.journal;
-        // A 1999 world's server keeps /myquests for its staff, and a world that keeps quiet
-        // replies off would put the answer in the chat.
-        !state.wire_1999
-            && !j.quests_sent
-            && !j.quests_refused
-            && state.allows_feature("quest_timers")
+        // A world that keeps quiet replies off would put the answer in the chat.
+        !j.quests_sent
+            && answers_quests(state)
             && state.allows_feature("quiet_replies")
             && !self.refused.contains(&state.address)
     }
 
-    /// An ask of `address` ended in `answer`: a world that refused it or never answered is not
-    /// asked again this run.
-    pub fn answered(&mut self, address: &str, answer: &Answer) {
+    /// An ask of `address` ended in `answer` at `now`: a world that refused it or never answered
+    /// is not asked again this run, and one that was not ready is asked again after its wait.
+    pub fn answered(&mut self, address: &str, answer: &Answer, now: f64) {
+        if let (Ask::Quests, Some(seconds)) = (answer.ask, answer.later) {
+            self.unready += 1;
+            if self.unready <= MOST_UNREADY {
+                self.again = Some(now + seconds + SIGN_IN_SETTLE);
+            }
+            return;
+        }
         if answer.ask == Ask::Quests
             && (answer.gave_up
                 || answer.lines.iter().any(|l| {
@@ -294,6 +384,13 @@ impl SignInAsk {
             self.refused.insert(address.to_owned());
         }
     }
+}
+
+/// Whether the world may be asked for the quests. A 1999 world's server keeps `/myquests` for its
+/// staff.
+#[must_use]
+pub fn answers_quests(state: &crate::ui::game::GameState) -> bool {
+    !state.wire_1999 && !state.journal.quests_refused && state.allows_feature("quest_timers")
 }
 
 /// One quest as `/myquests` gives it.
@@ -312,18 +409,46 @@ pub struct HeardQuest {
     pub min_delta: u32,
 }
 
-/// A `/myquests` line: `name - 3 solves (1764000000)"A message" -1 72000`.
+/// A `/myquests` line: `name - 3 solves (1764000000)"A message" -1 72000`, or one that ends at
+/// the time; or a `@questlog` line.
 #[must_use]
 pub fn quest_line(text: &str) -> Option<HeardQuest> {
+    if let Some(line) = quest_log_line(text) {
+        let MyQuestsLine::Quest {
+            name,
+            solves,
+            last,
+            message,
+            max_solves,
+            min_delta,
+        } = line
+        else {
+            return None;
+        };
+        return Some(HeardQuest {
+            name,
+            solves,
+            last: i64::try_from(last).unwrap_or(0),
+            message,
+            max_solves,
+            min_delta,
+        });
+    }
     let (head, rest) = text.split_once(" solves (")?;
     let (name, solves) = head.rsplit_once(" - ")?;
     // Some servers put a space between the time and the message.
     let (last, rest) = rest.split_once(')')?;
-    let rest = rest.trim_start().strip_prefix('"')?;
-    let (message, rest) = rest.rsplit_once("\" ")?;
-    let (max, delta) = rest.split_once(' ')?;
     let name = name.trim();
     (!name.is_empty()).then_some(())?;
+    // One with no record of the quest's limits ends the line at the time.
+    let (message, max, delta) = if rest.trim().is_empty() {
+        ("", "-1", "0")
+    } else {
+        let rest = rest.trim_start().strip_prefix('"')?;
+        let (message, rest) = rest.rsplit_once("\" ")?;
+        let (max, delta) = rest.split_once(' ')?;
+        (message, max, delta)
+    };
     Some(HeardQuest {
         name: name.to_owned(),
         solves: solves.trim().parse().ok()?,
@@ -345,21 +470,27 @@ struct Open {
     whole: bool,
     /// Its lines are left in the chat: the world keeps quiet asks off, or the player asked too.
     shown: bool,
+    /// The server was not ready for it: the seconds it wants.
+    later: Option<f64>,
     lines: Vec<String>,
 }
 
 /// An ask that ended: what was asked, the answer's lines, and whether it gave up with no answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     pub ask: Ask,
     pub lines: Vec<String>,
     pub gave_up: bool,
+    /// The server was not ready for it, and takes it after so many seconds.
+    pub later: Option<f64>,
 }
 
 /// The asks open, one of each kind.
 #[derive(Debug, Clone, Default)]
 pub struct QuietAsks {
     open: Vec<Open>,
+    /// How the server refuses the quests' command too soon after another.
+    pub quests_wait: Option<QuestWait>,
 }
 
 impl QuietAsks {
@@ -392,9 +523,25 @@ impl QuietAsks {
             last: None,
             whole: false,
             shown: !quiet,
+            later: None,
             lines: Vec::new(),
         });
         true
+    }
+
+    /// The player's own command makes `ask` at `now`: its answer is read and stays in the chat.
+    pub fn follow(&mut self, ask: Ask, now: f64) {
+        if !self.asking(ask) {
+            self.open.push(Open {
+                ask,
+                sent_at: now,
+                last: None,
+                whole: false,
+                shown: true,
+                later: None,
+                lines: Vec::new(),
+            });
+        }
     }
 
     /// Whether `ask` is open.
@@ -430,10 +577,22 @@ impl QuietAsks {
                 {
                     continue;
                 }
-                if let Some(whole) = o.ask.answers(&text) {
+                if let Some(whole) = o.ask.answers_after(&text, &o.lines) {
                     o.lines.push(text.clone());
                     o.last = Some(now);
                     o.whole |= whole;
+                    if !o.shown {
+                        hidden.push(i);
+                    }
+                    break;
+                }
+                // A server answers commands in order, so the first refusal is this ask's.
+                let wait = self.quests_wait.filter(|w| {
+                    o.ask == Ask::Quests && o.lines.is_empty() && text.starts_with(w.refusal)
+                });
+                if let Some(wait) = wait {
+                    o.later = Some(wait.seconds);
+                    o.whole = true;
                     if !o.shown {
                         hidden.push(i);
                     }
@@ -454,7 +613,8 @@ impl QuietAsks {
                 done.push(Answer {
                     ask: o.ask,
                     lines: o.lines.clone(),
-                    gave_up: o.lines.is_empty(),
+                    gave_up: o.lines.is_empty() && o.later.is_none(),
+                    later: o.later,
                 });
                 false
             } else {
@@ -478,6 +638,59 @@ mod tests {
     }
 
     const QUEST: &str = "stipendtimer_0812 - 4 solves (1764000000)\"Stipend\" -1 604800";
+
+    #[test]
+    fn a_quest_log_reads_its_quests_and_ends_at_its_last_line() {
+        let mut q = QuietAsks::default();
+        let mut out = crate::ui::Outcome::default();
+        q.ask_as(Ask::Quests, "@questlog", 0.0, true, &mut out);
+        let lines = [
+            line("\u{7}QL|depotquest|3|500|-1|72000|Depot run"),
+            line("Someone nearby waves."),
+            line("\u{7}QL|END"),
+        ];
+        assert_eq!(q.sort(&lines, 0.5), [0, 2]);
+        let done = q.finished(0.5);
+        assert!(done.len() == 1 && !done[0].gave_up, "it ends at once");
+        let quests: Vec<_> = done[0].lines.iter().filter_map(|l| quest_line(l)).collect();
+        assert_eq!(quests.len(), 1);
+        assert_eq!((quests[0].solves, quests[0].min_delta), (3, 72_000));
+        assert!(Ask::Quests.typed_by("@questlog"));
+    }
+
+    #[test]
+    fn a_server_that_was_not_ready_is_kept_out_of_the_chat_only_for_an_ask_of_ours() {
+        let early = "To prevent abuse, you can only issue this player command every 3 seconds.";
+        let mut q = QuietAsks::default();
+        let mut out = crate::ui::Outcome::default();
+        // Elsewhere the words mean nothing.
+        q.ask(Ask::Quests, 0.0, true, &mut out);
+        assert!(q.sort(&[line(early)], 0.1).is_empty());
+        let mut q = QuietAsks {
+            quests_wait: pyreal_client_runtime::known_servers::facts(Some("jawntide")).quests_wait,
+            ..QuietAsks::default()
+        };
+        assert!(q.sort(&[line(early)], 0.0).is_empty(), "the player's own");
+        q.ask(Ask::Quests, 1.0, true, &mut out);
+        assert_eq!(
+            q.sort(&[line(early), line(early)], 1.2),
+            [0],
+            "one ask, one"
+        );
+        let done = q.finished(1.2);
+        assert_eq!((done[0].later, done[0].gave_up), (Some(3.0), false));
+        // Once the list has begun a refusal answers something else.
+        q.ask(Ask::Quests, 5.0, true, &mut out);
+        assert_eq!(q.sort(&[line(QUEST), line(early)], 5.1), [0]);
+    }
+
+    #[test]
+    fn a_quest_without_a_record_ends_at_its_time() {
+        let bare = quest_line("customkill - 3 solves (1797602179)").expect("a quest");
+        assert_eq!((bare.solves, bare.last), (3, 1_797_602_179));
+        assert_eq!((bare.max_solves, bare.min_delta), (-1, 0));
+        assert_eq!(quest_line("customkill - 3 solves (12) or so"), None);
+    }
 
     #[test]
     fn a_myquests_line_reads_its_quest() {

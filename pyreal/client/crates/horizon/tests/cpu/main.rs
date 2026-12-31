@@ -98,6 +98,11 @@ impl Harness {
         self.input.released[0] = true;
     }
 
+    /// [`tooltip_over_all`] in the game's window.
+    pub fn tooltip_over_all(&self, what: &str) -> Rect {
+        tooltip_over_all(&self.list, self.screen, what)
+    }
+
     /// That the quad `at` of this frame, the ground of `what`, is drawn over every row of a page
     /// whose rows are cut to `rows`: it is not cut to them, and none of them is drawn after it.
     pub fn assert_over_rows(&self, at: usize, rows: Rect, what: &str) {
@@ -110,4 +115,43 @@ impl Harness {
         );
     }
 }
+mod conquest_maps;
+mod conquest_pages;
+mod hollowtide_pages;
+mod jawntide;
+mod leaftide_pages;
+mod server_dark_destiny;
+mod server_hooks;
+mod server_pages;
+mod server_shots;
 pub(crate) mod ui_shots;
+
+/// The ground of the tooltip `what` shows in `list`: whole on the `screen`, cut to nothing, and
+/// the last thing drawn.
+pub fn tooltip_over_all(list: &DrawList, screen: (f32, f32), what: &str) -> Rect {
+    let (ground, _) = *list.backdrops.last().expect("a ground");
+    let (at, _) = *list.backdrop_at.last().expect("a ground");
+    let whole = Rect::new(-0.5, -0.5, screen.0 + 1.0, screen.1 + 1.0);
+    let on = |o: &Rect, r: &Rect| {
+        o.x <= r.x && o.y <= r.y && r.right() <= o.right() && r.bottom() <= o.bottom()
+    };
+    assert!(on(&whole, &ground), "{what}: {ground:?} is off the screen");
+    let drawn = &list.quads[at..];
+    // Its ground and its rule are five quads, then its letters.
+    assert!(drawn.len() > 5, "{what}: no tooltip is drawn last");
+    let room = Rect::new(
+        ground.x - 1.0,
+        ground.y - 1.0,
+        ground.w + 2.0,
+        ground.h + 2.0,
+    );
+    for q in drawn {
+        assert_eq!(q.clip, None, "{what}: the tooltip is cut");
+        assert!(
+            on(&room, &q.dst),
+            "{what}: {:?} is drawn over the tooltip at {ground:?}",
+            q.dst
+        );
+    }
+    ground
+}

@@ -105,61 +105,121 @@ pub fn next_skill_credit(level_credits: &[u32], level: u32) -> Option<(u32, u32)
         .and_then(|(l, &n)| Some((u32::try_from(l).ok()?, n)))
 }
 
-/// How many levels apart the credits past the table come on a world whose levels go on.
-pub const CREDIT_LEVELS_PAST_TABLE: u32 = 25;
-
-/// [`next_skill_credit`] on a world whose levels go on past the table, as DreamWeave's do: after
-/// the table's own, one credit every [`CREDIT_LEVELS_PAST_TABLE`] levels from its last level,
-/// so 300 and 325 after a table that ends at 275. `None` without a table.
-#[must_use]
-pub fn next_skill_credit_past_table(level_credits: &[u32], level: u32) -> Option<(u32, u32)> {
-    if let Some(next) = next_skill_credit(level_credits, level) {
-        return Some(next);
-    }
-    let last = u32::try_from(level_credits.len().checked_sub(1)?).ok()?;
-    let steps = level.saturating_sub(last) / CREDIT_LEVELS_PAST_TABLE + 1;
-    let at = last.checked_add(steps.checked_mul(CREDIT_LEVELS_PAST_TABLE)?)?;
-    Some((at, 1))
+/// How the step from one level to the next grows past the table's last level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LevelGrowth {
+    /// By the ratio of the table's last two steps, as an exact fraction; it never shrinks.
+    TableRatio,
+    /// By this share of the step before, at double precision.
+    Rate(f64),
 }
 
-/// The most a level's total may be on a world whose levels go on past the table.
-pub const PAST_TABLE_TOTAL_CAP: u64 = (i64::MAX / 2).unsigned_abs();
+/// The levels of a world that go on past the experience table's last one. The caller says which
+/// world's they are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelsPastTable {
+    pub growth: LevelGrowth,
+    /// The highest level there is; `None` where only [`Self::total_cap`] ends them.
+    pub top: Option<u32>,
+    /// The most a level's total may be.
+    pub total_cap: u64,
+    /// How many levels apart the skill credits come, one each, from the table's last level.
+    pub credit_every: u32,
+}
 
-/// The experience into `level` and the level's span on a world whose levels go on past the
-/// table, as DreamWeave's do, for a character with `total` at or past the table's last level.
-/// Each step past the table grows by the ratio of the table's last two steps, as an exact
-/// fraction, and never shrinks. `None` below the table's last level, without a table that ends
-/// in a step, and where the next total would pass [`PAST_TABLE_TOTAL_CAP`].
-#[must_use]
-pub fn level_span_past_table(level_totals: &[u64], total: u64, level: u32) -> Option<(u64, u64)> {
-    let level = usize::try_from(level).ok()?;
-    let [.., a, b, c] = level_totals else {
-        return None;
-    };
-    let mut at = level_totals.len() - 1;
-    let (mut step, before) = (c.saturating_sub(*b), b.saturating_sub(*a));
-    if level < at || step == 0 {
-        return None;
+impl LevelsPastTable {
+    /// The totals of the levels after `table`'s last, in order. Nothing after a table that does
+    /// not end in a step.
+    fn totals_after(self, table: &[u64]) -> impl Iterator<Item = u64> {
+        let (last, step, before) = match table {
+            [.., a, b, c] => (*c, c.saturating_sub(*b), b.saturating_sub(*a)),
+            _ => (0, 0, 0),
+        };
+        let (num, den) = if before == 0 || step <= before {
+            (1, 1)
+        } else {
+            (u128::from(step), u128::from(before))
+        };
+        let mut whole = (last, step);
+        #[allow(clippy::cast_precision_loss)]
+        let mut exact = (last as f64, step as f64);
+        let room = self.top.map_or(usize::MAX, |top| {
+            usize::try_from(top)
+                .unwrap_or(usize::MAX)
+                .saturating_sub(table.len().saturating_sub(1))
+        });
+        std::iter::from_fn(move || {
+            let (total, step) = whole;
+            if step == 0 {
+                return None;
+            }
+            let next = match self.growth {
+                LevelGrowth::TableRatio => {
+                    let next = u64::try_from(u128::from(step) * num / den)
+                        .unwrap_or(u64::MAX)
+                        .max(step);
+                    if next > self.total_cap - total.min(self.total_cap) {
+                        return None;
+                    }
+                    (total + next, next)
+                }
+                LevelGrowth::Rate(rate) => {
+                    exact.1 += exact.1 * rate;
+                    exact.0 += exact.1;
+                    // The float cast saturates, so a total past the cap ends the levels.
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let at = exact.0 as u64;
+                    if at > self.total_cap {
+                        return None;
+                    }
+                    (at, at.saturating_sub(total).max(1))
+                }
+            };
+            whole = next;
+            Some(next.0)
+        })
+        .take(room)
     }
-    let (num, den) = if before == 0 || step <= before {
-        (1, 1)
-    } else {
-        (u128::from(step), u128::from(before))
-    };
-    let mut this = *c;
-    loop {
-        let next = u64::try_from(u128::from(step) * num / den)
-            .unwrap_or(u64::MAX)
-            .max(step);
-        if next > PAST_TABLE_TOTAL_CAP - this.min(PAST_TABLE_TOTAL_CAP) {
-            return None;
+
+    /// `table` and the levels after it, up to level `upto` or the last there is.
+    #[must_use]
+    pub fn extend(self, table: &[u64], upto: usize) -> Vec<u64> {
+        let more = (upto + 1).saturating_sub(table.len());
+        let mut chart = table.to_vec();
+        chart.extend(self.totals_after(table).take(more));
+        chart
+    }
+
+    /// The experience into `level` and the level's span, for a character with `total` at or past
+    /// the table's last level; `None` below it and at the highest level.
+    #[must_use]
+    pub fn span(self, table: &[u64], total: u64, level: u32) -> Option<(u64, u64)> {
+        let past = usize::try_from(level)
+            .ok()?
+            .checked_sub(table.len().checked_sub(1)?)?;
+        let mut after = self.totals_after(table);
+        let this = match past.checked_sub(1) {
+            None => *table.last()?,
+            Some(n) => after.nth(n)?,
+        };
+        let next = after.next()?;
+        Some((total.saturating_sub(this), next - this))
+    }
+
+    /// [`next_skill_credit`] on this world: after the table's own, one every
+    /// [`Self::credit_every`] levels to the highest. `None` without a table.
+    #[must_use]
+    pub fn next_skill_credit(self, level_credits: &[u32], level: u32) -> Option<(u32, u32)> {
+        if let Some(next) = next_skill_credit(level_credits, level) {
+            return Some(next);
         }
-        if at == level {
-            return Some((total.saturating_sub(this), next));
-        }
-        this += next;
-        step = next;
-        at += 1;
+        let last = u32::try_from(level_credits.len().checked_sub(1)?).ok()?;
+        let steps = level
+            .saturating_sub(last)
+            .checked_div(self.credit_every)?
+            .checked_add(1)?;
+        let at = last.checked_add(steps.checked_mul(self.credit_every)?)?;
+        self.top.is_none_or(|top| at <= top).then_some((at, 1))
     }
 }
 
@@ -551,6 +611,8 @@ mod inquiries {
 
 #[cfg(test)]
 mod tests {
+    use super::{LevelGrowth, LevelsPastTable};
+
     /// The next credit is the first later level with credits, and none past the table's last.
     #[test]
     fn the_next_skill_credit_is_the_first_later_level_that_grants_one() {
@@ -564,11 +626,33 @@ mod tests {
         assert_eq!(super::next_skill_credit(&[], 1), None);
     }
 
-    /// Past the table a world whose levels go on gives one credit every 25 levels from the
-    /// table's last: 300, 325 and so on after 275.
+    /// A world whose steps grow by the table's own ratio, with a credit every 25 levels.
+    const BY_RATIO: LevelsPastTable = LevelsPastTable {
+        growth: LevelGrowth::TableRatio,
+        top: None,
+        total_cap: (i64::MAX / 2).unsigned_abs(),
+        credit_every: 25,
+    };
+
+    /// A world whose steps grow by a fixed rate to level 300, with a credit every 5 levels.
+    const BY_RATE: LevelsPastTable = LevelsPastTable {
+        growth: LevelGrowth::Rate(0.014_234_603),
+        top: Some(300),
+        total_cap: i64::MAX.unsigned_abs(),
+        credit_every: 5,
+    };
+
+    /// The game's table to 275, of which only the last three totals count here.
+    fn to_275() -> Vec<u64> {
+        let mut t = vec![0u64; 273];
+        t.extend([184_493_669_177, 187_835_858_847, 191_226_310_247]);
+        t
+    }
+
+    /// Past the table the credits come at the world's own spacing from the table's last level.
     #[test]
-    fn past_the_table_the_next_skill_credit_comes_every_twenty_five_levels() {
-        use super::next_skill_credit_past_table as next;
+    fn past_the_table_the_next_skill_credit_comes_at_the_world_s_spacing() {
+        let next = |t: &[u32], level| BY_RATIO.next_skill_credit(t, level);
         // A table to level 275 whose last credit is at 275.
         let mut t = vec![0u32; 276];
         t[200] = 1;
@@ -588,6 +672,14 @@ mod tests {
         }
         assert_eq!(next(&[], 300), None, "no table");
         assert_eq!(next(&t, u32::MAX), None, "no level past the last number");
+        for (level, at) in [(200, 275), (275, 280), (279, 280), (280, 285), (299, 300)] {
+            assert_eq!(BY_RATE.next_skill_credit(&t, level), Some((at, 1)));
+        }
+        assert_eq!(
+            BY_RATE.next_skill_credit(&t, 300),
+            None,
+            "the highest level"
+        );
     }
 
     /// Past the table each level's step grows by the ratio of the table's last two steps: at
@@ -595,10 +687,8 @@ mod tests {
     /// is owed 2,512,986,244, as the server says.
     #[test]
     fn a_level_past_the_table_spans_what_the_server_asks() {
-        use super::level_span_past_table as span;
-        // The game's table to 275, of which only the last three totals count here.
-        let mut t = vec![0u64; 273];
-        t.extend([184_493_669_177, 187_835_858_847, 191_226_310_247]);
+        let span = |t: &[u64], total, level| BY_RATIO.span(t, total, level);
+        let t = to_275();
         assert_eq!(span(&t, 191_226_310_247, 275), Some((0, 3_439_410_036)));
         let (into, of) = span(&t, 600_303_541_190, 344).expect("past the table");
         assert_eq!(of - into, 2_512_986_244);
@@ -609,6 +699,62 @@ mod tests {
         assert_eq!(span(&t, 0, 100_000), None, "the chart's top");
         // A flat tail repeats its last step.
         assert_eq!(span(&[0, 10, 20], 45, 4), Some((5, 10)));
+    }
+
+    /// The chart goes on by the table's own ratio to the cap, and never shrinks a step.
+    #[test]
+    fn the_chart_past_the_table_grows_by_its_last_two_steps() {
+        let chart = BY_RATIO.extend(&to_275(), 2_000);
+        let (s275, s274) = (3_390_451_400_u128, 3_342_189_670_u128);
+        assert_eq!(u128::from(chart[276] - chart[275]), s275 * s275 / s274);
+        assert_eq!(chart[344], 593_567_252_692);
+        assert_eq!(chart[345], 602_816_527_434);
+        assert!(chart.len() > 1_000 && *chart.last().unwrap() <= BY_RATIO.total_cap);
+        assert!(chart
+            .windows(3)
+            .skip(274)
+            .all(|w| w[2] - w[1] >= w[1] - w[0]));
+        let small = LevelsPastTable {
+            total_cap: 50,
+            ..BY_RATIO
+        };
+        assert_eq!(small.extend(&[0, 10, 20], 9), [0, 10, 20, 30, 40, 50]);
+        assert_eq!(small.extend(&[0, 10], 9), [0, 10], "too short");
+        assert_eq!(small.extend(&[0, 10, 20], 1), [0, 10, 20], "never shorter");
+    }
+
+    /// A fixed rate to a highest level: the totals the servers' own sum gives, whole numbers.
+    #[test]
+    fn a_fixed_rate_of_growth_ends_at_the_highest_level() {
+        let chart = BY_RATE.extend(&to_275(), 2_000);
+        assert_eq!(chart.len(), 301, "level 300 is the last");
+        assert_eq!(
+            [276, 280, 285, 290, 295, 299, 300].map(|l: usize| chart[l]),
+            [
+                194_665_023_376,
+                208_916_380_445,
+                227_901_864_460,
+                248_277_623_248,
+                270_145_464_270,
+                288_787_196_561,
+                293_614_650_175,
+            ]
+        );
+        let t = to_275();
+        assert_eq!(
+            BY_RATE.span(&t, chart[299] + 7, 299),
+            Some((7, chart[300] - chart[299]))
+        );
+        assert_eq!(BY_RATE.span(&t, chart[300], 300), None, "the highest level");
+        assert_eq!(BY_RATE.span(&t, chart[300], 301), None);
+        // Without a highest level the most a total may be ends them.
+        let on = LevelsPastTable {
+            top: None,
+            ..BY_RATE
+        };
+        let chart = on.extend(&t, 100_000);
+        assert!(chart.len() > 1_000 && chart.len() < 2_000);
+        assert!(chart.windows(2).skip(274).all(|w| w[1] > w[0]));
     }
 
     /// Oracle: the client's six resolved constants —

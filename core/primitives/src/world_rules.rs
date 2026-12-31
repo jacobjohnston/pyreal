@@ -131,6 +131,8 @@ pub struct WorldRules {
     /// Whether character creation's random choice of heritage is limited to the three original
     /// heritages whatever the account holds.
     pub random_original_heritages_only: bool,
+    /// The skills character creation offers, in place of the era's ([`Self::skills_offered`]).
+    pub creation_skills: Option<&'static [u32]>,
     /// Whether a missile launcher, a two-handed weapon or a caster rules out a shield. On at the
     /// end of retail.
     pub weapons_block_shields: bool,
@@ -164,6 +166,7 @@ impl Default for WorldRules {
             appraisal_shield_shows_level: false,
             appraisal_whole_damage: false,
             random_original_heritages_only: false,
+            creation_skills: None,
             weapons_block_shields: true,
             trinket_replaces_worn: false,
             enchantment_expiry_line: true,
@@ -185,6 +188,7 @@ impl PartialEq for WorldRules {
             && self.appraisal_shield_shows_level == other.appraisal_shield_shows_level
             && self.appraisal_whole_damage == other.appraisal_whole_damage
             && self.random_original_heritages_only == other.random_original_heritages_only
+            && self.creation_skills == other.creation_skills
             && self.weapons_block_shields == other.weapons_block_shields
             && self.trinket_replaces_worn == other.trinket_replaces_worn
             && self.enchantment_expiry_line == other.enchantment_expiry_line
@@ -232,6 +236,13 @@ impl WorldRules {
         }
     }
 
+    /// The skills character creation offers in `era`: the world's own list, else the era's.
+    /// `None` offers every skill in the files.
+    #[must_use]
+    pub fn skills_offered(&self, era: crate::EraId) -> Option<&'static [u32]> {
+        self.creation_skills.or_else(|| era.creation_skills())
+    }
+
     /// Whether every rule is the end of retail's.
     #[must_use]
     pub fn is_end_of_retail(&self) -> bool {
@@ -259,6 +270,20 @@ mod tests {
             r.vitae_recovery(crate::EraId::Eor),
             crate::VitaeRecovery::EndOfRetail
         );
+    }
+
+    #[test]
+    fn a_world_s_own_creation_skills_stand_in_for_its_era_s() {
+        use crate::EraId;
+        let mut r = WorldRules::default();
+        for era in EraId::ALL {
+            assert_eq!(r.skills_offered(era), era.creation_skills());
+        }
+        r.creation_skills = Some(&[6, 48]);
+        assert!(!r.is_end_of_retail());
+        for era in EraId::ALL {
+            assert_eq!(r.skills_offered(era), Some(&[6, 48][..]));
+        }
     }
 
     #[test]
