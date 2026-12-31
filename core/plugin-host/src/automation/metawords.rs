@@ -1419,7 +1419,8 @@ impl Native {
         Ok(format!("The hunt's route is {file}."))
     }
 
-    /// `/vt loot load <name>`: Auto-Loot's profile, the `.utl` file of that name in `loot/`.
+    /// `/vt loot load <name>`: Auto-Loot's profile, the `.utl` file of that name in `loot/`, read
+    /// on the next frame.
     ///
     /// # Errors
     /// No profile of that name, or the world doesn't allow Auto-Loot.
@@ -1435,7 +1436,10 @@ impl Native {
                 )
             });
         };
-        self.set_loot(super::LootChange::Profile(Some(file.clone())))?;
+        if let Some(why) = self.refusal(BotFeature::Loot) {
+            return Err(why);
+        }
+        self.loot_load_later = Some(file.clone());
         Ok(format!("Auto-Loot loots by {file}."))
     }
 

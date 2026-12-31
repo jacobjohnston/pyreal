@@ -1215,6 +1215,9 @@ pub struct Native {
     moved_out: Vec<u32>,
     /// Requests asked since the last tick, each carried out once.
     asks: Vec<Ask>,
+    /// The loot profile `/vt loot load` chose, read on the next frame: reading one can take longer
+    /// than a plugin's turn, and a meta's line runs inside the Metas runner's.
+    loot_load_later: Option<String>,
     /// The frame clock the engine reads, set each frame; none when it was given another.
     frames: Option<Arc<FrameClock>>,
     /// Auto-Loot's and Auto-Sell's share of the frames.
@@ -1765,6 +1768,7 @@ impl Native {
             hand_casts: 0,
             moved_out: Vec::new(),
             asks,
+            loot_load_later: None,
             frames: None,
             looting,
             scribe: scribe::Desk::default(),
@@ -2884,6 +2888,15 @@ impl Native {
         self.set_rynth_loot(key, value)
     }
 
+    /// The loot profile chosen since the last frame, read now (see `loot_load_later`).
+    pub(crate) fn load_loot_later(&mut self) {
+        if let Some(file) = self.loot_load_later.take() {
+            if let Err(why) = self.set_loot(LootChange::Profile(Some(file))) {
+                self.tell(why);
+            }
+        }
+    }
+
     /// Auto-Loot's profile is the file `name` in `loot/` (`None`: the Keep marks only), in force at
     /// once and kept in the character's file. The loot editor's rename and Move to Deleted follow
     /// the profile in use through here too.
@@ -3879,6 +3892,7 @@ impl Native {
         self.say(frame, policy);
         self.threads_step(frame);
         self.login_start_step();
+        self.load_loot_later();
         self.pack_fill_step(frame);
         self.hunt_in_dungeon_step();
         if self.end_ammo {

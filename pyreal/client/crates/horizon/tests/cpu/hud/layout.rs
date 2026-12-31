@@ -406,16 +406,26 @@ fn a_layout_kept_by_the_name_alone_is_carried_over_to_each_world_and_left_in_pla
 
 /// A plugin's HUD with one button, at the middle of the screen.
 pub(super) fn plugin_hud(window: &str) -> pyreal_horizon::ui::plugins::PluginFrame {
+    let button = pyreal_plugin_api::Value::map()
+        .with("kind", "button")
+        .with("id", "go")
+        .with("text", "Go");
+    plugin_hud_of(window, "center", vec![button])
+}
+
+/// A plugin's HUD at `anchor` holding `children`.
+fn plugin_hud_of(
+    window: &str,
+    anchor: &str,
+    children: Vec<pyreal_plugin_api::Value>,
+) -> pyreal_horizon::ui::plugins::PluginFrame {
     use pyreal_plugin_api::{UiNode, Value};
-    let node = |kind: &str| Value::map().with("kind", kind);
     let tree = UiNode::window_from_value(
-        &node("hud")
+        &Value::map()
+            .with("kind", "hud")
             .with("id", window)
-            .with("anchor", "center")
-            .with(
-                "children",
-                vec![node("button").with("id", "go").with("text", "Go")],
-            ),
+            .with("anchor", anchor)
+            .with("children", children),
     )
     .expect("a valid HUD");
     pyreal_horizon::ui::plugins::PluginFrame {
@@ -691,4 +701,66 @@ fn in_the_editor_each_element_s_name_fits_inside_its_box() {
         checked.push(name.clone());
     }
     assert!(checked.iter().any(|n| n == "ending"), "{checked:?}");
+}
+
+/// While the HUDs are unlocked, the pointer over a plugin's HUD, and all through a drag of one, is
+/// the interface's: the press that takes hold of it is not also the world's, where a left drag
+/// turns the camera.
+#[test]
+fn unlocked_a_press_on_a_plugins_hud_is_not_the_worlds() {
+    let state = in_world();
+    let file = layout_file("unlocked-press");
+    let mut h = in_world_with(&file, HorizonOptions::default(), &state);
+    let mut frame = plugin_hud("hud");
+    frame.huds_unlocked = true;
+    h.ui.windows.plugins.frame = frame;
+    h.frame(&state);
+    h.frame(&state);
+    let name = pyreal_horizon::ui::layout::plugin_hud("test.looter", "hud");
+    let r = outline(&h, &name).expect("the plugin's HUD is drawn");
+    // A corner of the HUD, off its button.
+    let at = (r.x + 2.0, r.y + 2.0);
+    h.move_to(at.0, at.1);
+    h.frame(&state);
+    assert!(h.ui.pointer_over_ui, "over an unlocked HUD");
+    h.press();
+    h.frame(&state);
+    // Far off where the HUD was, while it is still held.
+    h.move_to(at.0 - 300.0, at.1 + 200.0);
+    h.frame(&state);
+    assert!(h.ui.pointer_over_ui, "while a HUD is held");
+    h.release();
+    h.frame(&state);
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Unlocked, a plugin's HUD standing over one of the game's own HUD elements, here the minimap, is
+/// taken hold of and moved by a press on it there.
+#[test]
+fn unlocked_a_plugins_hud_over_the_minimap_is_moved_by_a_drag() {
+    let state = in_world();
+    let file = layout_file("unlocked-over-minimap");
+    let mut h = in_world_with(&file, HorizonOptions::default(), &state);
+    let canvas = pyreal_plugin_api::Value::map()
+        .with("kind", "canvas")
+        .with("id", "mini")
+        .with("width", 200)
+        .with("height", 200);
+    let mut frame = plugin_hud_of("hud", "top_right", vec![canvas]);
+    frame.huds_unlocked = true;
+    h.ui.windows.plugins.frame = frame;
+    h.frame(&state);
+    h.frame(&state);
+    let name = pyreal_horizon::ui::layout::plugin_hud("test.looter", "hud");
+    let before = outline(&h, &name).expect("the plugin's HUD is drawn");
+    let minimap = outline(&h, "minimap").expect("the minimap is drawn");
+    let at = (before.x.max(minimap.x) + 4.0, before.y.max(minimap.y) + 4.0);
+    assert!(before.contains(at.0, at.1) && minimap.contains(at.0, at.1));
+    h.move_to(at.0, at.1);
+    h.frame(&state);
+    assert!(h.ui.pointer_over_ui);
+    drag(&mut h, &state, at, (at.0 - 300.0, at.1 + 200.0));
+    let after = outline(&h, &name).expect("the plugin's HUD is drawn");
+    assert_eq!((after.x - before.x, after.y - before.y), (-300.0, 200.0));
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }

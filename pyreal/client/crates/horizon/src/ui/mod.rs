@@ -1134,11 +1134,16 @@ impl HorizonUi {
                 ctx.input.occluders.extend(self.hud.log.menu_rect());
                 ctx.input.occluders.extend(self.hud.log.suggested_rect());
                 ctx.input.occluders.extend(self.hud.layout.top.cover());
-                // An open plugin choice's list is over it too. A plugin's HUD is not: the HUD's
+                // An open plugin choice's list is over it too. A plugin's locked HUD is not: the HUD's
                 // own elements and controls take the pointer under one.
                 ctx.input
                     .occluders
                     .extend(self.windows.plugins.ui.choice_rect(&p));
+                // Unlocked, the plugins' HUDs as last drawn are over the HUD's own elements too: a
+                // press there takes hold of one to move it.
+                ctx.input
+                    .occluders
+                    .extend(self.windows.plugins.unlocked_at.iter().copied());
                 // The plugins' labels in the world and Sense's marks, under the whole HUD.
                 self.windows.plugins.labels(&mut p);
                 self.hud

@@ -3016,3 +3016,65 @@ fn another_client_s_module_goes_back_as_it_came_apart_from_the_player_s_own_chan
     assert_eq!(back.option_flags & f::DESIRED_COMPS, 0);
     assert_eq!(back.generic_qualities, expected.generic_qualities);
 }
+
+#[test]
+fn a_wanted_mana_stone_count_is_kept_by_the_game_and_never_sent() {
+    let mut game = pyreal_client_model::World::new();
+    let mut inter = Interaction::new();
+    let wants = [(2435, 5), (691, 5001), (9060, 2), (9060, 0)];
+    inter.queue(
+        vec![],
+        wants
+            .map(|(wcid, level)| UiRequest::SetManaStoneWanted { wcid, level })
+            .to_vec(),
+    );
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert!(inter.take_pending_requests().is_empty());
+    let kept: Vec<_> = game.player_system.mana_stones_wanted().iter().collect();
+    assert_eq!(kept, [(&2435, &5)]);
+}
+
+/// A plugin's or RynthSuite's wield of a ring or bracelet with one side taken goes on the free
+/// one, as the client's own double-click does, instead of taking the worn one off.
+#[test]
+fn a_plugins_wield_of_a_second_ring_or_bracelet_goes_on_the_free_side() {
+    use pyreal_client_contract::view::InventoryIntent;
+    use pyreal_client_model::weenie::Weenie;
+    use pyreal_rules::slots::loc;
+    const PLAYER: ObjectId = ObjectId(0x5000_0001);
+    const ITEM: ObjectId = ObjectId(0x8000_0010);
+    let rings = (loc::FINGER_WEAR_RIGHT, loc::FINGER_WEAR_LEFT);
+    let wrists = (loc::WRIST_WEAR_RIGHT, loc::WRIST_WEAR_LEFT);
+    for (worn, free) in [rings, (rings.1, rings.0), wrists, (wrists.1, wrists.0)] {
+        // `wear_armor` is false for RynthSuite's wields.
+        for wear_armor in [true, false] {
+            let mut game = pyreal_client_model::World::new();
+            game.player = Some(PLAYER);
+            game.tables.weenies.insert(PLAYER, Weenie::new(PLAYER));
+            game.tables.inventories.insert(
+                PLAYER,
+                pyreal_client_model::objects::ObjectInventory::new(PLAYER),
+            );
+            let mut item = Weenie::new(ITEM);
+            item.pwd.name = "Ring".to_owned();
+            item.pwd.container_id = Some(PLAYER);
+            item.pwd.valid_locations = Some(worn | free);
+            game.tables.weenies.insert(ITEM, item);
+            game.inventory_mask = worn;
+            let mut inter = Interaction::new();
+            inter.queue_on_behalf(vec![UiRequest::Inventory(InventoryIntent::Wield {
+                item: ITEM,
+                wear_armor,
+            })]);
+            inter.run_ui_requests(&mut game, true, ServerTime(1.0));
+            assert!(
+                inter.pending_requests().iter().any(|r| matches!(
+                    r,
+                    Request::GetAndWieldItem(m) if m.item == ITEM && m.slot == free
+                )),
+                "worn {worn:#x}, wear_armor {wear_armor}: it goes on {free:#x}: {:?}",
+                inter.pending_requests()
+            );
+        }
+    }
+}
