@@ -776,13 +776,11 @@ struct ScanKey {
     cell: Option<pyreal_primitives::CellId>,
     /// The listener position, truncated toward zero as retail truncates it.
     pos: [i32; 3],
-    /// The ambient scan's outdoors gate, as `terrain_neighbourhood` computes it.
+    /// The ambient scan's outdoors gate, as `terrain_neighbourhood` computes it
+    /// (`WorldState::hears_the_land`).
     ///
-    /// **Not implied by [`Self::cell`]**, and the two really are read from different objects:
-    /// `cell` is `WorldScene::viewer_cell_id`, the body's position-cell id. This flag instead
-    /// comes from `WorldScene::viewer_cell().is_none()`, the camera cell determined by
-    /// its swept sphere. A camera that steps through a
-    /// doorway while the body stands still moves this and not that.
+    /// **Not implied by [`Self::cell`]**: it reads whether that room sees outside, which is not
+    /// known until the room is loaded, so it can change while the cell stays the same.
     outdoors: bool,
     /// The cells the scan ran over. **The deviation.** See this type's own note.
     cells: Vec<pyreal_audio::TerrainCell>,
@@ -1845,13 +1843,10 @@ mod tests {
 
     // The ambient scan's outdoors gate is carried inside the neighbourhood rather
     // than beside it, so it is asserted separately -- and it is a genuinely **independent** input,
-    // not a restatement of the cell the key already carries. The two are read from different
-    // objects: the key's cell is `WorldScene::viewer_cell_id`, the **body's**
-    // position-cell id; `outdoors` is
-    // `WorldScene::viewer_cell().is_none()`, the **camera's** cell off `update_viewer`'s
-    // swept sphere. A camera that steps through a doorway while the body stands still flips one and
-    // not the other, and the 3x3 cells do not move either -- they are a function of the viewer
-    // *block*. So all three arms below hold the cells and the position identical and change only
+    // not a restatement of the cell the key already carries: it reads whether that room sees
+    // outside, which is not known until the room is loaded, so it can change while the cell stays
+    // the same (`WorldState::hears_the_land`). The 3x3 cells do not move either -- they are a
+    // function of the viewer *block*. So all three arms below hold the cells and the position identical and change only
     // the gate, which is what makes this an assertion about the gate.
     //
     // (Its first version passed `cells: Vec::new()` on the indoor side, so the neighbourhood

@@ -60,6 +60,8 @@ struct Scene {
     walls: Vec<((f64, f64), (f64, f64))>,
     /// Walls a leap carries the body over.
     low: Vec<((f64, f64), (f64, f64))>,
+    /// Edges the floor falls away at.
+    ledges: Vec<((f64, f64), (f64, f64))>,
     jumps: u32,
     /// Leaps made with forward held, and the seconds left of the one under way.
     leaps_ahead: u32,
@@ -91,6 +93,11 @@ impl Places for Scene {
         Some(!walls.any(|&(c, d)| crosses(a, b, c, d)))
     }
 
+    fn ledge(&self, from: &Position, to: &Position) -> Option<bool> {
+        let (a, b) = (xy(from), xy(to));
+        Some(self.ledges.iter().any(|&(c, d)| crosses(a, b, c, d)))
+    }
+
     fn sealed(&self, _cell: pyreal_primitives::CellId) -> Option<bool> {
         self.indoor.then_some(true)
     }
@@ -105,6 +112,7 @@ impl Scene {
             turning_to: None,
             walls,
             low: Vec::new(),
+            ledges: Vec::new(),
             jumps: 0,
             leaps_ahead: 0,
             leaping: 0.0,
@@ -307,6 +315,7 @@ fn walk_set(
                         id: *id,
                         reason: "no_route".into(),
                         stats: TripStats::default(),
+                        creature: None,
                     },
                 });
             }
@@ -401,6 +410,33 @@ fn a_stuck_walk_leaps_ahead_at_no_portal_and_no_trap() {
             true,
         );
         assert_eq!((scene.jumps, scene.leaps_ahead), (1, 0), "trap: {trap}");
+    }
+}
+
+/// With a ledge where the jump ahead would carry it, a walk that takes no drops jumps straight up.
+/// Any other walk leaps ahead.
+#[test]
+fn a_stuck_walk_that_takes_no_drops_leaps_off_no_ledge() {
+    for no_drops in [true, false] {
+        let mut scene = Scene::new(vec![((-40.0, 5.0), (40.0, 5.0))]);
+        scene.ledges = vec![((-40.0, 9.0), (40.0, 9.0))];
+        walk_set(
+            &mut scene,
+            &mut Nav::default(),
+            (0.0, 20.0),
+            Vec::new(),
+            60.0,
+            Travel::Ask,
+            false,
+            false,
+            |nav| {
+                if no_drops {
+                    nav.keep_off_drops();
+                }
+            },
+        );
+        let ahead = u32::from(!no_drops);
+        assert_eq!((scene.jumps, scene.leaps_ahead), (1, ahead), "{no_drops}");
     }
 }
 

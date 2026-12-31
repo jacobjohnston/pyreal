@@ -188,7 +188,12 @@ impl<S: Shell> App<S> {
         // "checked before the batch so a run with no traffic still ends" -- is once-a-frame
         // work, not per-event work. Running the whole call per session event would silently make
         // all four conditional on this frame having had traffic.
-        // CD-044: this frame's share of what the patch stream brought goes in as its `0xF7E2`s.
+        // CD-044: this frame's share of what the patch stream brought goes in as its `0xF7E2`s, behind the
+        // manifest where the stream brings that too.
+        let manifest = self.streamed_manifest();
+        if !manifest.is_empty() {
+            self.process_logon_event_queue(shell, manifest);
+        }
         self.apply_bulk_records();
         // And of the records that came as `0xF7E2`s.
         self.apply_waiting_records();

@@ -130,15 +130,15 @@ pub fn is_public_address(ip: std::net::IpAddr) -> bool {
                 || b0 >= 240)
         }
         IpAddr::V6(a) => {
-            if let Some(v4) = a.to_ipv4_mapped() {
-                return is_public_address(IpAddr::V4(v4));
-            }
             let s = a.segments();
-            // An IPv4 address carried in an IPv6 one, which a gateway unwraps: 64:ff9b::/96 (NAT64),
-            // 2002::/16 (6to4) and ::/96 (compatible).
+            // An IPv4 address carried in an IPv6 one: ::ffff:0:0/96 (mapped), and those a gateway
+            // unwraps, 64:ff9b::/96 (NAT64), 2002::/16 (6to4), ::/96 (compatible) and
+            // ::ffff:0:0:0/96 (translated).
             let low = (u32::from(s[6]) << 16) | u32::from(s[7]);
             let carried = match s {
-                [0x64, 0xff9b, 0, 0, 0, 0, ..] | [0, 0, 0, 0, 0, 0, ..] => Some(low),
+                [0x64, 0xff9b, 0, 0, 0, 0, ..]
+                | [0, 0, 0, 0, 0, 0 | 0xffff, ..]
+                | [0, 0, 0, 0, 0xffff, 0, ..] => Some(low),
                 [0x2002, hi, lo, ..] => Some((u32::from(hi) << 16) | u32::from(lo)),
                 _ => None,
             };
@@ -151,18 +151,32 @@ pub fn is_public_address(ip: std::net::IpAddr) -> bool {
                 // 64:ff9b:1::/48 (a network's own NAT64), fec0::/10 (site-local), fc00::/7 (unique
                 // local), fe80::/10 (link-local), 2001:db8::/32 (documentation).
                 || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1)
-                || (s[0] & 0xffc0) == 0xfec0
                 || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xff80) == 0xfe80
                 || (s[0] == 0x2001 && s[1] == 0x0db8))
         }
     }
 }
 
+/// The headers the client writes itself, which a plugin may not set: they say where a request
+/// ends, so that a second one could follow inside it. A browser keeps the same ones to itself.
+/// (`Host` may name the URL's own server alone.)
+const OWN_HEADERS: [&str; 8] = [
+    "connection",
+    "content-length",
+    "expect",
+    "keep-alive",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
 /// Read a request from a plugin's table.
 ///
 /// # Errors
-/// No URL, a method other than GET, POST, PUT or DELETE, or headers that are not strings.
+/// No URL, a method other than GET, POST, PUT or DELETE, headers that are not strings, or a header
+/// the client writes itself.
 pub fn request_of(v: &Value) -> Result<(HttpRequest, bool), CallError> {
     let bad = |m: &str| CallError::BadArgs(m.to_owned());
     for k in v.as_map().into_iter().flatten().map(|(k, _)| k) {
@@ -195,6 +209,14 @@ pub fn request_of(v: &Value) -> Result<(HttpRequest, bool), CallError> {
             return Err(bad(
                 "net.fetch: The Host header does not match the server in the URL",
             ));
+        }
+        if OWN_HEADERS
+            .iter()
+            .any(|own| k.trim().eq_ignore_ascii_case(own))
+        {
+            return Err(CallError::BadArgs(format!(
+                "net.fetch writes the {k} header itself"
+            )));
         }
         headers.push((k.clone(), h.to_owned()));
     }
@@ -264,6 +286,30 @@ mod tests {
         }
     }
 
+    /// Behaviour: plugins.net.requests-reach-only-the-listed-domains-over-https
+    #[test]
+    fn a_request_cannot_name_another_site_or_its_own_length_in_its_headers() {
+        let with = |name: &str| {
+            request_of(
+                &Value::map()
+                    .with("url", "https://example.org/")
+                    .with("headers", Value::map().with(name, "other.example.org")),
+            )
+        };
+        for own in [
+            "Host",
+            "host",
+            "HOST",
+            "Content-Length",
+            "Transfer-Encoding",
+        ] {
+            assert!(with(own).is_err(), "{own} was taken");
+        }
+        let (request, _) = with("X-Forwarded-Host").expect("a header of the plugin's own");
+        assert_eq!(request.headers.len(), 1);
+    }
+
+    /// Behaviour: plugins.net.requests-reach-only-the-listed-domains-over-https
     #[test]
     fn only_addresses_on_the_public_internet_are_reached() {
         for private in [
@@ -286,6 +332,8 @@ mod tests {
             "64:ff9b:1::101:101",
             "2002:c0a8:101::1",
             "::127.0.0.1",
+            "::ffff:0:192.168.1.1",
+            "2002:7f00:1::",
             "fec0::1",
         ] {
             assert!(
@@ -298,6 +346,7 @@ mod tests {
             "1.1.1.1",
             "2606:4700:4700::1111",
             "64:ff9b::101:101",
+            "2002:101:101::1",
         ] {
             assert!(is_public_address(public.parse().unwrap()), "{public}");
         }

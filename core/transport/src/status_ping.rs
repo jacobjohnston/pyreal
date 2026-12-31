@@ -29,9 +29,16 @@ pub const HEADER_LEN: usize = 20;
 /// The version of the request and token forms this module speaks.
 pub const VERSION: u8 = 1;
 
-/// The version of the status reply's layout. A later version only appends fields: version 2
-/// appends the world's policy ([`StatusReply::policy`]).
-pub const REPLY_FORMAT_VERSION: u8 = 2;
+/// The version of the status reply's layout. A later version only appends fields: version 2 added
+/// the month the world plays ([`StatusReply::month`]), version 3 the world's policy
+/// ([`StatusReply::policy`]).
+pub const REPLY_FORMAT_VERSION: u8 = 3;
+
+/// The first layout that carries the month.
+const MONTH_FROM: u8 = 2;
+
+/// The first layout that carries the policy.
+const POLICY_FROM: u8 = 3;
 
 /// A token: the window it was issued in, and the server's code for it.
 pub const TOKEN_LEN: usize = 4 + TOKEN_MAC_LEN;
@@ -51,7 +58,8 @@ pub const MAX_REPLY_LEN: usize = 1200;
 /// The most bytes of each string in the status reply. A longer one is cut at a character boundary.
 pub const MAX_STRING_LEN: usize = 64;
 
-/// The most bytes of the world's policy in the status reply. A longer document is not sent (a
+/// The most bytes of the world's policy in the status reply, less where the other fields leave less
+/// room under [`MAX_REPLY_LEN`]. A longer document is not sent (a
 /// policy cut short is no policy): the world publishes it at an `https://` URL and sends that.
 pub const MAX_POLICY_LEN: usize = 640;
 
@@ -221,6 +229,17 @@ impl WorldState {
     }
 }
 
+/// The month of the game a world plays.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Month {
+    /// Its layer's id in the world's repository: `2002-11-the-iron-coast`, or `base` for the first.
+    pub id: String,
+    /// What a person calls it: `The Iron Coast`.
+    pub title: String,
+    /// The day it began, `YYYY-MM-DD`.
+    pub date: String,
+}
+
 /// A world's live status: what the answer to an ask carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusReply {
@@ -240,9 +259,11 @@ pub struct StatusReply {
     pub software_version: String,
     /// The world's name.
     pub world_name: String,
+    /// The month the world plays; `None` when it names none, as a server of layout 1 never does.
+    pub month: Option<Month>,
     /// The world's policy for plugins and the client's own features (`docs/plugins/policy.md`):
     /// the document, or the `https://` URL it is published at. Empty when the world publishes
-    /// none, and in a version 1 reply.
+    /// none, and in a reply before version 3.
     pub policy: String,
 }
 
@@ -297,7 +318,8 @@ impl Reader<'_> {
 
 impl StatusReply {
     /// The datagram. Strings are cut to [`MAX_STRING_LEN`] bytes and the bitfield to 255, so it
-    /// is always under [`MAX_REPLY_LEN`].
+    /// is always under [`MAX_REPLY_LEN`]. A month whose id is longer than a string holds isn't
+    /// sent: cut, the id would name another layer or none.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = header(Kind::Status, self.format_version);
@@ -311,8 +333,16 @@ impl StatusReply {
         put_str(&mut out, &self.software);
         put_str(&mut out, &self.software_version);
         put_str(&mut out, &self.world_name);
-        if self.format_version >= 2 {
-            let policy = if self.policy.len() <= MAX_POLICY_LEN {
+        if self.format_version >= MONTH_FROM {
+            let month = self.month.clone().filter(|m| m.id.len() <= MAX_STRING_LEN);
+            let Month { id, title, date } = month.unwrap_or_default();
+            for s in [id, title, date] {
+                put_str(&mut out, &s);
+            }
+        }
+        if self.format_version >= POLICY_FROM {
+            let room = MAX_REPLY_LEN.saturating_sub(out.len() + 2);
+            let policy = if self.policy.len() <= MAX_POLICY_LEN.min(room) {
                 self.policy.as_bytes()
             } else {
                 &[]
@@ -343,8 +373,13 @@ impl StatusReply {
             software: r.string()?,
             software_version: r.string()?,
             world_name: r.string()?,
-            // A version 1 reply ends here.
-            policy: if format_version >= 2 {
+            month: if format_version < MONTH_FROM {
+                None
+            } else {
+                let (id, title, date) = (r.string()?, r.string()?, r.string()?);
+                (!id.is_empty()).then_some(Month { id, title, date })
+            },
+            policy: if format_version >= POLICY_FROM {
                 r.long_string()?
             } else {
                 String::new()
@@ -368,6 +403,11 @@ mod tests {
             software: s.to_owned(),
             software_version: s.to_owned(),
             world_name: s.to_owned(),
+            month: Some(Month {
+                id: "2002-11-the-iron-coast".into(),
+                title: s.to_owned(),
+                date: "2002-11-12".into(),
+            }),
             policy: String::new(),
         }
     }
@@ -427,6 +467,10 @@ mod tests {
     fn the_status_reply_stays_under_its_limit_at_every_cap() {
         let long = "\u{00e9}".repeat(200);
         let mut r = reply(&long);
+        if let Some(m) = r.month.as_mut() {
+            m.id = "a".repeat(MAX_STRING_LEN);
+            m.date.clone_from(&long);
+        }
         r.era_features = vec![0xff; 1000];
         r.players = u16::MAX;
         let bytes = r.encode();
@@ -435,6 +479,32 @@ mod tests {
         assert!(back.world_name.len() <= MAX_STRING_LEN);
         assert!(long.starts_with(&back.world_name), "cut at a character");
         assert_eq!(back.era_features.len(), 255);
+        let month = back.month.expect("the month");
+        assert_eq!(month.id.len(), MAX_STRING_LEN);
+        assert_eq!(month.title, back.world_name, "cut the same");
+
+        // An id that doesn't fit is not sent cut: it would name another layer.
+        if let Some(m) = r.month.as_mut() {
+            m.id.push('a');
+        }
+        let back = StatusReply::parse(&r.encode()).expect("reads");
+        assert_eq!(back.month, None);
+    }
+
+    /// A Dereth server's reply of layout 2 ends at the month, whether it names one or not.
+    #[test]
+    fn a_version_2_reply_reads_with_its_month_and_no_policy() {
+        let two = StatusReply {
+            format_version: 2,
+            ..reply("Eulmore")
+        };
+        let bytes = two.encode();
+        assert!(bytes.ends_with(b"\x0a2002-11-12"));
+        assert_eq!(StatusReply::parse(&bytes), Some(two.clone()));
+        let none = StatusReply { month: None, ..two };
+        let bytes = none.encode();
+        assert!(bytes.ends_with(b"\x07Eulmore\0\0\0"));
+        assert_eq!(StatusReply::parse(&bytes), Some(none));
     }
 
     #[test]
@@ -455,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_2_reply_carries_the_worlds_policy_and_a_version_1_reply_reads_without_one() {
+    fn a_version_3_reply_carries_the_worlds_policy_and_a_version_1_reply_reads_without_one() {
         let mut r = reply("eor");
         r.policy = "policy_version = 1\n[features]\nsense = \"deny\"\n".to_owned();
         let back = StatusReply::parse(&r.encode()).expect("reads");
@@ -477,17 +547,25 @@ mod tests {
         // The longest reply, every field full, stays under the limit.
         let mut full = reply(&"w".repeat(MAX_STRING_LEN));
         full.era_features = vec![0xff; 255];
+        full.month = Some(Month {
+            id: "m".repeat(MAX_STRING_LEN),
+            title: "m".repeat(MAX_STRING_LEN),
+            date: "m".repeat(MAX_STRING_LEN),
+        });
         full.policy = "p".repeat(MAX_POLICY_LEN);
-        assert!(
-            full.encode().len() <= MAX_REPLY_LEN,
-            "{}",
-            full.encode().len()
-        );
+        let bytes = full.encode();
+        assert!(bytes.len() <= MAX_REPLY_LEN, "{}", bytes.len());
+        // The other fields leave no room for this policy: it is not sent, and they are.
+        let back = StatusReply::parse(&bytes).expect("reads");
+        assert_eq!((back.policy.as_str(), &back.month), ("", &full.month));
+        full.policy = "p".repeat(MAX_POLICY_LEN / 2);
+        assert_eq!(StatusReply::parse(&full.encode()).as_ref(), Some(&full));
 
         let mut old = reply("eor");
         old.format_version = 1;
         old.policy = "ignored by version 1".to_owned();
         let back = StatusReply::parse(&old.encode()).unwrap();
         assert_eq!((back.format_version, back.policy.as_str()), (1, ""));
+        assert_eq!(back.month, None);
     }
 }

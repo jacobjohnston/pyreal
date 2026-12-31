@@ -54,6 +54,9 @@ pub struct AppraisalView {
     pub loot_grades: LootGrades,
     /// The world words an item's requirements as they read at Launch.
     pub launch_wording: bool,
+    /// The world has no nether damage (before November 2010), so its armor names no protection
+    /// against it.
+    pub no_nether: bool,
     /// The item's type bits.
     pub obj_type: u32,
     /// Someone wields or wears the item.

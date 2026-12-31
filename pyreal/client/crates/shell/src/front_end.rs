@@ -300,6 +300,14 @@ impl<H: Host> ClientShell<H> {
         tracing::info!("the Horizon interface is shown");
     }
 
+    /// Say in the chat that a key the player or a plugin changed could not be saved, once.
+    fn tell_of_unsaved_keys(&mut self, cx: &mut Cx<'_, H>) {
+        let input = self.shared.input.as_mut();
+        if let Some(text) = input.and_then(crate::input::InputShell::take_unsaved_keys_notice) {
+            cx.add_scroll_line(&text, pyreal_client_model::chat::text_type::SYSTEM);
+        }
+    }
+
     /// The interface's share of the input manager's actions this frame: its own keys and the mouse
     /// actions over the world; the rest go on to the game. Then where the objects whose names it
     /// shows are on screen, for its frame.
@@ -794,6 +802,7 @@ impl<H: Host> Shell for ClientShell<H> {
     }
 
     fn compose_ui(&mut self, cx: &mut Cx<'_, H>) {
+        self.tell_of_unsaved_keys(cx);
         if let Some(ui) = self.horizon.ui.as_mut() {
             horizon::compose(ui, cx);
             let strips = ui.compose_script_strips(cx);

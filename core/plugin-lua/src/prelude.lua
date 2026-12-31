@@ -404,14 +404,15 @@ end
 
 -- End promise `p`: completed with `value`, or failed with `value` as its reason; `call(f, arg)`
 -- runs each callback.
-local function settle(p, ok, value, call, door)
+local function settle(p, ok, value, call, door, creature)
 	if ok then
 		p.state, p.value = "completed", value
 		if p.transform ~= nil then
 			p.value = p.transform(p.value)
 		end
 	else
-		p.state, p.reason, p.door = "failed", value, door
+		p.state, p.reason = "failed", value
+		p.door, p.creature = door, creature
 	end
 	for _, cb in ipairs(p.callbacks) do
 		local f = cb[1]
@@ -7913,7 +7914,7 @@ local function dispatch(name, data)
 			if name == "action.completed" then
 				settle(p, true, data.value, call)
 			else
-				settle(p, false, data.reason, call, data.door)
+				settle(p, false, data.reason, call, data.door, data.creature)
 			end
 		end
 	end

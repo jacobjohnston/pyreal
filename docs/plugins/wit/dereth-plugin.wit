@@ -933,6 +933,12 @@ interface events {
         value: value,
     }
 
+    record action-failed-creature {
+        /// the creature
+        object: s64,
+        name: string,
+    }
+
     /// `action.failed`
     record action-failed {
         id: s64,
@@ -941,6 +947,8 @@ interface events {
         reason: string,
         /// for a journey a shut door stopped
         door: option<door>,
+        /// for a journey a creature stopped (nav)
+        creature: option<action-failed-creature>,
     }
 
     /// `nav.point_reached`: a move along of this plugin's reached one of its points (nav)

@@ -101,8 +101,6 @@ impl WorldState {
             always_daylight: false,
             // The day's own until the player asks for another.
             weather: crate::weather::Weather::Auto,
-            // A new salt each session, so which rainy days storm differs from one to the next.
-            storm_seed: crate::weather::session_seed(),
             weather_sound: pyreal_audio::WeatherSound::default(),
             // The sky's own until the player asks for others.
             clouds: crate::clouds::Clouds::default(),
@@ -1003,6 +1001,10 @@ impl BlockResidency {
     pub fn register(&mut self, ws: &mut WorldState, store: &RetailDatStore, cfg: &SceneConfig) {
         init_cell_statics(ws, store, cfg, self.statics_mut());
         init_cell_restrictions(ws, self.statics_mut());
+        // What stood in the world already and reaches into the blocks built.
+        if let Some(c) = ws.character.as_mut() {
+            c.world.register_in_cells_come_in();
+        }
     }
 
     fn build(
@@ -1098,12 +1100,12 @@ impl BlockResidency {
     /// Each block meshed at full detail contributes its 8×8 terrain cells, each its south-west
     /// corner vertex (in the drawn space, relative to the viewer's block) and its terrain word. A
     /// block meshed coarser has no per-cell terrain and the client would not have walked it
-    /// either. The scan runs only while the viewer stands outdoors.
+    /// either. The scan runs only where the land is heard ([`WorldState::hears_the_land`]).
     #[must_use]
     pub fn terrain_neighbourhood(&self, ws: &WorldState) -> pyreal_audio::TerrainNeighbourhood {
         use crate::world_stream::SlotMesh;
         use pyreal_audio::{TerrainCell, TerrainNeighbourhood};
-        let outdoors = ws.viewer_cell().is_none();
+        let outdoors = ws.hears_the_land();
         let Some(viewer) = ws.streamer.window.viewer_block() else {
             return TerrainNeighbourhood {
                 outdoors,

@@ -83,6 +83,7 @@ mod autotrade;
 pyreal_testkit::scenarios! {
     scenario_a_click_loots_a_corpse_one_awaited_request_at_a_time => a_click_loots_a_corpse_one_awaited_request_at_a_time ["plugins.actions.a-click-loots-a-corpse-one-awaited-request-at-a-time"],
     scenario_a_trade_and_a_salvage_end_at_the_servers_word => a_trade_and_a_salvage_end_at_the_servers_word ["plugins.actions.a-trade-and-a-salvage-end-at-the-servers-word"],
+    scenario_a_teleport_notice_leaves_a_use_to_its_own_answer => a_teleport_notice_leaves_a_use_to_its_own_answer ["plugins.actions.a-teleport-notice-leaves-a-use-to-its-own-answer"],
     scenario_a_refusal_of_something_the_character_said_settles_no_action => a_refusal_of_something_the_character_said_settles_no_action ["plugins.actions.a-refusal-of-something-the-character-said-settles-no-action"],
     scenario_a_refusal_of_the_action_itself_fails_it_with_its_reason => a_refusal_of_the_action_itself_fails_it_with_its_reason ["plugins.actions.a-refusal-of-the-action-itself-fails-it-with-its-reason"],
     scenario_a_friend_add_of_a_name_no_character_has_fails_with_the_servers_words => a_friend_add_of_a_name_no_character_has_fails_with_the_servers_words ["plugins.actions.a-friend-add-of-a-name-no-character-has-fails-with-the-servers-words"],
@@ -136,6 +137,7 @@ pyreal_testkit::scenarios! {
     scenario_a_vtank_route_is_walked_point_by_point => a_vtank_route_is_walked_point_by_point ["plugins.nav.a-vtank-route-is-walked-point-by-point"],
     scenario_a_journey_reaches_a_dungeon_through_the_portal_that_leads_there => a_journey_reaches_a_dungeon_through_the_portal_that_leads_there ["plugins.nav.a-journey-reaches-a-dungeon-through-the-portal-that-leads-there"],
     scenario_a_refused_portal_is_learned_and_the_journey_planned_again => a_refused_portal_is_learned_and_the_journey_planned_again ["plugins.nav.a-refused-portal-is-learned-and-the-journey-planned-again"],
+    scenario_a_journey_a_creature_stops_says_which_creature => a_journey_a_creature_stops_says_which_creature ["plugins.nav.a-journey-creatures-stop-says-which-and-does-not-go-back-and-forth"],
     scenario_a_plan_answers_the_journey_without_moving => a_plan_answers_the_journey_without_moving ["plugins.nav.a-plan-answers-the-journey-without-moving"],
     scenario_a_walking_route_goes_round_walls_and_through_doors_and_a_line_of_sight_stops_at_them => a_walking_route_goes_round_walls_and_through_doors_and_a_line_of_sight_stops_at_them ["plugins.nav.a-walking-route-goes-round-walls-and-through-doors-and-a-line-of-sight-stops-at-them"],
     scenario_a_journey_needs_its_domain_and_ends_when_stopped_or_interrupted => a_journey_needs_its_domain_and_ends_when_stopped_or_interrupted ["plugins.nav.a-journey-needs-its-domain-and-ends-when-stopped-or-interrupted"],
@@ -412,6 +414,62 @@ fn a_trade_and_a_salvage_end_at_the_servers_word() {
     );
 }
 
+/// A teleport notice can arrive before the answer to the use that opened a portal.
+/// The notice also arrives when a character simply walks through a portal.
+fn a_teleport_notice_leaves_a_use_to_its_own_answer() {
+    use pyreal_protocol::comms::CommunicationWeenieError;
+    use pyreal_rules::weenie::item_type;
+    use pyreal_testkit::plugins::{ui_event, ScriptedObject};
+    const PORTAL: u32 = 0x8000_0D05;
+    let mut run = PluginRun::new();
+    let main = format!(
+        r#"
+commands.add("go", "", function()
+    task.spawn(function() print("go", pawait(act.use({PORTAL}))) end)
+end)
+"#
+    );
+    run.load(Package {
+        origin: "portal".into(),
+        files: [
+            (
+                "plugin.toml".to_owned(),
+                b"id = \"test.portal\"\nname = \"Portal\"\nversion = \"1.0.0\"\napi = \"0.7\"\n\n[permissions]\n\"act.interactive\" = \"Use the portal.\"\n"
+                    .to_vec(),
+            ),
+            ("main.lua".to_owned(), main.into_bytes()),
+        ]
+        .into(),
+    });
+    run.scripted_world(
+        "Tester",
+        vec![ScriptedObject {
+            id: PORTAL,
+            name: "Gateway".to_owned(),
+            obj_type: item_type::PORTAL,
+            place: Some((42.2, 33.80001)),
+            ..ScriptedObject::default()
+        }],
+    );
+    run.advance(0.5);
+    let notice = |error_type| ui_event(&CommunicationWeenieError { error_type });
+    for too_soon in [false, true] {
+        run.type_line("/go");
+        run.advance(1.0 / 30.0);
+        if too_soon {
+            run.server_says(&[notice(0x003C), notice(0x04A7)]);
+        } else {
+            run.server_says(&[notice(0x003C)]);
+        }
+        run.advance(2.0);
+    }
+    assert_eq!(
+        run.console("test.portal"),
+        ["go\ttrue\tnil", "go\tfalse\trefused (0x04A7)"]
+    );
+    note_asserted("plugins.actions.a-teleport-notice-leaves-a-use-to-its-own-answer");
+}
+
 /// An action's promise settles on the answer to that action. After a vendor's window closes, the
 /// server refuses a tell the character sent (the one told is not there: a vendor answered by
 /// tell) while a use, a buy and a give are each waiting for their own answer: the refusal is the
@@ -539,6 +597,41 @@ commands.add("give", "", function() act_on("give", items.give({GIFT}, {FRIEND}))
             .to_vec()
     );
     note_asserted("plugins.actions.a-refusal-of-something-the-character-said-settles-no-action");
+}
+
+/// A plugin's `quests.refresh_flags` asks a server that lists quests with `@questlog` for that
+/// alone, and any other for `@myquests` and the line that bounds its answer.
+#[test]
+fn the_quest_flags_are_asked_for_with_the_server_s_own_command() {
+    let manifest = "id = \"test.flags\"\nname = \"Flags\"\nversion = \"0.1.0\"\napi = \"0.10\"\n\
+                    [capabilities]\nrequired = [\"quests.flags\"]\n";
+    let main = "commands.add(\"flags\", \"ask\", function() quests.refresh_flags() end)\n";
+    for (quest_log, asked) in [
+        (false, vec!["@myquests", "@quests-end"]),
+        (true, vec!["@questlog"]),
+    ] {
+        let mut run = PluginRun::new();
+        run.load(Package {
+            origin: "flags".into(),
+            files: [("plugin.toml", manifest), ("main.lua", main)]
+                .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+                .into(),
+        });
+        run.scripted_world("Tester", Vec::new());
+        run.world_mut().journal.set_quest_log(quest_log);
+        run.advance(0.5);
+        run.type_line("/flags");
+        run.advance(0.5);
+        let sent: Vec<String> = run
+            .sent()
+            .into_iter()
+            .filter(|l| l.contains("quest"))
+            .collect();
+        assert_eq!(sent.len(), asked.len(), "{sent:?}");
+        for (line, command) in sent.iter().zip(asked) {
+            assert!(line.contains(command), "{line}");
+        }
+    }
 }
 
 /// A friend add of a name no character has fails with the server's own words: as the game's own
@@ -1157,6 +1250,11 @@ fn a_journey_reaches_a_dungeon_through_the_portal_that_leads_there() {
 fn a_refused_portal_is_learned_and_the_journey_planned_again() {
     assert_case("nav", "journey-refused");
     note_asserted("plugins.nav.a-refused-portal-is-learned-and-the-journey-planned-again");
+}
+
+fn a_journey_a_creature_stops_says_which_creature() {
+    assert_case("nav", "journey-creature");
+    note_asserted("plugins.nav.a-journey-creatures-stop-says-which-and-does-not-go-back-and-forth");
 }
 
 fn a_plan_answers_the_journey_without_moving() {

@@ -104,9 +104,9 @@ starting another fails the one running with `replaced`.
 | `nav.move_along(points [, { range, on_point }])` | having come within `range` meters on the ground (default 2) of each point in turn; answers `{ points, distance }` (how many, and how far from the last) | `stuck` (no nearer the next point for 6 s), `door_shut: …` (as a journey's: see below), `no_position`, `interrupted`, `stopped`, `replaced` |
 | `nav.follow(object, range)` | never: it keeps within about `range` (default 3) of the object, as [following](#following) says | `lost` (the object out of sight for 3 s), `interrupted`, `stopped`, `replaced` |
 | `nav.face(heading [, { at_once }])` | facing within 5° of the heading; with `at_once`, the frame it is asked, the heading set exactly | `timeout` (3 s), `interrupted`, `stopped`, `replaced` |
-| `nav.jump{ ms, heading, walk, direction }` | a frame after the leap; answers `{ held, heading }` (`held`: the milliseconds charged) | `timeout` (3 s to face the heading), `interrupted`, `stopped`, `replaced` |
+| `nav.jump{ ms, heading, walk, direction }` | a frame after the leap; answers `{ held, heading }` (`held`: the milliseconds charged) | `timeout` (3 s to face the heading), `hidden` (the character not shown for 30 s), `interrupted`, `stopped`, `replaced` |
 | `nav.sit()` | never: seated, in peace mode, until it ends (API 0.17, the `nav.sit` capability beside `nav.moveto`). `nav.stop(p)` stands the character up, as does a new movement, combat, or the player or the server moving it | `interrupted`, `in_combat`, `stopped`, `replaced` |
-| `nav.motion(kind, ms [, { walk }])` | once the control has been held `ms`, or with no `ms` once `nav.release(kind)` lets it go; answers `{ held }` | `interrupted`, `stopped`, `replaced` |
+| `nav.motion(kind, ms [, { walk }])` | once the control has been held `ms`, or with no `ms` once `nav.release(kind)` lets it go; answers `{ held }` | `hidden` (with `ms`: the character not shown for 30 s), `interrupted`, `stopped`, `replaced` |
 | `nav.autorun(on)` | at once | |
 
 **A turn at once** (`nav.face(heading, { at_once = true })`) sets the heading on the spot,
@@ -231,6 +231,10 @@ own movement under any interface, the way a player holds them:
   until they let it go; the plugin's
   `nav.face` meanwhile turns the character as it moves, and leaves the control held (any other
   movement of its own replaces the motion).
+- After a teleport the server keeps the character hidden until the client's portal
+  screen ends, which can be seconds after `session.portal_exit`, and it can't walk, turn or jump until
+  then. A `nav.jump`, or a `nav.motion` with `ms`, asked for meanwhile presses its controls once the
+  character is shown again, and fails with `hidden` if that takes more than 30 s.
 
 Whatever the host holds for a movement it lets go of when the movement ends, however it ends:
 finished, failed, replaced, stopped, interrupted by the player or the server, or the plugin's
@@ -294,7 +298,8 @@ nearest it that a walk does reach, within 3 meters of it, the distance most peop
 The promise completes on arrival with `{ distance, portals, recalls, replans, walked, seconds }` and
 fails `no_path` (nothing known reaches the target), `no_target`, `no_route` (a walk found no way),
 `door_shut` (a door on the way would not open, locked or blocked, and no walk goes round it: the
-last `door` leg names it), `only_by_drop: …` (only a drop the body would not land from unhurt, or
+last `door` leg names it), `blocked: <creature>` (a creature stands on every way the walk found, or on
+the only one: see [A creature in the way](#a-creature-in-the-way)), `only_by_drop: …` (only a drop the body would not land from unhurt, or
 within `max_fall_health_share`, leads on), `drop_blocked: …` (the body could not leave the ledge of
 a drop), `drop_failed: …`, `stuck`, `too_many_replans`, `teleported_too_recently` (the server
 kept refusing a portal as too soon after another; a journey waits out the server's 3.5 seconds
@@ -316,6 +321,15 @@ A journey's progress arrives as events, to the plugin whose journey it is:
   meters: a hop off a ledge, taken one way and only where nothing else reaches the target);
 - `nav.journey_learned` `{ id, kind, … }`: `portal` (`name`, `to`), `refusal` (`name`, `reason`) or
   `recall` (`recall`, `to`).
+
+### A creature in the way
+
+A journey goes round a creature standing on its way where another way is not much longer, and
+otherwise up to it, and past it where there is room. A way a creature stops the character on is left
+until the creature moves, so with one on each way both are tried and the journey ends. The failure
+says `blocked:` with the creature's name, and `p.creature` (also the `creature` of its
+`action.failed`) is `{ object, name }`: the creature that stopped the character last. A plugin that
+kills it, or waits for it to go, asks for the journey again.
 
 `nav.plan(target, opts)` answers the same journey without moving: a promise of `{ legs, seconds }`.
 `nav.journey()` reads the plugin's journey under way: `{ legs, leg, target, route, way, goal }`,

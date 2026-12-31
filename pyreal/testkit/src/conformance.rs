@@ -1285,6 +1285,7 @@ fn scripted_object(o: &Value, path: &Path) -> ScriptedObject {
             None => None,
         },
         opens: None,
+        blocks: o.get("blocks").as_bool() == Some(true),
         place: o
             .get("place")
             .get("ns")

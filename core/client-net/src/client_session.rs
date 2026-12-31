@@ -1256,11 +1256,15 @@ impl<T: Transport> Session<T> {
     /// list goes as several messages of [`pyreal_protocol::admin::DddBulkDecline::MOST`] each. It
     /// has no row in the master opcode table, so it is framed here rather than by
     /// [`outbound::build`].
-    pub fn send_ddd_bulk_decline(&mut self, pending: &[(u32, u32, u32)]) {
+    /// `manifest` is whether the client still lacks the manifest the stream was to bring, which the
+    /// first message says.
+    pub fn send_ddd_bulk_decline(&mut self, pending: &[(u32, u32, u32)], manifest: bool) {
         use pyreal_protocol::admin::DddBulkDecline;
+        let mut manifest = manifest;
         let mut send = |pending: &[(u32, u32, u32)]| {
             let decline = DddBulkDecline {
                 pending: pending.to_vec(),
+                manifest: std::mem::take(&mut manifest),
             };
             if let Ok(blob) = pyreal_protocol::write_blob(&decline) {
                 self.transmit(NetQueue::ClientCache, false, &blob);

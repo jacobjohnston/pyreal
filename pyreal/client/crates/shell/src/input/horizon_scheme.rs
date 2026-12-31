@@ -916,16 +916,33 @@ impl InputShell {
         self.horizon_active
     }
 
-    /// Write the key map in use to its file: the Horizon interface's to its own while it is in use,
-    /// the modern one's otherwise.
-    ///
-    /// # Errors
-    /// [`pyreal_input::InputError::Io`] if the file cannot be written.
-    pub fn save_active_keymap(&mut self) -> Result<bool, pyreal_input::InputError> {
-        if !self.horizon_active {
-            return self.save_keymap();
-        }
-        self.save_horizon_keymap()
+    /// Write the key map in use to its file, after a key of it was changed: the Horizon interface's
+    /// to its own while it is in use, the modern one's otherwise. When the file cannot be written
+    /// the change is kept for this run, and the player is owed a word
+    /// ([`Self::take_unsaved_keys_notice`]).
+    pub fn save_active_keymap(&mut self) {
+        let path = if self.horizon_active {
+            self.horizon.as_ref().and_then(|h| h.path.clone())
+        } else {
+            self.keymap_path.clone()
+        };
+        let Some(path) = path else {
+            return;
+        };
+        let saved = if super::keymap_files::read_only(&path) {
+            Ok(super::SaveKeymapAs::ReadOnly)
+        } else if self.horizon_active {
+            self.save_horizon_keymap()
+                .map(|_| super::SaveKeymapAs::Saved)
+        } else {
+            self.save_keymap().map(|_| super::SaveKeymapAs::Saved)
+        };
+        self.unsaved_keys.note(path, saved);
+    }
+
+    /// What to tell the player of a key map that could not be written, once.
+    pub fn take_unsaved_keys_notice(&mut self) -> Option<String> {
+        self.unsaved_keys.take()
     }
 
     /// Write the Horizon interface's key map to its file, when it has been read and the client keeps

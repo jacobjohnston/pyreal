@@ -2391,6 +2391,7 @@ impl GameView for HudView<'_> {
         let mut view = pyreal_client_contract::AppraisalView {
             loot_grades: pyreal_client_contract::LootGrades::default(),
             launch_wording: self.hud.era.era == pyreal_primitives::EraId::Launch,
+            no_nether: !self.era_features().void_magic,
             obj_type: w.map_or(0, |w| w.pwd.obj_type),
             // Something taken off keeps a zero wielder, which is nobody.
             wielded: w.is_some_and(|w| w.pwd.wielder_id.is_some_and(|x| x.0 != 0)),

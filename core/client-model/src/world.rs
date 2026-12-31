@@ -1577,9 +1577,10 @@ impl World {
         }
         // The object-being-deleted notice runs while the weenie lookup can still find this exact old
         // instance.
+        // Its contents list outlives it: an object the server sends again has the same things in it,
+        // and the server says so again only when asked to show them.
         self.tables.weenies.remove(id);
         self.tables.null_weenies.remove(id);
-        self.tables.inventories.remove(id);
         dispatch(self, Notice::ObjectDeleted(id));
     }
 

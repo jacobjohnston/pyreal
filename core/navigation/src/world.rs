@@ -405,6 +405,29 @@ impl<S: NavSource> NavWorld<S> {
         Some(Joined::Part(seen.first().copied().unwrap_or(cell.0)))
     }
 
+    /// Where the building or the dungeon that interior cell `cell` is in opens onto the land: its
+    /// doorway the fewest rooms away. `None` where its rooms open only onto each other, or for a
+    /// cell the source cannot supply.
+    #[must_use]
+    pub fn way_out(&self, cell: CellId) -> Option<Position> {
+        let mut seen = BTreeSet::from([cell.0]);
+        let mut queue = VecDeque::from([cell.0]);
+        while let Some(id) = queue.pop_front() {
+            let g = self.source.env_cell(CellId(id))?;
+            if let Some(at) = crate::cells::land_doorway(&g) {
+                let frame = pyreal_primitives::Frame::new(at, Quat::IDENTITY);
+                return Some(Position::new(CellId(id), frame));
+            }
+            for p in &g.portals {
+                if p.other_cell_id & 0xFFFF_0000 == id & 0xFFFF_0000 && seen.insert(p.other_cell_id)
+                {
+                    queue.push_back(p.other_cell_id);
+                }
+            }
+        }
+        None
+    }
+
     /// The rooms of the dungeon or building `p` is in, and the ways between them ([`crate::cells`]),
     /// its region built where it has not been; the land's (none) for a place outdoors. `None` for
     /// a cell the source cannot supply.
@@ -580,7 +603,8 @@ impl<S: NavSource> NavWorld<S> {
             return Some(self.outdoor_realm(p));
         }
         Some(match self.joined(p.cell)? {
-            Joined::Outdoors => self.outdoor_realm(p),
+            // The land over a room says nothing: a dungeon walked into runs on under other areas.
+            Joined::Outdoors => self.outdoor_realm(self.way_out(p.cell).as_ref().unwrap_or(p)),
             Joined::Part(lowest) => crate::journey::Realm::Part(CellId(lowest)),
         })
     }

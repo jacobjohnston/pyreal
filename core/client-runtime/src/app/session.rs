@@ -829,6 +829,9 @@ impl<S: Shell> App<S> {
                     if self.cfg.bulk_patch && self.ddd.keeps_overlay() {
                         response.flags |=
                             pyreal_protocol::admin::DddInterrogationResponse::FLAG_BULK;
+                        // The world's manifest at the stream's head, from a server that knows it.
+                        response.flags |=
+                            pyreal_protocol::admin::DddInterrogationResponse::FLAG_MANIFEST_STREAM;
                     }
                     // A server that answers recipe queries says so (`0xF7EF`); one that does not
                     // reads the bit as nothing.
@@ -1019,14 +1022,23 @@ impl<S: Shell> App<S> {
                         pyreal_client_net::client_session::DddEvent::ExtensionOffer(_)
                         | pyreal_client_net::client_session::DddEvent::RecipeAnswer(_) => None,
                         pyreal_client_net::client_session::DddEvent::BulkOffer(offer) => {
+                            // One that carries the manifest is declined with it still wanted, and
+                            // one of a version this client doesn't read is declined whole.
+                            let carries = offer.version != pyreal_protocol::admin::BULK_VERSION;
+                            let reads = crate::bulk_patch::reads_version(offer.version);
                             let addr = link
                                 .net
                                 .handshake_addr()
-                                .zip(u16::try_from(offer.port).ok());
+                                .zip(u16::try_from(offer.port).ok())
+                                .filter(|_| reads);
                             let started = addr.map(|(a, port)| {
                                 let at = std::net::SocketAddr::new(a.ip(), port);
-                                crate::bulk_patch::BulkDownload::start(at, offer.token)
-                                    .map(|d| (at, d))
+                                crate::bulk_patch::BulkDownload::start(
+                                    at,
+                                    offer.token,
+                                    offer.version,
+                                )
+                                .map(|d| (at, d))
                             });
                             match started {
                                 Some(Ok((at, download))) => {
@@ -1039,11 +1051,16 @@ impl<S: Shell> App<S> {
                                 }
                                 _ => {
                                     tracing::warn!(
-                                        "the patch stream cannot be opened; it comes as 0xF7E2s"
+                                        "the patch stream (version {}) cannot be opened; it comes \
+                                         as 0xF7E2s",
+                                        offer.version
                                     );
-                                    link.net
-                                        .session
-                                        .send_ddd_bulk_decline(&self.ddd.pending_wire());
+                                    let pending = if reads {
+                                        self.ddd.pending_wire()
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    link.net.session.send_ddd_bulk_decline(&pending, carries);
                                 }
                             }
                             None
@@ -1220,6 +1237,20 @@ impl<S: Shell> App<S> {
         }
     }
 
+    /// CD-044: the parts of the world's manifest the patch stream has brought ahead of its
+    /// records, as the messages they are, to be taken where the game connection's are.
+    pub(super) fn streamed_manifest(
+        &mut self,
+    ) -> Vec<pyreal_client_net::client_session::SessionEvent> {
+        use pyreal_client_net::client_session::{DddEvent, SessionEvent};
+        let Some(stream) = self.bulk.as_mut() else {
+            return Vec::new();
+        };
+        std::iter::from_fn(|| stream.next_manifest())
+            .map(|m| SessionEvent::Ddd(DddEvent::OverlayManifest(m)))
+            .collect()
+    }
+
     /// CD-044: apply the records the patch stream has brought, as the `0xF7E2`s they stand for,
     /// for as long as this frame's share of them lasts ([`App::patch_share`], by
     /// [`App::patch_clock`]), so the screens go on drawing the patch's progress while it is
@@ -1227,24 +1258,46 @@ impl<S: Shell> App<S> {
     /// its offer, but the manifest is large and can come after the stream has begun, and a record
     /// saved before it would be kept for a world the client had not yet been told of; a stream
     /// that has brought all it can and still waits for them after
-    /// [`crate::bulk_patch::PATCH_START_WAIT`] is declined. Once a stream has ended and every
-    /// record it brought is applied, one that broke, or ended with records still pending, is
-    /// declined, and the server sends what is pending as `0xF7E2`s.
+    /// [`crate::bulk_patch::PATCH_START_WAIT`], with no part of the manifest coming in, is
+    /// declined. A stream that carries the manifest itself and ends before all of it has come is
+    /// declined at once, and the server sends the manifest over the game connection. Once a stream
+    /// has ended and every record it brought is applied, one that broke, or ended with records still
+    /// pending, is declined, and the server sends what is pending as `0xF7E2`s.
     pub(super) fn apply_bulk_records(&mut self) {
         use pyreal_client_contract::pregame::DddEvent as UiDdd;
         let Some(download) = self.bulk.as_mut() else {
             return;
         };
-        let ready = (self.ddd.manifest_seen() || self.ddd.refusal().is_some())
+        let refused = self.ddd.refusal().is_some();
+        // The manifest the stream was to bring, and has not.
+        let lacking = download.carries_manifest() && !self.ddd.manifest_seen() && !refused;
+        if let Some(end) = download.ended().cloned().filter(|_| lacking) {
+            self.bulk = None;
+            let pending = self.ddd.pending_wire();
+            tracing::warn!(
+                "the patch stream ended before the world's manifest was in ({}): the manifest and \
+                 the {} records pending come over the game's connection",
+                end.err().unwrap_or_else(|| "it brought none".to_owned()),
+                pending.len()
+            );
+            if let Some(link) = self.link.as_mut() {
+                link.net.session.send_ddd_bulk_decline(&pending, true);
+            }
+            return;
+        }
+        let ready = (self.ddd.manifest_seen() || refused)
             && self.ddd.phase() == crate::ddd::DddPhase::Patching;
         if !ready {
             // A stream that has brought all it can, and whose records still wait after
             // [`crate::bulk_patch::PATCH_START_WAIT`], is declined: what is pending comes as
-            // `0xF7E2`s, which wait for neither. With no start of the patch, nothing is pending, and
-            // the decline names nothing: the whole offer.
+            // `0xF7E2`s, which wait for neither. Each part of a manifest sent in parts starts the
+            // wait again. With no start of the patch, nothing is pending, and the decline names
+            // nothing: the whole offer.
             let now = self.patch_clock.now();
+            let quiet = self.ddd.parts_quiet_for(now);
             let Some(held) = download
                 .held_for(now)
+                .map(|h| quiet.map_or(h, |q| q.min(h)))
                 .filter(|h| *h >= crate::bulk_patch::PATCH_START_WAIT)
             else {
                 return;
@@ -1263,7 +1316,7 @@ impl<S: Shell> App<S> {
                 pending.len()
             );
             if let Some(link) = self.link.as_mut() {
-                link.net.session.send_ddd_bulk_decline(&pending);
+                link.net.session.send_ddd_bulk_decline(&pending, lacking);
             }
             return;
         }
@@ -1307,7 +1360,7 @@ impl<S: Shell> App<S> {
         }
         if !pending.is_empty() {
             if let Some(link) = self.link.as_mut() {
-                link.net.session.send_ddd_bulk_decline(&pending);
+                link.net.session.send_ddd_bulk_decline(&pending, false);
             }
         }
     }
@@ -1339,7 +1392,7 @@ impl<S: Shell> App<S> {
     }
 
     /// A patch whose `0xF7EA` has waited [`crate::bulk_patch::PATCH_START_WAIT`] by
-    /// [`App::patch_clock`] for the rest of a manifest sent in parts, with no part coming in, sends
+    /// [`App::patch_clock`] for the manifest or the rest of its parts, with none coming in, sends
     /// it: the parts that came are dropped, and the world is patched without the manifest's checks
     /// and deletions, as a stream declined for want of the manifest is. A minute is the stream's
     /// own wait, and the parts were sent ahead of the patch's start.

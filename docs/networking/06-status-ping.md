@@ -75,7 +75,7 @@ The token is the server's own business; the asker only echoes it. Empyrean's is 
 
 | Field | Type |
 |---|---|
-| The header, kind `82`; byte 21 is the reply format version (`2`). | 22 bytes |
+| The header, kind `82`; byte 21 is the reply format version (`3`). | 22 bytes |
 | The world's state: `1` open, `2` starting (not open yet), `3` shutting down. Another value is a later version's. | `u8` |
 | Players online. | `u16` |
 | The era the world plays, as configuration names it (`eor`, `infiltration`). | string |
@@ -84,11 +84,19 @@ The token is the server's own business; the asker only echoes it. Empyrean's is 
 | The server software (`Empyrean`). | string |
 | Its version. | string |
 | The world's name. | string |
-| Version 2: the world's policy for plugins and the client's own features ([policy.md](../plugins/policy.md)), the document or the `https://` URL it is published at; empty when the world publishes none. | `u16` length + bytes |
+| *Version 2.* The month the world plays: its layer's id in the world's repository (`2002-11-the-iron-coast`; `base` for the first). | string |
+| *Version 2.* What the month is called (`The Iron Coast`). | string |
+| *Version 2.* The day it began, `YYYY-MM-DD`. | string |
+| *Version 3.* The world's policy for plugins and the client's own features ([policy.md](../plugins/policy.md)), the document or the `https://` URL it is published at; empty when the world publishes none. | `u16` length + bytes |
+
+A world that names no month sends the three of version 2 empty. So does a world whose month's id is
+longer than 64 bytes, as an id cut short would name nothing. A reply of version 1 ends at the
+world's name, and a Dereth server's of version 2 at the month.
 
 Integers are little endian. A **string** is a length byte and that many bytes of UTF-8, at most
 64; a longer one is cut at a character boundary. The policy is a `u16` length and that many bytes
-of UTF-8, at most 640; a longer document is not sent at all, since a policy cut short is no
+of UTF-8, at most 640 and never past the reply's 1,200 bytes; a longer document is not sent at
+all, since a policy cut short is no
 policy, and a world with a longer one publishes it at an `https://` URL and sends the URL. The
 whole reply is therefore always under 1,200 bytes.
 

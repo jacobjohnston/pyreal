@@ -217,6 +217,20 @@ impl Kind {
         )
     }
 
+    /// The item it moves, for one that takes the client's item lock for an item.
+    const fn item(&self) -> Option<ObjectId> {
+        match self {
+            Self::Move { item, .. }
+            | Self::Split { item, .. }
+            | Self::Merge { item, .. }
+            | Self::Drop(item)
+            | Self::Give { item, .. }
+            | Self::Wield(item)
+            | Self::WieldOffHand(item) => Some(*item),
+            _ => None,
+        }
+    }
+
     /// Whether it waits for the client's use acknowledgement to be free (no use or cast
     /// outstanding).
     fn waits_for_use(&self) -> bool {
@@ -356,7 +370,7 @@ pub const fn lands_on_another(flags: u32) -> bool {
 }
 
 /// Whether `plugin` is part of RynthSuite: its automation, or the runner of its metas.
-fn of_rynthsuite(plugin: &str) -> bool {
+pub(crate) fn of_rynthsuite(plugin: &str) -> bool {
     plugin == crate::automation::NATIVE || plugin == crate::automation::metas::RUNNER
 }
 
@@ -520,6 +534,14 @@ fn order_stopped(kind: &Kind, frame: &HookFrame<'_>) -> Option<&'static str> {
     }
     (!shop.buy_list.is_empty() || !shop.sell_list.is_empty() || shop.pending_sell_split.is_some())
         .then_some("vendor has a pending cart")
+}
+
+/// Why an item request is not made whose item is gone since it was asked for; `None` while another
+/// request holds the item lock, and it may be on its way.
+fn gone(q: &Queued, frame: &HookFrame<'_>) -> Option<&'static str> {
+    let w = frame.world;
+    let item = q.plan.kind.item().filter(|_| w.request_lock.is_idle())?;
+    w.weenie(item).is_none().then_some(CLIENT_REFUSED)
 }
 
 /// Whether an attack waits for the launcher's stance to settle, which the client would drop it in:
@@ -2003,6 +2025,12 @@ impl ActionQueue {
         }
     }
 
+    /// Whether an action of the character's own is queued or out, the plugins' appraisals aside.
+    #[must_use]
+    pub fn is_acting(&self) -> bool {
+        self.sent.is_some() || self.queue.iter().any(|q| !passes(q))
+    }
+
     /// Whether anything is queued or in flight.
     #[must_use]
     pub fn is_idle(&self) -> bool {
@@ -2166,7 +2194,8 @@ impl ActionQueue {
         };
         let w = frame.world;
         let stopped = order_stopped(&q.plan.kind, frame)
-            .or_else(|| missile_wait(q, frame).and_then(Result::err));
+            .or_else(|| missile_wait(q, frame).and_then(Result::err))
+            .or_else(|| gone(q, frame));
         if let Some(why) = stopped {
             let q = self.queue.pop_front().expect("the front");
             self.early.push(Settled {
@@ -2478,19 +2507,24 @@ const NOTICES: &[u32] = &[
     0x050B, 0x050C, 0x050D, 0x050E, // the fellowship opened, closed, or has another leader
 ];
 
-/// Whether `code` refuses what the character asked for.
-fn refuses(code: u32) -> bool {
-    !SAID.contains(&code) && !NOTICES.contains(&code)
+/// The notice that the character teleported, which can come before the answer to the use of a
+/// portal. It answers no plugin's action; RynthSuite's own read it as they always have.
+const TELEPORTED: u32 = 0x003C;
+
+/// Whether `code` refuses what the character asked for, in an action of RynthSuite's own
+/// (`suite`) or of a plugin's.
+fn refuses(code: u32, suite: bool) -> bool {
+    !SAID.contains(&code) && !NOTICES.contains(&code) && (suite || code != TELEPORTED)
 }
 
 /// The server's refusal of the request this action made, if one came this frame. A refusal
 /// carries no word of which request it answers but its object and its kind: one naming an object
 /// (an inventory request or a trade add refused) is this action's only when the object is one of
 /// `objects`; one of something the character said ([`SAID`]) is no action's, nor is a notice
-/// ([`NOTICES`]). A late or stray refusal is left in the frame's log and settles nothing. A
+/// ([`NOTICES`], [`TELEPORTED`]). A late or stray refusal is left in the frame's log and settles nothing. A
 /// refusal naming an object with no reason takes the reason the server gave with its
 /// acknowledgement in the same frame.
-fn refused(frame: &HookFrame<'_>, objects: &[ObjectId]) -> Option<String> {
+fn refused(frame: &HookFrame<'_>, suite: bool, objects: &[ObjectId]) -> Option<String> {
     let acknowledged = frame.outcomes.iter().find_map(|o| match *o {
         Outcome::UseDone { failure } if failure != 0 => Some(failure),
         _ => None,
@@ -2506,7 +2540,9 @@ fn refused(frame: &HookFrame<'_>, objects: &[ObjectId]) -> Option<String> {
             };
             Some(format!("refused (0x{reason:04X})"))
         }
-        Outcome::WeenieError { code } if refuses(code) && !ends_an_attack(frame.outcomes, code) => {
+        Outcome::WeenieError { code }
+            if refuses(code, suite) && !ends_an_attack(frame.outcomes, code) =>
+        {
             Some(format!("refused (0x{code:04X})"))
         }
         _ => None,
@@ -2575,6 +2611,18 @@ fn use_done(frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
     })
 }
 
+/// A GDLE server's refusal of a cast: the reason, then an acknowledgement of 0 right after it.
+fn refused_then_done(frame: &HookFrame<'_>, suite: bool) -> Option<Result<Value, String>> {
+    frame.outcomes.windows(2).find_map(|w| match *w {
+        [Outcome::WeenieError { code }, Outcome::UseDone { failure: 0 }]
+            if refuses(code, suite) =>
+        {
+            Some(Err(format!("refused (0x{code:04X})")))
+        }
+        _ => None,
+    })
+}
+
 /// A use or a cast the client did not send: by the first frame after it was asked for, the
 /// client's count of uses awaiting acknowledgement has not risen and no item was taken.
 fn client_refused(s: &Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
@@ -2624,7 +2672,9 @@ fn attack(s: &mut Sent, frame: &HookFrame<'_>, target: ObjectId) -> Option<Resul
     let charging_or_sent = c.build_in_progress || c.attack_server_response_pending;
     for o in frame.outcomes {
         match *o {
-            Outcome::WeenieError { code } if refuses(code) => s.error = Some(code),
+            Outcome::WeenieError { code } if refuses(code, of_rynthsuite(&s.q.plugin)) => {
+                s.error = Some(code);
+            }
             // How the attack ended, for a plugin that wants to know: a sequence the server ended
             // (`done`), the next swing begun (`commenced`), or the sequence cancelled with no
             // refusal (`cancelled`: often the target already fell, or was out of reach).
@@ -2670,6 +2720,7 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
     let view = frame.view;
     let player = w.player;
     let weenie = |id: ObjectId| w.weenie(id);
+    let suite = of_rynthsuite(&s.q.plugin);
     let container_of = |id: ObjectId| weenie(id).and_then(|x| x.pwd.container_id);
     let stack_of = |id: ObjectId| {
         weenie(id)
@@ -2683,7 +2734,7 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
         if arrived {
             return Some(Ok(Value::Nil));
         }
-        if let Some(r) = refused(frame, &[item]) {
+        if let Some(r) = refused(frame, suite, &[item]) {
             return Some(Err(r));
         }
         let held = !w.request_lock.is_idle();
@@ -2748,7 +2799,7 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             if let Some(r) = use_done(frame) {
                 return Some(r);
             }
-            if let Some(r) = refused(frame, &[item, target]) {
+            if let Some(r) = refused(frame, suite, &[item, target]) {
                 return Some(Err(r));
             }
             // Sent only when the client counts a use awaiting the server; one it answered itself
@@ -2763,7 +2814,7 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
                 return Some(r);
             }
             let on = vec![id];
-            if let Some(r) = refused(frame, &on) {
+            if let Some(r) = refused(frame, suite, &on) {
                 return Some(Err(r));
             }
             // A use the client answers itself by moving the item (into the pack, onto the body).
@@ -2781,10 +2832,10 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
         Kind::Attack(target) => attack(s, frame, target),
         Kind::CancelAttack => Some(Ok(Value::Nil)),
         Kind::Cast(_) => {
-            if let Some(r) = use_done(frame) {
+            if let Some(r) = refused_then_done(frame, suite).or_else(|| use_done(frame)) {
                 return Some(r);
             }
-            if let Some(r) = refused(frame, &[]) {
+            if let Some(r) = refused(frame, suite, &[]) {
                 return Some(Err(r));
             }
             // The client's own refusal of the target, said in chat, goes with the answer.
@@ -2810,7 +2861,7 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             if let Some(r) = use_done(frame) {
                 return Some(r);
             }
-            if let Some(r) = refused(frame, &items) {
+            if let Some(r) = refused(frame, suite, &items) {
                 return Some(Err(r));
             }
             let held = crate::observe::held_items(frame);
@@ -2858,7 +2909,7 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             item_request(s, item, there)
         }
         Kind::VendorBuy | Kind::VendorSell | Kind::OrderBuy(_) | Kind::OrderSell(_) => {
-            if let Some(r) = refused(frame, &trade_objects(&s.q.plan.requests, frame)) {
+            if let Some(r) = refused(frame, suite, &trade_objects(&s.q.plan.requests, frame)) {
                 return Some(Err(r));
             }
             if !w.request_lock.is_idle() {
@@ -2876,13 +2927,13 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             if view.trade().open {
                 return Some(Ok(Value::Nil));
             }
-            refused(frame, &[with]).map(Err)
+            refused(frame, suite, &[with]).map(Err)
         }
         Kind::TradeAdd(item) => {
             if view.trade().self_rows.iter().any(|r| r.item == item) {
                 return Some(Ok(Value::Nil));
             }
-            refused(frame, &[item]).map(Err)
+            refused(frame, suite, &[item]).map(Err)
         }
         Kind::TradeAccept => view.trade().accepted.then_some(Ok(Value::Nil)),
         Kind::TradeDecline => (!view.trade().accepted).then_some(Ok(Value::Nil)),
@@ -2894,7 +2945,7 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             .fellowship()
             .is_some_and(|f| f.members.iter().any(|m| m.id == t))
             .then_some(Ok(Value::Nil))
-            .or_else(|| refused(frame, &[t]).map(Err))
+            .or_else(|| refused(frame, suite, &[t]).map(Err))
             .or_else(|| {
                 // The client invites only a player it knows, into a fellowship the character is
                 // in; for any other it sends nothing, and the failure names the check.
@@ -2935,7 +2986,7 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             .iter()
             .any(|f| f.name.eq_ignore_ascii_case(&name))
             .then_some(Ok(Value::Nil))
-            .or_else(|| refused(frame, &[]).map(Err))
+            .or_else(|| refused(frame, suite, &[]).map(Err))
             .or_else(|| no_such_character(frame).map(Err)),
         Kind::FriendRemove(t) => {
             (!view.friends().iter().any(|f| f.id == t)).then_some(Ok(Value::Nil))

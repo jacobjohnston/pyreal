@@ -621,6 +621,8 @@ pub struct ScriptedTravel {
     /// Seconds a search for the rooms takes, and the searches under way: each id and when it ends.
     pub rooms_take: f64,
     searching: Vec<(u64, f64)>,
+    /// The creature that stopped the journey ending now: what its failure carries.
+    blocker: Option<(pyreal_primitives::ObjectId, String)>,
 }
 
 impl Default for ScriptedTravel {
@@ -637,6 +639,7 @@ impl Default for ScriptedTravel {
             rooms: Err(String::from("no_place")),
             rooms_take: 0.0,
             searching: Vec::new(),
+            blocker: None,
         }
     }
 }
@@ -645,6 +648,9 @@ impl Default for ScriptedTravel {
 fn realm(p: &Position) -> Option<Realm> {
     land_realm(p.cell).or_else(|| u16::try_from(p.cell.0 >> 16).ok().map(Realm::Dungeon))
 }
+
+/// How near the character comes to a creature that lets nobody by before it is stopped, metres.
+const BLOCKER_REACH: f64 = 2.0;
 
 /// The distance between two places, in metres: across the map outdoors, within the cell's space
 /// in a dungeon.
@@ -821,6 +827,7 @@ impl ScriptedTravel {
                     id: t.id,
                     reason: reason.to_owned(),
                     stats: t.stats,
+                    creature: self.blocker.take(),
                 });
                 self.moves.push(format!("travel failed {reason}"));
             }
@@ -938,6 +945,7 @@ impl ScriptedTravel {
                             id,
                             reason: String::from("no_target"),
                             stats: TripStats::default(),
+                            creature: None,
                         });
                         continue;
                     };
@@ -967,6 +975,7 @@ impl ScriptedTravel {
                             id,
                             reason: String::from("no_target"),
                             stats: TripStats::default(),
+                            creature: None,
                         });
                         continue;
                     };
@@ -1054,6 +1063,7 @@ impl ScriptedTravel {
                     id,
                     reason: String::from("no_recalls"),
                     stats: TripStats::default(),
+                    creature: None,
                 }),
             }
         }
@@ -1159,6 +1169,19 @@ impl ScriptedTravel {
                     }
                     places.closed_doors.remove(&door);
                     self.moves.push(format!("travel door {door:08X}"));
+                }
+                // So does a creature that lets nobody by, once the character is up to it.
+                let blocker = places.blockers.iter().find(|(id, _)| {
+                    places.objects.get(id).is_some_and(|c| {
+                        distance(&p, c) < BLOCKER_REACH
+                            && distance(c, &corner) < distance(&p, &corner)
+                    })
+                });
+                if let Some((id, name)) = blocker {
+                    let why = format!("blocked: {name}");
+                    self.blocker = Some((pyreal_primitives::ObjectId(*id), name.clone()));
+                    self.end(events, now, Some(&p), Some(&why));
+                    return;
                 }
                 let next = toward(&p, &corner, RUN_SPEED * dt);
                 if let Some(t) = self.trip.as_mut() {

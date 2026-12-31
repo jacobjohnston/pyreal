@@ -607,6 +607,7 @@ mod character_backup;
 mod dreamweave_characters;
 mod explore;
 mod kept_appraisals;
+mod land_sounds;
 mod patch_1999;
 mod patch_before_entry;
 mod patch_rebuild;

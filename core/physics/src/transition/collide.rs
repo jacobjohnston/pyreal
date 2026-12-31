@@ -273,7 +273,9 @@ pub fn step_sphere_down(
     let r = sum + EPSILON;
     let horiz = r * r - (delta.x * delta.x + delta.y * delta.y);
     if horiz < 0.0 {
-        return TransitionState::Collided;
+        // The mover's line down misses the obstacle, which only its second sphere touches: there
+        // is nothing here to come down onto.
+        return TransitionState::Ok;
     }
     let f = (horiz.sqrt() - delta.z) / dz;
     let interp = (1.0 - f) * t.sphere_path.walk_interp;
@@ -1826,7 +1828,8 @@ fn object_geometry_with(
         // scaled and transformed into the same space.
         let spheres: &[Sphere] = match other_geom {
             ObjGeometry::Spheres(s) => s,
-            ObjGeometry::Setup(g, _) => g.path_spheres(),
+            // Every sphere of the obstacle: only a mover is held to two.
+            ObjGeometry::Setup(g, _) => &g.spheres,
         };
         let off = t
             .rules
@@ -2043,7 +2046,7 @@ fn out_of_reach(t: &Transition, o: &crate::obj::PhysicsObj) -> bool {
         return false;
     }
     // The sum of a center's coordinates is never less than its distance, however it is turned.
-    let reach = g.path_spheres().iter().fold(0.0_f32, |far, s| {
+    let reach = g.spheres.iter().fold(0.0_f32, |far, s| {
         let c = s.center;
         far.max(c.x.abs() + c.y.abs() + c.z.abs() + s.radius.abs())
     });

@@ -20,8 +20,16 @@
 //! | `nav.move_along(points, range)` | having come within `range` of each point in turn, opening a shut door on the way | `stuck` (no nearer for 6 s), `door_shut: …`, `no_position`, `interrupted`, `stopped`, `replaced` |
 //! | `nav.follow(object, range)` | never; it keeps within `range` until stopped | `lost` (the object gone for 3 s), `interrupted`, `stopped`, `replaced` |
 //! | `nav.face(heading)` | facing within 5° of the heading | `timeout` (3 s), `interrupted`, `stopped`, `replaced` |
-//! | `nav.jump{ ms, heading, walk, direction }` | a frame after the leap | `timeout` (3 s to face), `interrupted`, `stopped`, `replaced` |
-//! | `nav.motion(kind, ms, { walk })` | once the control has been held `ms` | `interrupted`, `stopped`, `replaced` |
+//! | `nav.jump{ ms, heading, walk, direction }` | a frame after the leap | `timeout` (3 s to face), `hidden`, `interrupted`, `stopped`, `replaced` |
+//! | `nav.motion(kind, ms, { walk })` | once the control has been held `ms` | `hidden`, `interrupted`, `stopped`, `replaced` |
+//!
+//! A turn the plugin asks for while it holds a control with no time (`nav.face` beside a held
+//! `nav.motion`) is made beside it: the control stays held and its motion pending.
+//!
+//! After a teleport the server hides the character until the client's portal screen ends, and
+//! nothing moves it on its legs until then: a jump, or a motion with a time, asked for meanwhile
+//! presses its controls once the character is shown again, and fails `hidden` if it isn't within
+//! [`HIDDEN_SECS`].
 //!
 //! A jump and a held motion press the game's own movement controls, as the client's own steering:
 //! a jump faces its heading first, then presses the jump, and while it charges holds the walk key
@@ -114,6 +122,9 @@ const JUMP_TURN_SETTLE: f64 = 0.15;
 const JUMP_LANDING: f64 = 2.0;
 /// How far off its heading a jump that turns first may leap, degrees.
 const JUMP_FACE_WITHIN: f64 = 5.0;
+/// How long a movement waits for a character the server hides to be shown: longer than any
+/// portal screen that ends.
+pub const HIDDEN_SECS: f64 = 30.0;
 /// A move running at its target goes on running without turning when it passes the target by
 /// no more than this share of its range: it arrives without the stop.
 pub const PASS_WITHIN: f64 = 0.95;
@@ -347,6 +358,8 @@ struct Running {
     turned: Option<(f64, f64)>,
     /// When the host pressed the movement's controls (a jump's charge, a held motion).
     pressed: Option<f64>,
+    /// Since when it has waited for the character, which the server hides, to be shown.
+    hidden_since: Option<f64>,
     /// When a jump leapt.
     leapt: Option<f64>,
     /// A move along's steering, once it has set out.
@@ -577,6 +590,16 @@ pub struct Nav {
     walk_still_since: Option<f64>,
     /// How far the character runs on after the run is let go (RynthAi's slide).
     slide: slide::Slide,
+    /// The creatures that stopped journeys, by plugin and promise, until their failures are told.
+    blockers: std::collections::BTreeMap<(String, i64), Value>,
+}
+
+/// Whether the server hides the player's character.
+fn hidden(world: &pyreal_client_model::World) -> bool {
+    world
+        .player
+        .and_then(|id| world.physics(id))
+        .is_some_and(|p| p.state & pyreal_protocol::objects::physics_state::HIDDEN_PS != 0)
 }
 
 impl Running {
@@ -672,6 +695,7 @@ impl Nav {
             seen: now,
             turned: None,
             pressed: None,
+            hidden_since: None,
             leapt: None,
             follower: None,
             before,
@@ -860,6 +884,8 @@ impl Nav {
         let allow = TravelAllow {
             cross_traps: allow.cross_traps
                 && !(self.keep_off_traps && plugin == crate::automation::NATIVE),
+            remembers_creatures: allow.remembers_creatures
+                && !crate::actions::of_rynthsuite(plugin),
             ..allow
         };
         self.travel_out.push(TravelRequest::Go {
@@ -1286,11 +1312,22 @@ impl Nav {
                         });
                     }
                 }
-                TravelEvent::Failed { id, reason, .. } => {
+                TravelEvent::Failed {
+                    id,
+                    reason,
+                    creature,
+                    ..
+                } => {
                     if let Some(j) = self.journey.take_if(|j| j.travel == *id) {
                         // A walk gone on as a journey goes on straight, its promise kept.
                         if self.journey_ended(*id, reason, frame.local_time) {
                             continue;
+                        }
+                        if let Some((object, name)) = creature {
+                            let value = Value::map()
+                                .with("object", object.0)
+                                .with("name", name.as_str());
+                            self.blockers.insert((j.plugin.clone(), j.id), value);
                         }
                         settled_out.push(Settled {
                             plugin: j.plugin,
@@ -1310,6 +1347,12 @@ impl Nav {
     /// `action.failed` says of it.
     pub fn take_shut_door(&mut self, plugin: &str, id: i64) -> Option<Value> {
         self.shut_doors.remove(&(plugin.to_owned(), id))
+    }
+
+    /// The creature that stopped `plugin`'s failed journey `id`, once: what its `action.failed`
+    /// says of it.
+    pub fn take_blocker(&mut self, plugin: &str, id: i64) -> Option<Value> {
+        self.blockers.remove(&(plugin.to_owned(), id))
     }
 
     /// `plugin` stops movement (`nav.stop()`): its running movement fails `stopped`, and the run
@@ -1700,6 +1743,26 @@ impl Nav {
                 None
             };
         };
+        // A body the server hides, as it does from a teleport until the client's portal
+        // screen ends, isn't moved by its legs: a control held for a time isn't pressed until it is
+        // shown again, and a turn's time to face is counted from then.
+        // It doesn't wait for ever: the server may hide a character for as long as it likes.
+        // RynthSuite's own movements wait for the arrival themselves.
+        if !crate::actions::of_rynthsuite(&r.plugin) && hidden(frame.world) {
+            let long = now - *r.hidden_since.get_or_insert(now) > HIDDEN_SECS;
+            match r.goal {
+                Goal::Jump { .. } | Goal::Motion { secs: Some(_), .. } if r.pressed.is_none() => {
+                    if long {
+                        return Some(settled(&r, Err("hidden".into())));
+                    }
+                    r.started = now;
+                    self.running = Some(r);
+                    return None;
+                }
+                Goal::Face { .. } if !long => r.started = now,
+                _ => {}
+            }
+        }
         let end = match r.goal {
             Goal::Sit if in_combat => Some(Err("in_combat".into())),
             Goal::Sit => {

@@ -649,6 +649,43 @@ impl PhysicsWorld {
         }
     }
 
+    /// Registers again every body that reaches a cell which was not loaded when the body was last
+    /// registered and is loaded now. Hosts call it after they load cells, as the game registers
+    /// again what is not completely visible ([`PhysicsObj::is_completely_visible`]) when it sets
+    /// up cells it holds already: each static object of the land and the rooms by the static rule
+    /// ([`Self::calc_cross_cells_static`]), and each object of a server's by the moving one
+    /// ([`Self::calc_cross_cells`]), a server's static object excepted, which the game leaves as
+    /// it is. Without it, a body in the cell that came in passes through whatever reaches into it
+    /// from the cells that were loaded before. Scaled scenery is registered at its scale here, as
+    /// the game does, where adding it to its cell registered it at 1.
+    ///
+    /// Answers how many bodies were registered.
+    pub fn register_in_cells_come_in(&mut self) -> usize {
+        let waiting: Vec<(PhysHandle, bool)> = {
+            let resolver = CellResolver::new(&*self.land);
+            let loaded = |c: CellId| resolver.get_visible(c).is_some();
+            self.objects()
+                .filter(|(_, o)| {
+                    !o.is_completely_visible()
+                        && o.shadow_objects
+                            .iter()
+                            .any(|s| !s.cell_present && loaded(s.cell_id))
+                        && o.cell.is_some_and(loaded)
+                })
+                .filter(|(_, o)| o.id.0 == 0 || !o.state.is_static())
+                .map(|(h, o)| (h, o.state.is_static()))
+                .collect()
+        };
+        for &(h, of_the_land) in &waiting {
+            if of_the_land {
+                self.calc_cross_cells_static(h);
+            } else {
+                self.calc_cross_cells(h, false);
+            }
+        }
+        waiting.len()
+    }
+
     /// Recompute the crossed cells and re-add the shadows.
     ///
     /// A `PARTICLE_EMITTER_PS` object registers a single "particle shadow" in its own cell rather
@@ -1476,11 +1513,13 @@ impl PhysicsWorld {
                 TransitionSeed::Sweep { admin, .. } => self.get_object_info(o, &mut t, admin),
                 TransitionSeed::Placement { .. } => 0,
             };
-            let spheres: Vec<crate::geom::Sphere> = if o.geometry.path_spheres().is_empty() {
-                vec![crate::geom::Sphere::dummy()]
-            } else {
-                o.geometry.path_spheres().to_vec()
-            };
+            // The ball that stands in for a body without spheres is the same at every scale.
+            let (spheres, scale): (Vec<crate::geom::Sphere>, f32) =
+                if o.geometry.path_spheres().is_empty() {
+                    (vec![crate::geom::Sphere::dummy()], 1.0)
+                } else {
+                    (o.geometry.path_spheres().to_vec(), o.scale)
+                };
             // The stationary-fall counter is re-seeded into a fresh transition from the transient
             // state each time.
             let ts = o.transient_state;
@@ -1493,7 +1532,7 @@ impl PhysicsWorld {
             } else {
                 0
             };
-            (s, spheres, o.scale, o.state, f)
+            (s, spheres, scale, o.state, f)
         };
         if let Some(o) = self.objects.get(h) {
             t.init_object(o, h, state);

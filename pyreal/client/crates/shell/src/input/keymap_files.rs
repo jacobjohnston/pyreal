@@ -95,6 +95,56 @@ fn write_keymap(
     Ok(())
 }
 
+/// Whether the file at `path` is there and may not be written over.
+pub(super) fn read_only(path: &std::path::Path) -> bool {
+    use pyreal_client_runtime::platform::files;
+    files::exists(path) && files::read_only(path).unwrap_or(false)
+}
+
+/// What the player is owed about a key map that could not be written: told once for a file, however
+/// many keys are changed, until it is written again.
+#[derive(Debug, Default)]
+pub(super) struct UnsavedKeys {
+    /// The file that could not be written.
+    file: Option<PathBuf>,
+    /// What to say of it, until it is said.
+    notice: Option<String>,
+}
+
+impl UnsavedKeys {
+    /// What came of writing a key map to `path`.
+    pub(super) fn note(
+        &mut self,
+        path: PathBuf,
+        saved: Result<SaveKeymapAs, pyreal_input::InputError>,
+    ) {
+        let why = match saved {
+            Ok(SaveKeymapAs::ReadOnly) => "is read-only",
+            Ok(_) => {
+                *self = Self::default();
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("the keymap was not saved: {e}");
+                "can't be written"
+            }
+        };
+        if self.file.as_ref() == Some(&path) {
+            return;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.notice = Some(format!(
+            "Your keys can't be saved: the key map {name} {why}."
+        ));
+        self.file = Some(path);
+    }
+
+    /// What to say, once.
+    pub(super) fn take(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+}
+
 /// Persist `Input.KeymapFile` with `WritePrivateProfileString`-style merge semantics.
 pub fn save_keymap_preference(
     preferences_file: &std::path::Path,

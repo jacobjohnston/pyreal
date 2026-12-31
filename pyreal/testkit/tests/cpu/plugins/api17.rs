@@ -413,3 +413,59 @@ fn the_equipment_slots_the_api_names_are_the_games_location_bits() {
     );
     assert_eq!(run.console(ID), ["8388608", "false", "8388608"]);
 }
+
+/// A plugin asks to drop, move, merge, give and wield an item that went a moment before. Each
+/// fails and nothing is sent, so the client's one-item-at-a-time lock is not left waiting for an
+/// answer that never comes: the next item is dropped as usual.
+#[test]
+fn an_item_that_is_gone_is_asked_for_nothing_and_leaves_the_next_request_free() {
+    const TOKEN: u32 = 0x8000_0F21;
+    const OTHER: u32 = 0x8000_0F22;
+    let main = format!(
+        r#"
+commands.add("drop", "", function() tell("drop", items.drop({TOKEN})) end)
+commands.add("move", "", function() tell("move", items.move({TOKEN})) end)
+commands.add("merge", "", function() tell("merge", items.merge({TOKEN}, {OTHER}, 1)) end)
+commands.add("give", "", function() tell("give", items.give({TOKEN}, {DRUDGE})) end)
+commands.add("wield", "", function() tell("wield", items.wield({TOKEN})) end)
+commands.add("other", "", function() tell("other", items.drop({OTHER})) end)
+"#
+    );
+    let held = |id: u32, name: &str| ScriptedObject {
+        id,
+        name: name.into(),
+        obj_type: item_type::MISC,
+        container: Some(SCRIPTED_PLAYER),
+        ..ScriptedObject::default()
+    };
+    let drudge = ScriptedObject {
+        id: DRUDGE,
+        name: "Drudge".into(),
+        obj_type: item_type::CREATURE,
+        place: Some((START_NS + 0.01, START_EW + 0.01)),
+        ..ScriptedObject::default()
+    };
+    let mut run = run(
+        &main,
+        vec![held(TOKEN, "Token"), held(OTHER, "Other"), drudge],
+    );
+    run.advance(0.5);
+    run.remove(TOKEN);
+    let sent = run.requests().len();
+    for verb in ["drop", "move", "merge", "give", "wield"] {
+        run.type_line(&format!("/{verb}"));
+        run.advance(1.0);
+        assert_eq!(
+            run.console(ID).last().map(String::as_str),
+            Some(format!("{verb}\tfalse\trefused by the client").as_str()),
+        );
+        assert!(run.world_mut().request_lock.is_idle(), "{verb}");
+    }
+    assert_eq!(run.requests().len(), sent, "nothing was sent");
+    run.type_line("/other");
+    run.advance(1.0);
+    assert!(
+        matches!(run.requests().last(), Some(pyreal_client_model::Request::DropItem(m)) if m.item.0 == OTHER),
+        "an item still held is asked for"
+    );
+}

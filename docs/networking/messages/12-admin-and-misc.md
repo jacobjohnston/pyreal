@@ -136,6 +136,28 @@ server's patch logic works unchanged. A server that knows the extension can do m
   manifest names each base by the client's own fingerprint when that is one of these. A cell
   revision downloads its records in the patch itself instead of purging them for the client to ask
   for one by one, and purges only the overlay's whole-landblock deletions.
+- **The patch as one TCP stream.** Bit 3 of the flag word asks for it; the client sets it whenever it
+  keeps an overlay, unless it runs with `--no-bulk-patch`, and a server that knows no stream ignores
+  it. A server that offers one sends **`0xF7ED`** (server to client, queue 5, after `0xF7E7`) in
+  place of the records' `0xF7E2`s: a port (dword), a 16-byte single-use token, the record count
+  (dword) and the bytes (qword). The client connects over TCP to that port at the game server's own
+  address and sends `DBLK`, the version (a dword, 1) and the token; the server answers with each
+  record as a `0xF7E2` body (without its opcode) behind a dword length, then a length of 0.
+  **`0xF7EE`** (client to server, queue 5) declines: a packed list of the records still wanted
+  (type dword, id dword, record id), which the server sends as `0xF7E2`s; an empty list declines
+  the whole offer. The client declines, with what is pending, a stream it cannot open or one that
+  breaks, stalls or ends early.
+- **The manifest in the stream.** Bit 11 of the flag word says the client takes the world's manifest
+  from the stream; it is set only beside bit 3, and with bit 6, which joins a manifest from parts.
+  To such a client a server sends, ahead of `0xF7E7`, only a `0xF7EC` that names the world and no
+  files, and its `0xF7ED` ends with one more dword, the stream's version, **2**. An offer that ends
+  without it is of version 1, the stream above, and its manifest comes over the game connection. The
+  hello names the offer's version. Each frame of a version 2 stream is a dword length and a whole
+  message, its opcode and its body: `0xF7EC` first, in parts, all ahead of the first `0xF7E2`; then
+  a length of 0. Any other opcode is an error. A client whose stream ends before the manifest is
+  whole declines at once, and ends its `0xF7EE` (the first, when it splits the list) with a dword
+  of 1: the server then sends the manifest over the game connection. The dword is left out
+  otherwise. The client declines whole an offer of a version it does not know.
 
 ## 6. Py: Pyreal's and Empyrean's own messages
 

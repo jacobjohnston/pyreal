@@ -183,7 +183,7 @@ seconds ([12-admin-and-misc.md](../networking/messages/12-admin-and-misc.md),
 it was and when it read it:
 
 1. The world's own server, in its status ping
-   ([06-status-ping.md](../networking/06-status-ping.md), reply format 2).
+   ([06-status-ping.md](../networking/06-status-ping.md), reply format 3).
 2. The world's entry in the world list (`plugins.policy` or `plugin_policy`), which a list may hold
    an old copy of.
 3. A line `Client rules: https://example.org/pyreal-policy.toml` in one of the server's own

@@ -2111,6 +2111,7 @@ mod tests {
                         software: "Empyrean".into(),
                         software_version: "0.3.11".into(),
                         world_name: "Local 2005".into(),
+                        month: None,
                         policy: String::new(),
                     }
                     .encode(),
@@ -2185,6 +2186,7 @@ mod tests {
                         software: "Empyrean".into(),
                         software_version: "0.3.15".into(),
                         world_name: "Local Launch".into(),
+                        month: None,
                         policy: policy.into(),
                     }
                     .encode(),

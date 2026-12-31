@@ -183,6 +183,8 @@ pub struct InputShell {
     horizon_layout: pyreal_horizon::options::KeyLayout,
     /// Whether the layout's camera keys are turned round (Inverted Camera Keys).
     camera_keys_inverted: bool,
+    /// What the player is owed about a key map that could not be written.
+    unsaved_keys: keymap_files::UnsavedKeys,
     focused_maps: Vec<(u32, i32)>,
     mode_maps: Vec<u32>,
     retiring_session: bool,
@@ -350,6 +352,7 @@ impl InputShell {
             horizon_active: false,
             horizon_layout: pyreal_horizon::options::KeyLayout::Modern,
             camera_keys_inverted: false,
+            unsaved_keys: keymap_files::UnsavedKeys::default(),
             focused_maps: Vec::new(),
             mode_maps: Vec::new(),
             retiring_session: false,

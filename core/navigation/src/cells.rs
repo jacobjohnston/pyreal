@@ -8,6 +8,7 @@
 //! placed in it, a wall the portal only looks through).
 
 use pyreal_physics::geom::polygon::Polygon;
+use pyreal_physics::EnvCellGeometry;
 use pyreal_primitives::frame::localtoglobal;
 use pyreal_primitives::{CellId, Frame, ObjectId, Position, Vec3};
 
@@ -93,6 +94,16 @@ impl Rooms {
             ways: Vec::new(),
         }
     }
+}
+
+/// The middle of the doorway a room opens onto the land with, in its landblock; `None` for a room
+/// that opens only onto other rooms.
+#[must_use]
+pub(crate) fn land_doorway(room: &EnvCellGeometry) -> Option<Vec3> {
+    room.portals
+        .iter()
+        .find(|p| p.other_cell_id == u32::MAX)
+        .map(|p| measure_portal(&p.portal, &room.frame).0)
 }
 
 /// A portal's middle in its landblock, and how wide it is: its polygon placed by its cell's frame,

@@ -509,6 +509,12 @@ impl ClientNetwork {
         self.handshake_addr
     }
 
+    /// Answer from `addr`, as a handshake there would have it.
+    #[cfg(test)]
+    pub(crate) fn set_handshake_addr(&mut self, addr: SocketAddr) {
+        self.handshake_addr = Some(addr);
+    }
+
     #[must_use]
     pub fn error(&self) -> Option<NetErrorCode> {
         self.error

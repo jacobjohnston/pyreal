@@ -207,19 +207,21 @@ fn the_patch_stream_decline_goes_on_queue_5_in_messages_of_at_most_its_most() {
     use pyreal_protocol::admin::DddBulkDecline;
     let mut s = session();
     let pending: Vec<(u32, u32, u32)> = (0..2500).map(|i| (0, 1, 0x0600_0000 + i)).collect();
-    s.send_ddd_bulk_decline(&pending);
-    s.send_ddd_bulk_decline(&[]);
+    s.send_ddd_bulk_decline(&pending, true);
+    s.send_ddd_bulk_decline(&[], false);
     assert_eq!(s.transport.sent_opcodes(), vec![0xF7EE; 4]);
-    let lists: Vec<Vec<(u32, u32, u32)>> = s
+    let declines: Vec<DddBulkDecline> = s
         .transport
         .sent_on(NetQueue::ClientCache)
         .iter()
-        .map(|b| {
-            pyreal_protocol::read_body::<DddBulkDecline>(&b[4..])
-                .unwrap()
-                .pending
-        })
+        .map(|b| pyreal_protocol::read_body(&b[4..]).unwrap())
         .collect();
+    assert_eq!(
+        declines.iter().map(|d| d.manifest).collect::<Vec<_>>(),
+        [true, false, false, false],
+        "the first says the manifest is lacking"
+    );
+    let lists: Vec<_> = declines.into_iter().map(|d| d.pending).collect();
     assert_eq!(
         lists.iter().map(Vec::len).collect::<Vec<_>>(),
         [1024, 1024, 452, 0]
