@@ -176,6 +176,8 @@ impl ChestKeys {
             key: self.key.as_ref().map(|k| k.1.clone()),
             running: self.running(),
             line: self.status(),
+            said: Vec::new(),
+            looting: None,
         }
     }
 

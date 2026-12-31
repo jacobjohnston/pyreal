@@ -4353,7 +4353,7 @@ builtin["dereth.botwords"] = function()
 		act(c.line, c.say, api.magic.cast, spell, target)
 	end
 
-	-- `/mt jump[wxzc] <ms>` and `/mt sjump…`; `/ub jump[swzxc] [heading] [ms]`.
+	-- `/mt jump[wxzc] <ms>` and `/mt sjump…`; `/ub jump[swzxc] [heading] [ms]`, with `/vt` too.
 	local function jump_word(c)
 		local letters = string.gsub(c.word, "^s?jump", "")
 		if string.sub(c.word, 1, 1) == "s" then
@@ -4568,6 +4568,9 @@ builtin["dereth.botwords"] = function()
 		return nil
 	end
 
+	-- What the walk word of VTank's jump is in `jump`'s letters.
+	local VT_WALK = { ["true"] = "s", ["1"] = "s", ["false"] = "", ["0"] = "" }
+
 	-- `/vt`'s own words answered here.
 	local function vtank_word(w)
 		if w == "echo" then
@@ -4576,12 +4579,14 @@ builtin["dereth.botwords"] = function()
 			end
 		elseif w == "mexec" then
 			return mexec_word
-		elseif w == "jump" then
-			-- `/vt jump <heading> <walk true|false> <ms>`.
+		elseif string.match(w, "^jump[swxzc]*$") then
+			-- VTank's `/vt jump <heading> <walk true|false> [ms]`, else as `/ub jump` is written.
 			return function(c)
-				local walk = string.lower(c.words[3] or "")
-				jump(c.line, c.say, (walk == "true" or walk == "1") and "s" or "", tonumber(c.words[2]),
-					tonumber(c.words[4]))
+				local walk = VT_WALK[string.lower(c.words[3] or "")]
+				if w ~= "jump" or walk == nil then
+					return jump_word(c)
+				end
+				jump(c.line, c.say, walk, tonumber(c.words[2]), tonumber(c.words[4]))
 			end
 		elseif w == "tapjump" then
 			return function(c)

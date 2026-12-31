@@ -16,7 +16,7 @@ use pyreal_navigation::NavSource;
 
 use crate::common::*;
 
-fn cells_source() -> impl NavSource {
+pub fn cells_source() -> impl NavSource {
     let store = store();
     let region = pyreal_world_data::landblock::load_region(&store).expect("the region decodes");
     let land = std::sync::Arc::new(

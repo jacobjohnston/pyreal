@@ -231,6 +231,12 @@ pub enum UiRequest {
     },
     /// Close the external container after use, then unregister its range handler.
     CloseExternalContainer(ObjectId),
+    /// Leave `container`, open on the ground, open for `seconds` more however far the player stands
+    /// from it, for automation looting it. 0 ends the hold.
+    HoldExternalContainer {
+        container: ObjectId,
+        seconds: f64,
+    },
     /// Move everything in the open ground container, or in one of its packs, to the player's pack,
     /// one item at a time.
     LootAll(ObjectId),

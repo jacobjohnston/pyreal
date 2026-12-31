@@ -90,6 +90,12 @@ const SLAYER_TYPE: u32 = 166;
 const SLAYER_BONUS: u32 = 138;
 /// Float property 152, a caster's bonus to spells of its own element.
 const ELEMENTAL_DAMAGE_MOD: u32 = 152;
+/// Int property 204, what an elemental launcher adds with ammunition of its element.
+const ELEMENTAL_DAMAGE_BONUS: u32 = 204;
+/// Bool property 63, an item whose uses are unlimited.
+const UNLIMITED_USE: u32 = 63;
+/// Bool property 50061 of the character, the Universal Quiver charm on ACECustom servers.
+const UNIVERSAL_QUIVER: u32 = 50061;
 /// The four sets of wield requirements: the kind, the skill or attribute, and the amount.
 const WIELD_SETS: [(u32, u32, u32); 4] = [
     (158, 159, 160),
@@ -1375,6 +1381,8 @@ impl Fighting {
                         count,
                         damage: int(DAMAGE_TYPE).unwrap_or(0),
                         held,
+                        unlimited: count <= 1 && w.pwd.max_stack_size.is_none_or(|n| n <= 1)
+                            || crate::reads::boolean(world, id, UNLIMITED_USE) == Some(true),
                     });
                     continue;
                 }
@@ -1474,6 +1482,9 @@ impl Fighting {
                     .filter(|m| *m > 0.0),
                 improvised,
                 shoots: None,
+                shoots_by_rule: None,
+                elemental_bow: arm == Arm::Missile
+                    && int(ELEMENTAL_DAMAGE_BONUS).is_some_and(|b| b > 0),
             });
         }
         field.unusable = uses
@@ -1482,6 +1493,7 @@ impl Fighting {
             .collect();
         field.weapons.sort_by_key(|w| w.id);
         field.ammo.sort_by_key(|a| a.id);
+        field.quiver = crate::reads::boolean(world, me, UNIVERSAL_QUIVER) == Some(true);
         field.load_launchers();
         field.shields.sort_by_key(|sh| sh.id);
         field.pets.sort_by_key(|p| p.id);
@@ -4017,6 +4029,50 @@ cosmetic_again = 9000
         assert_eq!(ammo_by_name("Greater Atlatl Dart"), Some(4));
         assert_eq!(ammo_by_name("Jagged Sword"), None);
         assert_eq!(ammo_by_name("Ornamental Bowl"), None);
+    }
+
+    #[test]
+    fn the_quiver_charm_an_elemental_bow_and_ammunition_that_never_runs_out_are_read() {
+        use pyreal_client_model::{NullSink, StatKey, StatType, StatValue};
+        use pyreal_primitives::ObjectId;
+        #[derive(Debug)]
+        struct NoView;
+        impl pyreal_client_contract::GameView for NoView {}
+        const ME: ObjectId = ObjectId(1);
+        const BOW: ObjectId = ObjectId(10);
+        let mut world = pyreal_client_model::World::new();
+        world.player = Some(ME);
+        for (id, name, location, stack) in [
+            (ME, "Archer", None, None),
+            (BOW, "Longbow", Some(loc::MISSILE_WEAPON), None),
+            (ObjectId(11), "Arrow", Some(loc::MISSILE_AMMO), Some(250)),
+            (ObjectId(12), "Quiver Arrow", Some(loc::MISSILE_AMMO), None),
+        ] {
+            let mut w = pyreal_client_model::weenie::Weenie::new(id);
+            w.pwd.name = name.into();
+            w.pwd.obj_type = item_type::MISSILE_WEAPON;
+            w.pwd.valid_locations = location;
+            w.pwd.max_stack_size = stack;
+            w.pwd.ammo_type = Some(1);
+            w.pwd.container_id = (id != ME).then_some(ME);
+            w.qualities = Some(Default::default());
+            world.tables.weenies.insert(id, w);
+        }
+        let read = |world: &pyreal_client_model::World| {
+            let table = pyreal_client_model::cmd::CommandInterp::new();
+            let frame = HookFrame::new(&NoView, world, &table, 0.0, 0.0, &[], &[]);
+            let field = Fighting::default().build(&frame);
+            let endless: Vec<bool> = field.ammo.iter().map(|a| a.unlimited).collect();
+            (field.quiver, field.weapons[0].elemental_bow, endless)
+        };
+        assert_eq!(read(&world), (false, false, vec![false, true]));
+        for (id, ty, key, value) in [
+            (ME, StatType::Bool, 50061, StatValue::Bool(true)),
+            (BOW, StatType::Int, 204, StatValue::Int(12)),
+        ] {
+            world.apply_stat_update(id, StatKey::new(ty, key), value, 1, &mut NullSink);
+        }
+        assert_eq!(read(&world), (true, true, vec![false, true]));
     }
 
     /// As every era's data has them: a thrown weapon stacks, a launcher has its ammunition's type,

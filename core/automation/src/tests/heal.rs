@@ -3596,12 +3596,16 @@ fn weapons_back_after_heals_leaves_a_weapon_no_longer_carried() {
 // -------------------------------------------------------------------------------------------------
 
 const DISPEL: u32 = 900;
+const DISPEL_ALL: u32 = 901;
+const DISPEL_CREATURE: u32 = 902;
+const IMPERIL: u32 = 950;
+const MIRE_FOOT: u32 = 951;
 const FIRE_VULN: u32 = 801;
 const RUNE: u32 = 0x5000_0050;
 const GROMNIE: u32 = 0x5000_0051;
 
-/// A healer at full vitals, wand in hand, who knows Eradicate Life Magic Self, with Fire
-/// Vulnerability of level `level` (1 to 7) on it.
+/// A healer at full vitals, wand in hand, who knows one dispel of three, with Fire Vulnerability
+/// of level `level` (1 to 7) on it.
 fn vulnerable(level: u32) -> Character {
     use crate::character::{Aim, Catalogue, Effect};
     let mut c = healer(300, 300);
@@ -3616,14 +3620,41 @@ fn vulnerable(level: u32) -> Character {
         60,
     );
     let old = &c.book.catalogue;
+    let debuff = |id, name: &str, school, power| heal::Debuff {
+        id,
+        name: name.into(),
+        school,
+        level: heal::level_by_power(power),
+    };
+    let mut debuffs: Vec<_> = spells
+        .iter()
+        .filter(|s| s.name.starts_with("Fire Vulnerability"))
+        .map(|s| debuff(s.id, &s.name, School::Creature, s.difficulty))
+        .collect();
+    debuffs.push(debuff(IMPERIL, "Imperil Other VI", School::Life, 250));
+    debuffs.push(debuff(MIRE_FOOT, "Mire Foot", School::Creature, 500));
+    let dispel = |id, name: &str, school, difficulty, mana| heal::DispelSpell {
+        id,
+        name: name.into(),
+        school,
+        level: heal::level_by_power(difficulty),
+        difficulty,
+        mana,
+    };
     let cat = Catalogue::new(spells, old.components.clone())
         .with_vital_spells(old.vital_spells.values().cloned().collect())
-        .with_dispels(vec![heal::DispelSpell {
-            id: DISPEL,
-            name: heal::DISPEL_SPELL.into(),
-            difficulty: 250,
-            mana: 30,
-        }]);
+        .with_debuffs(debuffs)
+        .with_dispels(vec![
+            dispel(DISPEL, "Abolish All Magic Self", School::Life, 250, 30),
+            dispel(DISPEL_ALL, "Nullify All Magic Self", School::Life, 300, 60),
+            dispel(
+                DISPEL_CREATURE,
+                "Nullify Creature Magic Self",
+                School::Creature,
+                300,
+                40,
+            ),
+        ]);
     let mut book = (*c.book).clone();
     book.catalogue = Arc::new(cat);
     book.known.insert(DISPEL);
@@ -3644,7 +3675,7 @@ fn vulnerable(level: u32) -> Character {
 }
 
 #[test]
-fn cast_dispel_self_casts_eradicate_life_magic_self_on_a_vulnerability() {
+fn cast_dispel_self_casts_a_known_dispel_that_reaches_the_debuff() {
     let s = HealSettings {
         cast_dispel_self: true,
         ..HealSettings::default()
@@ -3686,7 +3717,7 @@ fn a_vulnerability_harder_than_the_dispel_is_left_to_the_items() {
         use_dispel_items: true,
         ..HealSettings::default()
     };
-    // Level VII (300) is past Eradicate's 250.
+    // Level VII is past the level V and lower that a dispel of 250 reaches.
     let mut c = vulnerable(7);
     c.dispel_items = vec![(RUNE, "Rune of Dispel".into())];
     let mut r = rig_with(&c, s);
@@ -3767,12 +3798,122 @@ fn dispel_item_that_works_is_used_again() {
     let on = c.effects.clone();
     c.effects.clear();
     set(&mut r, &c);
-    r.run(6.0, 0.5);
+    r.run(10.0, 0.5);
     // The same Vulnerability cast again later is dispelled again.
     c.effects = on;
     set(&mut r, &c);
     r.run(2.0, 0.5);
     assert_eq!(commands(&r), [used(RUNE), used(RUNE)]);
+}
+
+/// [`vulnerable`] by nothing, with `on` on it and every dispel known.
+fn debuffed(on: &[u32]) -> Character {
+    let mut c = vulnerable(1);
+    c.effects.clear();
+    for school in [School::Life, School::Creature] {
+        let skill = c.skills.entry(school.skill()).or_default();
+        (skill.current, skill.trained) = (400, true);
+    }
+    for id in on {
+        c.effects.push(crate::character::Effect {
+            spell: *id,
+            category: 0,
+            difficulty: 250,
+            left: Some(Duration::from_secs(50)),
+            source: Some(0x8000_0001),
+        });
+    }
+    let mut book = (*c.book).clone();
+    for id in [DISPEL_ALL, DISPEL_CREATURE] {
+        book.known.insert(id);
+        book.formulas.insert(id, vec![6, 20]);
+    }
+    c.book = Arc::new(book);
+    c
+}
+
+/// Cast Dispel Self alone.
+fn dispelling() -> HealSettings {
+    HealSettings {
+        cast_dispel_self: true,
+        ..HealSettings::default()
+    }
+}
+
+#[test]
+fn cast_dispel_self_picks_the_dispel_that_reaches_the_most_debuffs_for_the_least_mana() {
+    let vuln = FIRE_VULN + 3;
+    for (on, want) in [
+        // All of them reach it: the least mana.
+        (vec![vuln], Some(DISPEL)),
+        // Past the first one's level, and Imperil is no creature spell.
+        (vec![IMPERIL], Some(DISPEL_ALL)),
+        (vec![FIRE_VULN + 5], Some(DISPEL_CREATURE)),
+        (vec![FIRE_VULN + 5, IMPERIL], Some(DISPEL_ALL)),
+        // No dispel helps against these.
+        (vec![MIRE_FOOT], None),
+        (vec![666], None),
+        (vec![FIRE_VULN + 6], None),
+    ] {
+        let mut r = rig_with(&debuffed(&on), dispelling());
+        r.after(0.5);
+        let want: Vec<_> = want.into_iter().map(cast).collect();
+        assert_eq!(commands(&r), want, "{on:?}");
+    }
+}
+
+#[test]
+fn in_a_fight_dispel_self_goes_only_in_the_magic_stance() {
+    for (stance, casts) in [(Stance::Magic, true), (Stance::Melee, false)] {
+        let mut c = debuffed(&[IMPERIL]);
+        c.stance = stance;
+        let mut r = fighting(&c, dispelling(), Some(3.0));
+        r.run(3.0, 0.5);
+        assert_eq!(!commands(&r).is_empty(), casts, "{stance:?}");
+    }
+}
+
+#[test]
+fn a_debuff_that_stays_on_is_left_after_three_casts_until_it_goes_off() {
+    let c = debuffed(&[IMPERIL]);
+    let mut r = rig_with(&c, dispelling());
+    let mut at = Vec::new();
+    for i in 0..160 {
+        r.after(0.5);
+        if commands(&r).len() > at.len() {
+            at.push(i);
+            r.world.answer_last(Ok(()));
+        }
+    }
+    assert_eq!(commands(&r), vec![cast(DISPEL_ALL); 3]);
+    assert!(
+        at.windows(2).all(|w| w[1] - w[0] >= 20),
+        "10 s apart: {at:?}"
+    );
+    let mut off = c.clone();
+    off.effects.clear();
+    set(&mut r, &off);
+    r.run(2.0, 0.5);
+    set(&mut r, &c);
+    r.run(2.0, 0.5);
+    assert_eq!(commands(&r).len(), 4, "it went off and came back");
+}
+
+#[test]
+fn an_unlisted_dispel_item_is_used_on_any_debuff_after_vtanks_own() {
+    let s = HealSettings {
+        use_dispel_items: true,
+        ..HealSettings::default()
+    };
+    let mut c = debuffed(&[IMPERIL]);
+    c.dispel_items = vec![(GROMNIE - 2, "Cleansing Gem".into())];
+    let mut r = rig_with(&c, s.clone());
+    r.after(0.5);
+    assert_eq!(commands(&r), [used(GROMNIE - 2)]);
+    c.dispel_items.push((GROMNIE, "Chocolate Gromnie".into()));
+    let mut r = rig_with(&c, s);
+    r.after(0.5);
+    assert_eq!(commands(&r), [used(GROMNIE)]);
 }
 
 // -------------------------------------------------------------------------------------------------

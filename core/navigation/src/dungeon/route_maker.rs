@@ -305,6 +305,8 @@ pub enum RouteAsk {
     /// The dungeon hunt's map work ([`super::hunt_travel`]): the doors and things placed, the
     /// walking distances, and the walk to a goal.
     Hunt(super::hunt_travel::HuntAsk),
+    /// Camp's spots, sight and walks ([`super::camp`]).
+    Camp(Box<super::camp::CampAsk>),
 }
 
 /// What the route maker answers, in a [`PatrolOutcome`]. With it the outcome's `result` holds
@@ -323,6 +325,8 @@ pub enum RouteAnswer {
     NavTo(NavToAnswer),
     /// The dungeon hunt's answer.
     Hunt(Box<super::hunt_travel::HuntAnswer>),
+    /// Camp's spots, sight or walk.
+    Camp(Box<super::camp::CampAnswer>),
 }
 
 /// What the walk of `/ra dunnav-to` came to.
@@ -1546,6 +1550,7 @@ pub fn route_outcome(
             log,
         ),
         RouteAsk::Hunt(h) => super::hunt_travel::hunt_outcome(ask, h, map, surface_hazards),
+        RouteAsk::Camp(c) => super::camp::camp_outcome(ask, c, map, surface_hazards),
         // The travel answers info with the cells of any landblock: [`info_outcome`].
         RouteAsk::Info { points, circular } => answered(
             RouteAnswer::Info(describe_route(

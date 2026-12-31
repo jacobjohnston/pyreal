@@ -16,6 +16,41 @@ use super::{plan_of, Native, NATIVE};
 /// How often the chest is looked at again, in seconds.
 const LOOK_EVERY: f64 = 0.1;
 
+/// How long one hold on the chest being looted lasts, in seconds (RynthAi's `ChestHoldMs`): it
+/// runs out by itself when the looting stops without a word.
+const HOLD_FOR: f64 = 5.0;
+/// How often it is renewed (`ChestHoldEveryMs`).
+const HOLD_EVERY: f64 = 1.0;
+
+/// The hold on the chest being looted, which keeps the client from closing it when the player
+/// stands a step outside its use radius.
+#[derive(Debug, Default)]
+pub struct ChestHold(Option<(u32, f64)>);
+
+impl ChestHold {
+    /// What to ask the client for at `now` with `chest` being looted: a container and the seconds
+    /// to hold it, 0 to let it go (RynthAi's `HoldLootChestOpen`).
+    fn step(&mut self, chest: Option<u32>, now: f64) -> Option<(u32, f64)> {
+        match (self.0, chest) {
+            (Some((held, at)), Some(id))
+                if held == id && (0.0..HOLD_EVERY).contains(&(now - at)) =>
+            {
+                None
+            }
+            // A hold on another chest takes the place of the one before.
+            (_, Some(id)) => {
+                self.0 = Some((id, now));
+                Some((id, HOLD_FOR))
+            }
+            (Some((held, _)), None) => {
+                self.0 = None;
+                Some((held, 0.0))
+            }
+            (None, None) => None,
+        }
+    }
+}
+
 /// The chest being looted, if one is.
 #[derive(Debug, Default)]
 pub struct Pickup {
@@ -71,6 +106,20 @@ fn send(
 }
 
 impl Native {
+    /// Keep the chest being looted open, the looter's or Pickup's own.
+    pub(super) fn hold_chest(&mut self, frame: &mut HookFrame<'_>) {
+        let looting = self.chest_shown.lock().ok().and_then(|s| s.looting);
+        let chest = looting
+            .or_else(|| self.pickup.run.as_ref().map(|r| r.core.chest()))
+            .filter(|id| frame.world.ground_object == Some(ObjectId(*id)));
+        if let Some((id, seconds)) = self.chest_hold.step(chest, frame.local_time) {
+            frame.request(pyreal_client_contract::UiRequest::HoldExternalContainer {
+                container: ObjectId(id),
+                seconds,
+            });
+        }
+    }
+
     /// Whether the settings and the world let a chest be looted with Looting off.
     fn may_pick_up(&self) -> bool {
         if !self.rynth_loot_choice().pickup_chests

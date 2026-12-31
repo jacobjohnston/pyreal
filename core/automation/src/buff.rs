@@ -273,11 +273,47 @@ pub fn ration_plan(c: &Character) -> Option<(u32, u32, u32)> {
 
 /// The items used for their buff, and the spells that mean it is on: either Benediction counts
 /// for both. RynthAi's built in list.
-pub const BUFF_ITEMS: [(&str, &[u32]); 3] = [
+pub const BUFF_ITEMS: [(&str, &[u32]); 5] = [
     ("Asheron's Benediction", &[3810, 4024]),
     ("Asheron's Lesser Benediction", &[3810, 4024]),
     ("Blackmoor's Favor", &[3811]),
+    (THORSTENS_BENEDICTION, &[3208]),
+    (NUHMUDIRAS_BENEDICTION, &[3206]),
 ];
+
+/// Items servers add themselves: the spell the one carried casts counts over the one listed here
+/// (Nuhmudira's is RynthAi's guess).
+const THORSTENS_BENEDICTION: &str = "Thorsten's Lesser Benediction";
+const NUHMUDIRAS_BENEDICTION: &str = "Nuhmudira's Lesser Benediction";
+
+/// A buff item in the pack.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BuffItem {
+    pub id: u32,
+    pub name: String,
+    /// The spells the item says it casts, empty where it doesn't say.
+    pub casts: Vec<u32>,
+}
+
+impl BuffItem {
+    /// The spells that mean its buff is on, of those `listed` for its name.
+    fn buffs<'a>(&'a self, listed: &'a [u32], c: &Character) -> Vec<u32> {
+        let own = [THORSTENS_BENEDICTION, NUHMUDIRAS_BENEDICTION]
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(&self.name));
+        // A spell with no time to run (a heal) never shows as one on the character.
+        let lasts = |id: &&u32| {
+            let sp = c.book.catalogue.spells.get(*id);
+            sp.is_none_or(|sp| sp.duration.is_some())
+        };
+        let read: Vec<u32> = self.casts.iter().filter(lasts).copied().collect();
+        if own && !read.is_empty() {
+            read
+        } else {
+            listed.to_vec()
+        }
+    }
+}
 
 /// The least time between two uses of a buff item.
 const ITEM_EVERY: Duration = Duration::from_secs(3);
@@ -2076,13 +2112,14 @@ impl AutoBuff {
         if !self.settings.use_items || self.fighting || now < self.item_next {
             return None;
         }
-        for (id, carried) in &c.buff_items {
-            let Some(&(name, spells)) = BUFF_ITEMS
+        for carried in &c.buff_items {
+            let Some(&(name, listed)) = BUFF_ITEMS
                 .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(carried))
+                .find(|(n, _)| n.eq_ignore_ascii_case(&carried.name))
             else {
                 continue;
             };
+            let spells = carried.buffs(listed, c);
             let used = self.used.entry(name).or_default();
             if c.effects.iter().any(|e| spells.contains(&e.spell)) {
                 used.unshown = 0;
@@ -2101,7 +2138,7 @@ impl AutoBuff {
                 continue;
             }
             return Some(Job::UseItem {
-                item: *id,
+                item: carried.id,
                 name,
                 why: format!("The buff of {name} isn't on."),
             });

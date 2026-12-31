@@ -3684,7 +3684,8 @@ fn rynthai_navigation_settings_come_into_the_hunts_file() {
         "AutoUnlockDoors": false, "DunPatrolCoverage": 3, "DunPatrolSkipDeadEnds": 4,
         "DunPatrolLookInSize": 15, "DunPatrolSightYd": 99, "DunPatrolAvoidFloors": false,
         "DunPatrolWallDistance": 1.25, "NavUseNames": " Crystal, Lever ",
-        "NavUseReachYards": 7.5}"#;
+        "NavUseReachYards": 7.5, "CampEmptyRadiusYd": 15, "CampFightRadiusYd": 0,
+        "CampLootReachYd": 50, "CampFellowsCount": false}"#;
     let (kind, v) = rynth::read(json).expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
     let t = b.sections.get("hunt").cloned().expect("a hunt section");
@@ -3714,6 +3715,12 @@ fn rynthai_navigation_settings_come_into_the_hunts_file() {
     // Use When Passing.
     assert_eq!(w.use_names, "Crystal, Lever");
     assert_eq!(w.use_reach, 7.5);
+    // Camp, its Loot Reach held to 30.
+    let c = w.camp;
+    assert_eq!(
+        (c.empty, c.fight, c.loot, c.fellows),
+        (15.0, 0.0, 30.0, false)
+    );
     // Distance From Walls out of RynthAi's 0.5 to 4 (2 before the floor map, 2026-12-14), and
     // the floors left on.
     let (kind, v) = rynth::read(r#"{"DunPatrolAvoidFloors": true, "DunPatrolWallDistance": 9}"#)

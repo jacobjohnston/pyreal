@@ -80,6 +80,9 @@ pub struct World {
     /// The corpse, chest, or other ground container currently open. Items inside it are exempt
     /// from the normal double-click restriction so they can be moved into the player's pack.
     pub ground_object: Option<ObjectId>,
+    /// The ground container automation is looting, which its range check leaves open until this
+    /// server time.
+    pub ground_hold: Option<(ObjectId, f64)>,
     /// The Loot All run over the ground container, while one is going.
     pub loot_all: Option<crate::inventory::loot_all::LootAll>,
     /// The equipment set being put on.
@@ -366,6 +369,7 @@ impl World {
             open_container: None,
             pending_row: None,
             ground_object: None,
+            ground_hold: None,
             loot_all: None,
             equip_set: None,
             loot_memory: crate::inventory::loot_all::LootMemory::default(),

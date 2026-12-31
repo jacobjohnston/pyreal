@@ -333,6 +333,9 @@ feedback,channel: 0x1A, text},
                         id,
                     );
                 }
+                UiRequest::HoldExternalContainer { container, seconds } => {
+                    game.ground_hold = (seconds > 0.0).then_some((container, now.0 + seconds));
+                }
                 UiRequest::LootAll(id) => {
                     if !game.start_loot_all(id) {
                         self.stats.requests_refused += 1;

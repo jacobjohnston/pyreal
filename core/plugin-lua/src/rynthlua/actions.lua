@@ -541,15 +541,15 @@ return function(ctx)
 	}
 
 	-- A line waits its turn in the script's own queue of them, and ends once it has been sent.
-	local function speak(a, text)
-		a.line = ctx.say(text, function(ok, why)
+	local function spoken(a)
+		return function(ok, why)
 			a.line = nil
 			if ok then
 				done(a, true)
 			else
 				failed(a, refused(why))
 			end
-		end)
+		end
 	end
 	kinds.InvokeChat = {
 		immediate = true,
@@ -557,10 +557,11 @@ return function(ctx)
 		timeout = 0,
 		retries = 0,
 		ask = function(a)
-			speak(a, a.t.Text)
+			a.line = ctx.say(a.t.Text, spoken(a))
 			return nil
 		end,
 	}
+	-- By id, so a townsperson hears it too.
 	kinds.SendTellById = {
 		immediate = true,
 		timeout = 0,
@@ -572,7 +573,7 @@ return function(ctx)
 			return nil
 		end,
 		ask = function(a)
-			speak(a, string.format("/t %s, %s", get(a.object, "name"), a.t.Message))
+			a.line = ctx.tell(a.object, a.t.Message, spoken(a))
 			return nil
 		end,
 	}

@@ -145,6 +145,25 @@ fn delay_count_and_portal_typed_do_as_utility_belts_do() {
     has(&printed, "no matching portal was found nearby");
 }
 
+/// The moves `line` makes.
+fn jumped(line: &str) -> Vec<String> {
+    let (mut run, _dir) = run("typed-vt-jump");
+    let before = run.moves().len();
+    run.type_line(line);
+    run.advance(3.0);
+    run.moves().split_off(before)
+}
+
+#[test]
+fn a_vt_jump_is_read_as_utility_belts_and_as_v_tanks() {
+    let east = jumped("/ub jumpsw 90 500");
+    assert!(east.iter().any(|m| m.starts_with("leap 0.5 s")), "{east:?}");
+    assert_eq!(jumped("/vt jumpsw 90 500"), east);
+    assert_eq!(jumped("/vt jump 90 500"), jumped("/ub jump 90 500"));
+    assert_eq!(jumped("/vt jump 90 true 500"), jumped("/ub jumps 90 500"));
+    assert_eq!(jumped("/vt jump 90 0 300"), jumped("/ub jump 90 300"));
+}
+
 #[test]
 fn prepclick_yes_answers_the_next_question_alone() {
     let (mut run, _dir) = run("typed-prepclick");

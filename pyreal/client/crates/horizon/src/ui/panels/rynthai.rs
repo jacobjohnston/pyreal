@@ -165,6 +165,9 @@ pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
         WindowId::RynthSettings => Glyph::Gear,
         WindowId::CommandButtons => Glyph::SquaresFour,
         WindowId::TimedCommands => Glyph::Hourglass,
+        WindowId::ActiveGear => Glyph::Battery,
+        WindowId::DirtyFighting => Glyph::Sword,
+        WindowId::Camp => Glyph::Pin,
         WindowId::Crafting => Glyph::Flask,
         WindowId::TradeShop => Glyph::Coins,
         WindowId::FindFeature => Glyph::Magnifier,
@@ -194,6 +197,9 @@ pub const fn follows_size(id: WindowId) -> bool {
             | WindowId::RynthSettings
             | WindowId::CommandButtons
             | WindowId::TimedCommands
+            | WindowId::ActiveGear
+            | WindowId::DirtyFighting
+            | WindowId::Camp
             | WindowId::Crafting
             | WindowId::TradeShop
             | WindowId::FindFeature
@@ -271,6 +277,9 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::LootRules => WindowId::LootEditor,
         Window::CommandButtons => WindowId::CommandButtons,
         Window::TimedCommands => WindowId::TimedCommands,
+        Window::ActiveGear => WindowId::ActiveGear,
+        Window::DirtyFighting => WindowId::DirtyFighting,
+        Window::Camp => WindowId::Camp,
         Window::Crafting => WindowId::Crafting,
         Window::TradeShop => WindowId::TradeShop,
         Window::FindFeature => WindowId::FindFeature,
@@ -297,7 +306,7 @@ const fn place(w: Window) -> Option<WindowId> {
     })
 }
 
-const ALL_WINDOWS: [Window; 31] = [
+const ALL_WINDOWS: [Window; 33] = [
     Window::Monsters,
     Window::Buffing,
     Window::Routes,
@@ -327,6 +336,7 @@ const ALL_WINDOWS: [Window; 31] = [
     Window::ExperienceTracker,
     Window::QuestTimers,
     Window::DirtyFighting,
+    Window::Camp,
     Window::Pets,
     Window::DreamWeave,
 ];
@@ -339,7 +349,7 @@ const fn feature(key: Key) -> Option<BotFeature> {
         Key::Navigation => BotFeature::CombatRoute,
         Key::Looting => BotFeature::Loot,
         Key::Hunt => BotFeature::CombatRoam,
-        Key::Meta | Key::Sort | Key::Patrol => return None,
+        Key::Meta | Key::Sort | Key::Patrol | Key::Camp => return None,
     })
 }
 
@@ -768,6 +778,17 @@ impl Windows {
                         .or_else(|| Some("You're not in a dungeon.".to_owned()));
                 }
                 start
+            },
+            camp: {
+                let mut camp = switch(BotFeature::CombatRoute);
+                camp.on = a.camp.as_ref().is_some_and(|c| c.on);
+                // One waiting for its dungeon again after a death can still go off.
+                if !camp.on && !state.in_dungeon {
+                    camp.not = camp
+                        .not
+                        .or_else(|| Some("You're not in a dungeon.".to_owned()));
+                }
+                camp
             },
             stance,
             nav_kind,
@@ -1337,6 +1358,7 @@ impl Windows {
                     .push(("sort-loot".into(), if on { "true" } else { "false" }.into()));
             }
             Request::Switch(Key::Patrol, on) => self.rynthai_patrol(on),
+            Request::Switch(Key::Camp, on) => self.camp_switch(on),
             // In a dungeon the Hunt key starts the Dungeon Patrol, and stops the one running.
             Request::Switch(Key::Hunt, on) if state.in_dungeon && (on || self.patrolling()) => {
                 self.rynthai_hunt_patrol(on);

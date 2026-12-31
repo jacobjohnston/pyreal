@@ -107,6 +107,7 @@ pub fn ammo(id: u32, name: &str, kind: u32, count: u32, held: bool) -> Ammo {
         count,
         damage: DamageType::Pierce.mask(),
         held,
+        unlimited: false,
     }
 }
 
@@ -369,6 +370,7 @@ impl Fight {
             pets_out: Vec::new(),
             hazard_cells: std::collections::BTreeSet::new(),
             fletching: Vec::new(),
+            quiver: false,
             unusable: std::collections::BTreeMap::new(),
         };
         let mut f = Self {
@@ -860,6 +862,7 @@ impl Fight {
                 if let Some(l) = held
                     .as_ref()
                     .filter(|w| w.arm == Arm::Missile && w.ammo != 0)
+                    .filter(|_| !self.field.quiver || self.field.ammo.iter().any(|a| a.held))
                 {
                     let Some(a) = self
                         .field

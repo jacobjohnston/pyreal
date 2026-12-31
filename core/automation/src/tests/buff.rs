@@ -3461,11 +3461,49 @@ fn weapon_buffs_with_nothing_to_go_on_are_left_out_and_said() {
     }));
 }
 
+fn buff_item(id: u32, name: &str, casts: &[u32]) -> buff::BuffItem {
+    buff::BuffItem {
+        id,
+        name: name.into(),
+        casts: casts.to_vec(),
+    }
+}
+
+#[test]
+fn the_lesser_benedictions_servers_add_are_used_while_their_own_buff_is_off() {
+    let uses = |name: &str, casts: &[u32], on: &[u32]| {
+        let mut c = caster(catalogue(1800), 400);
+        lands(&mut c, 7);
+        c.buff_items = vec![buff_item(0x5000_0021, name, casts)];
+        c.effects.extend(on.iter().map(|&spell| Effect {
+            spell,
+            category: 0x9000 + spell,
+            difficulty: 1,
+            left: Some(Duration::from_secs(9000)),
+            source: None,
+        }));
+        let mut r = rig(&c, settings(&["Strength Self"]));
+        r.run(5.0, 0.5);
+        !r.world.sent.is_empty()
+    };
+    let (thorsten, nuhmudira) = (
+        "Thorsten's Lesser Benediction",
+        "Nuhmudira's Lesser Benediction",
+    );
+    assert!(uses(thorsten, &[], &[]));
+    assert!(!uses(thorsten, &[], &[3208]), "Innervate is on");
+    assert!(!uses(nuhmudira, &[], &[3206]), "Enliven is on");
+    // What the item itself casts counts over the listed spell.
+    assert!(uses(nuhmudira, &[3204], &[3206]));
+    assert!(!uses(nuhmudira, &[3204], &[3204]));
+    assert!(!uses("Blackmoor's Favor", &[3204], &[3811]));
+}
+
 #[test]
 fn a_buff_item_is_used_by_default_and_rested_when_its_buff_never_shows() {
     let favor = 0x5000_0020;
     let mut c = caster(catalogue(1800), 400);
-    c.buff_items = vec![(favor, "Blackmoor's Favor".into())];
+    c.buff_items = vec![buff_item(favor, "Blackmoor's Favor", &[])];
     lands(&mut c, 7);
     let used = String::from(crate::Command::Use(favor));
     let mut r = rig(

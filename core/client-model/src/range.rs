@@ -526,7 +526,15 @@ impl crate::world::World {
             // The panel's own two acts — hiding and emptying its lists — reach this build as
             // `Notice::SetGroundObject(0)`, which is the notice a ground panel closes on.
             RangeHandler::ExternalContainer => {
-                if self.ground_object == Some(object) {
+                // Held while automation loots it: checked again in a second, so it closes on the
+                // first check after the hold when the player still stands too far away.
+                if self.ground_object == Some(object)
+                    && self
+                        .ground_hold
+                        .is_some_and(|(id, until)| id == object && now.0 < until)
+                {
+                    self.register_ground_object_range_check(object, now);
+                } else if self.ground_object == Some(object) {
                     self.use_object(
                         req,
                         out,

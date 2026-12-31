@@ -83,6 +83,10 @@ pub struct Weapon {
     pub damage: u32,
     /// For a launcher, the mask of the ammunition it would shoot ([`Field::load_launchers`]).
     pub shoots: Option<u32>,
+    /// The same with the ammunition a rule's damage type may ask of it.
+    pub shoots_by_rule: Option<u32>,
+    /// A launcher with an elemental damage bonus read.
+    pub elemental_bow: bool,
     /// The rending imbues it has (the game's imbue mask), where known.
     pub imbued: u32,
     /// It is in the character's hands.
@@ -110,6 +114,24 @@ impl Weapon {
         self.shoots.unwrap_or(self.damage)
     }
 
+    /// [`Self::strikes`] for a rule that names its damage type.
+    fn strikes_for(&self, rule: &MonsterRule) -> u32 {
+        match self.shoots_by_rule {
+            Some(m) if rule.damage.is_some() => m,
+            _ => self.strikes(),
+        }
+    }
+
+    /// The element whose ammunition an elemental launcher shoots first. Pierce counts only with an
+    /// elemental bonus read, as a plain bow may read Pierce too.
+    fn own_element(&self) -> Option<DamageType> {
+        let mut own = DamageType::ELEMENTS
+            .into_iter()
+            .filter(|t| self.arm == Arm::Missile && self.damage & t.mask() != 0);
+        let t = own.next().filter(|_| own.next().is_none())?;
+        (t != DamageType::Pierce || self.elemental_bow).then_some(t)
+    }
+
     /// Whether a shield or a second weapon can be held beside it.
     #[must_use]
     pub fn shares_hands(&self) -> bool {
@@ -129,9 +151,34 @@ pub struct Ammo {
     pub damage: u32,
     /// Ready in the ammunition slot.
     pub held: bool,
+    /// Its uses are unlimited, or it is one that does not stack.
+    pub unlimited: bool,
+}
+
+/// Whether two stacks are the same kind of ammunition, by name with case and spaces left out.
+pub(crate) fn same_ammo(a: &str, b: &str) -> bool {
+    fletching::recipes::normalize(a) == fletching::recipes::normalize(b)
 }
 
 impl Ammo {
+    /// It never runs out.
+    #[must_use]
+    pub fn infinite(&self) -> bool {
+        let name = self.name.to_ascii_lowercase();
+        self.unlimited
+            || ["infinite", "unlimited", "endless"]
+                .iter()
+                .any(|w| name.contains(w))
+    }
+
+    /// What the Universal Quiver charm shoots.
+    fn quivered() -> Self {
+        Self {
+            damage: PRISMATIC,
+            ..Self::default()
+        }
+    }
+
     /// It strikes with its launcher's damage type.
     #[must_use]
     pub fn prismatic(&self) -> bool {
@@ -448,6 +495,8 @@ pub struct Field {
     pub hazard_cells: BTreeSet<u32>,
     /// The heads, shafts and loose ammunition carried that the ammunition crafter reads.
     pub fletching: Vec<fletching::Bundle>,
+    /// The Universal Quiver charm is on: a launcher with an empty ammunition slot shoots.
+    pub quiver: bool,
     /// The weapons, essences, kits and lockpicks carried that the character can't use, by name in
     /// lower case with why, for the Items window's Add From Pack. A name with a copy in hand or a
     /// copy that can be used is not here.
@@ -492,21 +541,32 @@ impl Unlist {
 
 impl Field {
     /// Gives each launcher the damage types of the ammunition it would shoot, as RynthAi's
-    /// `ApplyAmmo`: the stack ready when it fits, else any carried that does.
+    /// `ApplyAmmo`: its own element's when carried, else the stack ready when it fits, else any
+    /// carried that does. The Universal Quiver's counts as prismatic.
     pub fn load_launchers(&mut self) {
+        let quiver = self.quiver;
         for w in &mut self.weapons {
             let fits = |a: &&Ammo| w.ammo != 0 && a.kind == w.ammo && a.count > 0;
             let ready = self.ammo.iter().filter(fits).find(|a| a.held);
-            w.shoots = match ready {
+            let carried = self.ammo.iter().filter(fits).map(|a| a.shot_from(w));
+            let quivered = quiver && w.arm == Arm::Missile && w.ammo != 0;
+            let own = w
+                .own_element()
+                .map(DamageType::mask)
+                .filter(|m| !quivered && carried.clone().any(|c| c & m != 0));
+            let loaded = match ready {
                 Some(a) => Some(a.shot_from(w)),
-                None => self
-                    .ammo
-                    .iter()
-                    .filter(fits)
-                    .map(|a| a.shot_from(w))
-                    .reduce(|a, b| a | b),
+                None if quivered => Some(Ammo::quivered().shot_from(w)),
+                None => carried.reduce(|a, b| a | b),
             };
+            w.shoots = own.or(loaded);
+            w.shoots_by_rule = loaded.map(|m| m | own.unwrap_or(0));
         }
+    }
+
+    /// The Universal Quiver shoots, as the ammunition slot is empty.
+    fn quiver_shoots(&self) -> bool {
+        self.quiver && !self.ammo.iter().any(|a| a.held)
     }
 
     #[must_use]
@@ -1390,6 +1450,8 @@ enum Bar {
     Reach,
     Floor,
     Bounds,
+    /// Farther from the spot Camp holds than its Fight Radius.
+    Camp,
     /// The walk to it goes on a floor that hurt the character.
     Hurt,
     /// It stands on a floor that hurts, and a melee fight would step onto it.
@@ -1411,7 +1473,7 @@ impl Bar {
     fn gives_way(self) -> bool {
         matches!(
             self,
-            Self::Left | Self::Reach | Self::Floor | Self::Bounds | Self::Hurt
+            Self::Left | Self::Reach | Self::Floor | Self::Bounds | Self::Camp | Self::Hurt
         )
     }
 
@@ -1424,6 +1486,7 @@ impl Bar {
             Self::Reach => "reach",
             Self::Floor => "floor",
             Self::Bounds => "bounds",
+            Self::Camp => "camp",
             Self::Hurt => "hurt",
             Self::Door => "door",
             Self::Window => "window",
@@ -1533,17 +1596,20 @@ fn keep_low_drain(plans: &mut Vec<AttackPlan>, c: Option<&Character>) {
     }
 }
 
+/// How ammunition suits a monster: of the rule's damage type, of the launcher's own element, and
+/// the share of it that gets through, where known.
+type AmmoRank = (bool, bool, Option<f32>);
+
 /// Whether ammunition ranked `a` suits clearly better than that ranked `b`: of the rule's
-/// damage type where the other is not, else more of it getting through, shares near each other
-/// counting as equal.
-fn suits_better(a: (bool, Option<f32>), b: (bool, Option<f32>)) -> bool {
-    if a.0 != b.0 {
-        return a.0;
+/// damage type where the other is not, then of the launcher's own element, else more of it
+/// getting through, shares near each other counting as equal.
+fn suits_better(a: AmmoRank, b: AmmoRank) -> bool {
+    for (x, y) in [(a.0, b.0), (a.1, b.1)] {
+        if x || y {
+            return x && !y;
+        }
     }
-    if a.0 {
-        return false;
-    }
-    match (a.1, b.1) {
+    match (a.2, b.2) {
         (Some(x), Some(y)) => x > y && !choose::tied(x, y),
         (Some(_), None) => true,
         _ => false,
@@ -1830,6 +1896,12 @@ struct State {
     back_turn: Option<(u32, Duration)>,
     /// When each launcher's ammunition was last changed for a better one.
     ammo_swapped: BTreeMap<u32, Duration>,
+    /// The ammunition each launcher was last shooting.
+    ammo_kind: BTreeMap<u32, Ammo>,
+    /// The launcher whose kind ran out, and the name of what stands in for it.
+    ammo_owed: Option<(u32, String)>,
+    /// The Universal Quiver charm was told of in the log.
+    quiver_said: bool,
     /// A weapon just taken up, until the field shows it held, and since when.
     taking_up: Option<(u32, Duration)>,
     /// Weapons appraised for their damage, once each.
@@ -2001,6 +2073,8 @@ struct State {
     deaths: DeathWait,
     /// The area hunted: monsters farther across from its middle are not fought.
     bounds: Option<(Place, f32)>,
+    /// The spot Camp holds and how far from it a fight is begun.
+    leash: Option<(Place, f32)>,
     /// What the rules' match expressions are read against besides the monster.
     matching: Matching,
     /// Attack Through Doors (RynthAi's `CombatManager.DoorHold`, the owner 2026-12-11: a fight
@@ -2117,6 +2191,9 @@ pub fn auto_combat<C: From<Command> + 'static>(
         wall_turn: None,
         back_turn: None,
         ammo_swapped: BTreeMap::new(),
+        ammo_kind: BTreeMap::new(),
+        ammo_owed: None,
+        quiver_said: false,
         taking_up: None,
         appraised: BTreeSet::new(),
         sent: None,
@@ -2207,6 +2284,7 @@ pub fn auto_combat<C: From<Command> + 'static>(
         corpse_wait: None,
         deaths: DeathWait::default(),
         bounds: None,
+        leash: None,
         matching: Matching::default(),
         door_hold: false,
         door_held: false,
@@ -2336,7 +2414,9 @@ impl CombatHandle {
                 && match w.arm {
                     Arm::Caster => casts,
                     Arm::Missile => {
-                        w.ammo == 0 || field.ammo.iter().any(|a| a.kind == w.ammo && a.count > 0)
+                        w.ammo == 0
+                            || field.quiver
+                            || field.ammo.iter().any(|a| a.kind == w.ammo && a.count > 0)
                     }
                     Arm::Melee | Arm::Thrown => true,
                 }
@@ -2376,6 +2456,17 @@ impl CombatHandle {
     /// of the character, or anywhere with `None`.
     pub fn set_bounds(&self, bounds: Option<(Place, f32)>) {
         self.s.borrow_mut().bounds = bounds;
+    }
+
+    /// Begin fights only within `radius` metres across of the spot held, or anywhere with `None`
+    /// (RynthAi's Camp, Fight Radius). The one being fought and the one selected are kept.
+    pub fn set_leash(&self, leash: Option<(Place, f32)>) {
+        self.s.borrow_mut().leash = leash;
+    }
+
+    #[must_use]
+    pub fn leash(&self) -> Option<(Place, f32)> {
+        self.s.borrow().leash
     }
 
     /// The priority Auto-Combat would fight `monster` at, for a hunt choosing what to walk to;
@@ -3295,6 +3386,10 @@ impl State {
         {
             return Some(Bar::Bounds);
         }
+        // The one being fought is asked about with twice the margin, and kept.
+        if margin < 2.0 * BOUND_MARGIN && self.past_leash(m) {
+            return Some(Bar::Camp);
+        }
         if self.stands_in_hurt(m) {
             return Some(Bar::InHurt);
         }
@@ -3308,6 +3403,13 @@ impl State {
             return Some(Bar::Window);
         }
         None
+    }
+
+    /// Whether `m` stands past Camp's Fight Radius of the spot held.
+    fn past_leash(&self, m: &Monster) -> bool {
+        self.leash
+            .as_ref()
+            .is_some_and(|(c, r)| m.place.as_ref().is_some_and(|p| p.across(c) > *r))
     }
 
     /// Whether `m`, to be fought in melee, stands across a building's wall and farther than a
@@ -3409,6 +3511,7 @@ impl State {
             Bar::Reach => "the server said it is out of reach".into(),
             Bar::Floor => "it is on another floor".into(),
             Bar::Bounds => "it is outside the area hunted".into(),
+            Bar::Camp => "it is outside Camp's Fight Radius".into(),
             Bar::Hurt => "the path crosses a hazardous floor".into(),
             Bar::Door => "a closed door stands between".into(),
             Bar::Window => "a building wall blocks the target".into(),
@@ -4182,7 +4285,7 @@ impl State {
                 .then(|| self.caster(field).or_else(|| self.in_hand(field)));
         }
         // The rule's own damage type first, where one of them has it.
-        if let Some(w) = rule.damage.and_then(|d| self.of_element(pool(), d)) {
+        if let Some(w) = rule.damage.and_then(|d| self.of_element(pool(), rule, d)) {
             return Some(Some(w));
         }
         let best = choose::best_weapon_by(pool(), &worth).map(|(w, ..)| w);
@@ -4281,11 +4384,12 @@ impl State {
         }
     }
 
-    /// The weapon of `pool` that strikes with `damage`, as RynthAi's BestOf: one with its rending
-    /// first, then the one held, then the order they are listed in.
+    /// The weapon of `pool` that strikes with `damage`, the rule's, as RynthAi's BestOf: one with
+    /// its rending first, then the one held, then the order they are listed in.
     fn of_element<'f>(
         &self,
         pool: impl Iterator<Item = &'f Weapon>,
+        rule: &MonsterRule,
         damage: DamageType,
     ) -> Option<&'f Weapon> {
         let m = damage.mask();
@@ -4293,33 +4397,35 @@ impl State {
             let same = |n: &String| n.trim().eq_ignore_ascii_case(&w.name);
             self.settings.weapons.iter().position(same)
         };
-        pool.filter(|w| w.strikes() & m != 0).min_by_key(|w| {
-            (
-                w.imbued & m == 0,
-                !w.held,
-                at(w).unwrap_or(usize::MAX),
-                w.id,
-            )
-        })
+        pool.filter(|w| w.strikes_for(rule) & m != 0)
+            .min_by_key(|w| {
+                (
+                    w.imbued & m == 0,
+                    !w.held,
+                    at(w).unwrap_or(usize::MAX),
+                    w.id,
+                )
+            })
     }
 
     /// The listed weapon of the damage type `rule` names, before any it leaves to the Default
     /// row: one of the fighter's main kind, else any listed.
     fn of_the_rule<'f>(&self, rule: &MonsterRule, field: &'f Field) -> Option<&'f Weapon> {
         let damage = rule.damage?;
-        self.of_element(self.listed(field), damage).or_else(|| {
-            let other = field.weapons.iter().filter(|w| {
-                !w.off_hand
-                    && self
-                        .settings
-                        .weapons
-                        .iter()
-                        .any(|n| n.trim().eq_ignore_ascii_case(&w.name))
-                    && (w.arm != Arm::Caster || (self.caster_fights && self.casts_with(w)))
-                    && self.usable(w, field)
-            });
-            self.of_element(other, damage)
-        })
+        self.of_element(self.listed(field), rule, damage)
+            .or_else(|| {
+                let other = field.weapons.iter().filter(|w| {
+                    !w.off_hand
+                        && self
+                            .settings
+                            .weapons
+                            .iter()
+                            .any(|n| n.trim().eq_ignore_ascii_case(&w.name))
+                        && (w.arm != Arm::Caster || (self.caster_fights && self.casts_with(w)))
+                        && self.usable(w, field)
+                });
+                self.of_element(other, rule, damage)
+            })
     }
 
     /// The caster in hand, kept by a rule that picks the best weapon when no weapon is listed:
@@ -4433,7 +4539,7 @@ impl State {
         }
         let score = |w: &Weapon| {
             let m = damage.map_or(0, DamageType::mask);
-            u32::from(w.strikes() & m != 0) * 2 + u32::from(w.imbued & m != 0) * 3
+            u32::from(w.strikes_for(rule) & m != 0) * 2 + u32::from(w.imbued & m != 0) * 3
         };
         self.listed(field)
             .max_by_key(|w| (score(w), w.held, std::cmp::Reverse(w.id)))
@@ -5399,7 +5505,10 @@ impl State {
     /// Whether `w` can be fought with now but for its requirements.
     fn loaded(&self, w: &Weapon, field: &Field) -> bool {
         !self.resting.contains_key(&w.id)
-            && (w.arm != Arm::Missile || w.ammo == 0 || self.ammo_for(field, w, None).is_some())
+            && (w.arm != Arm::Missile
+                || w.ammo == 0
+                || field.quiver
+                || self.ammo_for(field, w, None).is_some())
     }
 
     /// The ammunition carried that `launcher` shoots: the stack ready first, then one of
@@ -5427,15 +5536,14 @@ impl State {
             })
     }
 
-    /// How `a` in `launcher` suits `monster`: whether it strikes with the rule's damage type,
-    /// and the share of it that gets through, where known.
+    /// How `a` in `launcher` suits `monster`.
     fn ammo_rank(
         &self,
         a: &Ammo,
         launcher: &Weapon,
         monster: &Monster,
         rule: &MonsterRule,
-    ) -> (bool, Option<f32>) {
+    ) -> AmmoRank {
         let mask = a.shot_from(launcher);
         let types: Vec<DamageType> = DamageType::ELEMENTS
             .into_iter()
@@ -5443,6 +5551,7 @@ impl State {
             .collect();
         (
             rule.damage.is_some_and(|d| types.contains(&d)),
+            launcher.own_element().is_some_and(|d| types.contains(&d)),
             types
                 .iter()
                 .filter_map(|t| self.table.share(monster, *t))
@@ -5450,8 +5559,10 @@ impl State {
         )
     }
 
-    /// The stack `launcher` is best given against `monster`: of the rule's damage type, else the
-    /// one that gets through best; among equals one of `damage`, then the biggest.
+    /// The stack `launcher` is best given against `monster`: of the rule's damage type, else of
+    /// the launcher's own element, else the one that gets through best; among equals one named
+    /// `same`, then one of `damage`, then the biggest.
+    #[allow(clippy::too_many_arguments)]
     fn ammo_against<'f>(
         &self,
         field: &'f Field,
@@ -5459,18 +5570,20 @@ impl State {
         monster: &Monster,
         rule: &MonsterRule,
         damage: Option<DamageType>,
+        same: &str,
     ) -> Option<&'f Ammo> {
         if launcher.ammo == 0 {
             return None;
         }
         let else_by = |a: &Ammo| {
             (
+                same_ammo(&a.name, same),
                 damage.is_some_and(|d| a.damage & d.mask() != 0),
                 a.count,
                 std::cmp::Reverse(a.id),
             )
         };
-        let mut best: Option<(&Ammo, (bool, Option<f32>))> = None;
+        let mut best: Option<(&Ammo, AmmoRank)> = None;
         for a in field
             .ammo
             .iter()
@@ -5487,8 +5600,8 @@ impl State {
         best.map(|(a, _)| a)
     }
 
-    /// A stack to put on in place of `ready` against `monster`, as it suits clearly better,
-    /// unless the launcher's ammunition was changed just now.
+    /// A stack to put on in place of `ready` against `monster`, as it suits clearly better or is
+    /// more of the kind that ran out, unless the launcher's ammunition was changed just now.
     #[allow(clippy::too_many_arguments)]
     fn ammo_better<'f>(
         &self,
@@ -5503,15 +5616,99 @@ impl State {
             .ammo_swapped
             .get(&launcher.id)
             .is_some_and(|t| now.saturating_sub(*t) < AMMO_SWAP_REST)
+            || field.quiver
         {
             return None;
         }
-        let pick = self.ammo_against(field, launcher, monster, rule, None)?;
+        let owed = self.ammo_owed_for(launcher.id);
+        let pick = self.ammo_against(field, launcher, monster, rule, None, owed)?;
+        if !owed.is_empty() && same_ammo(&pick.name, owed) && !same_ammo(&ready.name, owed) {
+            return Some(pick);
+        }
         let better = suits_better(
             self.ammo_rank(pick, launcher, monster, rule),
             self.ammo_rank(ready, launcher, monster, rule),
         );
         (pick.id != ready.id && better).then_some(pick)
+    }
+
+    /// The name of the ammunition `launcher` was last shooting, empty when not known.
+    fn ammo_kind_of(&self, launcher: u32) -> &str {
+        self.ammo_kind.get(&launcher).map_or("", |a| &a.name)
+    }
+
+    /// The name of the ammunition that ran out for `launcher` while other stands in for it.
+    fn ammo_owed_for(&self, launcher: u32) -> &str {
+        match &self.ammo_owed {
+            Some((id, _)) if *id == launcher => self.ammo_kind_of(launcher),
+            _ => "",
+        }
+    }
+
+    /// `on` is ready and fits: the launcher's kind from now on, unless it stands in for one that
+    /// ran out (RynthAi's `NoteAmmoOn`).
+    fn note_ammo_on(&mut self, launcher: u32, on: &Ammo, field: &Field, now: Duration) {
+        if let Some((id, stand_in)) = &self.ammo_owed {
+            if *id == launcher && same_ammo(&on.name, stand_in) {
+                return;
+            }
+        } else if self
+            .fletcher
+            .last_equip_at
+            .is_some_and(|t| now.saturating_sub(t) < fletching::WIELDED_FOR_ONE_THAT_RAN_OUT)
+        {
+            // The crafter put this on because the other ran out.
+            let ran_out = self.ammo_kind.get(&launcher).is_some_and(|k| {
+                !same_ammo(&on.name, &k.name)
+                    && !field.ammo.iter().any(|a| same_ammo(&a.name, &k.name))
+            });
+            if ran_out {
+                self.owe_ammo(launcher, on);
+                return;
+            }
+        }
+        if self.ammo_kind_of(launcher) != on.name {
+            self.ammo_kind.insert(launcher, on.clone());
+        }
+        self.ammo_owed = None;
+    }
+
+    /// `stand_in` goes on as the launcher's kind ran out. With an infinite one nothing is owed.
+    fn owe_ammo(&mut self, launcher: u32, stand_in: &Ammo) {
+        if stand_in.infinite() {
+            self.ammo_owed = None;
+            return;
+        }
+        let owed = Some((launcher, stand_in.name.clone()));
+        if self.ammo_owed != owed {
+            self.details.push(format!(
+                "The {} ran out, so the {} is used until there is more.",
+                self.ammo_kind_of(launcher),
+                stand_in.name
+            ));
+            self.ammo_owed = owed;
+        }
+    }
+
+    /// Whether `launcher`'s kind is used up and `pick` suits `monster` no better, so more of the
+    /// kind is owed.
+    fn ammo_ran_out(
+        &self,
+        launcher: &Weapon,
+        pick: &Ammo,
+        monster: &Monster,
+        rule: &MonsterRule,
+        field: &Field,
+    ) -> bool {
+        self.ammo_kind.get(&launcher.id).is_some_and(|k| {
+            !k.infinite()
+                && !same_ammo(&pick.name, &k.name)
+                && !field.ammo.iter().any(|a| same_ammo(&a.name, &k.name))
+                && !suits_better(
+                    self.ammo_rank(pick, launcher, monster, rule),
+                    self.ammo_rank(k, launcher, monster, rule),
+                )
+        })
     }
 
     /// Whether `monster` is so near death that `held` is not changed for `other` of its kind. A
@@ -5526,6 +5723,7 @@ impl State {
         let floor = self.settings.keep_weapon_under;
         let loaded = held.arm != Arm::Missile
             || held.ammo == 0
+            || field.quiver_shoots()
             || field
                 .ammo
                 .iter()
@@ -5678,14 +5876,17 @@ impl State {
             let worth = |w: &Weapon| self.worth(monster, w, field);
             rule.damage
                 .or_else(|| choose::best_weapon_by(self.listed(field), &worth).map(|(_, t, _)| t))
-                .filter(|t| self.listed(field).any(|w| w.strikes() & t.mask() != 0))
+                .filter(|t| {
+                    self.listed(field)
+                        .any(|w| w.strikes_for(rule) & t.mask() != 0)
+                })
         } else {
             None
         };
         // Of two with one bonus: the rule's damage type, else what the monster is weakest to, its
         // rending counted; then the one held, then the list's order.
         let element = |w: &Weapon| match rule.damage {
-            Some(d) => f32::from(u8::from(w.strikes() & d.mask() != 0)),
+            Some(d) => f32::from(u8::from(w.strikes_for(rule) & d.mask() != 0)),
             None => self.worth(monster, w, field).map_or(0.0, |(_, s)| s),
         };
         let at = |w: &Weapon| {
@@ -5693,7 +5894,7 @@ impl State {
             (self.settings.weapons.iter().position(same)).unwrap_or(usize::MAX)
         };
         self.listed(field)
-            .filter(|w| wanted.is_none_or(|t| w.strikes() & t.mask() != 0))
+            .filter(|w| wanted.is_none_or(|t| w.strikes_for(rule) & t.mask() != 0))
             .filter_map(|w| {
                 let (k, bonus) = w.slayer?;
                 let bonus = bonus.unwrap_or(SLAYER_UNKNOWN);
@@ -5956,6 +6157,54 @@ impl State {
                     container: me,
                 },
                 &format!("putting the {name} in the pack"),
+            )
+            .yielding(),
+        ))
+    }
+
+    /// Readies `launcher` for the Universal Quiver charm: ammunition of another type in the slot
+    /// is put away, as the server would try it in place of the quiver's.
+    fn quiver_ready<C: From<Command>>(
+        &mut self,
+        launcher: &Weapon,
+        field: &Field,
+        c: Option<&Character>,
+        now: Duration,
+    ) -> Option<Step<C>> {
+        let Some(on) = field.ammo.iter().find(|a| a.held) else {
+            if !self.quiver_said {
+                self.quiver_said = true;
+                self.details.push(format!(
+                    "The Universal Quiver charm is on, so the {} shoots with the ammunition slot \
+                     empty.",
+                    launcher.name
+                ));
+            }
+            return None;
+        };
+        let c = c?;
+        let tried = self.ammo_swapped.get(&launcher.id);
+        if tried.is_some_and(|t| now.saturating_sub(*t) < AMMO_SWAP_REST) {
+            return None;
+        }
+        if !c.items_ready {
+            return Some(Step::Working);
+        }
+        self.ammo_swapped.insert(launcher.id, now);
+        self.sent = Some(Sent::Stow(None));
+        self.say(
+            format!("Putting the {} away for the Universal Quiver.", on.name),
+            false,
+        );
+        Some(Step::Act(
+            act(
+                ActionKind::Use,
+                AutoDomain::Combat,
+                Command::Take {
+                    item: on.id,
+                    container: c.id,
+                },
+                &format!("putting the {} in the pack", on.name),
             )
             .yielding(),
         ))
@@ -6234,7 +6483,8 @@ fn same_kind(held: &Weapon, to: &Weapon, field: &Field) -> bool {
     match (held.arm, to.arm) {
         (Arm::Melee, Arm::Melee) => true,
         (Arm::Missile, Arm::Missile) => {
-            to.ammo != 0 && field.ammo.iter().any(|a| a.held && a.kind == to.ammo)
+            to.ammo != 0
+                && (field.quiver_shoots() || field.ammo.iter().any(|a| a.held && a.kind == to.ammo))
         }
         _ => false,
     }
@@ -6889,6 +7139,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
     fn out_of_reach(&self, m: &Monster) -> bool {
         let s = self.s.borrow();
         !m.seen()
+            || s.past_leash(m)
             || matches!(
                 s.barred(m, s.settings.kept_past(), 2.0 * BOUND_MARGIN),
                 Some(
@@ -7013,7 +7264,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             if let Some(l) = field
                 .held()
                 .filter(|w| w.arm == Arm::Missile && w.ammo != 0)
-                .filter(|w| s.ammo_for(&field, w, None).is_none())
+                .filter(|w| !field.quiver && s.ammo_for(&field, w, None).is_none())
             {
                 let line = format!(
                     "There is no ammunition for the {}.{}",
@@ -7800,12 +8051,22 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 .ammo
                 .iter()
                 .find(|a| a.held && a.kind == l.ammo && a.count > 0);
+            // The Universal Quiver shoots from an empty slot, so what the launcher can't shoot comes
+            // off and nothing goes on.
+            if ready.is_none() && field.quiver {
+                if let Some(step) = s.quiver_ready(l, &field, c, now) {
+                    return step;
+                }
+            }
             let take = match ready {
+                None if field.quiver => None,
                 Some(r) => s
                     .ammo_better(&field, l, &m, &rule, r, now)
                     .map(|a| (a.clone(), true)),
                 None => {
-                    let Some(a) = s.ammo_against(&field, l, &m, &rule, damage).cloned() else {
+                    let kind = s.ammo_kind_of(l.id);
+                    let pick = s.ammo_against(&field, l, &m, &rule, damage, kind);
+                    let Some(a) = pick.cloned() else {
                         let line = format!(
                             "There is no ammunition for the {}.{}",
                             l.name,
@@ -7822,6 +8083,9 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                         .is_some_and(|t| now.saturating_sub(t) < fletching::WIELDED_ELSEWHERE_GRACE)
                     {
                         return Step::Working;
+                    }
+                    if c.is_none_or(|c| c.items_ready) && s.ammo_ran_out(l, &a, &m, &rule, &field) {
+                        s.owe_ammo(l.id, &a);
                     }
                     Some((a, false))
                 }

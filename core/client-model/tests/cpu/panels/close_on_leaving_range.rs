@@ -271,6 +271,66 @@ fn an_open_ground_container_closes_when_the_player_leaves_its_use_radius() {
     assert!(!w.shop.is_open() && !w.trade.open, "nothing else moved");
 }
 
+/// A container automation is looting stays open past its use radius, for as long as the hold on it
+/// lasts, and closes on the first check after. A hold on another container changes nothing.
+#[test]
+fn a_ground_container_held_while_it_is_looted_closes_once_the_hold_is_over() {
+    let closed = |n: &[Notice]| {
+        n.iter()
+            .any(|n| matches!(n, Notice::SetGroundObject(ObjectId(0))))
+    };
+    let mut g = Distances::default();
+    g.at(CORPSE, 3.1);
+    let mut w = world();
+    open_corpse(&mut w, 0.0);
+    w.ground_hold = Some((CORPSE, 5.0));
+    for now in [1.5, 3.0, 4.5] {
+        let (notices, requests, stats) = tick(&mut w, &g, now);
+        assert_eq!(stats.exits, 1, "at {now}");
+        assert!(!closed(&notices) && requests.is_empty(), "at {now}");
+    }
+    let (notices, requests, _) = tick(&mut w, &g, 6.0);
+    assert!(closed(&notices));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::UseEvent(u) if u.object == CORPSE)));
+
+    let mut w = world();
+    open_corpse(&mut w, 0.0);
+    w.ground_hold = Some((VENDOR, 5.0));
+    assert!(closed(&tick(&mut w, &g, 1.5).0));
+}
+
+/// A container with no place in the world and a use radius made to reach anywhere stays open, as
+/// Infinite Leaftide's strongboxes do, until the server deletes it. One with an ordinary radius
+/// closes at the first poll.
+#[test]
+fn a_placeless_container_stays_open_only_within_a_radius_made_to_reach_anywhere() {
+    let far = Distances(std::collections::BTreeMap::new(), Some(50_000.0));
+
+    let mut w = world();
+    w.weenie_mut(CORPSE).expect("corpse").pwd.use_radius = Some(1_000_000.0);
+    open_corpse(&mut w, 0.0);
+    for now in 1..=30 {
+        let (notices, requests, stats) = tick(&mut w, &far, f64::from(now) * 1.5);
+        assert_eq!((stats.polled, stats.exits), (1, 0));
+        assert!(notices.is_empty() && requests.is_empty());
+    }
+    assert_eq!(w.ground_object, Some(CORPSE));
+
+    w.tables.weenies.remove(CORPSE);
+    let (notices, _, stats) = tick(&mut w, &far, 60.0);
+    assert_eq!(stats.exits, 1);
+    assert!(notices
+        .iter()
+        .any(|n| matches!(n, Notice::SetGroundObject(ObjectId(0)))));
+
+    let mut w = world();
+    open_corpse(&mut w, 0.0);
+    let (_, _, stats) = tick(&mut w, &far, 1.5);
+    assert_eq!(stats.exits, 1, "an ordinary radius doesn't reach it");
+}
+
 /// Omitted use radius still arms vendor and ground container at zero.
 #[test]
 fn omitted_use_radius_still_arms_vendor_and_ground_container_at_zero() {

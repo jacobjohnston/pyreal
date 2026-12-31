@@ -222,8 +222,8 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Void Magic Debuffs (Default monster): Imperil, vulnerabilities and others | Button "Open Monsters" | yes | opens the Monsters window |
 | Casting: Attack Spell Delay (ms) | Whole number 0 to 5000, default 1500 | yes | Auto-Combat (combat.spell_delay_ms). This interval also applies to debuffs. The maximum delay for the first spell against a new target is 300 ms. |
 | Casting: Stuck Cast Break (ms) | Whole number 0 to 20000, default 8000 | yes | Auto-Buff (buff.stuck_cast_break_ms). Applies to healing, buffing and attack spells. Ring spells allow extra time because they take longer to cast. |
-| Casting: Cast Dispel Self | On/off, default off | yes | Auto-Heal (heal.cast_dispel_self). Auto-Heal casts this after restoring your vitals and before healing others, as in VTank. RynthAi only stores it for metas. |
-| Casting: Use Dispel Items | On/off, default off | yes | Auto-Heal (heal.use_dispel_items). Auto-Heal uses these after Cast Dispel Self, as in VTank. RynthAi only stores them for metas. |
+| Casting: Cast Dispel Self | On/off, default off | yes | Auto-Heal (heal.cast_dispel_self). Auto-Heal casts this after restoring your vitals and before healing others. |
+| Casting: Use Dispel Items | On/off, default off | yes | Auto-Heal (heal.use_dispel_items). Auto-Heal uses these after Cast Dispel Self. |
 | Ring Spell Override: Min Ring Targets | Whole number 1 to 20, default 4 | yes | Auto-Combat (combat.ring_targets) |
 | Blast Spell Override: Blast Range (m) | Whole number 0 to 100, default 0 | yes | the dashboard's blast. RynthAi's combat "yards" are the game's meters, as Pyreal's are. |
 | Blast Spell Override: Min Blast Targets | Whole number 1 to 20, default 3 | yes | Auto-Combat (combat.blast_targets) |

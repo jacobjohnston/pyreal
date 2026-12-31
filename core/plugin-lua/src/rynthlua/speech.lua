@@ -86,15 +86,24 @@ return function(ctx)
 		return false
 	end
 
-	-- Send a line, or put it in the queue; `done(ok, why)` hears how it went.
-	function ctx.say(text, done)
-		ctx.may_say(text)
+	-- Put a line in the queue, for the object `to` alone when given.
+	local function enqueue(text, done, to)
 		if #queue >= MAX_WAITING then
 			fail("too many chat lines are waiting (the limit is %d)", MAX_WAITING)
 		end
-		local line = { text = string.gsub(text, "%s*[\r\n]+%s*", " "), done = done }
+		local line = { text = string.gsub(text, "%s*[\r\n]+%s*", " "), done = done, to = to }
 		table.insert(queue, line)
 		return line
+	end
+
+	-- Send a line, or put it in the queue; `done(ok, why)` hears how it went.
+	function ctx.say(text, done)
+		ctx.may_say(text)
+		return enqueue(text, done)
+	end
+	-- The same, as a tell to an object.
+	function ctx.tell(object, text, done)
+		return enqueue(text, done, object)
 	end
 	function ctx.unsay(line)
 		local i = table.find(queue, line)
@@ -107,7 +116,9 @@ return function(ctx)
 		while #queue > 0 and rynth.clock() >= next_try do
 			local line = queue[1]
 			local ok, err = pcall(function()
-				if route(line.text) then
+				if line.to ~= nil then
+					host("rynth.tell", line.to, line.text)
+				elseif route(line.text) then
 					host("chat.send", line.text)
 				end
 			end)

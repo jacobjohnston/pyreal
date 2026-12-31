@@ -231,8 +231,9 @@ fn route_file(dir: &Path, name: &str) -> Option<(Value, String)> {
 
 /// The Embedded Nav Routes of `meta` that carry no route filled, as RynthAi's `MetaManager`
 /// runs them: from the routes folder `dir` by name (RynthAi's `EmbedMissing` on load); "Patrol"
-/// with no file of that name becomes the dungeon patrol's `/ra dunnav-patrol`; "[None]" with no
-/// route is an empty route, which stops the route walked. What was read from files, by name.
+/// with no file of that name becomes the dungeon patrol's `/ra dunnav-patrol` and "Camp" becomes
+/// `/ra camp on`; "[None]" with no route is an empty route, which stops the route walked. What was
+/// read from files, by name.
 pub fn fill_routes(meta: &mut Value, dir: Option<&Path>) -> Vec<String> {
     fn action(a: &mut Value, dir: Option<&Path>, done: &mut Vec<String>) {
         let Value::Map(m) = a else { return };
@@ -263,6 +264,9 @@ pub fn fill_routes(meta: &mut Value, dir: Option<&Path>) -> Vec<String> {
                 } else if name.eq_ignore_ascii_case("Patrol") {
                     m.insert("kind".into(), "chat".into());
                     m.insert("data".into(), "/ra dunnav-patrol".into());
+                } else if name.trim().eq_ignore_ascii_case("Camp") {
+                    m.insert("kind".into(), "chat".into());
+                    m.insert("data".into(), "/ra camp on".into());
                 } else if is_no_route(&name) {
                     let empty = Value::map()
                         .with("kind", "once")
@@ -1776,6 +1780,7 @@ mod tests {
 			EmbedNav Patrol {Patrol}
 			EmbedNav none {[None]}
 			EmbedNav gone {Gone}
+			EmbedNav camp {camp}
 ";
         let mut meta = parse(text).expect("reads");
         let done = fill_routes(&mut meta, Some(&dir));
@@ -1797,6 +1802,8 @@ mod tests {
         );
         assert_eq!(all[1].get("kind").as_str(), Some("chat"));
         assert_eq!(all[1].get("data").as_str(), Some("/ra dunnav-patrol"));
+        assert_eq!(all[4].get("kind").as_str(), Some("chat"));
+        assert_eq!(all[4].get("data").as_str(), Some("/ra camp on"));
         assert_eq!(
             all[2]
                 .get("data")

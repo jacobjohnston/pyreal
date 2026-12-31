@@ -2529,7 +2529,7 @@
   },
   {
    "id": "ai.buff-items",
-   "summary": "Outside combat, use Asheron's Benediction, Asheron's Lesser Benediction and Blackmoor's Favor from your packs when buffing is enabled and the corresponding effect is missing.",
+   "summary": "Outside combat, use Asheron's Benediction, Blackmoor's Favor and the Lesser Benedictions of Asheron, Thorsten and Nuhmudira from your packs when buffing is enabled and the corresponding effect is missing.",
    "where": [
     "RynthSuite Settings > Buffing > Use Buff Items"
    ],
@@ -4627,6 +4627,30 @@
   }
  ],
  "extras": [
+  {
+   "id": "py.camp",
+   "name": "Camp",
+   "plugin": "RynthAi",
+   "group": "Hunting",
+   "summary": "Hold one spot in a dungeon. Your character takes a spot no other player is near, walks there once, fights and loots near it and goes back to it. Mark spots yourself, or let Camp learn them where monsters appear.",
+   "where": [
+    "RynthSuite dashboard > Camp",
+    "RynthSuite dashboard > Camp (right-click) > Camp window"
+   ],
+   "command": "/ra camp [on|off|status|mark|forget|radius|panel]",
+   "open": "window:camp",
+   "keywords": [
+    "spot",
+    "hold a room",
+    "stay in place",
+    "spawn",
+    "dungeon",
+    "empty radius",
+    "fight radius",
+    "loot reach",
+    "fellows"
+   ]
+  },
   {
    "id": "py.dreamweave-quest-markers",
    "name": "Show Quest Markers on NPCs",

@@ -1358,6 +1358,42 @@ impl PluginHost {
         }
     }
 
+    /// Whether the Active Gear window is open, which has the worn items read.
+    pub fn show_gear(&mut self, shown: bool) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.gear.shown = shown;
+        }
+    }
+
+    /// Whether the Dirty Fighting window is open, which has its line written.
+    pub fn show_dirty_fighting(&mut self, shown: bool) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.dirty.shown = shown;
+        }
+    }
+
+    /// Whether the Camp window is open, which has its spots looked for and learned.
+    pub fn show_camp(&mut self, shown: bool) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.camp.window = shown;
+        }
+    }
+
+    /// Whether `/ra camp panel` asked for the Camp window since the last call.
+    pub fn take_camp_window(&mut self) -> bool {
+        self.shared
+            .automation
+            .as_mut()
+            .is_some_and(automation::Native::take_camp_window)
+    }
+
+    /// The Active Gear window's Check Items.
+    pub fn check_gear(&mut self) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.check_gear();
+        }
+    }
+
     /// The automation engine for the character in the world, if one is.
     #[must_use]
     pub fn automation(&self) -> Option<&automation::Native> {
@@ -4348,6 +4384,9 @@ impl PluginHost {
             }
             // Sent on the player's behalf: the client never takes it for a line they typed.
             frame.request(pyreal_client_contract::UiRequest::ChatLineOnBehalf { text, window: 0 });
+        }
+        for (target, text) in std::mem::take(&mut self.shared.tells_out) {
+            frame.request(pyreal_client_contract::UiRequest::Tell { target, text });
         }
         for r in self.shared.session.take_requests() {
             frame.session_request(r);

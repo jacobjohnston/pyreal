@@ -1448,3 +1448,38 @@ fn whatever_calls_a_script_makes_only_ticks_reach_the_game() {
     assert!(!sent.is_empty(), "{lines:?}");
     assert_eq!(losing(&sent), None, "{sent:?}");
 }
+
+#[test]
+fn a_tell_by_id_goes_to_the_townsperson_itself_and_needs_the_tick_to_talk() {
+    let guard = ObjectId(0x8000_0F10);
+    let main = r#"local a = await(game.Actions.SendTellById(0x80000F10, "password"))
+        print(a.Success) while true do sleep(1000) end"#;
+    for (ticked, sent) in [(vec![Ability::Talk], true), (Vec::new(), false)] {
+        let mut h = Harness::scripts(&[("s", main)]);
+        h.login();
+        let mut w = pyreal_client_model::weenie::Weenie::new(guard);
+        w.pwd.name = "Town Guard".into();
+        w.valid = true;
+        h.world.tables.weenies.insert(guard, w);
+        h.ask(ScriptAsk::Start("s".into()));
+        h.ask(ScriptAsk::Allow(ticked.into_iter().collect()));
+        let mut asked = Vec::new();
+        for _ in 0..5 {
+            asked.extend(h.requests.drain(..).map(|(r, _)| r));
+            h.frame();
+        }
+        let tell = UiRequest::Tell {
+            target: guard,
+            text: "password".into(),
+        };
+        assert_eq!(asked.contains(&tell), sent, "{asked:?}");
+        assert!(
+            h.lines("s").contains(&sent.to_string()),
+            "{:?}",
+            h.lines("s")
+        );
+        let other = Value::Int(0x8000_0F11);
+        let why = asked_in(&mut h, "s", "rynth.tell", &[other, "hi".into()]);
+        assert!(why.is_some(), "no one has that id");
+    }
+}

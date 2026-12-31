@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use pyreal_automation::character::School;
 use pyreal_automation::heal::{plans, Method};
 use pyreal_automation::{Catalogue, Character, HealSettings, Vital, VitalEffect, VitalSpell};
 
@@ -319,4 +320,33 @@ fn auto_heal_timings_on_the_end_of_retail_tables() {
         worst < Duration::from_millis(2),
         "the slowest tick took {worst:?}"
     );
+}
+
+/// Cast Dispel Self's spells are the ones that take only harmful spells off, never the two others
+/// of each name, and its debuffs harm for a time: never a buff or Vitae.
+#[test]
+fn the_self_dispels_take_only_harmful_spells_off_and_the_debuffs_are_harmful() {
+    // 1999 has no dispel.
+    assert!(catalogue(Era::Launch).dispels.is_empty());
+    // Nullify All Magic Self: all, helpful and harmful.
+    for era in [Era::Classic, Era::Retail] {
+        let cat = catalogue(era);
+        assert!(!cat.dispels.contains_key(&1880) && !cat.dispels.contains_key(&1881));
+        let nullify = &cat.dispels[&1882];
+        assert_eq!(nullify.name, "Nullify All Magic Self", "{era:?}");
+        assert!(cat.dispels.values().all(|d| d.school != School::Item));
+        // Vulnerability Other I, and Blade Vulnerability Other VI and VII, past its reach.
+        let reached: Vec<bool> = [15, 1132, 2164]
+            .iter()
+            .filter_map(|id| cat.debuffs.get(id))
+            .map(|d| nullify.reaches(d))
+            .collect();
+        assert_eq!(reached, [true, true, false], "{era:?}");
+        // Strength Self I and Vitae.
+        assert!(!cat.debuffs.contains_key(&2) && !cat.debuffs.contains_key(&666));
+    }
+    // Corruption I, which lasts though its row gives no time, and the Incantation for level VIII.
+    let cat = catalogue(Era::Retail);
+    assert!(cat.debuffs.contains_key(&5395));
+    assert!(cat.dispels[&4331].reaches(&cat.debuffs[&4475]));
 }

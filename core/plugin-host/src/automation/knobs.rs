@@ -1097,6 +1097,29 @@ pub static KNOBS: &[Knob] = &[
         pyreal_automation::hunt::use_passing::REACH_YARDS_BOUNDS.0,
         pyreal_automation::hunt::use_passing::REACH_YARDS_BOUNDS.1
     ),
+    // Camp.
+    reals!(
+        "hunt.camp_empty",
+        Hunt,
+        hunt.camp.empty,
+        super::hunt::CAMP_EMPTY.0,
+        super::hunt::CAMP_EMPTY.1
+    ),
+    reals!(
+        "hunt.camp_fight",
+        Hunt,
+        hunt.camp.fight,
+        super::hunt::CAMP_FIGHT.0,
+        super::hunt::CAMP_FIGHT.1
+    ),
+    reals!(
+        "hunt.camp_loot",
+        Hunt,
+        hunt.camp.loot,
+        super::hunt::CAMP_LOOT.0,
+        super::hunt::CAMP_LOOT.1
+    ),
+    flags!("hunt.camp_fellows", Hunt, hunt.camp.fellows),
     // Route recording and the breadcrumb trail (RynthAi's NavOverlaySettings).
     flags!("routes.record_portals", Routes, routes.record_portals),
     wholes!(

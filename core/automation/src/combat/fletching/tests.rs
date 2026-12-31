@@ -58,6 +58,7 @@ fn scene(at: u64, items: Vec<Item>) -> Scene {
         fight: false,
         swap: false,
         room: None,
+        ..Scene::default()
     }
 }
 
@@ -177,7 +178,7 @@ const PACK: [&str; 6] = [
 ];
 
 fn best(kind: Kind, skill: u32, tier: &str) -> (Option<&'static str>, Option<&'static str>) {
-    let (b, h) = recipes::best_craftable(PACK, kind, skill, tier);
+    let (b, h) = recipes::best_craftable(PACK, kind, skill, tier, "");
     (b.map(|r| r.output), h.map(|r| r.output))
 }
 
@@ -403,7 +404,7 @@ fn in_a_fight_the_ammunition_carried_goes_on_before_better_is_crafted() {
     sc.now = ms(100);
     f.process(&sc, &s);
     assert_eq!(f.state, CraftState::Combining);
-    assert_eq!(f.count_ammo(&sc, Kind::Bow), 0);
+    assert_eq!(f.count_ammo(&sc, Kind::Bow, ""), 0);
     // Out of the fight the better kind is crafted first.
     let mut f = Fletcher::default();
     f.process(&scene(0, items.clone()), &s);
@@ -1076,5 +1077,53 @@ fn the_look_line_says_what_is_carried_and_what_the_pack_makes() {
         Fletcher::look_line(&look),
         "1 arrow is carried for the launcher in hand, in the quiver and pack. The pack makes \
          Arrow, about 100 a combine, with bundles for 7 combines."
+    );
+}
+
+#[test]
+fn an_empty_slot_makes_more_of_the_kind_it_shot_before_better_ammunition() {
+    let pack = || {
+        let mut p = plain_pack(5);
+        p.push(bundle(12, "Bundle of Greater Arrowheads", 5));
+        p.push(arrows("Greater Arrow", 40, false));
+        p
+    };
+    let s = AmmoCraft::default();
+    let first = |wanted: &str, fight: bool| {
+        let mut f = Fletcher::default();
+        let at = |t: u64| Scene {
+            kind_wanted: wanted.into(),
+            fight,
+            ..scene(t, pack())
+        };
+        let mut out = None;
+        for t in 0..20 {
+            out = out.or(tick(&mut f, &s, &at(t * 100), None));
+        }
+        out
+    };
+    let wield = Out::Wield {
+        id: ARROWS,
+        name: "Greater Arrow".into(),
+    };
+    assert_eq!(first("Arrow", false), Some(combine()));
+    assert_eq!(first("Arrow", true), Some(wield.clone()), "a fight is on");
+    assert_eq!(first("greater arrow", false), Some(wield));
+}
+
+#[test]
+fn the_universal_quiver_charm_makes_no_ammunition() {
+    let mut f = Fletcher::default();
+    let sc = Scene {
+        quiver: true,
+        ..scene(0, plain_pack(5))
+    };
+    let s = AmmoCraft::default();
+    assert_eq!(tick(&mut f, &s, &sc, None), None);
+    assert!(!f.crafting());
+    let refused = f.start_top_off(&sc, &s, 500, false, "under 100", "");
+    assert_eq!(
+        refused,
+        Err("the Universal Quiver charm is on, so no ammunition is needed".into())
     );
 }

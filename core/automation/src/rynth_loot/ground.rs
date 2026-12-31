@@ -73,6 +73,7 @@ impl RynthLoot {
         inv.ground.iter().filter(move |g| {
             g.carried
                 && g.distance <= range
+                && !inv.past_leash(g.place.as_ref())
                 && self.ground.skip.get(&g.id).is_none_or(|t| now >= *t)
                 && inv.items.get(&g.id).is_some_and(|t| self.might_want(t))
         })

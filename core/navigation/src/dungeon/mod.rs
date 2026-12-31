@@ -7,6 +7,10 @@
 //! space, x east, y north and z up, where RynthAi works in map coordinates and world units.
 
 pub mod blocked;
+pub mod camp;
+pub mod camp_run;
+#[cfg(test)]
+mod camp_tests;
 pub mod explore;
 pub mod explore_run;
 #[cfg(test)]
@@ -38,6 +42,8 @@ pub mod stuck;
 pub mod sweep;
 
 pub use blocked::{find_blocked_doorways, opening_pairs, BlockedDoorway};
+pub use camp::{CampAnswer, CampAsk, CampPoint, CampSpot, CampSpotData, CampSpotKind};
+pub use camp_run::{CampInput, CampOrder, CampRun, CampState};
 pub use explore::{
     build_explore_route, door_openings, doorway_at, opening_key, reachable_cells,
     stacked_step_openings, ExplorePlan,

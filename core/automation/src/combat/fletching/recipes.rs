@@ -208,15 +208,17 @@ pub fn all() -> &'static [Recipe] {
 /// What the pack makes for `kind`. The first is the best recipe whose head and shaft are both
 /// carried and that `skill` makes at [`MIN_CHANCE`] or better. The second is the best one passed
 /// over for the skill, so the caller can say so. A `tier` other than the highest makes only that
-/// kind.
+/// kind, and an `only` that is not empty makes only the ammunition of that name.
 #[must_use]
 pub fn best_craftable<'a>(
     names: impl IntoIterator<Item = &'a str>,
     kind: Kind,
     skill: u32,
     tier: &str,
+    only: &str,
 ) -> (Option<&'static Recipe>, Option<&'static Recipe>) {
     let pinned = !is_highest(tier);
+    let only = normalize(only);
     let carried: std::collections::BTreeSet<String> = names
         .into_iter()
         .filter(|n| !n.is_empty())
@@ -226,6 +228,9 @@ pub fn best_craftable<'a>(
     for i in &INDEX.by_rank {
         let r = &INDEX.all[*i];
         if r.kind != kind || (pinned && !same_tier(&r.tier, tier)) {
+            continue;
+        }
+        if !only.is_empty() && normalize(r.output) != only {
             continue;
         }
         if !carried.contains(&r.head_key) || !carried.contains(&r.shaft_key) {

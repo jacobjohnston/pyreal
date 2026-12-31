@@ -170,6 +170,8 @@ pub struct Looting {
     marks: BTreeMap<u32, Mark>,
     /// Loot Items Marked Keep: a carried item's Keep mark also marks items like it.
     like_kept: bool,
+    /// The spot Camp holds and its Loot Reach, metres.
+    pub leash: Option<(pyreal_automation::Place, f32)>,
     /// Deaths by the creature's id, each waiting for its corpse.
     deaths: BTreeMap<ObjectId, Death>,
     /// Each corpse's source as its death told it, decided when it is first seen.
@@ -324,6 +326,7 @@ impl Looting {
             combine: self.combine(),
             ready: world.ready_for_inventory_request().is_ok(),
             busy: world.item_run.is_some() || world.loot_all.is_some(),
+            leash: self.leash,
             ..Inventory::default()
         };
         let Some(me) = world.player else {
@@ -1278,11 +1281,13 @@ fn ground(frame: &HookFrame<'_>, me: ObjectId) -> Vec<GroundObject> {
             {
                 return None;
             }
-            let distance = pyreal_primitives::position::distance(&here, &frame.places.object(id)?);
+            let at = frame.places.object(id)?;
+            let distance = pyreal_primitives::position::distance(&here, &at);
             (distance <= GROUND_RANGE).then(|| GroundObject {
                 id: id.0,
                 name: w.pwd.name.clone(),
                 distance,
+                place: Some(place_of(&at)),
                 carried: bits & bitfield::STUCK == 0 && ty & item_type::CONTAINER == 0,
             })
         })

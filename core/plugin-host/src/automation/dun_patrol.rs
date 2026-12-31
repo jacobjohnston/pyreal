@@ -297,7 +297,10 @@ pub enum Do {
     /// Ask the travel for this build, and say under which id with [`DunPatrol::asked_as`].
     Ask(Box<PatrolAsk>),
     /// Walk this route from point `start` (`CurrentRoute`, `ActiveNavIndex`).
-    Install { route: Arc<Route>, start: usize },
+    Install {
+        route: Arc<Route>,
+        start: usize,
+    },
     /// Turn on Auto-Combat and Hunting a route, and resume a pause (`SetMacroRunning`).
     TurnOn,
     /// Show the Patrol key on or off.
@@ -309,6 +312,11 @@ pub enum Do {
     Clear(Arc<Route>),
     /// Use this object, a lever (`Host.UseFor`).
     Use(u32),
+    /// Pause automation.
+    Pause,
+    Switch(BotFeature, bool),
+    /// The patrol, the dungeon hunt, the explore and Follow stand down for Camp.
+    StandDown,
     /// A line in chat.
     Say(String),
     /// A line in the log.
@@ -1527,6 +1535,11 @@ impl super::Native {
                 self.dun_nav_to_answered(id, &outcome);
                 continue;
             }
+            if self.camp.owns(id) {
+                let dos = self.camp.answered(id, &outcome);
+                self.patrol_do(dos, nav, frame, actions);
+                continue;
+            }
             let f = self.patrol_facts(frame, Vec::new(), &world);
             let dos = if self.dun_hunt.owns(id) {
                 let x = self.hunt_facts(frame);
@@ -1577,13 +1590,16 @@ impl super::Native {
         self.doors_refused(&nav.take_door_refusals());
         self.dun_patrol
             .note_doors_given_up(&self.hunt.doors_given_up());
-        let f = self.patrol_facts(frame, given_up, &world);
+        let f = self.patrol_facts(frame, given_up.clone(), &world);
         let dos = self.dun_patrol.tick(&f, store.as_ref());
         self.patrol_do(dos, nav, frame, actions);
         let f = self.patrol_facts(frame, Vec::new(), &world);
         let dos = self.dun_routes_step(frame, &f, store.as_ref(), nav);
         self.patrol_do(dos, nav, frame, actions);
         self.dun_nav_to_step(frame, &f, nav);
+        let f = self.patrol_facts(frame, given_up, &world);
+        let dos = self.camp_step(frame, &f);
+        self.patrol_do(dos, nav, frame, actions);
         for line in self.dun_patrol.hazards.take_log() {
             cat_log!(info, "automation", LogCat::Navigation, "{line}");
         }
@@ -1599,7 +1615,8 @@ impl super::Native {
         if let Some(why) = nav.take_stuck_for_good() {
             let ours = self.dun_patrol.is_active()
                 || self.dun_hunt.is_active()
-                || self.dun_explore.is_active();
+                || self.dun_explore.is_active()
+                || self.camp.is_active();
             if let Some(i) = self.hunt.next_point().filter(|_| ours) {
                 given_up.push((i, why));
             }
@@ -1607,13 +1624,14 @@ impl super::Native {
         given_up
     }
 
-    /// The doors the opener gave up on as locked, told to the lap, the dungeon hunt and the
-    /// explore: each keeps them only while it runs.
+    /// The doors the opener gave up on as locked, told to the lap, the dungeon hunt, the explore
+    /// and Camp: each keeps them only while it runs.
     pub(super) fn doors_refused(&mut self, doors: &[pyreal_primitives::ObjectId]) {
         for door in doors {
             self.dun_patrol.note_door_refused(door.0, "is locked");
             self.dun_hunt.note_door_refused(door.0, "is locked");
             self.dun_explore.note_door_refused(door.0, "is locked");
+            self.camp.note_door_refused(door.0, "is locked");
         }
     }
 
@@ -1642,8 +1660,14 @@ impl super::Native {
                         ask.route,
                         Some(pyreal_navigation::dungeon::RouteAsk::Hunt(_))
                     );
+                    let camp = matches!(
+                        ask.route,
+                        Some(pyreal_navigation::dungeon::RouteAsk::Camp(_))
+                    );
                     let id = nav.ask_patrol(*ask);
-                    if hunt {
+                    if camp {
+                        self.camp.asked_as(id);
+                    } else if hunt {
                         self.dun_hunt.asked_as(id);
                     } else if explore {
                         self.dun_explore.asked_as(id);
@@ -1675,6 +1699,9 @@ impl super::Native {
                         );
                     }
                 }
+                Do::Pause => self.asks.push(super::Ask::Pause),
+                Do::Switch(f, on) => self.asks.push(super::Ask::Switch(f, on)),
+                Do::StandDown => self.rounds_give_way_to_camp(),
                 Do::Install { route, start } => self.install_walk(route, start),
                 Do::TurnOn => {
                     // Hunting an area and Hunting a route are not on together.
@@ -1683,7 +1710,8 @@ impl super::Native {
                             .push(super::Ask::Switch(BotFeature::CombatRoam, false));
                     }
                     for f in [BotFeature::Combat, BotFeature::CombatRoute] {
-                        if !self.engine.is_on(f) {
+                        let off = super::Ask::Switch(f, false);
+                        if !self.engine.is_on(f) || self.asks.contains(&off) {
                             self.asks.push(super::Ask::Switch(f, true));
                         }
                     }

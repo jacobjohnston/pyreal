@@ -420,6 +420,8 @@ pub fn asker(word: &Word) -> Asker {
             return Asker::Anyone
         }
         Word::DunHunt(_) => BotFeature::CombatRoute,
+        Word::Camp(args) if super::camp::only_reads(args) => return Asker::Anyone,
+        Word::Camp(_) => BotFeature::CombatRoute,
         // The lists read; the rest change what the patrol keeps out of.
         Word::Hazard(args) if super::hazard_words::only_reads(args) => return Asker::Anyone,
         Word::Hazard(_) => BotFeature::CombatRoute,
@@ -552,7 +554,8 @@ impl Native {
                 }))
                 || matches!(&word, Word::DunHunt(args) if !args.first().is_some_and(|a| {
                     ["stop", "off", "status"].iter().any(|w| a.eq_ignore_ascii_case(w))
-                })))
+                }))
+                || matches!(&word, Word::Camp(args) if super::camp::starts(args)))
         {
             return Err(pyreal_automation::AUTOMATIONS_OFF.to_owned());
         }
@@ -655,6 +658,7 @@ impl Native {
                 Ok(String::new())
             }
             Word::DunHunt(args) => Ok(self.dun_hunt_word(&args)),
+            Word::Camp(args) => self.camp_word(&args),
             Word::Hazard(args) => self.hazard_word(&args, None, None),
             Word::DunRoute { patrol_save, args } => self.dun_route_word(patrol_save, &args),
             Word::DunNavTo { coords, args } => self.dun_nav_to_word(coords, &args),

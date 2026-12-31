@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::command::Command;
-use crate::heal::{DispelSpell, KitRules, Restorative, Vital, VitalEffect, VitalSpell};
+use crate::heal::{Debuff, DispelSpell, KitRules, Restorative, Vital, VitalEffect, VitalSpell};
 
 /// A school of magic, as the spell table numbers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -131,6 +131,8 @@ pub struct Catalogue {
     pub other_vital_spells: BTreeMap<u32, VitalSpell>,
     /// The self dispels Cast Dispel Self casts, by id.
     pub dispels: BTreeMap<u32, DispelSpell>,
+    /// The harmful spells that last on a character, which a dispel may take off, by id.
+    pub debuffs: BTreeMap<u32, Debuff>,
     /// The ids in `spells` that are a fellowship's: in no family, so cast only in the place of
     /// a self buff.
     pub fellowship: BTreeSet<u32>,
@@ -258,6 +260,13 @@ impl Catalogue {
     #[must_use]
     pub fn with_dispels(mut self, spells: Vec<DispelSpell>) -> Self {
         self.dispels = spells.into_iter().map(|s| (s.id, s)).collect();
+        self
+    }
+
+    /// With the era's harmful spells that last on a character.
+    #[must_use]
+    pub fn with_debuffs(mut self, spells: Vec<Debuff>) -> Self {
+        self.debuffs = spells.into_iter().map(|s| (s.id, s)).collect();
         self
     }
 
@@ -444,15 +453,19 @@ pub struct Character {
     pub items_ready: bool,
     /// What the character has to fight with; none when that isn't known.
     pub arms: Option<Arms>,
-    /// The buff items in the pack ([`crate::buff::BUFF_ITEMS`]), by id and name.
-    pub buff_items: Vec<(u32, String)>,
+    /// The buff items in the pack ([`crate::buff::BUFF_ITEMS`]).
+    pub buff_items: Vec<crate::buff::BuffItem>,
     /// The Cooking Pot, dried rations and field rations in the pack, by id, name and stack
     /// count, to cook field rations with.
     pub ration_items: Vec<(u32, String, u32)>,
-    /// The dispel items in the pack ([`crate::heal::DISPEL_ITEMS`]), by id and name.
+    /// The dispel items in the pack: [`crate::heal::DISPEL_ITEMS`], and any other whose use
+    /// takes only harmful spells off. By id and name.
     pub dispel_items: Vec<(u32, String)>,
     /// The character is in a fellowship.
     pub in_fellowship: bool,
+    /// An appraisal has told a spell cast on an item. A GDLE server's never do, so there one
+    /// without the spell says nothing of whether it is still on.
+    pub reads_tell_casts: bool,
 }
 
 /// The kinds of weapon a character has.

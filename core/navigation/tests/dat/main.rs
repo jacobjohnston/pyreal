@@ -2,6 +2,7 @@
 
 mod approach;
 mod arc_lands;
+mod camp;
 mod common;
 mod drive;
 mod drops;

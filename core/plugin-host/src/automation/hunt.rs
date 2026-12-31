@@ -122,6 +122,37 @@ pub struct WhereToHunt {
     pub use_names: String,
     /// How near such an object must be, yards (RynthAi's Use Reach).
     pub use_reach: f32,
+    pub camp: CampSettings,
+}
+
+/// RynthAi's Camp, which holds one spot in a dungeon ([`super::camp`]). Camp itself is off at every
+/// login; these are its settings, in metres (RynthAi's window calls them yards).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CampSettings {
+    /// Another player this near a spot takes it (Empty Radius).
+    pub empty: f32,
+    /// Holding, a fight is begun only this near the spot; 0 for Monster Range alone (Fight Radius).
+    pub fight: f32,
+    /// Holding, corpses and what lies on the ground are looted only this near the spot (Loot Reach).
+    pub loot: f32,
+    /// Fellows count as other players for a spot; off, they share it.
+    pub fellows: bool,
+}
+
+/// The Camp settings' bounds, metres.
+pub const CAMP_EMPTY: (f32, f32) = (3.0, 60.0);
+pub const CAMP_FIGHT: (f32, f32) = (0.0, 60.0);
+pub const CAMP_LOOT: (f32, f32) = (1.0, 30.0);
+
+impl Default for CampSettings {
+    fn default() -> Self {
+        Self {
+            empty: 20.0,
+            fight: 25.0,
+            loot: 6.0,
+            fellows: true,
+        }
+    }
 }
 
 impl Default for WhereToHunt {
@@ -157,6 +188,7 @@ impl Default for WhereToHunt {
             follow_portals: true,
             use_names: String::new(),
             use_reach: HuntSettings::default().use_reach,
+            camp: CampSettings::default(),
         }
     }
 }
@@ -314,6 +346,7 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
         ("traverse_traps", &mut w.traverse_traps),
         ("follows_monsters", &mut w.follows_monsters),
         ("follow_portals", &mut w.follow_portals),
+        ("camp_fellows", &mut w.camp.fellows),
     ] {
         if let Some(on) = doc.get(key).and_then(toml::Value::as_bool) {
             *field = on;
@@ -329,6 +362,9 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
             use_passing::REACH_YARDS_BOUNDS,
             &mut w.use_reach,
         ),
+        ("camp_empty", CAMP_EMPTY, &mut w.camp.empty),
+        ("camp_fight", CAMP_FIGHT, &mut w.camp.fight),
+        ("camp_loot", CAMP_LOOT, &mut w.camp.loot),
     ] {
         if let Some(v) = number(&doc, key) {
             *field = v.clamp(low, high);
@@ -445,6 +481,7 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
             usual.follows_monsters,
         ),
         ("follow_portals", w.follow_portals, usual.follow_portals),
+        ("camp_fellows", w.camp.fellows, usual.camp.fellows),
     ] {
         if on != was {
             doc.insert(key.into(), on.into());
@@ -456,6 +493,9 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
         ("sight", w.sight, usual.sight),
         ("wall_distance", w.wall_distance, usual.wall_distance),
         ("use_reach", w.use_reach, usual.use_reach),
+        ("camp_empty", w.camp.empty, usual.camp.empty),
+        ("camp_fight", w.camp.fight, usual.camp.fight),
+        ("camp_loot", w.camp.loot, usual.camp.loot),
     ] {
         if (v - was).abs() > f32::EPSILON {
             doc.insert(key.into(), hundredths(v).into());
@@ -998,6 +1038,12 @@ mod tests {
             follow_portals: false,
             use_names: "Crystal, Lever".into(),
             use_reach: 7.5,
+            camp: super::CampSettings {
+                empty: 12.0,
+                fight: 0.0,
+                loot: 9.5,
+                fellows: false,
+            },
         };
         let (back, why) = where_to_hunt(&where_to_hunt_toml(&w));
         assert_eq!(why, None);
@@ -1010,6 +1056,16 @@ mod tests {
         let s = where_to_hunt("use_names = \" Crystal ,, Lever \"\nuse_reach = 50").0;
         assert_eq!(s.settings().use_names, ["Crystal", "Lever"]);
         assert!((s.use_reach - 20.0).abs() < f32::EPSILON);
+        // Camp starts as RynthAi's does and is kept to its window's bounds.
+        let c = where_to_hunt("").0.camp;
+        assert_eq!(
+            (c.empty, c.fight, c.loot, c.fellows),
+            (20.0, 25.0, 6.0, true)
+        );
+        let c = where_to_hunt("camp_empty = 1\ncamp_fight = 90\ncamp_loot = 0")
+            .0
+            .camp;
+        assert_eq!((c.empty, c.fight, c.loot), (3.0, 60.0, 1.0));
         assert!(
             where_to_hunt("").0.follows_monsters,
             "Patrol Follows Monsters starts on"

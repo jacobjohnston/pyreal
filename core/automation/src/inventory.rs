@@ -213,6 +213,7 @@ pub struct GroundObject {
     pub name: String,
     /// Metres from the character.
     pub distance: f32,
+    pub place: Option<crate::world::Place>,
     /// It can be carried; otherwise it is only used (a container, a thing fixed in place).
     pub carried: bool,
 }
@@ -344,6 +345,9 @@ pub struct Inventory {
     pub busy: bool,
     /// What lies in the world near by, nearest first. Only for the Rynth looter.
     pub ground: Vec<GroundObject>,
+    /// The spot Camp holds and its Loot Reach, metres: corpses and what lies farther from the
+    /// spot are left. Only for the Rynth looter.
+    pub leash: Option<(crate::world::Place, f32)>,
     /// The container open on the ground now, whatever it is: a corpse, a chest, a pack.
     pub open: Option<u32>,
     /// A trade window is open.
@@ -360,6 +364,15 @@ pub const MOST_BURDEN: u32 = 3;
 pub const LOOT_RESERVE: u32 = 2;
 
 impl Inventory {
+    /// Whether something at `place` lies past Camp's Loot Reach.
+    #[must_use]
+    pub fn past_leash(&self, place: Option<&crate::world::Place>) -> bool {
+        self.leash
+            .as_ref()
+            .zip(place)
+            .is_some_and(|((spot, reach), at)| at.across(spot) > *reach)
+    }
+
     /// The main pack's id: the character's.
     #[must_use]
     pub fn me(&self) -> Option<u32> {

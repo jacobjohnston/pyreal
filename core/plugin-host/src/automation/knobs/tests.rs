@@ -130,6 +130,9 @@ const VALUES: &[(&str, &str)] = &[
     ("hunt.wall_metres", "1.5"),
     ("hunt.use_names", "Crystal, Lever"),
     ("hunt.use_reach", "7.5"),
+    ("hunt.camp_empty", "12"),
+    ("hunt.camp_fight", "18"),
+    ("hunt.camp_loot", "9"),
     ("combat.approach", "6"),
     ("routes.portal_pause_ms", "2500"),
     ("routes.breadcrumb_spacing", "4.5"),
@@ -338,6 +341,9 @@ fn a_value_out_of_range_is_brought_into_it_and_a_wrong_one_is_refused() {
         ("hunt.use_names", " Crystal ,, switch ", "Crystal, switch"),
         ("hunt.use_reach", "50", "20"),
         ("hunt.use_reach", "0", "1"),
+        ("hunt.camp_empty", "0", "3"),
+        ("hunt.camp_fight", "90", "60"),
+        ("hunt.camp_loot", "0", "1"),
     ] {
         n.set_knob(key, written).expect("taken");
         assert_eq!(all(&n)[key], held, "{key} {written}");

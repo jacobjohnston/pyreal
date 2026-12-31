@@ -788,6 +788,7 @@ fn switch_of(view: &View, key: Key) -> Switch {
         Key::Sort => view.sort.clone().unwrap_or_default(),
         Key::Hunt => view.hunt.clone(),
         Key::Patrol => view.patrol_start.clone(),
+        Key::Camp => view.camp.clone(),
     }
 }
 
@@ -1257,7 +1258,7 @@ struct Launcher {
     tip: &'static str,
 }
 
-const LAUNCHERS: [Launcher; 9] = [
+const LAUNCHERS: [Launcher; 10] = [
     Launcher {
         icon: Glyph::FileCode,
         label: "Lua",
@@ -1287,6 +1288,11 @@ const LAUNCHERS: [Launcher; 9] = [
         icon: Glyph::Backpack,
         label: "Items",
         tip: "Items",
+    },
+    Launcher {
+        icon: Glyph::Pin,
+        label: "Camp",
+        tip: "Click to start or stop camping here. Camp takes a free spot in this dungeon, walks there once and holds it. Right-click for its spots and how far it fights and loots.",
     },
     Launcher {
         icon: Glyph::Footprints,
@@ -1339,7 +1345,7 @@ fn launchers(
         .filter(|l| world || l.label != "World")
         .collect();
     #[allow(clippy::cast_precision_loss)]
-    // LINT-OK: nine at most.
+    // LINT-OK: ten at most.
     let n = shown.len() as f32;
     let bw = w / n;
     let labels = bw >= ui.px(68.0);
@@ -1358,6 +1364,7 @@ fn launchers(
                 view.patrol_start.not.clone(),
             ),
             "Hunt" => (view.hunt.on, view.hunt.not.is_none(), view.hunt.not.clone()),
+            "Camp" => (view.camp.on, view.camp.not.is_none(), view.camp.not.clone()),
             _ => {
                 let w = window.unwrap_or(Window::Settings);
                 (
@@ -1385,6 +1392,7 @@ fn launchers(
                     .requests
                     .push(Request::Switch(Key::Patrol, !view.patrol_start.on)),
                 "Hunt" => out.requests.push(Request::Switch(Key::Hunt, !view.hunt.on)),
+                "Camp" => out.requests.push(Request::Switch(Key::Camp, !view.camp.on)),
                 _ => {
                     if let Some(w) = window {
                         out.requests.push(Request::Toggle(w));
@@ -1398,6 +1406,9 @@ fn launchers(
                 "Char" => state.popup = Some((Popup::Char, ui.ctx.input.mouse)),
                 // RynthAi's Outdoor Hunt window (a second right-click closes it).
                 "Hunt" => state.popup = Some((Popup::Hunt, ui.ctx.input.mouse)),
+                "Camp" if view.has(Window::Camp) => {
+                    out.requests.push(Request::Toggle(Window::Camp));
+                }
                 // Settings opens on either button, as the rest of the panel's windows do.
                 "Settings" if usable => out.requests.push(Request::Toggle(Window::Settings)),
                 _ => {}

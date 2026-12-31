@@ -372,8 +372,8 @@ pub static PORTS: &[Port] = &[
     port("spell-combat/wall-spell-override/min-wall-targets", Bind::Engine("combat.wall_targets", Code::Num), ""),
     port("spell-combat/casting/attack-spell-delay-ms", Bind::Engine("combat.spell_delay_ms", Code::Num), "This interval also applies to debuffs. The maximum delay for the first spell against a new target is 300 ms."),
     port("spell-combat/casting/stuck-cast-break-ms", Bind::Engine("buff.stuck_cast_break_ms", Code::Num), "Applies to healing, buffing and attack spells. Ring spells allow extra time because they take longer to cast."),
-    port("spell-combat/casting/cast-dispel-self", Bind::Engine("heal.cast_dispel_self", Code::Flag), "Auto-Heal casts this after restoring your vitals and before healing others, as in VTank. RynthAi only stores it for metas."),
-    port("spell-combat/casting/use-dispel-items", Bind::Engine("heal.use_dispel_items", Code::Flag), "Auto-Heal uses these after Cast Dispel Self, as in VTank. RynthAi only stores them for metas."),
+    port("spell-combat/casting/cast-dispel-self", Bind::Engine("heal.cast_dispel_self", Code::Flag), "Auto-Heal casts this after restoring your vitals and before healing others."),
+    port("spell-combat/casting/use-dispel-items", Bind::Engine("heal.use_dispel_items", Code::Flag), "Auto-Heal uses these after Cast Dispel Self."),
     // Ranges.
     pinned("ranges/standard-ranges-yards/monster-range", Setting::MonsterRange, COMBAT_METRES).range((2.0, 200.0, 1.0)),
     pinned("ranges/standard-ranges-yards/ring-range", Setting::RingRange, COMBAT_METRES).range((0.0, 50.0, 1.0)),

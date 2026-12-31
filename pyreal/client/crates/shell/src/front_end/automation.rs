@@ -7,10 +7,11 @@ use std::time::Duration;
 use pyreal_automation::{ActivityState, Held, Phase, Status};
 use pyreal_horizon::ui::panels::automation::combat::Tune;
 use pyreal_horizon::ui::panels::automation::{
-    AutomationRequest, AutomationView, BuffsView, CombatPage, CombatRequest, FeatureView, HuntAsk,
-    HuntView, LootAsk, LootView, MetaRequest, MetaRule, MetaState, MetasView, NamedAct, NamedKind,
-    NamedRow, PetOutView, PetRemoteView, PetsAsk, ReachAsk, ReachView, RechargeAsk, RechargeView,
-    RuleView, RunState, SafeChoice, SafeView, WeaponPick,
+    AutomationRequest, AutomationView, BuffsView, CampSpotView, CampView, CombatPage,
+    CombatRequest, FeatureView, GearRow, GearState, GearView, HuntAsk, HuntView, LootAsk, LootView,
+    MetaRequest, MetaRule, MetaState, MetasView, NamedAct, NamedKind, NamedRow, PetOutView,
+    PetRemoteView, PetsAsk, ReachAsk, ReachView, RechargeAsk, RechargeView, RuleView, RunState,
+    SafeChoice, SafeView, WeaponPick,
 };
 use pyreal_horizon::ui::panels::away_report::AwayReportView;
 use pyreal_horizon::ui::panels::item_rules::{
@@ -176,6 +177,73 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
         AutomationRequest::NavStart => return ToEngine::NavStart,
         AutomationRequest::EndNavigation => Ask::EndNavigation,
     })
+}
+
+/// The worn items as the Active Gear window shows them.
+fn gear_view(v: &pyreal_plugin_host::automation::active_gear::GearView) -> GearView {
+    use pyreal_automation::active_gear::{slot_name, GearActive};
+    /// Mana under this share, in percent, and a time left under this, in seconds, stand out.
+    const LOW_MANA: u32 = 25;
+    const SHORT: f64 = 30.0 * 60.0;
+    let row = |r: &pyreal_automation::active_gear::GearRow| GearRow {
+        name: r.name().to_owned(),
+        slot: slot_name(r.facts.slot).to_owned(),
+        state: match r.verdict.active {
+            GearActive::Yes => GearState::On,
+            GearActive::No => GearState::Off,
+            GearActive::Unknown => GearState::Unknown,
+        },
+        reason: r.verdict.reason.clone(),
+        mana: r.mana(),
+        mana_low: r.verdict.mana_percent.is_some_and(|p| p < LOW_MANA),
+        time_left: r.time_left(),
+        time_short: r.verdict.seconds_left.is_some_and(|s| s < SHORT),
+        spells: r.spells(),
+        spell_list: r
+            .spell_names
+            .iter()
+            .cloned()
+            .zip(r.verdict.spells.iter().map(|(_, on)| *on))
+            .collect(),
+    };
+    GearView {
+        rows: v.rows.iter().map(row).collect(),
+        summary: v.summary.clone(),
+        readable: v.readable,
+        checking: v.checking,
+    }
+}
+
+/// Camp as its key and its window show it.
+fn camp_view(n: &Native) -> CampView {
+    let v = n.camp.view();
+    CampView {
+        on: n.camp.is_on() || n.camp.waits(),
+        holding: v.holding,
+        in_dungeon: v.in_dungeon,
+        landblock: v.landblock,
+        status: v.status.clone(),
+        detail: v.detail.clone(),
+        spots: v
+            .rows
+            .iter()
+            .map(|r| CampSpotView {
+                id: r.id.clone(),
+                label: r.label.clone(),
+                marked: r.marked,
+                chosen: r.chosen,
+                players: r.players,
+                unreachable: r.unreachable,
+                distance: u32::try_from(pyreal_primitives::num::to_i32_f64(r.distance.round()))
+                    .unwrap_or(0),
+                note: r.note.clone(),
+            })
+            .collect(),
+        spawn_points: v.spawn_points,
+        sightings: v.sightings,
+        map: v.map,
+        path: v.path.clone(),
+    }
 }
 
 /// The Items window's change as the client's.
@@ -1389,6 +1457,9 @@ impl AutomationSurface {
                 })
                 .collect()
         });
+        view.gear = Some(native.gear_view().map(gear_view).unwrap_or_default());
+        view.dirty_fighting = native.dirty_fighting_view();
+        view.camp = Some(camp_view(native));
         view.profiles.clone_from(&self.named.0);
         view.layouts.clone_from(&self.named.1);
         if let Some((_, _, loot, knobs)) = &self.settings {

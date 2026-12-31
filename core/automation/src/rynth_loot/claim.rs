@@ -178,8 +178,9 @@ impl RynthLoot {
         }
     }
 
-    fn range_ok(&self, c: &Container) -> bool {
-        c.source == Source::Chest || c.distance <= self.settings.range_max()
+    fn range_ok(&self, inv: &Inventory, c: &Container) -> bool {
+        c.source == Source::Chest
+            || (c.distance <= self.settings.range_max() && !inv.past_leash(c.place.as_ref()))
     }
 
     fn set_aside(&self, c: u32, now: Duration) -> bool {
@@ -212,14 +213,14 @@ impl RynthLoot {
         if inv
             .containers
             .iter()
-            .any(|c| self.own_death_pending(c, now))
+            .any(|c| self.own_death_pending(inv, c, now))
         {
             return None;
         }
         let wanted = || {
             inv.containers.iter().filter(move |c| {
                 !self.set_aside(c.id, now)
-                    && self.range_ok(c)
+                    && self.range_ok(inv, c)
                     && self.ours(c, now) == Ours::Yes
                     && self.room_to_claim(inv, c)
             })
@@ -232,11 +233,11 @@ impl RynthLoot {
     }
 
     /// Whether `c` may be the character's own corpse, its description still to come.
-    fn own_death_pending(&self, c: &Container, now: Duration) -> bool {
+    fn own_death_pending(&self, inv: &Inventory, c: &Container, now: Duration) -> bool {
         self.settings.own_corpse
             && c.source == Source::Mine
             && !c.described
-            && self.range_ok(c)
+            && self.range_ok(inv, c)
             && !self.set_aside(c.id, now)
             && self.descriptions.get(&c.id).is_none_or(|(n, asked)| {
                 *n < DESCRIBE_TRIES || now.saturating_sub(*asked) < DESCRIBE_WAIT
@@ -253,7 +254,7 @@ impl RynthLoot {
         inv.containers.iter().find(|c| {
             !matches!(c.source, Source::Chest | Source::Player)
                 && !c.described
-                && self.range_ok(c)
+                && self.range_ok(inv, c)
                 && !self.set_aside(c.id, now)
                 && match self.descriptions.get(&c.id) {
                     None => true,
@@ -278,7 +279,7 @@ impl RynthLoot {
     /// Whether a description asked for is still awaited and could make a corpse ours.
     pub(super) fn awaiting_description(&self, inv: &Inventory, now: Duration) -> bool {
         inv.containers.iter().any(|c| {
-            self.range_ok(c)
+            self.range_ok(inv, c)
                 && !self.set_aside(c.id, now)
                 && self.ours(c, now) == Ours::Unknown
                 && self
@@ -362,7 +363,7 @@ impl RynthLoot {
             let own = inv
                 .containers
                 .iter()
-                .find(|o| self.own_death(o) && self.range_ok(o) && !self.set_aside(o.id, now));
+                .find(|o| self.own_death(o) && self.range_ok(inv, o) && !self.set_aside(o.id, now));
             if let Some(own) = own {
                 self.claim(own);
             }

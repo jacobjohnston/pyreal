@@ -636,6 +636,62 @@ fn the_hunt_fence_keeps_new_monsters_inside_and_the_one_fought_a_little_past_it(
     assert!(!f.struck().contains(&2), "a new one out there is not");
 }
 
+#[test]
+fn camps_fight_radius_leaves_far_monsters_and_never_the_one_fought_or_selected() {
+    let at = |id: u32, x: f32| {
+        let mut m = monster(id, "Drudge Skulker", x);
+        m.place = Some(Place {
+            x: HERE.x + x,
+            ..HERE
+        });
+        m
+    };
+    let settings = || CombatSettings {
+        range: 40.0,
+        ..rules(vec![])
+    };
+    let mut f = Fight::new(settings(), vec![at(1, 4.0), at(2, 18.0)]);
+    f.handle.set_leash(Some((HERE, 10.0)));
+    f.tough(1, 100_000);
+    f.blow = 1;
+    on(&mut f);
+    f.run(10);
+    assert!(!f.struck().is_empty() && f.struck().iter().all(|id| *id == 1));
+    // The one being fought is kept however far it goes.
+    f.field.monsters[0].place = Some(Place {
+        x: HERE.x + 30.0,
+        ..HERE
+    });
+    f.field.monsters[0].distance = 30.0;
+    f.run(10);
+    assert_eq!(f.struck().last(), Some(&1));
+    assert!(!f.struck().contains(&2));
+
+    // Alone out there, it is fought only once the leash is off, or when it is selected.
+    let mut g = Fight::new(settings(), vec![at(2, 18.0)]);
+    g.handle.set_leash(Some((HERE, 10.0)));
+    g.tough(2, 100_000);
+    on(&mut g);
+    g.run(10);
+    assert!(g.struck().is_empty());
+    g.handle.set_leash(None);
+    g.run(10);
+    assert!(g.struck().contains(&2));
+    let mut h = Fight::new(
+        CombatSettings {
+            selected_first: true,
+            ..settings()
+        },
+        vec![at(2, 18.0)],
+    );
+    h.handle.set_leash(Some((HERE, 10.0)));
+    h.field.selected = Some(2);
+    h.tough(2, 100_000);
+    on(&mut h);
+    h.run(10);
+    assert!(h.struck().contains(&2));
+}
+
 /// The corpse of the Drudge Skulker killed, 3 metres off and shut.
 fn kills_corpse() -> Arc<Inventory> {
     Arc::new(Inventory {

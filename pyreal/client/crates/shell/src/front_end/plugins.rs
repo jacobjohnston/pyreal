@@ -603,6 +603,24 @@ impl<H: Host> ClientShell<H> {
         if let Some(open) = host.take_trade_shop_window() {
             ui.trade_shop_window(open);
         }
+        // RynthAi's /ra gear: its window open or closed.
+        if let Some(open) = host.take_gear_window() {
+            ui.gear_window(open);
+        }
+        host.show_gear(ui.gear_shown());
+        host.show_dirty_fighting(ui.dirty_fighting_shown());
+        // RynthAi's /ra camp panel: its window open, or closed again.
+        if host.take_camp_window() {
+            ui.camp_window();
+        }
+        host.show_camp(ui.camp_shown());
+        // RynthSort's /rsort, and its window left open the last time.
+        if let Some(how) = host.take_sort_window() {
+            use pyreal_plugin_host::automation::rynth_sort::WindowAsk;
+            ui.rynth_sort_window(how == WindowAsk::Toggle);
+        }
+        host.set_sort_shown(ui.rynth_sort_shown());
+        ui.rynth_oracle(host.take_oracle_words(), host.suite_root().as_deref());
         // /ra find, ginv, translate, mobwhere, xp and why, sent from a button, a key or a meta.
         for line in host.take_window_lines() {
             ui.ui.hud.log.window_word(&line);

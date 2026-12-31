@@ -22,6 +22,7 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 | Where | Control | Why |
 |---|---|---|
 | Launchers | Patrol (click) | Walks the dungeon's rooms as Roam an Area does, lap after lap, not along a route laid as RynthAi lays one. |
+| Launchers | Camp | Backed: a click starts and stops Camp, and a right-click opens its window (`horizon/src/ui/panels/camp.rs`). |
 | Options | Find a feature, Classic look | No search window and no tabbed RynthAi look. |
 | Options | Fight selected monster first, Debuff monsters first | No such Auto-Combat switches. |
 | Options | Active gear, Timed commands, Dirty Fighting heights, Clear busy | Not in Pyreal. |

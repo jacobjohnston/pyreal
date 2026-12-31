@@ -556,7 +556,7 @@ enum Conv {
     Environment,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 184] = [
+const OPTIONS: [(&str, &str, &str, Conv); 189] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -1217,6 +1217,25 @@ const OPTIONS: [(&str, &str, &str, Conv); 184] = [
         "wall_distance",
         Conv::Number(50, 400),
     ),
+    (
+        "CampEmptyRadiusYd",
+        "hunt",
+        "camp_empty",
+        Conv::Number(300, 6000),
+    ),
+    (
+        "CampFightRadiusYd",
+        "hunt",
+        "camp_fight",
+        Conv::Number(0, 6000),
+    ),
+    (
+        "CampLootReachYd",
+        "hunt",
+        "camp_loot",
+        Conv::Number(100, 3000),
+    ),
+    ("CampFellowsCount", "hunt", "camp_fellows", Conv::Bool),
     ("UseBuffItems", "auto_buff", "use_buff_items", Conv::Bool),
     (
         "UseDispelItems",
@@ -1297,6 +1316,12 @@ const OPTIONS: [(&str, &str, &str, Conv); 184] = [
     ),
     ("ChatCasting", "diagnostics", "show_casting", Conv::Bool),
     ("ChatStatus", "diagnostics", "show_progress", Conv::Bool),
+    (
+        "ShowNoComponentsWarning",
+        "diagnostics",
+        "show_components_warning",
+        Conv::Bool,
+    ),
     ("AutoTradeEnabled", "auto_trade", "enabled", Conv::Bool),
     ("AutoTradeTestMode", "auto_trade", "test_mode", Conv::Bool),
     ("AutoTradeThink", "auto_trade", "think", Conv::Bool),
@@ -2380,7 +2405,7 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                     if value.as_array().is_some_and(|a| !a.is_empty()) {
                         b.leave_out(
                             k,
-                            "Use Buff Items tries all three of its items here, with no list to block them",
+                            "Use Buff Items tries all its predefined items here, with no list to block them",
                         );
                     }
                 } else if k.eq_ignore_ascii_case("ConsumableRules") {
@@ -2479,7 +2504,7 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                     {
                         b.leave_out(
                             format!("{name} in CustomBuffItems"),
-                            "Use Buff Items supports only its three predefined items",
+                            "Use Buff Items supports only its predefined items",
                         );
                     }
                 } else if let Some((n, f)) =

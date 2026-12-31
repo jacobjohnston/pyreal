@@ -281,6 +281,10 @@ pub struct ChestSeen {
     pub running: bool,
     /// What was picked and how the run stands, in words.
     pub line: String,
+    /// Lines for the chat, which whoever shows them takes.
+    pub said: Vec<String>,
+    /// The open chest being looted, the chest looter's or any other.
+    pub looting: Option<u32>,
 }
 
 /// The chest looter's state, which the window reads while the engine holds the looter.
@@ -483,7 +487,32 @@ impl RynthLoot {
 
     fn show_chest(&self) {
         if let Ok(mut shown) = self.chest_shown.lock() {
-            *shown = self.chest_keys.seen();
+            let said = std::mem::take(&mut shown.said);
+            *shown = ChestSeen {
+                said,
+                looting: shown.looting,
+                ..self.chest_keys.seen()
+            };
+        }
+    }
+
+    fn none_looting(&self) {
+        if let Ok(mut shown) = self.chest_shown.lock() {
+            shown.looting = None;
+        }
+    }
+
+    /// Say which open chest is being looted, so the host keeps it from closing on its range.
+    fn show_looting(&self, inv: &Inventory, run_going: bool) {
+        let goes = run_going || self.chest_keys.running();
+        let chest = self.claim.as_ref().map(|c| c.id).filter(|id| {
+            goes && inv
+                .containers
+                .iter()
+                .any(|c| c.id == *id && c.open && c.source == Source::Chest)
+        });
+        if let Ok(mut shown) = self.chest_shown.lock() {
+            shown.looting = chest;
         }
     }
 
@@ -1263,6 +1292,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         self.by_name.tick(inv, view.now);
         self.ground_tick(inv, view.now);
         self.chest_tick(inv, view);
+        self.show_looting(inv, view.world.run_going);
         self.nearby_tick(inv, view);
         if self
             .chest_done
@@ -1281,6 +1311,34 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
             self.settings.read_unknown_scrolls,
             &mut self.notes,
         );
+    }
+
+    // What the chest looter reads with Auto-Loot off.
+    fn see_off(&mut self, view: &View<'_>) {
+        if !self.chest_keys.running() && !self.off_salvage {
+            self.none_looting();
+            return;
+        }
+        if let Some(w) = view.world.wall {
+            self.wall_ms = w.unix_ms;
+        }
+        self.now = view.now;
+        let Some(inv) = Self::inventory(view) else {
+            return;
+        };
+        self.note_open(inv, view.now);
+        self.chest_tick(inv, view);
+        self.show_looting(inv, view.world.run_going);
+        if self
+            .chest_done
+            .is_some_and(|id| !inv.containers.iter().any(|c| c.id == id && c.open))
+        {
+            self.chest_done = None;
+        }
+        self.counted
+            .retain(|id, _| inv.items.get(id).is_none_or(|t| t.judged.is_none()));
+        self.salvager.tick(inv, view.now, &mut self.notes);
+        self.show_salvage(Some(inv));
     }
 
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
@@ -1597,6 +1655,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         self.panel_open = false;
         self.boosting = false;
         self.chest_keys.stopped();
+        self.none_looting();
         self.nearby.stopped();
         self.ground.reset();
         self.mana.stop();

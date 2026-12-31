@@ -114,6 +114,7 @@ impl Windows {
                     Key::Sort => view.sort,
                     Key::Hunt => Some(view.hunt),
                     Key::Patrol => Some(view.patrol_start),
+                    Key::Camp => Some(view.camp),
                 };
                 match switch {
                     None => say(out, format!("The hotkey {combo} has no {} here.", a.name)),

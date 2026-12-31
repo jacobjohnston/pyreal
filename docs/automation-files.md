@@ -174,7 +174,9 @@ families = ["Blood Drinker", "Defender"]
                              # doors_on_path false, unlock_doors false. Dungeon patrol: coverage
                              # (patrol, loops, everything, sweep or explore), dead_ends 10
                              # (cells), look_in 10 and sight 20 (metres). patrol false: the
-                             # Patrol key sets it while its patrol runs
+                             # Patrol key sets it while its patrol runs. Camp: camp_empty 20,
+                             # camp_fight 25 (0: Monster Range alone) and camp_loot 6 (metres
+                             # from its spot), camp_fellows true. Camp is off at every login
 
 [fellowship]                 # manage (off) and open_on_create (on): with both, a closed
                              # fellowship that a meta creates is opened. No one is invited
@@ -631,7 +633,8 @@ item), `DeathRecallSpellId`, `DeathRecallItem`, `LowCompsRecall`, `LowCompsTaper
 metres); `SalvageWithoutPanel` to `auto_loot.rynth_salvage_without_panel`; the looter's other rows
 (`CorpseApproachRangeMin`, `WalkToCorpseMin`, `LootMode`, `LootByNames`, the six loot timers and the
 rest) to their `rynth_` keys in Auto-Loot; `OutdoorHuntRange`, `OutdoorHuntRadius`, `OutdoorHuntPick`
-and `OutdoorHuntRoam` to Where to Hunt; `EscapeHazards`, `StopMacroOnNoComponents` and
+and `OutdoorHuntRoam`, and `CampEmptyRadiusYd`, `CampFightRadiusYd`, `CampLootReachYd` (their yards
+are metres) and `CampFellowsCount`, to Where to Hunt; `EscapeHazards`, `StopMacroOnNoComponents` and
 `StopMacroWhenPackFull` to Staying Safe; the Hitting the Environment settings to
 `[auto_combat.environment]`. `EmergencyHealOn` and `StaminaToHealthOn` off make their lines 0.
 `UseBuffItems`, `UseDispelItems`, `UnboxAetheriaWhenIdle`, `LootChestsMacroOff`, `HuntOnLogin`,
@@ -661,6 +664,7 @@ automation answers the common ones. A plugin that claims one of these verbs answ
 | `/ra panic` | switches everything off and asks for peace mode |
 | `/ra hunt` (`start`, `stop`, `status`, `range <m>`, `radius <m, 0 for anywhere>`, `pick nearest\|pack\|xp`, `login on\|off`) | the outdoor hunt, started where the character stands and stopped as the Hunt key does, and its settings; alone it turns the hunt on or off, and a setting with no value is said |
 | `/ra hunt fence <x> <y> <radius> [walk]`, `/ra hunt fence here <radius> [walk]`, `/ra hunt fence off` | keeps the outdoor hunt's picks and roaming inside a circle (global metres, or round where the character stands) and its walks and fights inside `walk` metres (15 past the radius when none is given). A monster within 10 metres of the character is fought all the same. Lifted in a dungeon or 300 metres past the walk radius; not kept over a relog |
+| `/ra camp` (alone, `on`, `off`, `status`, `mark [name]`, `forget [spot]`, `radius [m]`, `panel`) | Camp: takes a free spot in the dungeon, walks there once and holds it; alone it turns on, or off again. `mark` keeps the place the character stands on as a spot, `forget` drops one by its name in the list (alone, the nearest), `radius` says or sets the Empty Radius and `panel` opens the Camp window. The spots are kept in the server's `CampSpots/<landblock>.txt`. A meta's embedded route named `Camp`, with no route of that name, is `/ra camp on` |
 | `/vt opt set <hunt option> <value>` | sets one of the hunt's options by name, as `automation.set_option` does |
 | `/vt opt set <option> <value>`, `/mt opt set …` | switches `EnableCombat`, `EnableLooting`, `EnableBuffing` or `EnableNav`, or sets one of the settings in the table below |
 | `/vt opt get <option>` | says whether one of the four switches is on |
@@ -722,7 +726,7 @@ while the Metas plugin is stopped is refused, and never run once it is back.
 | `/ra fellow [status\|leader\|count\|names\|name\|open\|locked\|sharexp\|ismember <name>]`, `/ub fellow status` | says what the fellowship is |
 | `/mt loot[p] <item>` | takes the item from the open corpse or chest, waiting up to 8 seconds for it to open and be known |
 | `/mt drop[p] <item>`, `/mt cast[p] <spell> [on <name>]` | drops the item; casts the spell by id or name |
-| `/ub jump[s][w\|x\|z\|c] [heading] [ms]`, `/mt [s]jump… <ms>`, `/vt jump <heading> <walk> <ms>`, `/vt tapjump` | a jump: `s` walks, `w` forward, `x` back, `z` and `c` to the side |
+| `/ub jump[s][w\|x\|z\|c] [heading] [ms]`, the same with `/vt`, `/mt [s]jump… <ms>`, `/vt jump <heading> <true\|false> [ms]`, `/vt tapjump` | a jump: `s` walks, `w` forward, `x` back, `z` and `c` to the side |
 | `/ub portal[p] <name>`, `/ub closestportal` | uses the nearest portal, or townsperson, of that name |
 | `/ub delay <ms> <command>` | sends the command once the time is over; Stop All or a stop drops it |
 | `/ub count item <name> [think]`, `/ub count player <meters> [think]` | says how many; `think` tells it to yourself, for a meta to hear |

@@ -294,3 +294,32 @@ fn an_import_in_a_run_never_starts_what_was_not_going() {
     assert!(matches!(r.native().status().phase, Phase::Paused { .. }));
     assert!(has(&said, "The macro is stopped"), "{said:?}");
 }
+
+/// A chest opened with Looting off is held open while Pickup with macro off loots it, asked for
+/// again each second, and let go when it is done.
+#[test]
+fn the_chest_being_looted_is_held_open_and_let_go_when_done() {
+    use pyreal_client_contract::UiRequest;
+    let chest = ObjectId(0x8000_0C01);
+    let mut r = Rig::new("chest-hold");
+    let mut w = Weenie::new(chest);
+    w.pwd.name = "Runed Chest".into();
+    w.pwd.bitfield = pyreal_rules::weenie::bitfield::STUCK;
+    w.valid = true;
+    r.h.world.tables.weenies.insert(chest, w);
+    r.h.world.ground_object = Some(chest);
+    let mut holds = Vec::new();
+    for _ in 0..200 {
+        r.h.frame();
+        for (q, _) in r.h.requests.drain(..) {
+            if let UiRequest::HoldExternalContainer { container, seconds } = q {
+                assert_eq!(container, chest);
+                holds.push(seconds);
+            }
+        }
+    }
+    assert!(holds.len() >= 2, "{holds:?}");
+    assert_eq!(holds.pop(), Some(0.0), "let go");
+    assert!(holds.iter().all(|s| *s == 5.0), "{holds:?}");
+    assert!(holds.len() < 10, "once a second: {holds:?}");
+}

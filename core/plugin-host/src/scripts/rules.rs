@@ -196,6 +196,7 @@ pub fn operation(op: &str) -> Option<Class> {
         | "time.clock"
         | "time.unix" => Free,
         "rynth.combat_take" | "rynth.combat_answer" => Needs(Act),
+        "rynth.tell" => Needs(Talk),
         "automation.set" | "automation.take" | "automation.release" => Needs(Act),
         // No other plugin, client or computer; none of the game's own panels, keys or camera; no
         // incoming line hidden; and nothing of the meta runner's.

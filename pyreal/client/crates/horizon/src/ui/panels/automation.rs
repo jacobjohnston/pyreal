@@ -296,10 +296,55 @@ pub struct AutomationView {
     pub pet: Option<PetRemoteView>,
     /// RynthSuite's Timed Commands: this character's list, this server's and every character's.
     pub timed: [Vec<TimedRow>; 3],
+    /// RynthSuite's Active Gear window, once a character is in the world.
+    pub gear: Option<GearView>,
+    /// The Dirty Fighting window's line on how the rotation stands, while it is open.
+    pub dirty_fighting: Option<String>,
+    /// RynthSuite's Camp, once a character is in the world.
+    pub camp: Option<CampView>,
     /// RynthSuite's Crafting window, once a character is in the world.
     pub crafting: Option<CraftingView>,
     /// RynthSuite's Trade Shop window, once a character is in the world.
     pub trade_shop: Option<TradeShopView>,
+}
+
+/// RynthSuite's Camp as its key and its window show it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CampView {
+    /// Camping, starting, or waiting for its dungeon after a death.
+    pub on: bool,
+    /// It stands on its spot.
+    pub holding: bool,
+    pub in_dungeon: bool,
+    pub landblock: u16,
+    /// What it is doing, and why.
+    pub status: String,
+    pub detail: String,
+    pub spots: Vec<CampSpotView>,
+    pub spawn_points: usize,
+    pub sightings: u32,
+    /// The dungeon's map is loaded.
+    pub map: bool,
+    /// Where the spots are kept.
+    pub path: String,
+}
+
+/// A spot of the dungeon in the Camp window's list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CampSpotView {
+    /// What `/ra camp forget` calls it.
+    pub id: String,
+    pub label: String,
+    pub marked: bool,
+    /// Camp holds it, or walks to it.
+    pub chosen: bool,
+    /// Other players within Empty Radius of it.
+    pub players: usize,
+    /// It couldn't be walked to this session.
+    pub unreachable: bool,
+    /// Meters from the character.
+    pub distance: u32,
+    pub note: String,
 }
 
 /// The Mini Remote's pet line.

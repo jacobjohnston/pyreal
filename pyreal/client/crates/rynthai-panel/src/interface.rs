@@ -89,6 +89,8 @@ pub enum Key {
     Hunt,
     /// The Patrol launcher and the Patrol drawer's Start: dungeon patrol.
     Patrol,
+    /// The Camp launcher: a spot in this dungeon taken and held.
+    Camp,
 }
 
 /// The windows the panel opens.
@@ -133,6 +135,8 @@ pub enum Window {
     QuestTimers,
     /// The Settings window on its Combat tab, where the Dirty Fighting rows are.
     DirtyFighting,
+    /// RynthSuite's Camp: this dungeon's spots, and how far Camp fights and loots.
+    Camp,
     /// The Items window at its Pets section, RynthAi's Pets tab.
     Pets,
     /// RynthSuite's DreamWeave window, which the host has only on DreamWeave.
@@ -380,6 +384,7 @@ pub struct View {
     pub sorting: bool,
     pub hunt: Switch,
     pub patrol_start: Switch,
+    pub camp: Switch,
     pub stance: Stance,
     pub nav_kind: NavKind,
     pub nav_priority: bool,

@@ -280,7 +280,9 @@ impl Native {
             || self.dun_patrol.is_active()
             || self.dun_explore.is_active()
             || self.dun_hunt.is_busy()
-            || self.dun_hunt.follows();
+            || self.dun_hunt.follows()
+            || self.camp.is_on()
+            || self.camp.waits();
         if rounds {
             self.stop_patrols("Follow was turned on");
             self.carry_ask(Ask::EndNavigation);

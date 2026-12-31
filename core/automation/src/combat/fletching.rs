@@ -69,6 +69,11 @@ const MOVE_LIMIT: f32 = 1.5;
 const MOVE_EPSILON: f32 = 0.15;
 /// Combat leaves the ammunition slot alone this long after the crafter wields ammunition.
 pub const WIELDED_ELSEWHERE_GRACE: Duration = Duration::from_secs(3);
+/// Other ammunition that shows on this soon after the crafter wields some went on for a kind that
+/// ran out.
+pub const WIELDED_FOR_ONE_THAT_RAN_OUT: Duration = Duration::from_secs(10);
+/// The pack is looked at this often for a kind that ran out.
+const OWED_LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// The ammunition settings, as RynthAi keeps them in its profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +168,12 @@ pub struct Scene {
     pub swap: bool,
     /// Free pack slots, `None` for not known.
     pub room: Option<u32>,
+    /// The Universal Quiver charm is on, so no ammunition is made or wielded.
+    pub quiver: bool,
+    /// The name of the ammunition the launcher was last shooting, empty when not known.
+    pub kind_wanted: String,
+    /// The name of the ammunition that ran out while other stands in for it, empty for none.
+    pub owed: String,
 }
 
 impl Scene {
@@ -214,6 +225,8 @@ impl Scene {
             fight,
             swap,
             room: None,
+            quiver: world.field.as_deref().is_some_and(|f| f.quiver),
+            ..Self::default()
         }
     }
 }
@@ -316,6 +329,11 @@ pub struct Fletcher {
     shaft: u32,
     recipe: Option<&'static Recipe>,
     equip_target: u32,
+    /// The kind the empty slot's craft makes more of, wielded once made whatever else is carried.
+    craft_kind: String,
+    /// The kind that ran out and can be made now, empty for none, and when it was looked at.
+    owed: String,
+    owed_looked: Option<(Duration, bool)>,
     all_done: bool,
     last_kind: Kind,
     pending: VecDeque<(u32, u32)>,
@@ -517,21 +535,26 @@ impl Fletcher {
             .any(|i| i.held && self.is_loose_ammo(i, kind))
     }
 
-    fn count_ammo(&self, scene: &Scene, kind: Kind) -> u32 {
+    fn count_ammo(&self, scene: &Scene, kind: Kind, only: &str) -> u32 {
         scene
             .items
             .iter()
             .filter(|i| self.is_loose_ammo(i, kind))
+            .filter(|i| only.is_empty() || super::same_ammo(&i.name, only))
             .map(|i| i.count.max(1))
             .sum()
     }
 
-    /// The best loose ammunition carried, the first of the best rank.
+    /// The best loose ammunition carried: the kind crafted more of, else the first of the best
+    /// rank.
     fn best_ammo<'a>(&self, scene: &'a Scene, kind: Kind) -> Option<&'a Item> {
         let mut best: Option<(&Item, u32)> = None;
         for item in &scene.items {
             if !self.is_loose_ammo(item, kind) {
                 continue;
+            }
+            if !self.craft_kind.is_empty() && super::same_ammo(&item.name, &self.craft_kind) {
+                return Some(item);
             }
             let pri = recipes::output_rank(&item.name, kind);
             if pri > best.map_or(0, |(_, p)| p) {
@@ -545,7 +568,7 @@ impl Fletcher {
 
     fn idle(&mut self, scene: &Scene) {
         let now = scene.now;
-        if self.last_check.is_some_and(|t| now < t + CHECK_EVERY) || scene.swap {
+        if self.last_check.is_some_and(|t| now < t + CHECK_EVERY) || scene.swap || scene.quiver {
             return;
         }
         self.last_check = Some(now);
@@ -575,12 +598,34 @@ impl Fletcher {
         let skill = scene.fletching.map_or(250, |(_, v)| v);
         let trained = scene.fletching.is_none_or(|(t, _)| t);
         let (best, too_hard) = if trained {
-            recipes::best_craftable(names(), kind, skill, &tier)
+            recipes::best_craftable(names(), kind, skill, &tier, "")
         } else {
             (None, None)
         };
         if let (Some(b), Some(h)) = (best, too_hard) {
             self.chat_log(skipped_for_skill(h, b, skill));
+        }
+        // More of the kind the launcher was shooting comes first: carried, then made. In a fight
+        // none is made, and it is made between fights.
+        let wanted = scene.kind_wanted.as_str();
+        if !wanted.is_empty() {
+            let mut loose = scene.items.iter().filter(|i| self.is_loose_ammo(i, kind));
+            if let Some(more) = loose.find(|i| super::same_ammo(&i.name, wanted)) {
+                self.equip_target = more.id;
+                self.chat_note(format!("Wielding {}.", more.name));
+                self.set_state(CraftState::Equipping, now);
+                return None;
+            }
+            let again = if trained && !scene.fight {
+                recipes::best_craftable(names(), kind, skill, &tier, wanted).0
+            } else {
+                None
+            };
+            if let Some(r) = again.filter(|r| pairs_carried(r, scene) > 0) {
+                wanted.clone_into(&mut self.craft_kind);
+                let other = scene.items.iter().any(|i| self.is_loose_ammo(i, kind));
+                return self.start_crafting(scene, r, other, 0);
+            }
         }
         let existing = self.best_ammo(scene, kind).cloned();
         let existing_rank = existing
@@ -619,7 +664,7 @@ impl Fletcher {
         let carried = if trained {
             None
         } else {
-            match recipes::best_craftable(names(), kind, 0, &tier) {
+            match recipes::best_craftable(names(), kind, 0, &tier, "") {
                 (None, carried) => carried,
                 (Some(_), _) => None,
             }
@@ -1005,6 +1050,7 @@ impl Fletcher {
         self.head = 0;
         self.shaft = 0;
         self.equip_target = 0;
+        self.craft_kind.clear();
         self.all_done = false;
         self.made = 0;
         self.total = 0;
@@ -1016,12 +1062,13 @@ impl Fletcher {
 
     /// The launcher in hand, the ammunition carried for it and what a top-off would make.
     pub fn look_top_off(&mut self, scene: &Scene, s: &AmmoCraft) -> Look {
-        let look = self.look(scene, s);
+        let look = self.look(scene, s, "");
         self.last_look = Some(look.clone());
         look
     }
 
-    fn look(&mut self, scene: &Scene, s: &AmmoCraft) -> Look {
+    /// An `only` that is not empty counts and makes only the ammunition of that name.
+    fn look(&mut self, scene: &Scene, s: &AmmoCraft, only: &str) -> Look {
         let Some(kind) = self.launcher_kind(scene) else {
             return Look {
                 launcher: false,
@@ -1035,7 +1082,7 @@ impl Fletcher {
             };
         };
         self.last_kind = kind;
-        let carried = self.count_ammo(scene, kind);
+        let carried = self.count_ammo(scene, kind, only);
         let wielded = self.has_wielded_ammo(scene, kind);
         let mut look = Look {
             launcher: true,
@@ -1054,7 +1101,7 @@ impl Fletcher {
         let skill = scene.fletching.map_or(250, |(_, v)| v);
         let tier = s.tier();
         let names = scene.items.iter().map(|i| i.name.as_str());
-        let (best, too_hard) = recipes::best_craftable(names, kind, skill, &tier);
+        let (best, too_hard) = recipes::best_craftable(names, kind, skill, &tier, only);
         let Some(best) = best else {
             look.pack_why = match too_hard {
                 Some(h) => format!(
@@ -1089,7 +1136,8 @@ impl Fletcher {
     }
 
     /// Starts a top-off toward `target`, once the caller found it safe. `why` is the start
-    /// line's reason ("under 100"). Ok with what goes out first, or why not.
+    /// line's reason ("under 100"). An `only` that is not empty makes only the ammunition of that
+    /// name, which `target` then counts alone. Ok with what goes out first, or why not.
     ///
     /// # Errors
     /// Why it can't start, as a clause.
@@ -1100,6 +1148,7 @@ impl Fletcher {
         target: u32,
         manual: bool,
         why: &str,
+        only: &str,
     ) -> Result<Option<Out>, String> {
         if !s.craft {
             return Err("Enable Missile Crafting is off".into());
@@ -1110,10 +1159,17 @@ impl Fletcher {
         if scene.swap {
             return Err("a launcher swap is under way".into());
         }
+        if scene.quiver {
+            return Err("the Universal Quiver charm is on, so no ammunition is needed".into());
+        }
         if scene.fight {
             return Err("a fight is on".into());
         }
-        let look = self.look_top_off(scene, s);
+        let look = if only.is_empty() {
+            self.look_top_off(scene, s)
+        } else {
+            self.look(scene, s, only)
+        };
         let Some(recipe) = look.recipe.filter(|_| look.launcher && look.combines > 0) else {
             return Err(look.pack_why);
         };
@@ -1471,7 +1527,7 @@ impl Fletcher {
             // The empty slot's craft is going and holds the turn itself.
             return Hold::Craft;
         }
-        if manual || s.when_low {
+        if manual || s.when_low || !self.owed.is_empty() {
             match self.auto.decide(now, facts) {
                 LowStep::GoPeace => return Hold::Peace,
                 LowStep::Hold => return Hold::Still,
@@ -1493,6 +1549,32 @@ impl Fletcher {
         }
     }
 
+    /// The kind that ran out and can be made now, looked at once a second. It is made with Make
+    /// ammo when low off too.
+    fn look_owed(&mut self, scene: &Scene, s: &AmmoCraft, macro_on: bool) {
+        self.owed.clear();
+        if scene.owed.is_empty()
+            || !macro_on
+            || !s.craft
+            || self.make_now_until.is_some()
+            || self.state != CraftState::Idle
+        {
+            return;
+        }
+        let can = match self.owed_looked {
+            Some((at, can)) if scene.now < at + OWED_LOOK_EVERY => can,
+            _ => {
+                let more = self.look(scene, s, &scene.owed);
+                let can = more.carried == 0 && more.recipe.is_some() && more.combines > 0;
+                self.owed_looked = Some((scene.now, can));
+                can
+            }
+        };
+        if can {
+            self.owed.clone_from(&scene.owed);
+        }
+    }
+
     /// The turn's work for what [`Self::start_tick`] decided.
     pub fn work(
         &mut self,
@@ -1507,13 +1589,20 @@ impl Fletcher {
             Hold::Peace => Some(Out::Peace),
             Hold::Start => {
                 let manual = self.make_now_until.is_some();
+                let owed = std::mem::take(&mut self.owed);
+                let mut target = s.up_to();
                 let why = if manual {
                     "Make ammo now".to_owned()
-                } else {
+                } else if owed.is_empty() {
                     format!("under {}", s.below())
+                } else {
+                    // Two combines, as with an empty slot.
+                    if let Some(r) = self.look(scene, s, &owed).recipe {
+                        target = 2 * recipes::estimated_yield(r);
+                    }
+                    format!("the {owed} ran out")
                 };
-                let target = s.up_to();
-                match self.start_top_off(scene, s, target, manual, &why) {
+                match self.start_top_off(scene, s, target, manual, &why, &owed) {
                     Err(refused) => {
                         self.auto.start_refused(now, &refused);
                         if manual {
@@ -1674,11 +1763,35 @@ impl super::State {
         })
     }
 
-    pub(in crate::combat) fn ammo_scene(&self, world: &Observation, now: Duration) -> Scene {
-        Scene {
-            room: self.kitting.room,
-            ..Scene::of(world, now, Self::ammo_fight(world), self.ammo_swap(world))
+    /// Notes the kind the launcher in hand has ready.
+    fn ammo_ready_seen(&mut self, world: &Observation, now: Duration) {
+        let Some(f) = world.field.as_deref() else {
+            return;
+        };
+        let Some(l) = f
+            .weapons
+            .iter()
+            .find(|w| w.held && !w.off_hand && w.arm == super::Arm::Missile && w.ammo != 0)
+        else {
+            return;
+        };
+        if self.ammo_owed.as_ref().is_some_and(|(id, _)| *id != l.id) {
+            self.ammo_owed = None;
         }
+        let ready = |a: &&super::Ammo| a.held && a.kind == l.ammo && a.count > 0;
+        if let Some(on) = f.ammo.iter().find(ready) {
+            self.note_ammo_on(l.id, on, f, now);
+        }
+    }
+
+    pub(in crate::combat) fn ammo_scene(&self, world: &Observation, now: Duration) -> Scene {
+        let mut scene = Scene::of(world, now, Self::ammo_fight(world), self.ammo_swap(world));
+        scene.room = self.kitting.room;
+        if let Some(l) = scene.launcher.as_ref() {
+            scene.kind_wanted = self.ammo_kind_of(l.id).to_owned();
+            scene.owed = self.ammo_owed_for(l.id).to_owned();
+        }
+        scene
     }
 
     /// What else has the character, empty for nothing (RynthAi's `AmmoBusyWhy`).
@@ -1733,10 +1846,17 @@ impl super::State {
         let s = self.settings.ammo.clone();
         let manual = self.fletcher.make_now_until.is_some();
         let readying = self.fletcher.auto.readying();
+        let owed = self.fletcher.owed.clone();
         let mut f = Facts {
             enabled: true,
             macro_on: macro_on || manual,
-            below: if manual { s.up_to() } else { s.below() },
+            below: if manual {
+                s.up_to()
+            } else if owed.is_empty() {
+                s.below()
+            } else {
+                1
+            },
             below_max: if manual { MAX_UP_TO } else { MAX_BELOW },
             radius: safe_radius(self.settings.range),
             ..Facts::default()
@@ -1748,7 +1868,11 @@ impl super::State {
         if !f.macro_on {
             return f;
         }
-        let look = self.fletcher.look_top_off(scene, &s);
+        let look = if owed.is_empty() {
+            self.fletcher.look_top_off(scene, &s)
+        } else {
+            self.fletcher.look(scene, &s, &owed)
+        };
         f.kind = look.kind;
         if !look.launcher {
             f.idle_why = look.pack_why;
@@ -1821,8 +1945,10 @@ impl super::State {
         now: Duration,
         macro_off: Option<&str>,
     ) -> (Hold, Scene) {
+        self.ammo_ready_seen(world, now);
         let scene = self.ammo_scene(world, now);
         let s = self.settings.ammo.clone();
+        self.fletcher.look_owed(&scene, &s, macro_off.is_none());
         let facts = self.ammo_start_facts(world, &scene, macro_off.is_none());
         let hold = self
             .fletcher

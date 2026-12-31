@@ -1,7 +1,7 @@
 //! Auto-Heal: restores health, stamina or mana when one falls below the player's line, as
 //! RynthAi's vitals step does it (see the vitals module): kits, Heal Self, Stamina to Health,
 //! Revitalize, Stamina to Mana, potions and food, each only when this character can use it now.
-//! It also takes Vulnerabilities off, heals others when the player turns that on, and keeps the
+//! It also takes debuffs off, heals others when the player turns that on, and keeps the
 //! failsafe for a health emergency with no heal landing.
 
 mod vitals;
@@ -181,10 +181,8 @@ impl VitalEffect {
     }
 }
 
-/// The spell Cast Dispel Self casts, as VTank names it.
-pub const DISPEL_SPELL: &str = "Eradicate Life Magic Self";
-
-/// Use Dispel Items' items in VTank's order, each with the hardest Vulnerability it is used on.
+/// The items Use Dispel Items uses first, in VTank's order, each with the hardest debuff it is used
+/// on. Any other in the pack whose spell takes only harmful spells off comes after them.
 pub const DISPEL_ITEMS: [(&str, u32); 6] = [
     ("Rune of Dispel", 400),
     ("Society Gem of Dispelling", 400),
@@ -194,48 +192,89 @@ pub const DISPEL_ITEMS: [(&str, u32); 6] = [
     ("Gem of Stillness", 350),
 ];
 
-/// The Vulnerabilities the dispels are for, by family name: one for each kind of damage.
-const VULNERABILITIES: [&str; 7] = [
-    "Blade Vulnerability Other",
-    "Piercing Vulnerability Other",
-    "Bludgeoning Vulnerability Other",
-    "Fire Vulnerability Other",
-    "Cold Vulnerability Other",
-    "Acid Vulnerability Other",
-    "Lightning Vulnerability Other",
-];
+/// Whether `name` is a rune named for a dispel (RynthAi's `IsDispelItemName`).
+#[must_use]
+pub fn is_dispel_rune(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("dispel") && name.contains("rune")
+}
 
-/// A self dispel of the spell table: [`DISPEL_SPELL`].
+/// A dispel cast on oneself that takes only harmful spells off. Two others share its name, and
+/// those take the caster's own buffs off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispelSpell {
     pub id: u32,
     pub name: String,
-    /// The skill it asks for (the spell table's power); a Vulnerability no harder comes off.
+    pub school: School,
+    /// Its level, for whether the skill casts it.
+    pub level: u32,
+    /// The spell table's power: fifty for each level of the debuffs it reaches.
     pub difficulty: u32,
     pub mana: u32,
 }
 
-/// The Vulnerabilities on `c` that run out (a worn item's own spell never comes off), with the
-/// family's name, the difficulty and the spell. Only these are dispelled, so Mire Foot and Vitae
-/// never are, as RynthAi's `BuffManager.Dispel`.
-fn vulnerabilities(c: &Character) -> Vec<(String, u32, u32)> {
+impl DispelSpell {
+    /// Whether it takes `debuff` off: its school, or All Magic, and its level or lower
+    /// (RynthAi's `Reaches`).
+    #[must_use]
+    pub fn reaches(&self, debuff: &Debuff) -> bool {
+        debuff.level <= self.difficulty / 50
+            && (self.school == debuff.school || self.name.contains("All Magic"))
+    }
+}
+
+/// A harmful spell that lasts on whom it is cast, as the spell table has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Debuff {
+    pub id: u32,
+    pub name: String,
+    pub school: School,
+    /// I to VIII, by its power, as a dispel's reach counts it.
+    pub level: u32,
+}
+
+/// A spell's level by its power, the scale the dispels reach by.
+#[must_use]
+pub const fn level_by_power(power: u32) -> u32 {
+    match power {
+        0..50 => 1,
+        50..100 => 2,
+        100..150 => 3,
+        150..200 => 4,
+        200..250 => 5,
+        250..300 => 6,
+        300..400 => 7,
+        _ => 8,
+    }
+}
+
+/// The debuffs on `c` that run out (a worn item's own spell never comes off), each with its
+/// family's name and its difficulty. Never Mire Foot, which no dispel helps against, nor Vitae,
+/// which is no debuff (RynthAi's `DispellableDebuffs`).
+fn debuffs(c: &Character) -> Vec<(String, u32, &Debuff)> {
     let cat = &c.book.catalogue;
-    let mut out = Vec::new();
-    for name in VULNERABILITIES {
-        let cats: Vec<u32> = cat.family_named(name).iter().map(|k| k.category).collect();
-        for e in c
-            .effects
-            .iter()
-            .filter(|e| e.left.is_some() && cats.contains(&e.category))
-        {
-            out.push((
-                name.trim_end_matches(" Other").to_owned(),
-                e.difficulty,
-                e.spell,
-            ));
+    let mut out: Vec<(String, u32, &Debuff)> = Vec::new();
+    for e in c.effects.iter().filter(|e| e.left.is_some()) {
+        let Some(d) = cat.debuffs.get(&e.spell) else {
+            continue;
+        };
+        if d.name.contains("Mire Foot") || out.iter().any(|(_, _, o)| o.id == d.id) {
+            continue;
         }
+        let family = cat.spells.get(&d.id).and_then(|s| cat.family(&s.family));
+        let name = family.map_or(d.name.as_str(), |f| f.name.as_str());
+        let name = name.trim_end_matches(" Other").to_owned();
+        out.push((name, e.difficulty, d));
     }
     out
+}
+
+/// "Fire Vulnerability", or "Fire Vulnerability and 2 more".
+fn and_more(first: &str, all: usize) -> String {
+    match all {
+        0 | 1 => first.to_owned(),
+        n => format!("{first} and {} more", n - 1),
+    }
 }
 
 /// A Life Magic spell that restores a vital or moves points between vitals.
@@ -517,11 +556,11 @@ pub struct HealSettings {
     /// spell of its own puts the last fight's weapons (main hand, then off hand) back in hand.
     /// Off, they wait for the next fight. A caster taken from the pack goes back either way.
     pub weapons_back: bool,
-    /// Cast Dispel Self, as VTank's: while a Vulnerability no harder than Eradicate Life Magic
-    /// Self is on the character, cast that on itself.
+    /// Cast Dispel Self, as RynthAi's: while a debuff is on the character, cast on itself the
+    /// known dispel that takes the most of them off.
     pub cast_dispel_self: bool,
-    /// Use Dispel Items, as VTank's: while a Vulnerability is on the character, use a rune, gem
-    /// or potion of [`DISPEL_ITEMS`] that takes it off.
+    /// Use Dispel Items: while a debuff is on the character, use an item of [`DISPEL_ITEMS`], or
+    /// another whose spell takes only harmful spells off.
     pub use_dispel_items: bool,
 }
 
@@ -1381,19 +1420,20 @@ enum Job {
     },
     /// Restore another character's vital: Heal, Re-stam or Infuse Others.
     Other(Other),
-    /// Take a Vulnerability off: Cast Dispel Self or Use Dispel Items.
+    /// Take a debuff off: Cast Dispel Self or Use Dispel Items.
     Dispel(Dispel),
 }
 
-/// A dispel: the spell cast or the item used, and the Vulnerability it is for.
+/// A dispel: the spell cast or the item used, and the debuffs it is for.
 #[derive(Debug, Clone, PartialEq)]
 struct Dispel {
     what: String,
     act: Act,
     /// For the spell, the caster from the pack to hold first.
     swap: Option<u32>,
-    vulnerability: String,
-    /// For an item, the Vulnerabilities' spells it is used on.
+    /// The first debuff it is for, by name.
+    debuff: String,
+    /// The debuffs' spells it is for.
     on: Vec<u32>,
 }
 
@@ -1543,8 +1583,15 @@ struct Settling {
 const SETTLE: Duration = Duration::from_secs(4);
 /// How long a dispel is given to show before another.
 const DISPEL_SETTLE: Duration = Duration::from_secs(3);
-/// How long after a dispel item's use the Vulnerabilities it was for are looked at again.
+/// How long after a dispel item's use the debuffs it was for are looked at again.
 const DISPEL_VERIFY: Duration = Duration::from_millis(2500);
+/// The least time between two casts of a dispel, and between two uses of an item (`DispelGapMs`).
+const DISPEL_GAP: Duration = Duration::from_secs(10);
+/// How long a dispel the client would not cast waits (`DispelSelfBackoffMs`).
+const DISPEL_BACKOFF: Duration = Duration::from_secs(5);
+/// Casts at a debuff that stays on before it is left to run out, fizzles too
+/// (`DispelSelfTriesMax`).
+const DISPEL_TRIES: u32 = 3;
 /// Weapons Back After Heals waits this long after a vitals spell, as another may follow.
 const REARM_SETTLE: Duration = Duration::from_secs(1);
 /// ...and gives up this long after it first could go, as RynthAi's.
@@ -1659,9 +1706,14 @@ pub struct AutoHeal {
     others_top_off: BTreeMap<(String, Vital), (u32, Duration)>,
     /// No dispel until then: the last one is given a moment to show.
     dispel_rest: Duration,
-    /// A dispel item's use to look at then: the item and the Vulnerabilities' spells it was for.
+    /// The next dispel cast no sooner than this, and the next item used.
+    dispel_cast_from: Duration,
+    dispel_item_from: Duration,
+    /// How often a dispel was cast at each debuff that is still on.
+    dispel_tries: BTreeMap<u32, u32>,
+    /// A dispel item's use to look at then: the item and the debuffs' spells it was for.
     dispel_check: Option<(Duration, String, Vec<u32>)>,
-    /// Vulnerabilities that stayed on after a dispel item: none is used on them again this
+    /// Debuffs that stayed on after a dispel item: none is used on them again this
     /// session, as RynthAi's.
     dispel_stays: BTreeSet<u32>,
     /// The weapons last held in a melee or missile stance (Weapons Back After Heals).
@@ -1731,6 +1783,9 @@ impl AutoHeal {
             others_rest: BTreeMap::new(),
             others_top_off: BTreeMap::new(),
             dispel_rest: Duration::ZERO,
+            dispel_cast_from: Duration::ZERO,
+            dispel_item_from: Duration::ZERO,
+            dispel_tries: BTreeMap::new(),
             dispel_check: None,
             dispel_stays: BTreeSet::new(),
             fight_hands: Hands::default(),
@@ -1860,81 +1915,129 @@ impl AutoHeal {
     }
 
     /// Work out each vital's list again, the next job and the row's lines.
-    /// The dispel due for a Vulnerability on `c`, as VTank's rules go: Cast Dispel Self first,
-    /// then Use Dispel Items. `hold` is the caster from the pack a spell may hold.
+    /// The dispel due for the debuffs on `c`: Cast Dispel Self first, then Use Dispel Items.
+    /// `hold` is the caster from the pack a spell may hold.
     fn dispel_job(&self, c: &Character, hold: Option<u32>, now: Duration) -> Option<Dispel> {
         let s = &self.settings;
         if !(s.cast_dispel_self || s.use_dispel_items) || now < self.dispel_rest {
             return None;
         }
-        let vulns = vulnerabilities(c);
-        // The easiest Vulnerability on: a dispel no weaker takes it off.
-        let (vulnerability, easiest, _) = vulns.iter().min_by_key(|(_, d, _)| *d).cloned()?;
-        if s.cast_dispel_self
-            && self.hold_casting.is_none()
-            && c.skill(School::Life.skill()).trained
-        {
-            let spell = c
-                .book
-                .catalogue
-                .dispels
-                .values()
-                .filter(|sp| c.book.knows(sp.id) && easiest <= sp.difficulty)
-                .find(|sp| {
-                    sp.mana <= c.mana.0
-                        && component_lacking(c, sp.id).is_none()
-                        && !self.set_aside.contains_key(&sp.name)
-                });
-            let swap = match (c.caster, hold) {
-                (Some(_), _) => Some(None),
-                (None, Some(id)) => Some(Some(id)),
-                (None, None) => None,
-            };
-            if let (Some(sp), Some(swap)) = (spell, swap) {
-                // While combat has the turn for the heals, nothing that changes the stance or wields.
-                if !(self.heal_hold && (swap.is_some() || c.stance != Stance::Magic)) {
-                    return Some(Dispel {
-                        what: sp.name.clone(),
-                        act: Act::Cast(sp.id),
-                        swap,
-                        vulnerability,
-                        on: Vec::new(),
-                    });
-                }
-            }
-        }
-        if s.use_dispel_items {
-            // One that stayed on after an item is left to run out.
-            let vulns: Vec<_> = vulns
-                .iter()
-                .filter(|(_, _, sp)| !self.dispel_stays.contains(sp))
-                .collect();
-            for (name, hardest) in DISPEL_ITEMS {
-                let on: Vec<_> = vulns.iter().filter(|(_, d, _)| *d <= hardest).collect();
-                let Some(first) = on.first() else {
-                    continue;
-                };
-                if let Some((id, n)) = c
-                    .dispel_items
-                    .iter()
-                    .find(|(_, n)| n.eq_ignore_ascii_case(name) && !self.set_aside.contains_key(n))
-                {
-                    return Some(Dispel {
-                        what: n.clone(),
-                        act: Act::Item(*id),
-                        swap: None,
-                        vulnerability: first.0.clone(),
-                        on: on.iter().map(|(_, _, sp)| *sp).collect(),
-                    });
-                }
-            }
-        }
-        None
+        let on = debuffs(c);
+        self.dispel_cast(c, hold, &on, now)
+            .or_else(|| self.dispel_item(c, &on, now))
     }
 
-    /// A dispel item's Vulnerabilities still on once it had time to work are set aside for the
-    /// session, so no item is used on them again.
+    /// Cast Dispel Self's cast: the known dispel that reaches the most of `on` for the least
+    /// mana, of those the skill, the components and the mana allow. In a fight only in the magic
+    /// stance, so no weapon is put away for it.
+    fn dispel_cast(
+        &self,
+        c: &Character,
+        hold: Option<u32>,
+        on: &[(String, u32, &Debuff)],
+        now: Duration,
+    ) -> Option<Dispel> {
+        let s = &self.settings;
+        if !s.cast_dispel_self
+            || now < self.dispel_cast_from
+            // A dispel item was just used: what it took off is seen first.
+            || self.dispel_check.is_some()
+            || self.hold_casting.is_some()
+            || (c.stance != Stance::Magic && self.in_combat(now))
+        {
+            return None;
+        }
+        let swap = match (c.caster, hold) {
+            (Some(_), _) => None,
+            (None, Some(id)) => Some(id),
+            (None, None) => return None,
+        };
+        // While combat has the turn for the heals, nothing that changes the stance or wields.
+        if self.heal_hold && (swap.is_some() || c.stance != Stance::Magic) {
+            return None;
+        }
+        let on: Vec<_> = on
+            .iter()
+            .filter(|(_, _, d)| {
+                self.dispel_tries
+                    .get(&d.id)
+                    .is_none_or(|n| *n < DISPEL_TRIES)
+            })
+            .collect();
+        let usable = |sp: &DispelSpell| {
+            let skill = c.skill(sp.school.skill());
+            c.book.knows(sp.id)
+                && skill.trained
+                && s.levels.allows(skill.current, sp.level)
+                && sp.mana <= c.mana.0
+                && component_lacking(c, sp.id).is_none()
+                && !self.set_aside.contains_key(&sp.name)
+        };
+        let (sp, reached) = c
+            .book
+            .catalogue
+            .dispels
+            .values()
+            .filter(|sp| usable(sp))
+            .map(|sp| {
+                let reached: Vec<_> = on.iter().filter(|(_, _, d)| sp.reaches(d)).collect();
+                (sp, reached)
+            })
+            .min_by_key(|(sp, r)| (std::cmp::Reverse(r.len()), sp.mana, sp.id))?;
+        Some(Dispel {
+            what: sp.name.clone(),
+            act: Act::Cast(sp.id),
+            swap,
+            debuff: reached.first()?.0.clone(),
+            on: reached.iter().map(|(_, _, d)| d.id).collect(),
+        })
+    }
+
+    /// Use Dispel Items' item: VTank's in its order, then any other in the pack.
+    fn dispel_item(
+        &self,
+        c: &Character,
+        on: &[(String, u32, &Debuff)],
+        now: Duration,
+    ) -> Option<Dispel> {
+        if !self.settings.use_dispel_items || now < self.dispel_item_from {
+            return None;
+        }
+        let ready = |n: &String| !self.set_aside.contains_key(n);
+        let listed = DISPEL_ITEMS.iter().filter_map(|(name, hardest)| {
+            c.dispel_items
+                .iter()
+                .find(|(_, n)| n.eq_ignore_ascii_case(name) && ready(n))
+                .map(|(id, n)| (*id, n, *hardest))
+        });
+        let others = c
+            .dispel_items
+            .iter()
+            .filter(|(_, n)| {
+                ready(n) && !DISPEL_ITEMS.iter().any(|(l, _)| n.eq_ignore_ascii_case(l))
+            })
+            .map(|(id, n)| (*id, n, u32::MAX));
+        listed.chain(others).find_map(|(id, n, hardest)| {
+            // One that stayed on after an item is left to run out.
+            let on: Vec<_> = on
+                .iter()
+                .filter(|(_, d, sp)| *d <= hardest && !self.dispel_stays.contains(&sp.id))
+                .collect();
+            Some(Dispel {
+                what: n.clone(),
+                act: Act::Item(id),
+                swap: None,
+                debuff: on.first()?.0.clone(),
+                on: on.iter().map(|(_, _, sp)| sp.id).collect(),
+            })
+        })
+    }
+
+    /// A dispel item's debuffs still on once it had time to work are set aside for the session,
+    /// so no item is used on them again. One that went off is dispelled again when it comes back.
     fn dispel_verify(&mut self, c: &Character, now: Duration) {
+        self.dispel_tries
+            .retain(|id, _| c.effects.iter().any(|e| e.spell == *id));
         let Some((at, item, on)) = self.dispel_check.take() else {
             return;
         };
@@ -1942,8 +2045,8 @@ impl AutoHeal {
             self.dispel_check = Some((at, item, on));
             return;
         }
-        for (name, _, sp) in vulnerabilities(c) {
-            if on.contains(&sp) && self.dispel_stays.insert(sp) {
+        for (name, _, d) in debuffs(c) {
+            if on.contains(&d.id) && self.dispel_stays.insert(d.id) {
                 self.notes.push(format!(
                     "{name} remained active after using {item}. Auto-Heal will skip dispel items for this effect for the rest of the session."
                 ));
@@ -2210,7 +2313,7 @@ impl AutoHeal {
         }
         // What no longer holds may be said again when it does.
         self.said.retain(|l| notes.contains(l));
-        // Its own vitals first; then a dispel, as VTank's rules go; then the others'.
+        // Its own vitals first; then a dispel; then the others'.
         self.dispel_verify(c, now);
         if self.job.is_none() && self.wait.is_none() && self.hold_all.is_none() {
             self.job = self.dispel_job(c, hold, now).map(Job::Dispel);
@@ -3438,7 +3541,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
             Some(Job::Dispel(d)) => {
                 return Some(Want::because(format!(
                     "{} is on you: {}.",
-                    d.vulnerability, d.what
+                    d.debuff, d.what
                 )))
             }
             None => {}
@@ -3661,6 +3764,16 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
         match sent {
             Sent::Dispel(d) => {
                 self.dispel_rest = now + DISPEL_SETTLE;
+                if matches!(d.act, Act::Item(_)) {
+                    self.dispel_item_from = now + DISPEL_GAP;
+                } else if matches!(answer, Answer::Refused(_)) {
+                    self.dispel_cast_from = now + DISPEL_BACKOFF;
+                } else {
+                    self.dispel_cast_from = now + DISPEL_GAP;
+                    for id in &d.on {
+                        *self.dispel_tries.entry(*id).or_default() += 1;
+                    }
+                }
                 let Some(why) = failure else {
                     self.tries.remove(&d.what);
                     if matches!(d.act, Act::Item(_)) {
@@ -3673,7 +3786,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                             Act::Cast(_) => format!("cast {}", d.what),
                             _ => format!("used {}", d.what),
                         },
-                        d.vulnerability
+                        and_more(&d.debuff, d.on.len())
                     ));
                     return After::More;
                 };
@@ -4052,9 +4165,10 @@ fn hold_toggles(held: &BTreeSet<Vital>) -> Vec<Toggle> {
 /// One of Auto-Heal's actions in `domain`.
 /// What a dispel is doing, as the row says it.
 fn dispel_doing(d: &Dispel) -> String {
+    let on = and_more(&d.debuff, d.on.len());
     match d.act {
-        Act::Cast(_) => format!("Casting {} to take {} off.", d.what, d.vulnerability),
-        _ => format!("Using {} to take {} off.", d.what, d.vulnerability),
+        Act::Cast(_) => format!("Casting {} to take {on} off.", d.what),
+        _ => format!("Using {} to take {on} off.", d.what),
     }
 }
 

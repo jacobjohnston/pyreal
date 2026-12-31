@@ -6,6 +6,7 @@ use pyreal_plugin_api::BotFeature;
 
 use crate::automation::auto_vendor::{self, VendorWord};
 use crate::automation::metawords;
+use crate::automation::ra_words::{switch_of, Switch, SwitchTo};
 
 /// The verbs, as [`crate::calls::BOT_VERBS`] names them.
 pub use crate::calls::BOT_VERBS;
@@ -89,6 +90,8 @@ pub enum Word {
     /// RynthAi's `/ra dunhunt` with what follows it: read by
     /// [`crate::automation::dun_hunt`].
     DunHunt(Vec<String>),
+    /// RynthAi's `/ra camp` with what follows it: read by `crate::automation::camp`.
+    Camp(Vec<String>),
     /// RynthAi's `/ra hazard` with what follows it: read by
     /// [`crate::automation::hazard_words`].
     Hazard(Vec<String>),
@@ -120,6 +123,9 @@ pub enum Word {
     /// RynthAi's `/ra timed` with the words after it: Timed Commands
     /// ([`crate::automation::timed`]).
     Timed(Vec<String>),
+    /// RynthAi's `/ra gear` with the words after it: Active Gear
+    /// ([`crate::automation::active_gear`]).
+    Gear(Vec<String>),
     /// RynthAi's `/ra tradeshop` with the words after it: the Trade Shop
     /// ([`crate::automation::trade_shop`]).
     TradeShop(Vec<String>),
@@ -129,6 +135,18 @@ pub enum Word {
     AutoConfirm(Vec<String>),
     /// RynthAi's `/ra healothers`: Heal Others on, off, toggled (none) or its status.
     HealOthers(Option<HealOthersWord>),
+    /// RynthAi's words for a setting that is on or off (`/ra fightselected`).
+    Switch(Switch, SwitchTo),
+    /// RynthAi's `/ra meleelow`, `meleemid` and `meleehigh`: `low`, `medium` or `high`.
+    MeleeHeight(&'static str),
+    /// RynthAi's `/ra power`: automatic or a percentage, or nothing to read it.
+    Power(Option<Option<u8>>),
+    /// RynthAi's `/ra buffprofile` with a name, or nothing or `list` for the names.
+    BuffProfile(String),
+    /// RynthAi's `/ra settings` with the words after it: the settings profiles.
+    Profile(Vec<String>),
+    /// RynthAi's `/ra meta list`.
+    MetaList,
     /// `/ra tinker` with the words after it: the Crafting window's tinkering calculator.
     Tinker(Vec<String>),
     /// A word Auto-Heal answers by its own setting `key` with `value`, saying later what came of
@@ -137,6 +155,13 @@ pub enum Word {
         key: &'static str,
         value: &'static str,
     },
+    /// `/rsort` with the words after it, and UtilityBelt's `/ub packsort` words: RynthSort
+    /// ([`crate::automation::rynth_sort`]).
+    RynthSort(String),
+    /// `/ro` with the words after it: RynthOracle's windows answer it.
+    RynthOracle(String),
+    /// `/rv` with the words after it: RynthVision's window answers it.
+    RynthVision(String),
 }
 
 /// What `/ra healothers` asks.
@@ -284,7 +309,7 @@ pub enum LootWord {
 }
 
 /// The words answered typed, as `/ra help` lists them, a line for each kind.
-const ANSWERED: &str = "Automation: /vt and /ra start, stop and pause, /ra panic, /ra why, /ra help, /ra timed, /vt opt set and get.\nCombat and buffs: /ra combat, /vt setattackbar, /ra petelement, /ra pets, /ra ammo, /vt forcebuff, /vt cancelforcebuff, /ra buff skipped, /ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana, /ra healothers.\nNavigation: /ra follow, /ub follow, /ra hunt, /vt nav load, /vt reverseroute, /ra nav, /ra navtrail, /ra navrec, /ra dunnav-explore, /ra dunnav-patrol, /ra dunnav, /ra dunnav-to, /ra dunhunt, /ra dunroute, /ra dunpatrol-save, /ra hazard, /ra navprio, /ub portal.\nItems: /vt loot load, /ra loot, /ra lootname, /ra groundloot, /ra itemtool, /ra aetheria, /ra autocram, /ra autostack, /ra autosalvage, /ub autosalvage, /ra salvstate, /ra kits, /ra tinker, /ra autoconfirm, /ra scribe, /ub autovendor, /ub vendor, /ra tradeshop, /ra autotrade, /ub autotrade, /ub give, /ub count.\nMetas: /vt meta load, /vt setmetastate, /ra metamgr, /ub mexec, /ub delay, /ub prepclick.\nWindows and lists: /ra find, /ra ginv, /ra translate, /ra mobwhere, /ra xp, /ra fellow.\nUse /mt or /ub followed by use, select, cast, face, jump, loot, drop or give and a name.";
+const ANSWERED: &str = "Automation: /vt and /ra start, stop and pause, /ra panic, /ra why, /ra help, /ra timed, /ra settings, /ra clearbusy, /ra quit, /vt opt set and get.\nCombat and buffs: /ra combat, /ra fightselected, /ra debuffall, /ra meleewalls, /ra dfheight, /ra power, /ra meleelow, /ra meleemid, /ra meleehigh, /vt setattackbar, /ra petelement, /ra pets, /ra ammo, /ra forcebuff, /ra cancelforcebuff, /ra buff skipped, /ra buffprofile, /ra buffitems, /ra buffwanddefense, /ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana, /ra healothers.\nNavigation: /ra follow, /ub follow, /ra hunt, /vt nav load, /vt reverseroute, /ra nav, /ra navtrail, /ra navrec, /ra addnavpt, /ra owncorpse, /ra dunnav-explore, /ra dunnav-patrol, /ra dunnav, /ra dunnav-to, /ra dunhunt, /ra camp, /ra dunroute, /ra dunpatrol-save, /ra hazard, /ra navprio, /ub portal.\nItems: /vt loot load, /ra loot, /ra lootcheck, /ra lootname, /ra chests, /ra groundloot, /ra itemtool, /ra aetheria, /ra autocram, /ra autostack, /ra autosalvage, /ub autosalvage, /ra salvstate, /ra kits, /ra tinker, /ra autoconfirm, /ra scribe, /ub autovendor, /ub vendor, /ra tradeshop, /ra autotrade, /ub autotrade, /ub give, /ub count, /rsort, /ub packsort.\nMetas: /ra meta load, /ra setmetastate, /ra metamgr, /ra mexec, /ub delay, /ub prepclick.\nWindows and lists: /ro, /rv, /ra find, /ra ginv, /ra translate, /ra mobwhere, /ra xp, /ra fellow, /ra gear, /ra myquests, /ra spells, /ra quests, /ra buttons, /ra miniremote, /ra itemhud, /ra daynight.\nUse /ra, /mt or /ub followed by use, select, cast, face, jump, loot, drop or give and a name.";
 
 /// What `/ra help` says.
 #[must_use]
@@ -308,6 +333,15 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default()
     };
+    if verb == "ro" {
+        return Ok(Word::RynthOracle(words.join(" ")));
+    }
+    if verb == "rv" {
+        return Ok(Word::RynthVision(words.join(" ")));
+    }
+    if verb == "rsort" {
+        return Ok(Word::RynthSort(words.join(" ")));
+    }
     let first = w(0);
     match (verb, first.as_str()) {
         ("vt" | "ra", "start" | "resume") => Ok(Word::Start),
@@ -361,17 +395,21 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
                 _ => Err("/ub opt set AutoSalvage.OnlyFromMainPack true or false.".to_owned()),
             }
         }
-        ("vt", "meta") if w(1) == "load" => {
+        ("ra", "meta") if w(1) == "list" => Ok(Word::MetaList),
+        ("vt" | "ra", "meta") if w(1) == "load" => {
             let name = words.get(2..).map(|w| w.join(" ")).unwrap_or_default();
             if name.trim().is_empty() {
-                return Err("/vt meta load takes the name of a meta in your metas folder.".into());
+                return Err(format!(
+                    "/{verb} meta load takes the name of a meta in your metas folder."
+                ));
             }
             Ok(Word::MetaLoad(name))
         }
-        ("vt", "setmetastate") => {
+        ("ra", "meta") => Err("/ra meta takes load followed by a name, or list.".to_owned()),
+        ("vt" | "ra", "setmetastate") | ("ra", "metastate") => {
             let state = words.get(1..).map(|w| w.join(" ")).unwrap_or_default();
             if state.trim().is_empty() {
-                return Err("/vt setmetastate takes the name of a state.".into());
+                return Err(format!("/{verb} setmetastate takes the name of a state."));
             }
             Ok(Word::MetaState(state))
         }
@@ -393,6 +431,7 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             args: Vec::new(),
         }),
         ("ra", "dunhunt") => Ok(Word::DunHunt(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "camp") => Ok(Word::Camp(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "hazard") => Ok(Word::Hazard(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "dunroute" | "dunpatrol-save") => Ok(Word::DunRoute {
             patrol_save: w(0) == "dunpatrol-save",
@@ -405,24 +444,75 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
         ("ra", "nav") if w(1) == "load" => {
             named(words, "/ra nav load takes the name of a route.").map(Word::NavLoad)
         }
-        ("ra", "nav" | "navtrail" | "navrec") => Ok(Word::Nav {
-            verb: w(0),
+        ("ra", "nav" | "navtrail" | "navrec" | "addnavpt" | "navaddpt") => Ok(Word::Nav {
+            verb: if first == "navaddpt" {
+                "addnavpt".to_owned()
+            } else {
+                w(0)
+            },
             args: words.get(1..).unwrap_or_default().to_vec(),
         }),
         ("ra", "follow") | ("ub", "follow" | "followp") => Ok(Word::Follow(
             crate::automation::following::FollowAsk::read(words.get(1..).unwrap_or_default()),
         )),
-        ("ra", "buff") if w(1) == "skipped" => Ok(Word::BuffsLeftOut),
+        ("ra", "buff") => match w(1).as_str() {
+            "skipped" => Ok(Word::BuffsLeftOut),
+            "force" => Ok(Word::ForceBuff(true)),
+            "cancel" => Ok(Word::ForceBuff(false)),
+            _ => Err("/ra buff takes force, cancel or skipped.".to_owned()),
+        },
         ("ra", "norecharge" | "rechargehold") => no_recharge(words),
         ("ra", "ammo") => Ok(Word::Ammo(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "metamgr") => Ok(Word::MetaMgr(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "timed") => Ok(Word::Timed(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "gear") => Ok(Word::Gear(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "tradeshop") => Ok(Word::TradeShop(words.get(1..).unwrap_or_default().to_vec())),
         // The chat box answers it itself as it is typed; one sent from elsewhere comes here.
         ("ra", "help" | "?") => Ok(Word::Help),
         ("ra", "find" | "ginv" | "translate" | "mobwhere" | "xp" | "why") | ("ub", "xp") => {
             Ok(Word::Window(format!("/{verb} {}", words.join(" "))))
         }
+        ("ra", "xpreport") => Ok(Word::Window(line_as("/ra xp", words))),
+        ("ra", "tr") => Ok(Word::Window(line_as("/ra translate", words))),
+        ("ra", f) if WINDOW_WORDS.contains(&f) => {
+            Ok(Word::Window(format!("/ra {}", words.join(" "))))
+        }
+        // These open the window their settings are in.
+        ("ra", "dfheight") if ["window", "show"].contains(&w(1).as_str()) => {
+            Ok(Word::Window("/ra dfheight show".to_owned()))
+        }
+        ("ra", "buffitems") if ["open", "panel", "window"].contains(&w(1).as_str()) => {
+            Ok(Word::Window("/ra buffitems show".to_owned()))
+        }
+        ("ra", "lootcheck" | "testitem") if words.len() == 1 => Ok(Word::Loot(LootWord::Why)),
+        ("ra", "lootcheck" | "testitem") => Err(
+            "/ra lootcheck is about the item you have selected, and takes nothing after it.".into(),
+        ),
+        ("ra", "forcebuff") => Ok(Word::ForceBuff(true)),
+        ("ra", "cancelforcebuff") => Ok(Word::ForceBuff(false)),
+        ("ra", "meleelow") => Ok(Word::MeleeHeight("low")),
+        ("ra", "meleemid" | "meleemedium") => Ok(Word::MeleeHeight("medium")),
+        ("ra", "meleehigh") => Ok(Word::MeleeHeight("high")),
+        ("ra", "power") => match w(1).as_str() {
+            "" => Ok(Word::Power(None)),
+            "auto" => Ok(Word::Power(Some(None))),
+            p => p
+                .parse::<u8>()
+                .ok()
+                .filter(|p| *p <= 100)
+                .map(|p| Word::Power(Some(Some(p))))
+                .ok_or_else(|| "/ra power takes 0 to 100, or auto.".to_owned()),
+        },
+        ("ra", "buffprofile") => Ok(Word::BuffProfile(
+            words.get(1..).map(|w| w.join(" ")).unwrap_or_default(),
+        )),
+        ("ra", "settings") => Ok(Word::Profile(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "myquests" | "refreshquests") => Ok(Word::MetaLine("/ub myquests".to_owned())),
+        ("ra", "quit" | "exit") => Ok(Word::MetaLine("/mt quit".to_owned())),
+        ("ra", "mexec") => Ok(Word::MetaLine(line_as("/ub mexec", words))),
+        ("ra", "fellowship") => Ok(Word::MetaLine(line_as("/ra fellow", words))),
+        ("ra", "fellowinfo") => Ok(Word::MetaLine("/ra fellow status".to_owned())),
+        ("ra", f) if switch_of(f).is_some() => switch_word(f, &w(1)),
         ("ra", w0 @ ("navprio" | "lootprio" | "navlootprio")) => Ok(Word::Boost {
             nav: w0 != "lootprio",
             loot: w0 != "navprio",
@@ -440,7 +530,7 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             "off" | "0" | "false" => Ok(Word::Set(BotFeature::Combat, false)),
             _ => Err("Usage: /ra combat on|off".to_owned()),
         },
-        ("ra", "healothers") => match w(1).as_str() {
+        ("ra", "healothers" | "healother") => match w(1).as_str() {
             "" | "toggle" => Ok(Word::HealOthers(None)),
             "on" | "1" | "true" => Ok(Word::HealOthers(Some(HealOthersWord::On))),
             "off" | "0" | "false" => Ok(Word::HealOthers(Some(HealOthersWord::Off))),
@@ -489,6 +579,10 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             }
         }
         ("ub", "autovendor" | "vendor") => VendorWord::read(words).map(Word::Vendor),
+        ("ub", "packsort" | "packsortscansort" | "packsortscanforcesort") => {
+            Ok(Word::RynthSort("now".to_owned()))
+        }
+        ("ub", "packsortshow" | "packsortlist") => Ok(Word::RynthSort("status".to_owned())),
         ("ub", "opt") if w(2).starts_with("autovendor.") => {
             let value = words.get(3..).map(|v| v.join(" ")).unwrap_or_default();
             let (name, key) = auto_vendor::OPTIONS
@@ -593,7 +687,14 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             words.join(" "),
             not_here(v, f).unwrap_or_default()
         )),
-        (v, f) if RUNNERS.contains(&(v, f)) || (v != "vt" && is_use_word(f)) => {
+        (v, f)
+            if RUNNERS.contains(&(v, f))
+                || (if v == "vt" {
+                    is_jump(f)
+                } else {
+                    is_use_word(f)
+                }) =>
+        {
             Ok(Word::MetaLine(format!("/{verb} {}", words.join(" "))))
         }
         _ => Err(format!(
@@ -602,6 +703,71 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
         )
         .replace(" . Enter", ". Enter")),
     }
+}
+
+/// RynthAi's words the interface answers by opening or closing one of its windows, or by asking
+/// the client: `clearbusy`, and `owncorpse` with `go` or `stop`.
+pub const WINDOW_WORDS: [&str; 13] = [
+    "buttons",
+    "button",
+    "spells",
+    "miniremote",
+    "remote",
+    "hub",
+    "quests",
+    "itemhud",
+    "huds",
+    "daynight",
+    "clearbusy",
+    "owncorpse",
+    "mycorpse",
+];
+
+/// Whether a [`Word::Window`] line does more than show something.
+#[must_use]
+pub fn window_word_acts(line: &str) -> bool {
+    let mut words = line.split_whitespace().skip(1);
+    let mut next = || words.next().unwrap_or_default().to_ascii_lowercase();
+    match next().as_str() {
+        "clearbusy" => true,
+        "owncorpse" | "mycorpse" => ["go", "stop"].contains(&next().as_str()),
+        _ => false,
+    }
+}
+
+/// `line` with what follows the first of `words`.
+fn line_as(line: &str, words: &[String]) -> String {
+    let rest = words.get(1..).map(|w| w.join(" ")).unwrap_or_default();
+    format!("{line} {rest}").trim_end().to_owned()
+}
+
+/// A word of [`switch_of`] with what follows it.
+fn switch_word(verb: &str, arg: &str) -> Result<Word, String> {
+    let s = switch_of(verb).ok_or("There is no such switch.")?;
+    if verb == "chests" && !["", "status"].contains(&arg) {
+        return Err(
+            "/ra chests says whether Loot Nearby Chests is on. Change it in RynthSuite Settings under Looting."
+                .to_owned(),
+        );
+    }
+    // RynthAi's `/ra chests`, `/ra dfheight` and `/ra buffitems` say how it stands with nothing
+    // after them, and its others toggle.
+    let bare = if ["chests", "dfheight", "buffitems"].contains(&verb) {
+        SwitchTo::Read
+    } else {
+        SwitchTo::Toggle
+    };
+    Ok(Word::Switch(
+        s,
+        match arg {
+            "" => bare,
+            "toggle" => SwitchTo::Toggle,
+            "status" | "list" => SwitchTo::Read,
+            "on" | "1" | "true" => SwitchTo::To(true),
+            "off" | "0" | "false" => SwitchTo::To(false),
+            _ => return Err(format!("/ra {verb} takes on, off or status.")),
+        },
+    ))
 }
 
 /// RynthAi's looting words after `/ra`.
@@ -700,7 +866,6 @@ pub const RUNNERS: &[(&str, &str)] = &[
     ("mt", "logoff"),
     ("vt", "echo"),
     ("vt", "mexec"),
-    ("vt", "jump"),
     ("vt", "tapjump"),
     ("ub", "mexec"),
     ("ub", "myquests"),
@@ -721,6 +886,13 @@ pub const RUNNERS: &[(&str, &str)] = &[
     ("ra", "fellow"),
 ];
 
+/// UtilityBelt's jump with the keys held after it (`jumpsw`), which `/vt` takes too.
+fn is_jump(first: &str) -> bool {
+    first
+        .strip_prefix("jump")
+        .is_some_and(|r| r.chars().all(|c| "swzxc".contains(c)))
+}
+
 /// A Mag-Tools or UtilityBelt word for using, selecting, giving, looting, dropping, casting or
 /// jumping, by its first word (`usep`, `givep`, `jumpsw`).
 fn is_use_word(first: &str) -> bool {
@@ -732,7 +904,7 @@ fn is_use_word(first: &str) -> bool {
             "lootp", "drop", "dropp", "cast", "castp",
         ]
         .contains(&first)
-        || stem("jump").is_some_and(|r| r.chars().all(|c| "swzxc".contains(c)))
+        || is_jump(first)
         || stem("sjump").is_some_and(|r| r.chars().all(|c| "wzxc".contains(c)))
 }
 
@@ -751,6 +923,9 @@ pub fn not_here(verb: &str, first: &str) -> Option<&'static str> {
             "Pyreal's automation doesn't press keys or click the screen"
         }
         ("ub", "clearbugged") => "Pyreal keeps no list of bugged objects",
+        ("ub", "packsortreload" | "packsortscan" | "packsortscanforce") => {
+            "RynthSort reads its rules itself"
+        }
         ("ub", "bc") => "Pyreal's metas don't broadcast lines to other clients",
         ("ub", "ig" | "igp") => "Pyreal's automation has no UtilityBelt item giver",
         _ => return None,
@@ -1212,6 +1387,8 @@ mod tests {
             ("mt", "usep Portal"),
             ("ub", "jumpsw 90 500"),
             ("mt", "sjumpw 500"),
+            ("vt", "jumpsw 90 500"),
+            ("vt", "jump 500"),
             ("ub", "givexp Pyreal to Mule"),
             ("mt", "loot Pyreal Mote"),
             ("ra", "loot Pyreal Mote"),
@@ -1291,12 +1468,80 @@ mod tests {
         assert!(read("ra", &words("pause soon")).is_err());
     }
     #[test]
+    fn rynthais_words_for_what_a_window_holds_read() {
+        use super::LootWord;
+        use crate::automation::ra_words::{switch_of, SwitchTo};
+        let ra = |s: &str| read("ra", &words(s));
+        let switch = |v: &str, to| Ok(Word::Switch(switch_of(v).expect(v), to));
+        assert_eq!(
+            ra("fightselected"),
+            switch("fightselected", SwitchTo::Toggle)
+        );
+        assert_eq!(ra("debuffall on"), switch("debuffall", SwitchTo::To(true)));
+        assert_eq!(
+            ra("meleewalls off"),
+            switch("meleewalls", SwitchTo::To(false))
+        );
+        assert_eq!(ra("dfheight"), switch("dfheight", SwitchTo::Read));
+        assert_eq!(ra("chests"), switch("chests", SwitchTo::Read));
+        assert!(ra("chests on").is_err());
+        assert!(ra("debuffall maybe").is_err());
+        assert_eq!(ra("meleehigh"), Ok(Word::MeleeHeight("high")));
+        assert_eq!(ra("power"), Ok(Word::Power(None)));
+        assert_eq!(ra("power auto"), Ok(Word::Power(Some(None))));
+        assert_eq!(ra("power 75"), Ok(Word::Power(Some(Some(75)))));
+        assert!(ra("power 101").is_err());
+        assert_eq!(ra("forcebuff"), Ok(Word::ForceBuff(true)));
+        assert_eq!(ra("buff cancel"), Ok(Word::ForceBuff(false)));
+        assert_eq!(
+            ra("meta load Hunt One"),
+            Ok(Word::MetaLoad("Hunt One".into()))
+        );
+        assert_eq!(ra("meta list"), Ok(Word::MetaList));
+        assert_eq!(ra("metastate Idle"), Ok(Word::MetaState("Idle".into())));
+        assert_eq!(ra("testitem"), Ok(Word::Loot(LootWord::Why)));
+        assert_eq!(ra("quit"), Ok(Word::MetaLine("/mt quit".into())));
+        assert_eq!(ra("mexec 1+1"), Ok(Word::MetaLine("/ub mexec 1+1".into())));
+        assert_eq!(ra("xpreport 50"), Ok(Word::Window("/ra xp 50".into())));
+        assert_eq!(
+            ra("buttons hide"),
+            Ok(Word::Window("/ra buttons hide".into()))
+        );
+        assert_eq!(
+            ra("dfheight window"),
+            Ok(Word::Window("/ra dfheight show".into()))
+        );
+        assert!(ra("gear2").is_err());
+    }
+
+    #[test]
+    fn a_window_word_that_acts_is_not_any_plugins_to_send() {
+        use crate::automation::metawords::{asker, Asker};
+        let who = |s: &str| asker(&read("ra", &words(s)).expect(s));
+        for shows in ["buttons", "spells show", "owncorpse", "find follow"] {
+            assert_eq!(who(shows), Asker::Anyone, "{shows}");
+        }
+        for acts in [
+            "clearbusy",
+            "owncorpse go",
+            "mycorpse stop",
+            "settings save",
+        ] {
+            assert_eq!(who(acts), Asker::Runner, "{acts}");
+        }
+        assert_eq!(who("settings list"), Asker::Anyone);
+    }
+
+    #[test]
     fn every_word_answered_typed_is_one_the_player_is_told_of() {
         const RA: &str = "start stop pause panic combat recharge norecharge heal stam mana healothers \
-             petelement pets ammo kits tinker autoconfirm scribe metamgr timed loot lootname groundloot \
-             itemtool aetheria autocram autostack autosalvage salvstate nav navtrail navrec \
-             dunnav-explore dunnav-patrol dunnav dunnav-to dunhunt dunroute dunpatrol-save hazard tradeshop \
-             autotrade find ginv translate mobwhere hunt follow why help xp";
+             petelement pets ammo kits tinker autoconfirm scribe metamgr timed gear loot lootname \
+             groundloot itemtool aetheria autocram autostack autosalvage salvstate nav navtrail navrec \
+             dunnav-explore dunnav-patrol dunnav dunnav-to dunhunt camp dunroute dunpatrol-save hazard tradeshop \
+             autotrade find ginv translate mobwhere hunt follow why help xp settings clearbusy quit \
+             fightselected debuffall meleewalls dfheight power meleelow meleemid meleehigh forcebuff \
+             cancelforcebuff buffprofile buffitems buffwanddefense addnavpt owncorpse lootcheck chests \
+             setmetastate myquests spells quests buttons miniremote itemhud daynight";
         let unknown = "The client's automation doesn't answer";
         for word in words(RA) {
             let said = read("ra", &words(&word)).err().unwrap_or_default();
@@ -1380,7 +1625,7 @@ mod tests {
             usize::try_from((z ^ (z >> 31)) % n as u64).unwrap_or(0)
         };
         for _ in 0..50_000 {
-            let verb = super::BOT_VERBS[below(4)];
+            let verb = super::BOT_VERBS[below(super::BOT_VERBS.len())];
             let typed: Vec<String> = (0..below(6))
                 .map(|_| PIECES[below(PIECES.len())].to_owned())
                 .collect();

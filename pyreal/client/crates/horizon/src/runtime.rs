@@ -2993,6 +2993,34 @@ impl HorizonFrontEnd {
         windows.is_open(WindowId::Meta) || windows.is_open(WindowId::MetaRule)
     }
 
+    /// Whether the Active Gear window is open, which has the worn items read.
+    #[must_use]
+    pub fn gear_shown(&self) -> bool {
+        let id = crate::ui::panels::WindowId::ActiveGear;
+        self.ui.windows.is_open(id)
+    }
+
+    /// Whether the Dirty Fighting window is open, which has its line written.
+    #[must_use]
+    pub fn dirty_fighting_shown(&self) -> bool {
+        let id = crate::ui::panels::WindowId::DirtyFighting;
+        self.ui.windows.is_open(id)
+    }
+
+    /// Whether the Camp window is open, which has its spots looked for and learned.
+    #[must_use]
+    pub fn camp_shown(&self) -> bool {
+        self.ui.windows.is_open(crate::ui::panels::WindowId::Camp)
+    }
+
+    /// RynthAi's `/ra camp panel`: the Camp window opened, or closed again.
+    pub fn camp_window(&mut self) {
+        let now = self.ui.time;
+        self.ui
+            .windows
+            .toggle(crate::ui::panels::WindowId::Camp, now);
+    }
+
     /// The route open in the Navigation window, as the client holds it.
     pub fn set_navigation(&mut self, view: crate::ui::panels::navigation::NavView) {
         self.ui.windows.navigation.set_view(view);

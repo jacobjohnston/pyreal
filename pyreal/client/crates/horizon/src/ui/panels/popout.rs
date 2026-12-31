@@ -79,6 +79,9 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::Scribe => "scribe",
         WindowId::CommandButtons => "command-buttons",
         WindowId::TimedCommands => "timed-commands",
+        WindowId::ActiveGear => "active-gear",
+        WindowId::DirtyFighting => "dirty-fighting",
+        WindowId::Camp => "camp",
         WindowId::Crafting => "crafting",
         WindowId::TradeShop => "trade-shop",
         WindowId::FindFeature => "find-feature",
@@ -120,6 +123,9 @@ pub(super) const fn reopens(id: WindowId) -> bool {
             | WindowId::Scribe
             | WindowId::CommandButtons
             | WindowId::TimedCommands
+            | WindowId::ActiveGear
+            | WindowId::DirtyFighting
+            | WindowId::Camp
             | WindowId::Crafting
             | WindowId::TradeShop
             | WindowId::FindFeature

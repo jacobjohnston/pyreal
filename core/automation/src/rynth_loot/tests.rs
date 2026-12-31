@@ -679,6 +679,46 @@ fn a_corpse_out_of_range_is_left_alone() {
 }
 
 #[test]
+fn camps_loot_reach_leaves_corpses_and_ground_items_far_from_the_spot() {
+    let spot = crate::sample_combat::HERE;
+    let off = |x: f32| {
+        Some(crate::Place {
+            x: spot.x + x,
+            ..spot
+        })
+    };
+    let look = |leash| {
+        let mut inv = inventory(20);
+        for (id, x) in [(CORPSE, 9.0), (SECOND, 4.0)] {
+            let mut c = corpse(id, "Corpse of Drudge", 3.0);
+            c.place = off(x);
+            add_corpse(&mut inv, c, Vec::new());
+        }
+        for (id, x) in [(LYING, 9.0), (LYING + 1, 4.0)] {
+            lies(&mut inv, keep(id, "Sword", 0), 3.0, true);
+            inv.ground.last_mut().expect("it lies there").place = off(x);
+        }
+        inv.leash = leash;
+        let settings = RynthSettings {
+            ground_loot: true,
+            ..RynthSettings::default()
+        };
+        let mut e = with(settings, inv);
+        e.run(200);
+        (opened(&e), taken(&e))
+    };
+    let (mut corpses, mut ground) = look(None);
+    corpses.sort_unstable();
+    corpses.dedup();
+    ground.sort_unstable();
+    assert_eq!(corpses, [CORPSE, SECOND]);
+    assert_eq!(ground, [LYING, LYING + 1]);
+    let (corpses, ground) = look(Some((spot, 6.0)));
+    assert!(!corpses.is_empty() && corpses.iter().all(|c| *c == SECOND));
+    assert_eq!(ground, [LYING + 1]);
+}
+
+#[test]
 fn the_own_death_corpse_is_taken_back_whole_and_nothing_of_it_salvaged() {
     let mut inv = tooled();
     let mut mine = corpse(CORPSE, "Corpse of Me", 5.0);
@@ -1207,6 +1247,35 @@ fn only_an_open_chest_is_looted() {
 }
 
 #[test]
+fn the_open_chest_being_looted_is_shown_until_it_is_done_and_no_corpse_is() {
+    for source in [Source::Chest, Source::Own] {
+        let mut inv = inventory(20);
+        let mut open = corpse(CORPSE, "Runed Chest", 3.0);
+        open.source = source;
+        open.open = true;
+        add_corpse(&mut inv, open, vec![keep(RING, "Ring", CORPSE)]);
+        let mut looter = super::RynthLoot::new(RynthSettings::default());
+        looter.settings.walk_to_corpse_min = false;
+        let shown = looter.chest_shown();
+        looter.claim(&inv.containers[0]);
+        let looting = || shown.lock().expect("shown").looting;
+        looter.show_looting(&inv, true);
+        assert_eq!(looting(), (source == Source::Chest).then_some(CORPSE));
+        // The run paused, the chest shut, and the looter reset each let it go.
+        looter.show_looting(&inv, false);
+        assert_eq!(looting(), None);
+        looter.show_looting(&inv, true);
+        inv.containers[0].open = false;
+        looter.show_looting(&inv, true);
+        assert_eq!(looting(), None);
+        inv.containers[0].open = true;
+        looter.show_looting(&inv, true);
+        crate::activity::Activity::<Command>::reset(&mut looter);
+        assert_eq!(looting(), None);
+    }
+}
+
+#[test]
 fn a_corpse_that_never_opens_is_given_up_and_the_next_one_looted() {
     let mut inv = inventory(20);
     add_corpse(
@@ -1442,6 +1511,7 @@ fn lies(inv: &mut Inventory, t: Thing, metres: f32, carried: bool) {
         id: t.id,
         name: t.name.clone(),
         distance: metres,
+        place: None,
         carried,
     });
     if carried {

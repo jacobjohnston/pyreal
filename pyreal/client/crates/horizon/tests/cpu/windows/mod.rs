@@ -6,6 +6,7 @@ mod admin;
 mod away_report;
 mod books;
 mod bug_report;
+mod camp;
 mod character;
 mod command_buttons;
 pub(crate) mod common;

@@ -28,6 +28,7 @@ mod augments;
 pub mod automation;
 pub mod away_report;
 pub mod bug_report;
+pub mod camp;
 pub mod chest;
 pub mod command_buttons;
 pub(crate) mod commerce;
@@ -178,6 +179,12 @@ pub enum WindowId {
     MetaRule,
     /// RynthSuite's Timed Commands: chat commands said every so many seconds.
     TimedCommands,
+    /// RynthSuite's Active Gear: the worn items' magic, mana and time left.
+    ActiveGear,
+    /// RynthSuite's Dirty Fighting: the rotation of attack heights and how it stands.
+    DirtyFighting,
+    /// RynthSuite's Camp: this dungeon's spots, and how far Camp fights and loots.
+    Camp,
     /// RynthSuite's Crafting window: Auto-confirm crafting and Make Kits.
     Crafting,
     /// RynthSuite's Find a Feature: a search of the features and where each lives.
@@ -198,7 +205,7 @@ pub enum WindowId {
 }
 
 impl WindowId {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 57] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -249,6 +256,14 @@ impl WindowId {
         Self::TradeShop,
         Self::Augmentations,
         Self::Lua,
+        Self::Server,
+        Self::RynthSort,
+        Self::ActiveGear,
+        Self::DirtyFighting,
+        Self::Camp,
+        Self::RynthOracle,
+        Self::QuestTimers,
+        Self::VoidTimers,
     ];
 
     /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
@@ -267,6 +282,9 @@ impl WindowId {
                 | Self::Meta
                 | Self::MetaRule
                 | Self::TimedCommands
+                | Self::ActiveGear
+                | Self::DirtyFighting
+                | Self::Camp
                 | Self::Crafting
                 | Self::FindFeature
                 | Self::GlobalInventory
@@ -312,6 +330,9 @@ impl WindowId {
             "meta-rule" => Self::MetaRule,
             "lua" => Self::Lua,
             "timed-commands" | "timed" => Self::TimedCommands,
+            "active-gear" | "gear" => Self::ActiveGear,
+            "dirty-fighting" => Self::DirtyFighting,
+            "camp" => Self::Camp,
             "crafting" | "kits" => Self::Crafting,
             "find-feature" | "find" => Self::FindFeature,
             "global-inventory" | "ginv" => Self::GlobalInventory,
@@ -367,6 +388,9 @@ impl WindowId {
             Self::MetaRule => "Edit Meta Rule",
             Self::Lua => "Lua",
             Self::TimedCommands => "Timed Commands",
+            Self::ActiveGear => "Active Gear",
+            Self::DirtyFighting => "Dirty Fighting",
+            Self::Camp => "Camp",
             Self::Crafting => "Crafting",
             Self::FindFeature => "Find a Feature",
             Self::GlobalInventory => "Global Inventory",
@@ -440,6 +464,12 @@ impl WindowId {
             Self::CommandButtons => ((520.0, 300.0), (560.0, 220.0)),
             // A few rows of commands, at the RynthAi panel's size.
             Self::TimedCommands => ((640.0, 300.0), (540.0, 240.0)),
+            // RynthAi's own size for it: the summary and a dozen worn items.
+            Self::ActiveGear => ((640.0, 320.0), (560.0, 280.0)),
+            // RynthAi's own width for it, and room for all it says.
+            Self::DirtyFighting => ((420.0, 390.0), (600.0, 260.0)),
+            // RynthAi's own width for it, and room for half a dozen spots.
+            Self::Camp => ((500.0, 440.0), (560.0, 220.0)),
             // Auto-confirm, the kits table and Make kits when low, or the tinkering calculator's
             // longest bench, at the RynthAi panel's size.
             Self::Crafting => ((640.0, 470.0), (520.0, 260.0)),
@@ -1052,6 +1082,15 @@ pub struct Windows {
     timed_scroll: f32,
     timed_typing: Option<timed_commands::TimedTyping>,
     pub timed_controls: Vec<(String, Rect)>,
+    /// The Active Gear window: how far it is scrolled, and its controls and texts this frame, for
+    /// tests.
+    gear_scroll: f32,
+    pub gear_controls: Vec<(String, Rect)>,
+    pub gear_texts: Vec<String>,
+    /// The Dirty Fighting window.
+    pub dirty_fighting: dirty_fighting::DirtyFightingWindow,
+    /// The Camp window.
+    pub camp: camp::CampWindow,
     /// The Crafting window: the number box being typed into, Make Kits waiting for its second
     /// press, and its controls this frame by name, for tests.
     crafting_typing: Option<crafting::CraftTyping>,
@@ -1543,6 +1582,10 @@ impl Windows {
             WindowId::Meta => self.meta_face.takes_escape(),
             WindowId::MetaRule => self.meta_rule.takes_escape(),
             WindowId::Lua => self.lua.takes_escape(),
+            WindowId::RynthSort => self.rynth_sort.takes_escape(),
+            WindowId::RynthOracle => self.rynth_oracle.takes_escape(),
+            WindowId::DirtyFighting => self.dirty_fighting.takes_escape(),
+            WindowId::Camp => self.camp.takes_escape(),
             WindowId::Journal => {
                 self.exploration_view.sort_open && self.journal_page() == JournalTab::Exploration
             }
@@ -1847,6 +1890,12 @@ impl Windows {
         if !self.is_open(WindowId::RynthSettings) {
             self.rynth_settings.closed();
         }
+        if !self.is_open(WindowId::DirtyFighting) {
+            self.dirty_fighting.closed();
+        }
+        if !self.is_open(WindowId::Camp) {
+            self.camp.closed();
+        }
         if !self.is_open(WindowId::RynthAi) {
             self.dash_typing = false;
         }
@@ -2108,6 +2157,9 @@ impl Windows {
             WindowId::Scribe => {}
             WindowId::CommandButtons => self.command_buttons_window(p, ctx, state, body),
             WindowId::TimedCommands => self.timed_commands_window(p, ctx, body),
+            WindowId::ActiveGear => self.active_gear_window(p, ctx, body),
+            WindowId::DirtyFighting => self.dirty_fighting_window(p, ctx, state, body),
+            WindowId::Camp => self.camp_window(p, ctx, state, body),
             WindowId::Crafting => self.crafting_window(p, ctx, body),
             WindowId::FindFeature => self.find_feature_window(p, ctx, state, body),
             WindowId::GlobalInventory => self.global_inventory_window(p, ctx, state, body),

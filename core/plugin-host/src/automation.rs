@@ -29,6 +29,7 @@ pub mod auto_vendor;
 pub mod autotrade;
 pub mod away;
 pub mod buff_bot;
+mod camp;
 pub mod combat;
 pub mod crafting;
 mod deaths;
@@ -597,6 +598,11 @@ pub fn catalogue_with_burn(
         .iter()
         .filter_map(|(id, b)| dispel_spell_of(*id, b))
         .collect();
+    let debuffs = table
+        .spells
+        .iter()
+        .filter_map(|(id, b)| debuff_of(*id, b))
+        .collect();
     for b in vitals
         .iter()
         .chain(&others)
@@ -621,8 +627,12 @@ pub fn catalogue_with_burn(
         .with_vital_spells(vitals)
         .with_other_vital_spells(others)
         .with_dispels(dispels)
+        .with_debuffs(debuffs)
         .with_fellowship_spells(shared)
 }
+
+/// The spell table's kind of spell that takes others off.
+const META_DISPEL: u32 = 9;
 
 /// A spell that reaches a whole fellowship.
 fn is_fellowship(b: &SpellBase) -> bool {
@@ -675,18 +685,74 @@ pub fn vital_spell_of(id: u32, b: &SpellBase) -> Option<VitalSpell> {
     })
 }
 
-/// One spell table row as Cast Dispel Self's spell: [`pyreal_automation::heal::DISPEL_SPELL`].
+/// Whether a spell takes only harmful spells off. Three dispels share each name (harmful spells,
+/// helpful ones, or both), so it goes by the description (RynthAi's `IsHarmfulDispel`).
+#[must_use]
+pub fn is_harmful_dispel(b: &SpellBase) -> bool {
+    b.meta_spell_type == META_DISPEL && b.description.contains(" negative ")
+}
+
+/// One spell table row as a dispel Cast Dispel Self casts.
 #[must_use]
 pub fn dispel_spell_of(id: u32, b: &SpellBase) -> Option<pyreal_automation::heal::DispelSpell> {
-    b.name
-        .trim()
-        .eq_ignore_ascii_case(pyreal_automation::heal::DISPEL_SPELL)
-        .then(|| pyreal_automation::heal::DispelSpell {
-            id,
-            name: b.name.trim().to_owned(),
-            difficulty: u32::try_from(b.power.max(0)).unwrap_or(0),
-            mana: u32::try_from(b.base_mana.max(0)).unwrap_or(0),
-        })
+    use pyreal_client_model::magic::spell_index;
+    let school = School::from_table(b.school)?;
+    // An Item Magic dispel is cast on an item.
+    let on_caster = b.bitfield & spell_index::SELF_TARGETED != 0 && school != School::Item;
+    if !is_harmful_dispel(b) || !on_caster {
+        return None;
+    }
+    let difficulty = u32::try_from(b.power.max(0)).unwrap_or(0);
+    Some(pyreal_automation::heal::DispelSpell {
+        id,
+        name: b.name.trim().to_owned(),
+        school,
+        level: pyreal_automation::heal::level_by_power(difficulty),
+        difficulty,
+        mana: u32::try_from(b.base_mana.max(0)).unwrap_or(0),
+    })
+}
+
+/// One spell table row as a debuff: a spell that lasts on a character and is not beneficial, as
+/// Imperil and the Void spells that hurt over time.
+#[must_use]
+pub fn debuff_of(id: u32, b: &SpellBase) -> Option<pyreal_automation::heal::Debuff> {
+    use pyreal_client_model::magic::spell_index;
+    let lasts = b.is_enchantment_bolt() || b.lasts().is_some_and(|s| s > 0.0);
+    if !lasts || b.bitfield & spell_index::BENEFICIAL != 0 {
+        return None;
+    }
+    Some(pyreal_automation::heal::Debuff {
+        id,
+        name: b.name.trim().to_owned(),
+        school: School::from_table(b.school)?,
+        level: pyreal_automation::heal::level_by_power(u32::try_from(b.power.max(0)).unwrap_or(0)),
+    })
+}
+
+/// Whether using an item in the pack dispels: a rune named for it, or one whose spell takes only
+/// harmful spells off. Never a scroll, whose use reads it, nor anything worn or wielded, whose
+/// spell isn't cast by using it (RynthAi's `IsPackDispelItem`).
+fn is_dispel_item(w: &pyreal_client_model::weenie::Weenie, casts: Option<&SpellBase>) -> bool {
+    const NEVER: u32 = item_type::WEAPON
+        | item_type::CASTER
+        | item_type::ARMOR
+        | item_type::CLOTHING
+        | item_type::JEWELRY
+        | item_type::WRITABLE
+        | item_type::SPELL_COMPONENTS
+        | item_type::CONTAINER;
+    let name = w.pwd.name.trim();
+    if pyreal_automation::heal::DISPEL_ITEMS
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    if w.inq_type() & NEVER != 0 || name.to_ascii_lowercase().starts_with("scroll") {
+        return false;
+    }
+    pyreal_automation::heal::is_dispel_rune(name) || casts.is_some_and(is_harmful_dispel)
 }
 
 /// How many scarabs a spell's formula has, each a windup; one for a spell cast without any.
@@ -1295,6 +1361,7 @@ pub struct Native {
     /// The buffs left out were asked for: said once the character is read.
     left_out_asked: bool,
     pickup: pickup::Pickup,
+    chest_hold: pickup::ChestHold,
     fellow: fellow::Fellow,
     /// The shop window opened on another player's shop.
     browsing: Option<shop::Browsing>,
@@ -1380,6 +1447,10 @@ pub struct Native {
     pub dun_routes: dun_routes::DunRoutes,
     /// RynthAi's `/ra dunnav-to` and its walk-only trip.
     dun_nav_to: dun_nav_to::DunNavTo,
+    /// RynthAi's Camp, off at every login.
+    pub camp: camp::Camp,
+    /// `/ra camp panel` was typed: the Camp window, for the interface.
+    camp_window: bool,
     /// Whether the character is in a Thread on DreamWeave, where the patrol is off.
     threads: threads::Threads,
     /// Navigate's trip, planned again when a portal refuses the character.
@@ -1811,6 +1882,7 @@ impl Native {
             need_asked: std::sync::atomic::AtomicBool::new(false),
             left_out_asked: false,
             pickup: pickup::Pickup::default(),
+            chest_hold: pickup::ChestHold::default(),
             fellow,
             browsing: None,
             autotrade,
@@ -1858,6 +1930,8 @@ impl Native {
             nav_lap_landblock: None,
             dun_routes: dun_routes::DunRoutes::default(),
             dun_nav_to: dun_nav_to::DunNavTo::default(),
+            camp: camp::Camp::default(),
+            camp_window: false,
             threads: threads::Threads::default(),
             trip: trip_again::Trip::default(),
             nav_recalls: Vec::new(),
@@ -1974,8 +2048,8 @@ impl Native {
     }
 
     /// The run was stopped (Stop All, the panic key, RynthSuite off, the watchdog): a patrol being
-    /// laid is dropped, the dungeon hunt ends with its wait for the next dungeon, and the Patrol
-    /// key shows off, so nothing of theirs turns the run back on.
+    /// laid is dropped, the dungeon hunt ends with its wait for the next dungeon, Camp ends, and
+    /// the Patrol key shows off, so nothing of theirs turns the run back on.
     fn stop_patrols(&mut self, why: &str) {
         self.dun_patrol.cancel_start();
         self.dun_nav_to.cancel_start();
@@ -1985,6 +2059,7 @@ impl Native {
         if !said.is_empty() {
             self.world.told.push(said);
         }
+        self.end_camp(why);
         self.set_patrol_flag(false);
     }
 
@@ -2339,7 +2414,8 @@ impl Native {
             && !self.dun_explore.is_active()
             && !self.dun_hunt.is_active()
             && !self.dun_patrol.is_active()
-            && !self.dun_nav_to.on_trip();
+            && !self.dun_nav_to.on_trip()
+            && !self.camp.is_active();
         end_rules::Facts {
             burden,
             kits,
@@ -3964,6 +4040,8 @@ impl Native {
         self.auto_vendor_step(frame, actions, nav, printed, chat_out);
         // After `carry_out`, as AutoTrade is, so the engine's halt drops nothing of theirs.
         self.pickup_step(frame, actions);
+        self.hold_chest(frame);
+        self.rynth_sort_step(frame, actions);
         let asked = actions.take_meta_fellowship();
         self.fellow_step(asked, frame, actions);
         // After `carry_out`, whose halt would drop what AutoTrade had just queued.
@@ -4185,6 +4263,13 @@ impl Native {
                     let dos = self
                         .dun_hunt
                         .end("Hunting a route was turned off", true, true);
+                    let said = self.said_of(dos);
+                    if !said.is_empty() {
+                        self.world.told.push(said);
+                    }
+                }
+                if f == BotFeature::CombatRoute && !on {
+                    let dos = self.camp.route_off();
                     let said = self.said_of(dos);
                     if !said.is_empty() {
                         self.world.told.push(said);
@@ -4699,14 +4784,15 @@ impl Native {
                     if here.is_some_and(|h| crate::nav::walks_up_to_trap(&traps, &h, &target)) {
                         nav.walk_up();
                     }
-                    // The dungeon hunt's walks open a closed door near on their way, Open Doors on
+                    // The dungeon hunt's and Camp's walks open a closed door near on their way, Open Doors on
                     // or not (`AskForDoorAhead`).
-                    let hunt_walk = self.dun_hunt.walks(self.hunt.route().as_ref()).then_some(
-                        crate::nav::OpensDoors {
-                            range: dun_hunt::DOOR_AHEAD_M,
-                            on_path: true,
-                        },
-                    );
+                    let route = self.hunt.route();
+                    let own =
+                        self.dun_hunt.walks(route.as_ref()) || self.camp.walks(route.as_ref());
+                    let hunt_walk = own.then_some(crate::nav::OpensDoors {
+                        range: dun_hunt::DOOR_AHEAD_M,
+                        on_path: true,
+                    });
                     if let Some(doors) = self.where_to_hunt.opens_doors().or(hunt_walk) {
                         nav.open_doors_on_walk(doors);
                     }
@@ -5677,7 +5763,13 @@ impl Native {
                     .iter()
                     .any(|(n, _)| n.eq_ignore_ascii_case(&w.pwd.name))
                 {
-                    buff_items.push((id.0, w.pwd.name.clone()));
+                    let mut casts = crate::reads::spells(world, id);
+                    casts.extend(w.pwd.spell_id.map(u32::from));
+                    buff_items.push(pyreal_automation::buff::BuffItem {
+                        id: id.0,
+                        name: w.pwd.name.clone(),
+                        casts,
+                    });
                 }
                 if pyreal_automation::buff::is_ration_item(&w.pwd.name) {
                     ration_items.push((
@@ -5686,10 +5778,8 @@ impl Native {
                         w.pwd.stack_size.map_or(1, u32::from),
                     ));
                 }
-                if pyreal_automation::heal::DISPEL_ITEMS
-                    .iter()
-                    .any(|(n, _)| n.eq_ignore_ascii_case(&w.pwd.name))
-                {
+                let casts = w.pwd.spell_id.and_then(|s| table.spells.get(&u32::from(s)));
+                if is_dispel_item(w, casts) {
                     dispel_items.push((id.0, w.pwd.name.clone()));
                 }
                 if let Some(r) = restorative_of(world, id, w) {
@@ -6423,6 +6513,34 @@ mod tests {
             non_component_target_type: 0,
             mana_mod: 0,
         }
+    }
+
+    /// A gem whose spell takes only harmful spells off is one, never one that takes buffs off, nor
+    /// a scroll of the first; a rune is told by its name.
+    #[test]
+    fn the_packs_dispel_items_are_told_by_their_spell_and_a_scroll_is_none() {
+        use super::{dispel_spell_of, is_dispel_item, item_type, ObjectId};
+        let harmful = row(
+            9,
+            2,
+            8,
+            "Dispels all negative enchantments of level 6 or lower.",
+        );
+        let all = row(9, 2, 8, "Dispels all enchantments of level 6 or lower.");
+        let is = |name: &str, kind: u32, casts: Option<&SpellBase>| {
+            let mut w = pyreal_client_model::Weenie::new(ObjectId(1));
+            w.pwd.name = name.into();
+            w.pwd.obj_type = kind;
+            is_dispel_item(&w, casts)
+        };
+        assert!(is("Cleansing Gem", item_type::GEM, Some(&harmful)));
+        assert!(!is("Gem of Unmaking", item_type::GEM, Some(&all)));
+        assert!(!is("Blue Gem", item_type::GEM, None));
+        let scroll = "Scroll of Nullify All Magic Self";
+        assert!(!is(scroll, item_type::WRITABLE, Some(&harmful)));
+        assert!(!is("Orb of Cleansing", item_type::CASTER, Some(&harmful)));
+        assert!(is("Rune of Dispel", item_type::GEM, None));
+        assert!(dispel_spell_of(1, &harmful).is_some() && dispel_spell_of(1, &all).is_none());
     }
 
     #[test]
