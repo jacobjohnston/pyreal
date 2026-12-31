@@ -363,7 +363,8 @@ pub fn keep(knobs: &Knobs, above: f32) -> f32 {
 
 /// How far a piece of scenery of block `block` at block-local `at` is drawn above where it
 /// stands: the drawn ground's `offset` (at block-local metres) averaged over its stance, faded as
-/// it stands higher over retail's ground, never under the drawn ground there.
+/// it stands higher over retail's ground, never under the drawn ground there but by as much as
+/// retail sinks or buries it.
 #[must_use]
 pub fn scenery_lift(
     offset: &dyn Fn(f32, f32) -> f32,
@@ -382,7 +383,7 @@ pub fn scenery_lift(
     let near = drawn::body_offset(offset, at.x, at.y, knobs);
     let ground = drawn::Drawn {
         offset: near,
-        height: retail + offset(at.x, at.y),
+        height: retail.min(at.z) + offset(at.x, at.y),
     };
     drawn::shift(at.z, ground, k)
 }

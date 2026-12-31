@@ -597,6 +597,24 @@ impl MaterialTable {
         Ok(index)
     }
 
+    /// Adds `rows` one after another, kept for good; the first one's index.
+    ///
+    /// # Errors
+    /// The material buffer is full.
+    pub fn add_rows(&mut self, rows: &[MaterialRecord]) -> Result<u32, EngineError> {
+        let full = || EngineError::PoolFull("material", 1);
+        let first = u32::try_from(self.records.len()).map_err(|_| full())?;
+        let end = u32::try_from(self.records.len() + rows.len()).map_err(|_| full())?;
+        if end > MAX_MATERIALS {
+            return Err(full());
+        }
+        self.records.extend_from_slice(rows);
+        self.needs.extend(rows.iter().map(needs));
+        self.live.resize(self.records.len(), true);
+        self.pinned_materials.extend(first..end);
+        Ok(first)
+    }
+
     /// Writes `record` over live material `index` (a face given its detail, or losing it): every
     /// draw naming it draws the new record from the next upload.
     pub fn set_material(&mut self, index: u32, record: MaterialRecord) {

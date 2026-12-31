@@ -60,6 +60,7 @@ fn cards(cutoff: Option<f32>, repeats: f32) -> PackLod {
         height_image: None,
         coverage: false,
         mirror: None,
+        vista: None,
     };
     PackLod {
         distance: f32::INFINITY,

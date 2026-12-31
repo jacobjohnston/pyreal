@@ -1,7 +1,6 @@
 //! The engine draws a place on the hardware GPU from the retail dats ($PYREAL_TEST_DAT_DIR). A
 //! missing input fails.
 
-mod above;
 mod bloom;
 mod bodies;
 mod bulk;
@@ -29,6 +28,8 @@ mod stacked_blur;
 mod stream;
 mod sun_indoors;
 mod surfaces;
+mod timing;
+mod vista;
 mod waking;
 mod water;
 mod wet;

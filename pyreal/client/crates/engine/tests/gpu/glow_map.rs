@@ -160,7 +160,7 @@ fn a_glow_mapped_material_glows_only_where_its_map_says() {
 }
 
 /// A pack model's part `k`, a square a metre across facing south, made of `material`.
-fn square(k: f32, material: pyreal_art_pack::PackMaterial) -> pyreal_art_pack::PackPrimitive {
+pub fn square(k: f32, material: pyreal_art_pack::PackMaterial) -> pyreal_art_pack::PackPrimitive {
     let mut vertices = Vec::new();
     for (x, z) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
         vertices.extend([
@@ -224,6 +224,7 @@ fn a_pack_models_emissive_texture_is_its_glow_map() {
         height_image: None,
         coverage: false,
         mirror: None,
+        vista: None,
     };
     // Told apart by their red.
     let made = |red: f32, emissive: f32, map: bool| PackMaterial {

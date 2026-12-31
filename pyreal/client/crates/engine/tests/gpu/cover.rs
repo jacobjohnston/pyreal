@@ -62,6 +62,7 @@ pub(super) fn grass_pack() -> ArtPack {
                 height_image: None,
                 coverage: false,
                 mirror: None,
+                vista: None,
             },
             piece: None,
         }],

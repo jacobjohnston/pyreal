@@ -632,6 +632,7 @@ fn quad(half: f32, foot: f32, top: f32, roughness: f32) -> PackPrimitive {
             height_image: None,
             coverage: false,
             mirror: None,
+            vista: None,
         },
         piece: None,
     }

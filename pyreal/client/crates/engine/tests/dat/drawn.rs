@@ -100,6 +100,36 @@ fn the_drawn_ground_is_retails_height_and_the_offset_and_retails_own_with_it_off
     assert_eq!(none.lift(Vec3::new(10.0, 10.0, 0.0)), 0.0);
 }
 
+/// Zaikhal's data keeps ten pillars of a shrine about 122 m under the town's grass. Landscape
+/// Smoothing moves them with the ground and leaves them buried.
+#[test]
+fn pillars_buried_under_a_town_stay_buried() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = load_region(&store).expect("the region");
+    let table = height_table(&region);
+    let block = (0x80, 0x90);
+    let plan = Planner::new(&region)
+        .smoothing(3)
+        .block(&store, &region, block);
+    let src = Around {
+        records: &plan.around,
+        table: &table,
+    };
+    let corner = Vec2::new(0x80 as f32, 0x90 as f32) * 192.0;
+    let info = plan.info.as_ref().expect("Zaikhal's objects");
+    assert_eq!(plan.static_lifts.len(), info.objects.len());
+    let mut buried = 0;
+    for (o, lift) in info.objects.iter().zip(&plan.static_lifts) {
+        let at = o.frame.origin;
+        let ground = retail_height(&src, corner.x + at.x, corner.y + at.y);
+        if ground - at.z > 100.0 {
+            assert!(lift.abs() < 5.0, "{:?} is lifted {lift} m", o.id);
+            buried += 1;
+        }
+    }
+    assert_eq!(buried, 10);
+}
+
 /// Landscape Smoothing at High over the three by three blocks round Holtburg and round Arwic: the
 /// drawn ground adds under half the triangles of the full 2 m mesh, lays every full vertex within
 /// the strays of it (closer where a pin holds it), and two blocks put the same vertices on the

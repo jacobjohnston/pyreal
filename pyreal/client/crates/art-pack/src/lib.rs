@@ -48,6 +48,7 @@ pub mod materials;
 pub mod packed;
 pub mod shared;
 pub mod skin;
+pub mod vista;
 pub mod waking;
 
 pub use shared::Shared;
@@ -121,6 +122,38 @@ pub struct PackMaterial {
     pub coverage: bool,
     /// A mirror of what stands round it ([`gltf::Material::mirror`]).
     pub mirror: Option<pyreal_assets::art_pack::Mirror>,
+    /// A room seen through it ([`gltf::Material::vista`]).
+    pub vista: Option<PackVista>,
+}
+
+/// A room seen through a pane, as a pack's material names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackVista {
+    /// Its place in [`ArtPack::vistas`].
+    pub scene: u32,
+    /// The picture its tiles are parts of, and that picture's normals.
+    pub picture: Option<u32>,
+    pub normal: Option<u32>,
+}
+
+impl PackMaterial {
+    /// Every picture it draws with, for a pack that moves them.
+    fn pictures_mut(&mut self) -> impl Iterator<Item = &mut Option<u32>> {
+        [
+            &mut self.base_color_image,
+            &mut self.normal_image,
+            &mut self.metal_rough_image,
+            &mut self.occlusion_image,
+            &mut self.height_image,
+            &mut self.emissive_image,
+        ]
+        .into_iter()
+        .chain(
+            self.vista
+                .iter_mut()
+                .flat_map(|v| [&mut v.picture, &mut v.normal]),
+        )
+    }
 }
 
 /// One part of a level of detail: triangles of one material.
@@ -856,6 +889,23 @@ fn queue_picture(
     Ok(Some(i))
 }
 
+/// Vista `v` kept in `vistas`, its pictures queued by `picture`.
+fn vista(
+    v: &gltf::VistaPane,
+    vistas: &mut Vec<vista::Vista>,
+    mut picture: impl FnMut(&Option<String>, bool, u8) -> Result<Option<u32>, String>,
+) -> Result<PackVista, String> {
+    let at = vistas.iter().position(|o| *o == v.room).unwrap_or_else(|| {
+        vistas.push(v.room.clone());
+        vistas.len() - 1
+    });
+    Ok(PackVista {
+        scene: u32::try_from(at).map_err(|_| "too many vistas".to_owned())?,
+        picture: picture(&v.picture, true, ALL)?,
+        normal: picture(&v.normal, false, RED_GREEN)?,
+    })
+}
+
 /// An open art pack: its models and their pictures, decoded.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ArtPack {
@@ -893,6 +943,8 @@ pub struct ArtPack {
     pub falls: Vec<Arc<Vec<u8>>>,
     /// The bodies it draws in place of setups' parts, in the manifest's order.
     pub skins: Vec<PackSkin>,
+    /// The rooms seen through its models' and bodies' panes ([`PackVista::scene`]).
+    pub vistas: Vec<vista::Vista>,
     /// The stretches of land it gives a look of their own.
     pub ambiences: Vec<pyreal_assets::art_pack::ManifestAmbience>,
     /// The creatures drawn with their own parts made of something else, in the manifest's order.
@@ -1432,6 +1484,7 @@ impl ArtPack {
         let manifest = ArtPackManifest::parse(manifest_text).map_err(|e| e.to_string())?;
         let mut problems = Vec::new();
         let mut models = Vec::new();
+        let mut vistas = Vec::new();
         // Each picture once, by path and whether it holds colour, read here and made below.
         let mut pending: Vec<PendingPicture> = Vec::new();
         let mut by_path: HashMap<(String, bool, bool), u32> = HashMap::new();
@@ -1541,6 +1594,15 @@ impl ArtPack {
                             height_image: picture(&m.height_image, false, None, views, RED)?,
                             coverage: m.coverage,
                             mirror: m.mirror,
+                            vista: m
+                                .vista
+                                .as_ref()
+                                .map(|v| {
+                                    vista(v, &mut vistas, |path, srgb, channels| {
+                                        picture(path, srgb, None, views, channels)
+                                    })
+                                })
+                                .transpose()?,
                         })
                     })();
                     match material {
@@ -1642,6 +1704,15 @@ impl ArtPack {
                         height_image: q(&m.height_image, false, None, RED)?,
                         coverage: m.coverage,
                         mirror: m.mirror,
+                        vista: m
+                            .vista
+                            .as_ref()
+                            .map(|v| {
+                                vista(v, &mut vistas, |path, srgb, channels| {
+                                    q(path, srgb, None, channels)
+                                })
+                            })
+                            .transpose()?,
                     })
                 })();
                 match made {
@@ -1734,6 +1805,8 @@ impl ArtPack {
                         m.metal_rough_image,
                         m.occlusion_image,
                         m.height_image,
+                        m.vista.and_then(|v| v.picture),
+                        m.vista.and_then(|v| v.normal),
                     ]
                 })
                 .flatten()
@@ -1755,6 +1828,8 @@ impl ArtPack {
                         m.metal_rough_image,
                         m.occlusion_image,
                         m.height_image,
+                        m.vista.and_then(|v| v.picture),
+                        m.vista.and_then(|v| v.normal),
                     ]
                 })
                 .flatten()
@@ -2159,6 +2234,7 @@ impl ArtPack {
             moons,
             falls,
             skins,
+            vistas,
             ambiences: manifest.ambiences,
             matters: manifest.matters.iter().map(PackMatter::of).collect(),
             cells: manifest.cells,
@@ -2222,6 +2298,9 @@ impl ArtPack {
         let grit_at = self.grits.len();
 
         // The base's models the top lacks, and only the pictures they draw with, after the top's.
+        // The base's vistas after the top's.
+        let vistas_at = u32::try_from(self.vistas.len()).unwrap_or(u32::MAX);
+        let vistas = [self.vistas.as_slice(), &base.vistas].concat();
         let mut models = self.models.clone();
         let mut images = self.images.clone();
         let mut moved: HashMap<u32, u32> = HashMap::new();
@@ -2274,13 +2353,10 @@ impl ArtPack {
             }
             for p in m.lods.iter_mut().flat_map(|l| &mut l.primitives) {
                 let mat = &mut p.material;
-                for i in [
-                    &mut mat.base_color_image,
-                    &mut mat.normal_image,
-                    &mut mat.metal_rough_image,
-                    &mut mat.occlusion_image,
-                    &mut mat.height_image,
-                ] {
+                if let Some(v) = &mut mat.vista {
+                    v.scene += vistas_at;
+                }
+                for i in mat.pictures_mut() {
                     *i = i.and_then(|at| {
                         if let Some(&to) = moved.get(&at) {
                             return Some(to);
@@ -2307,13 +2383,10 @@ impl ArtPack {
         {
             let mut k = k.clone();
             for mat in &mut k.materials {
-                for i in [
-                    &mut mat.base_color_image,
-                    &mut mat.normal_image,
-                    &mut mat.metal_rough_image,
-                    &mut mat.occlusion_image,
-                    &mut mat.height_image,
-                ] {
+                if let Some(v) = &mut mat.vista {
+                    v.scene += vistas_at;
+                }
+                for i in mat.pictures_mut() {
                     *i = i.and_then(|at| {
                         if let Some(&to) = moved.get(&at) {
                             return Some(to);
@@ -2473,6 +2546,7 @@ impl ArtPack {
             moons,
             falls: self.falls.iter().chain(&base.falls).cloned().collect(),
             skins,
+            vistas,
             ambiences: self
                 .ambiences
                 .iter()
@@ -3276,6 +3350,7 @@ mod tests {
                         height_image: None,
                         coverage: false,
                         mirror: None,
+                        vista: None,
                     },
                     piece: None,
                 }],
@@ -3312,6 +3387,7 @@ mod tests {
             damp_floors: false,
             slime: false,
             ice: false,
+            rounds: false,
             void: None,
             sheen: 0.0,
             matter: Default::default(),
@@ -3389,6 +3465,37 @@ mod tests {
         assert_eq!(both.material_of(DataId(11)), Some(0));
         let grounds: Vec<u32> = both.ground_cover.iter().map(|c| c.grounds).collect();
         assert_eq!(grounds, [0b010, 0b001]);
+
+        // Each of its pictures, not its colour alone.
+        let mut full = model(1, 0);
+        let mat = &mut full.lods[0].primitives[0].material;
+        mat.normal_image = Some(1);
+        mat.metal_rough_image = Some(2);
+        mat.occlusion_image = Some(3);
+        mat.height_image = Some(4);
+        mat.emissive_image = Some(5);
+        let base = ArtPack {
+            models: vec![full],
+            images: (1..=6).map(image).collect::<Vec<_>>().into(),
+            ..ArtPack::default()
+        };
+        let both = top.over(&base);
+        let mat = &both.models[1].lods[0].primitives[0].material;
+        let widths = [
+            mat.base_color_image,
+            mat.normal_image,
+            mat.metal_rough_image,
+            mat.occlusion_image,
+            mat.height_image,
+            mat.emissive_image,
+        ]
+        .map(|i| {
+            both.images
+                .get(i.expect("kept") as usize)
+                .expect("moved")
+                .width
+        });
+        assert_eq!(widths, [1, 2, 3, 4, 5, 6]);
     }
 
     /// A local material is drawn only by `local_material_for`, in its landblocks and on its
@@ -3428,6 +3535,7 @@ mod tests {
             damp_floors: false,
             slime: false,
             ice: false,
+            rounds: false,
             void: None,
             sheen: 0.0,
             matter: Default::default(),
@@ -3526,6 +3634,7 @@ mod tests {
             damp_floors: false,
             slime: false,
             ice: false,
+            rounds: false,
             void: None,
             sheen: 0.0,
             matter: Default::default(),
@@ -3615,6 +3724,7 @@ mod tests {
             damp_floors: false,
             slime: false,
             ice: false,
+            rounds: false,
             void: None,
             sheen: 0.0,
             matter: Default::default(),
@@ -4451,6 +4561,7 @@ license = "CC0-1.0"
             moons: Vec::new(),
             falls: Vec::new(),
             skins: Vec::new(),
+            vistas: Vec::new(),
             ambiences: Vec::new(),
             matters: Vec::new(),
             cells: Vec::new(),
@@ -4641,6 +4752,66 @@ license = "CC0-1.0"
                 .map(|k| k.weenies.clone()),
             Some(vec![80084])
         );
+    }
+
+    /// A pack laid over another keeps each one's vistas and their pictures for its own panes, and
+    /// panes onto one room share it.
+    #[test]
+    fn stacked_packs_keep_their_own_vistas() {
+        let pack = |id: &str, depth: f32| {
+            let pane = |k: u32| {
+                format!(
+                    r#"{{"name": "pane {k}", "extras": {{"vista": {{"pane": [0, 0, 1, 1],
+                    "tiles": [{{"size": [1, 1]}}], "room": {{"width": 2, "depth": {depth}, "ceiling": 2}},
+                    "picture": {{"index": 0}}}}}}}}"#
+                )
+            };
+            let doc = format!(
+                r#"{{"asset": {{"version": "2.0"}}, "buffers": [{{"uri": "m.bin", "byteLength": 36}}],
+                "bufferViews": [{{"buffer": 0, "byteLength": 36}}],
+                "accessors": [{{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                                "min": [0, 0, 0], "max": [1, 1, 0]}}],
+                "images": [{{"uri": "hall.png"}}], "textures": [{{"source": 0}}],
+                "materials": [{}, {}],
+                "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}, "material": 0}},
+                                            {{"attributes": {{"POSITION": 0}}, "material": 1}}]}}],
+                "nodes": [{{"mesh": 0}}], "scenes": [{{"nodes": [0]}}]}}"#,
+                pane(0),
+                pane(1)
+            );
+            let manifest = format!(
+                "[pack]\nname = \"Panes\"\nformat = 1\n[[model]]\nid = \"{id}\"\n\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n\
+                 [[model.lod]]\nfile = \"m.gltf\"\n"
+            );
+            ArtPack::open(&manifest, &mut |p: &str| match p {
+                "m.gltf" => Ok(doc.clone().into_bytes()),
+                "m.bin" => Ok([0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+                    .iter()
+                    .flat_map(|x| x.to_le_bytes())
+                    .collect()),
+                "hall.png" => Ok(png_of(4, 4, &[255; 64])),
+                p => Err(format!("no {p}")),
+            })
+            .expect("opens")
+        };
+        let (top, base) = (pack("0x02000001", 3.0), pack("0x02000002", 5.0));
+        assert_eq!(top.vistas.len(), 1);
+        let under = u32::try_from(top.images.len()).expect("few");
+        let both = top.over_as_built_in(&base);
+        assert_eq!(both.vistas.len(), 2);
+        for (id, depth, picture) in [(1, 3.0, 0), (2, 5.0, under)] {
+            let model = both
+                .models
+                .iter()
+                .find(|m| m.id == DataId(0x0200_0000 + id))
+                .expect("its model");
+            for p in &model.lods[0].primitives {
+                let v = p.material.vista.expect("its vista");
+                assert_eq!(both.vistas[v.scene as usize].room.depth, depth);
+                assert_eq!((v.picture, v.normal), (Some(picture), None));
+            }
+        }
     }
 
     /// A matter naming weenies is for their objects alone, ahead of the setup's other matter;

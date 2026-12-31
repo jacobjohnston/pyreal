@@ -14,6 +14,8 @@
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use pyreal_assets::art_pack::Mirror;
+
+use crate::vista::Vista;
 use pyreal_primitives::DataId;
 use serde_json::Value;
 
@@ -91,6 +93,17 @@ pub struct Material {
     /// A mirror of what stands round it (`extras.mirror`, `"tinted"` or `"plain"`), blurred by its
     /// roughness; a perfect mirror where its material names no `roughnessFactor`.
     pub mirror: Option<Mirror>,
+    /// A room seen through it (`extras.vista`).
+    pub vista: Option<Box<VistaPane>>,
+}
+
+/// A room seen through a pane (a material's `extras.vista`): the room, the picture its tiles are
+/// parts of (`picture`, a texture reference as glTF's own) and that picture's normals (`normal`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VistaPane {
+    pub room: Vista,
+    pub picture: Option<String>,
+    pub normal: Option<String>,
 }
 
 /// A liquid that moves (a material's `extras.brew`): how fast its picture swirls, how hard it
@@ -277,6 +290,7 @@ impl Default for Material {
             height_image: None,
             coverage: false,
             mirror: None,
+            vista: None,
         }
     }
 }
@@ -668,6 +682,17 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
             .and_then(Value::as_bool)
             .unwrap_or(false),
         mirror,
+        vista: m
+            .get("extras")
+            .and_then(|e| e.get("vista"))
+            .map(|v| {
+                Ok::<_, Refusal>(Box::new(VistaPane {
+                    room: Vista::read(v).map_err(|e| format!("{at}: material {i}: {e}"))?,
+                    picture: picture(doc, at, v.get("picture"))?,
+                    normal: picture(doc, at, v.get("normal"))?,
+                }))
+            })
+            .transpose()?,
     })
 }
 
@@ -1737,6 +1762,26 @@ mod tests {
         let plain = material(&doc, "m.gltf", Some(2)).expect("reads");
         assert_eq!((plain.mirror, plain.roughness), (None, 1.0));
         assert!(material(&doc, "m.gltf", Some(3)).is_err());
+    }
+
+    #[test]
+    fn a_material_may_be_a_pane_onto_a_room() {
+        let doc = serde_json::json!({
+        "images": [{"uri": "flat.png"}, {"uri": "hall.png"}],
+        "textures": [{"source": 0}, {"source": 1}],
+        "materials": [
+            {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+             "extras": {"vista": {"pane": [-0.5, 0, 1, 2], "tiles": [{"size": [1, 1]}],
+                "room": {"width": 3, "depth": 6, "ceiling": 3}, "picture": {"index": 1}}}},
+            {"extras": {"vista": {"pane": [-0.5, 0, 1, 2]}}}
+        ]});
+        let pane = material(&doc, "m/m.gltf", Some(0)).expect("reads");
+        // Its own picture stays the flat one, for what draws no vista.
+        assert!(pane.base_color_image.is_some_and(|p| p.contains("flat")));
+        let v = pane.vista.expect("a vista");
+        assert!(v.picture.is_some_and(|p| p.contains("hall")));
+        assert_eq!((v.normal, v.room.room.depth), (None, 6.0));
+        assert!(material(&doc, "m/m.gltf", Some(1)).is_err(), "no room");
     }
 
     #[test]

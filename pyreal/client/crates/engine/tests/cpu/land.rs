@@ -288,6 +288,37 @@ fn the_drawn_offset_lifts_the_ground_and_what_stands_on_it() {
     assert_eq!(g.lift(Vec3::new(50.0, 70.0, 30.0)), 0.0);
 }
 
+/// Scenery moves with the drawn ground and keeps its depth in it: on the ground, sunk into it or
+/// buried far under it, it is lifted by the offset alone; high over it, not at all.
+#[test]
+fn scenery_under_the_ground_keeps_its_depth() {
+    use pyreal_assets::CellLandblock;
+    use pyreal_engine::drawn::{scenery_lift, Around};
+    use pyreal_terrain::land::drawn::Knobs;
+    let records = [(
+        (10, 10),
+        Some(CellLandblock {
+            id: pyreal_primitives::DataId(0x0A0A_FFFF),
+            lbi_exists: 0,
+            terrain: [1u16 << 2; 81],
+            height: [10; 81],
+        }),
+    )];
+    let table = std::array::from_fn(|i| f32::from(u8::try_from(i).unwrap()));
+    let src = Around {
+        records: &records,
+        table: &table,
+    };
+    let lift = |z: f32| {
+        let at = Vec3::new(50.0, 70.0, z);
+        scenery_lift(&|_, _| 0.75, &src, (10, 10), at, &Knobs::default())
+    };
+    for z in [10.0, 9.5, 8.0, -112.0] {
+        assert!((lift(z) - 0.75).abs() < 1e-5, "{z}: {}", lift(z));
+    }
+    assert_eq!(lift(30.0), 0.0);
+}
+
 /// A fall from a pool at 60 down a face (painted running water, type 22) to a pool at 0: the
 /// lower pool reaches `FOOT_REACH` past the fall's foot, so the water meets the face rather than
 /// stopping halfway with a shore between; painted water with no pool level beside it keeps its

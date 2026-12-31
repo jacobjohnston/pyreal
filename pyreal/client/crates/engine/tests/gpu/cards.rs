@@ -161,6 +161,7 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
         height_image: None,
         coverage: false,
         mirror: None,
+        vista: None,
     };
     let card = bake_parts(
         &[Part {

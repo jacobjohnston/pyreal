@@ -58,6 +58,7 @@ fn block(lo: Vec3, hi: Vec3) -> PackPrimitive {
             height_image: None,
             coverage: false,
             mirror: None,
+            vista: None,
         },
         piece: None,
     }
