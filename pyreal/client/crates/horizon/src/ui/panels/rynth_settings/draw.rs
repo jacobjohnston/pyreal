@@ -1,7 +1,7 @@
 //! What the RynthSuite Settings window draws with: RynthSuite's flat kit at the dashboard's size,
 //! the box a number is typed into and the lists and menus that hang over the rows.
 
-use pyreal_rynthai_panel::flat::{self, Look};
+use pyreal_rynthai_panel::flat::{self, Entry, Look};
 use pyreal_rynthai_panel::glyphs::Glyph;
 use pyreal_rynthai_panel::icons::mix;
 use pyreal_rynthai_panel::ui::{Face, Ui};
@@ -110,18 +110,11 @@ impl Pen<'_, '_, '_, '_> {
         self.s.texts.push(super::frame::BADGE.to_owned());
     }
 
-    /// A box showing `shown` that can be typed into (`numeric`: a number). A click gives it the
+    /// A box showing `shown` that can be typed into as `kind` has it. A click gives it the
     /// keyboard with the whole of it selected, so typing replaces it; Enter or a press anywhere
     /// else enters it and Escape leaves it as it was. The text to enter, on the frame it is
     /// entered.
-    pub fn typed(
-        &mut self,
-        name: &str,
-        r: Rect,
-        shown: &str,
-        numeric: bool,
-        unit: &str,
-    ) -> Option<String> {
+    pub fn typed(&mut self, name: &str, r: Rect, shown: &str, kind: Entry<'_>) -> Option<String> {
         let now = self.ui.ctx.time;
         let down = self.ui.ctx.input.down[0];
         self.s.typing.retain(|t| now - t.at < TYPING_KEPT);
@@ -134,15 +127,7 @@ impl Pen<'_, '_, '_, '_> {
         let Some(mut typing) = held else {
             let mut text = shown.to_owned();
             let mut focus = 0;
-            flat::entry(
-                &mut self.ui,
-                name,
-                r,
-                &mut text,
-                &mut focus,
-                BOX,
-                kind(numeric).with_unit(unit),
-            );
+            flat::entry(&mut self.ui, name, r, &mut text, &mut focus, BOX, kind);
             if focus == BOX {
                 self.select_all(&text);
                 self.s.typing.push(Typing {
@@ -156,7 +141,9 @@ impl Pen<'_, '_, '_, '_> {
             }
             return None;
         };
-        self.s.texts.push(typing.text.clone());
+        if !kind.secret {
+            self.s.texts.push(typing.text.clone());
+        }
         // A press elsewhere enters it, whatever control took the press.
         let (mx, my) = self.ui.ctx.input.mouse;
         if down && !typing.down && !r.contains(mx, my) {
@@ -168,7 +155,7 @@ impl Pen<'_, '_, '_, '_> {
                 &mut typing.text,
                 &mut focus,
                 BOX,
-                kind(numeric).with_unit(unit),
+                kind,
             );
             return (typing.text != typing.was).then_some(typing.text);
         }
@@ -182,7 +169,7 @@ impl Pen<'_, '_, '_, '_> {
             &mut typing.text,
             &mut focus,
             BOX,
-            kind(numeric).with_unit(unit),
+            kind,
         );
         if escaped {
             self.ui.ctx.input.take_key(vk::ESCAPE);
@@ -251,7 +238,12 @@ impl Pen<'_, '_, '_, '_> {
             );
             self.ui.tip(label, &[&says]);
         }
-        if let Some(text) = self.typed(&format!("{name} box"), field, &shown, true, unit) {
+        if let Some(text) = self.typed(
+            &format!("{name} box"),
+            field,
+            &shown,
+            Entry::figures().with_unit(unit),
+        ) {
             if let Ok(n) = text.trim().parse::<f64>() {
                 if n.is_finite() {
                     out = Some(if whole { n.round() } else { n }.clamp(lo, hi));
@@ -333,14 +325,5 @@ pub(super) fn shown(n: f64, whole: bool) -> String {
         } else {
             s.to_owned()
         }
-    }
-}
-
-/// How a typed box shows its words: figures against the right end, or words.
-const fn kind(numeric: bool) -> flat::Entry<'static> {
-    if numeric {
-        flat::Entry::figures()
-    } else {
-        flat::Entry::words()
     }
 }

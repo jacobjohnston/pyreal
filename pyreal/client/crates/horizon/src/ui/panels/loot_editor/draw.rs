@@ -702,6 +702,7 @@ impl Pen<'_, '_, '_> {
             max: 256,
             unit: "",
             clear: false,
+            secret: false,
         };
         if let Some(typed) = self.typed(
             &format!("at {at}"),

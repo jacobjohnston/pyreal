@@ -14,6 +14,9 @@ autotests = false
 retail-dats = []
 # RynthSuite's unported rows, counts and menu items shown (`pyreal-rynthai-panel`'s `unported`).
 rynth-unported = ["pyreal-rynthai-panel/unported"]
+# The touch interface of the Android tablet app (`pyreal/android`), unfinished: only that app turns
+# it on.
+tablet = []
 
 [dependencies]
 # DreamWeave's quest catalog is checked by its SHA-256 hash.
@@ -33,6 +36,10 @@ pyreal-input.workspace = true
 pyreal-ui-kit.workspace = true
 # RynthAi's dashboard, a window of its own beside Automation.
 pyreal-rynthai-panel.workspace = true
+# RynthOracle's lists, its reading of the quest flags and the wiki's guide.
+pyreal-rynth-oracle.workspace = true
+# RynthSort's screen and what its window asks, and its rules' kinds.
+pyreal-automation.workspace = true
 # The plugins' windows, HUDs and marks, seated among the interface's own, and their declared trees.
 pyreal-plugin-ui.workspace = true
 pyreal-plugin-api.workspace = true

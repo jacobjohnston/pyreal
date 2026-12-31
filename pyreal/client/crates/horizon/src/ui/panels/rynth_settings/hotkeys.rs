@@ -6,7 +6,7 @@
 //! state asks for the state. Keys bound twice and keys Pyreal's own key bindings use are warned
 //! about, never refused.
 
-use pyreal_rynthai_panel::flat::{self, Look, RowMark};
+use pyreal_rynthai_panel::flat::{self, Entry, Look, RowMark};
 use pyreal_rynthai_panel::glyphs::Glyph;
 use pyreal_rynthai_panel::ui::Face;
 
@@ -426,7 +426,7 @@ impl Pen<'_, '_, '_, '_> {
                 0.0
             };
             let b = Rect::new(cx, *y, cw - list_w, ch);
-            if let Some(text) = self.typed("hotkey state", b, &e.param, false, "") {
+            if let Some(text) = self.typed("hotkey state", b, &e.param, Entry::words()) {
                 e.param = text.trim().to_owned();
             }
             if e.param.is_empty() && !self.s.typing.iter().any(|t| t.key == "hotkey state") {
@@ -501,7 +501,7 @@ impl Pen<'_, '_, '_, '_> {
                 "The chat line to run, starting with /, such as /ra start or /vt opt set enablecombat true.",
             );
             let b = Rect::new(cx, *y, cw, ch);
-            if let Some(text) = self.typed("hotkey command", b, &e.command, false, "") {
+            if let Some(text) = self.typed("hotkey command", b, &e.command, Entry::words()) {
                 e.command = text.trim().to_owned();
             }
             if e.command.is_empty() && !self.s.typing.iter().any(|t| t.key == "hotkey command") {

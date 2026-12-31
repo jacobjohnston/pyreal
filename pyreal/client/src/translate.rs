@@ -27,23 +27,23 @@ struct Worker {
     key_answers: mpsc::Receiver<KeyAnswer>,
 }
 
-/// `ask` carried out in `vault`.
-fn keep_key(vault: &mut dyn Vault, ask: KeyAsk) -> KeyAnswer {
+/// `ask` carried out in `vault`, on the key kept under `target`.
+pub(crate) fn keep_key(vault: &mut dyn Vault, target: &str, ask: KeyAsk) -> KeyAnswer {
     let said = |e: pyreal_launch::vault::VaultError, what: &str| {
-        tracing::warn!("Chat Translate's API key: {e}");
+        tracing::warn!("{target}: {e}");
         what.to_owned()
     };
     match ask {
         KeyAsk::Read => KeyAnswer::Read(
             vault
-                .get(KEY_TARGET)
+                .get(target)
                 .map_err(|e| said(e, "Your saved API key could not be read.")),
         ),
         KeyAsk::Keep(key) => {
             let kept = if key.is_empty() {
-                vault.delete(KEY_TARGET)
+                vault.delete(target)
             } else {
-                vault.set(KEY_TARGET, "api-key", &key)
+                vault.set(target, "api-key", &key)
             };
             let kept = kept.map_err(|e| said(e, "Your API key could not be saved."));
             KeyAnswer::Kept(key, kept)
@@ -85,7 +85,11 @@ fn worker() -> &'static Mutex<Worker> {
             .name("translate-key".into())
             .spawn(move || {
                 for ask in key_inbox {
-                    let _ = key_outbox.send(keep_key(&mut crate::front_door::SystemVault, ask));
+                    let _ = key_outbox.send(keep_key(
+                        &mut crate::front_door::SystemVault,
+                        KEY_TARGET,
+                        ask,
+                    ));
                 }
             });
         if let Err(e) = spawned {
@@ -158,16 +162,22 @@ mod tests {
     #[test]
     fn the_key_is_kept_read_back_and_forgotten() {
         let mut v = MemoryVault::default();
-        assert_eq!(keep_key(&mut v, KeyAsk::Read), KeyAnswer::Read(Ok(None)));
         assert_eq!(
-            keep_key(&mut v, KeyAsk::Keep("mine".into())),
+            keep_key(&mut v, KEY_TARGET, KeyAsk::Read),
+            KeyAnswer::Read(Ok(None))
+        );
+        assert_eq!(
+            keep_key(&mut v, KEY_TARGET, KeyAsk::Keep("mine".into())),
             KeyAnswer::Kept("mine".into(), Ok(()))
         );
         assert_eq!(
-            keep_key(&mut v, KeyAsk::Read),
+            keep_key(&mut v, KEY_TARGET, KeyAsk::Read),
             KeyAnswer::Read(Ok(Some("mine".into())))
         );
-        keep_key(&mut v, KeyAsk::Keep(String::new()));
-        assert_eq!(keep_key(&mut v, KeyAsk::Read), KeyAnswer::Read(Ok(None)));
+        keep_key(&mut v, KEY_TARGET, KeyAsk::Keep(String::new()));
+        assert_eq!(
+            keep_key(&mut v, KEY_TARGET, KeyAsk::Read),
+            KeyAnswer::Read(Ok(None))
+        );
     }
 }

@@ -1,0 +1,17 @@
+[package]
+name = "pyreal-rynth-oracle"
+description = "RynthOracle, RynthSuite's quest helper: its lists, its rules and its files, with no drawing and no game."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The quest notes, the settings and the saved guide, and the web's answers.
+serde_json.workspace = true
+# The server's chat lines and the wiki's pages, matched in time that grows with the text only.
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
+
+[lints]
+workspace = true
