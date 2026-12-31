@@ -15,8 +15,8 @@
 //!   scale, then the world's lighting, sky and surfaces, each effect greyed with its reason where
 //!   what it needs is off.
 //! * **Sound**: the profile's sounds.
-//! * **Controls**: how the movement keys move the character, which way the pointer turns the
-//!   camera, its speeds and limits, how quickly it comes round behind the character and whether
+//! * **Camera**: how the movement keys move the character, the field of view, which way the pointer
+//!   turns the camera, its speeds and limits, how quickly it comes round behind the character and whether
 //!   it leans with the ground (the profile's Align Camera to Slope, which the other interfaces'
 //!   cameras follow too), and the pad: whether it is read, its sticks' dead zone and its camera
 //!   speed.
@@ -40,7 +40,7 @@ use super::file_exchange::{Click, FileRequest, Subject};
 use super::Windows;
 use crate::art::Family;
 use crate::draw::Rect;
-use crate::ui::game::{GameState, KeyRequest, KEY_GROUPS};
+use crate::ui::game::{GameState, KeyRequest, ITEM_ACTIONS, KEY_GROUPS};
 use crate::ui::hud::glyphs::{self, Glyph};
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
@@ -53,7 +53,7 @@ pub(crate) const TABS: [&str; 7] = [
     "Interface",
     "Graphics",
     "Sound",
-    "Controls",
+    "Camera",
     "Key Bindings",
 ];
 
@@ -64,7 +64,7 @@ pub mod tab {
     pub const INTERFACE: usize = 2;
     pub const GRAPHICS: usize = 3;
     pub const SOUND: usize = 4;
-    pub const CONTROLS: usize = 5;
+    pub const CAMERA: usize = 5;
     pub const KEYS: usize = 6;
 }
 
@@ -121,7 +121,7 @@ const POPOUTS_NOTE: &str = "Add a title bar button to open a panel in its own de
 /// The caption of the switch that keeps each character's windows where it left them, and what it
 /// does.
 pub const REMEMBER_WINDOWS_CAPTION: &str = "Remember Window Layout";
-const REMEMBER_WINDOWS_NOTE: &str = "Save open windows and their positions for each character. Restore them at login. Turn this off to stop saving and restoring layouts.";
+const REMEMBER_WINDOWS_NOTE: &str = "Save open windows, their positions and the Map's size for each character. Restore them at login. Turn this off to stop saving and restoring layouts.";
 
 /// The caption of the status bar style's row, first under HUD, and what it does.
 const STATUS_STYLE_CAPTION: &str = "Status Bar Style";
@@ -274,6 +274,14 @@ pub const RYNTHSUITE_CAPTION: &str = "Enable RynthSuite";
 pub const RYNTHSUITE_NOTE: &str =
     "RynthSuite is an integrated suite of tools for automating combat, buffing, healing, looting and navigation. Create custom hunting routes, configure monster-specific combat rules, explore dungeons automatically and run VTank-compatible metas.";
 
+/// The row under Enable RynthSuite, greyed while that is off.
+pub const RYNTHSORT_BAGS_CAPTION: &str = "Use RynthSort for Tidy Pack";
+const RYNTHSORT_BAGS_NOTE: &str =
+    "Tidy Pack, the broom button in your inventory, sorts all your packs by RynthSort's rules. Right-click it to open RynthSort. When this is off, it tidies the pack you have open. Tidy Pack in a pack's own menu always tidies that pack.";
+
+/// Beside the Item Actions group of the Key Bindings page: what its keys act on.
+const ITEM_ACTIONS_NOTE: &str = "Acts on the selected item.";
+
 /// The caption of the chat input's row, at the top of the Chat page, and what it does.
 const KEY_LAYOUT_CAPTION: &str = "Key Layout";
 const KEY_LAYOUT_NOTE: &str = "Modern uses WASD to move and Q/E to strafe. Classic uses the original AC bindings, including Z/C to strafe and X to back up. Use the buttons below to restore either layout.";
@@ -365,6 +373,8 @@ pub struct OptionsState {
     pub equipment_sets: bool,
     /// Whether a server's own windows and readings are shown.
     pub server_interfaces: bool,
+    /// The Show switch of each other custom server's window.
+    pub server_windows: super::servers::Switches,
     /// Whether the chat tells of a notable place joining the map.
     pub announce_places: bool,
     /// Whether the Vendor window shows the vendor's terms.
@@ -400,6 +410,8 @@ pub struct OptionsState {
     pub death_recap_opens: bool,
     /// Whether RynthSuite is on.
     pub rynthsuite: bool,
+    /// Whether the inventory's broom sorts by RynthSort's rules.
+    pub rynthsort_bags: bool,
     /// What the vitals' bars read.
     pub status_style: crate::ui::hud::StatusStyle,
     /// How large the party list draws its members.
@@ -420,6 +432,8 @@ pub struct OptionsState {
     pub rynth_colours: crate::rynth_colours::Settings,
     /// RynthSuite's views of the land a character can't cross, which its Settings window sets.
     pub land_view: crate::land_view::Settings,
+    /// RynthVision's settings.
+    pub vision: crate::rynth_vision::Settings,
     /// How the chat input line works.
     pub chat_style: crate::ui::chat::ChatStyle,
     /// The layout the keys start from.
@@ -539,7 +553,7 @@ impl Windows {
             tab::INTERFACE | tab::GRAPHICS | tab::SOUND => {
                 self.client_options(p, ctx, state, area, out);
             }
-            tab::CONTROLS => self.controls_options(p, ctx, area, out),
+            tab::CAMERA => self.camera_options(p, ctx, area, out),
             tab::KEYS => self.key_bindings(p, ctx, state, area, out),
             _ => {}
         }
@@ -2001,7 +2015,13 @@ impl Windows {
             rows.retain(|l| !matches!(l, Line::RadarShow(Some(_))));
         }
         // A server's own rows under its switch, only while that is on.
-        if page_tab == tab::INTERFACE && self.options_page.server_interfaces {
+        let here = state.server_id.as_deref();
+        let on = if here == Some(super::dreamweave::ID) {
+            self.options_page.server_interfaces
+        } else {
+            self.options_page.server_windows.shows(here)
+        };
+        if page_tab == tab::INTERFACE && on {
             let heading = |l: &Line| matches!(l, Line::Heading(t) if *t == SERVER_HEADING);
             if let (Some((_, under)), Some(at)) =
                 (server_options(state), rows.iter().position(heading))
@@ -2069,7 +2089,8 @@ impl Windows {
                         );
                     }
                     Line::Row(row) => {
-                        let at = Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h);
+                        let indent = if nested_row(row) { 32.0 } else { 16.0 } * k;
+                        let at = Rect::new(list.x + indent, y, list.w * 0.5, row_h);
                         self.caption(p, ctx, at, list, row.caption, row.note, None, row.impact);
                         // What the effect needs and lacks, in red at the tooltip's end.
                         if let Some(why) = effect_box(row)
@@ -2885,6 +2906,7 @@ impl Windows {
                     Line::RarityColours
                     | Line::EquipmentSets
                     | Line::DreamWeaveInterface
+                    | Line::ServerInterface(_)
                     | Line::AnnouncePlaces
                     | Line::VendorTerms
                     | Line::MonsterWeaknesses
@@ -2892,6 +2914,12 @@ impl Windows {
                     | Line::LearnedSpell => {
                         let page = &self.options_page;
                         let (caption, note, key, was) = match line {
+                            Line::ServerInterface(show) => (
+                                show.1,
+                                show.2,
+                                show.0,
+                                page.server_windows.shows(state.server_id.as_deref()),
+                            ),
                             Line::RarityColours => (
                                 RARITY_COLOURS_CAPTION,
                                 RARITY_COLOURS_NOTE,
@@ -3072,6 +3100,29 @@ impl Windows {
                                 .push((crate::options::RYNTHSUITE_KEY.into(), on.to_string()));
                         }
                     }
+                    Line::RynthSortBags => {
+                        let refused = state.feature_refusal(super::sort::FEATURE);
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 34.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            RYNTHSORT_BAGS_CAPTION,
+                            Some(RYNTHSORT_BAGS_NOTE),
+                            refused.as_deref(),
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(RYNTHSORT_BAGS_CAPTION, control);
+                        let on = self.options_page.rynthsort_bags;
+                        if refused.is_some() || !self.options_page.rynthsuite {
+                            kit::checkbox_greyed(p, control, on);
+                        } else if let Some(on) = kit::checkbox(p, ctx, control, on) {
+                            out.settings
+                                .push((crate::options::RYNTHSORT_BAGS_KEY.into(), on.to_string()));
+                        }
+                    }
                     Line::ExperimentalWarning => {
                         let dim = TextStyle::new(Family::Body, 13.0, ctx.colours.dim())
                             .edge(ctx.colours.edge());
@@ -3092,19 +3143,27 @@ impl Windows {
         );
         if self.button(p, ctx, defaults, "Defaults", true) {
             for (name, value) in sheet::defaults(PageId::Client) {
-                if sheet::topic_of_preference(name).and_then(tab_of) == Some(page_tab) {
+                if !on_camera_tab(name)
+                    && sheet::topic_of_preference(name).and_then(tab_of) == Some(page_tab)
+                {
                     set_preference(name, PrefValue::from(value), out);
                 }
             }
             if page_tab == tab::INTERFACE {
                 // A server's own options stay as they are while the page does not show them.
-                let shown = server_options(state).is_some();
+                let here = state.server_id.as_deref().filter(|_| state.connected);
+                let dreamweave = here == Some(super::dreamweave::ID);
+                let own = super::servers::about(here).map(|a| a.show.0);
+                let kept = |key: &str| {
+                    (!dreamweave && crate::options::SERVER_KEYS.contains(&key))
+                        || (super::servers::is_switch(key) && own != Some(key))
+                        || (key == crate::ui::awareness::NEARBY_HEALTH_KEY
+                            && here != Some(super::servers::leaftide::ID))
+                };
                 out.settings.extend(
                     crate::options::HorizonOptions::interface_defaults()
                         .into_iter()
-                        .filter(|(k, _)| {
-                            shown || !crate::options::SERVER_KEYS.contains(&k.as_str())
-                        }),
+                        .filter(|(k, _)| !kept(k)),
                 );
             }
         }
@@ -3394,6 +3453,16 @@ impl Windows {
         } else {
             self.options_page.key_group = groups[at];
         }
+        if KEY_GROUPS[self.options_page.key_group] == ITEM_ACTIONS {
+            let beside = Rect::new(
+                picker.right() + 12.0 * k,
+                picker.y,
+                area.right() - picker.right() - 20.0 * k,
+                picker.h,
+            );
+            let note = p.fit(&dim, ITEM_ACTIONS_NOTE, beside.w);
+            p.text_in(&dim, beside, Align::Left, &note);
+        }
         let group = self.options_page.key_group;
         let rows: Vec<_> = view.rows.iter().filter(|r| r.group == group).collect();
         let row_h = 30.0 * k;
@@ -3483,12 +3552,12 @@ impl Windows {
     }
 
     // -----------------------------------------------------------------------------------------
-    // Controls
+    // Camera
     // -----------------------------------------------------------------------------------------
 
     /// The camera: how the movement keys move the character, which way the pointer turns it, its
     /// speeds and limits, and how quickly it comes round behind the character; then the pad.
-    fn controls_options(
+    fn camera_options(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
@@ -3499,39 +3568,131 @@ impl Windows {
         let k = p.scale;
         let label = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
         let row_h = 28.0 * k;
-        // Down to the foot of the pad's last slider, the last row, 20.2 rows down.
-        let content = 8.0 * k + 21.2 * row_h;
+        // Below the note at the top, down to the foot of the pad's last slider, the last row, 21.4
+        // rows down.
+        let first = 8.0 * k + 1.2 * row_h;
+        let content = first + 22.4 * row_h;
         self.mark("list", area);
         let offset = kit::scroll(
             p,
             ctx,
             area,
             content,
-            &mut self.options_page.scroll[tab::CONTROLS],
+            &mut self.options_page.scroll[tab::CAMERA],
         );
         p.list.push_clip(area);
+        let note = Rect::new(
+            area.x + 16.0 * k,
+            area.y - offset + 8.0 * k,
+            area.w - 32.0 * k,
+            row_h,
+        );
+        self.mark(RESET_NOTE, note);
+        let dim = label.colour(ctx.colours.dim());
+        p.text_in(&dim, note, Align::Left, RESET_NOTE);
         let row = |i: f32| {
-            let y = area.y - offset + 8.0 * k + i * row_h;
+            let y = area.y - offset + first + i * row_h;
             (
                 Rect::new(area.x + 16.0 * k, y, area.w * 0.5, row_h),
                 Rect::new(area.x + area.w * 0.55, y + 2.0 * k, area.w * 0.42, 26.0 * k),
             )
         };
+        let heading =
+            TextStyle::new(Family::Heading, 18.4, ctx.colours.heading()).edge(ctx.colours.edge());
+        let value_style =
+            TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
+        let slope = names::CAMERA_ALIGN_TO_SLOPE;
         let orbit = self.options_page.orbit;
+        // A right click on a row sets its option back to its default.
+        let reset = |ctx: &mut Ctx<'_>, (l, c): (Rect, Rect), key: &str, out: &mut Outcome| {
+            if right_clicked(ctx, l, c) {
+                let usual = crate::options::HorizonOptions::camera_defaults;
+                out.settings.extend(usual(orbit.movement, &[key]));
+            }
+        };
         let (l, c) = row(0.0);
-        self.mark("Movement", c);
-        p.text_in(&label, l, Align::Left, "Movement");
-        let schemes = [MovementMode::Camera, MovementMode::Character];
+        self.mark(CONFIGURATION, c);
+        p.text_in(&label, l, Align::Left, CONFIGURATION);
+        // Its default goes with the keys, as a new player's does.
+        let usual = self.options_page.key_layout.movement();
+        if right_clicked(ctx, l, c) && usual != orbit.movement {
+            let word = crate::options::movement_word(usual);
+            out.settings.push(("movement".into(), word.into()));
+        }
+        let schemes = MovementMode::ALL;
         let at = schemes
             .iter()
             .position(|m| *m == orbit.movement)
             .unwrap_or(0);
-        let names = ["Camera-based", "Character-based"];
-        if let Some(i) = self.dropdown(p, ctx, "Movement", c, &names, at) {
+        let names = MOVEMENT_NAMES;
+        if let Some(i) = self.dropdown(p, ctx, CONFIGURATION, c, &names, at) {
             out.settings.push((
                 "movement".into(),
                 crate::options::movement_word(schemes[i]).into(),
             ));
+        }
+        // The rest of the camera's settings, with a button that sets them all to the
+        // configuration's defaults.
+        let (l, c) = row(1.2);
+        self.mark(MOVEMENT_OPTIONS, l);
+        p.text_in(&heading, l, Align::Left, MOVEMENT_OPTIONS);
+        // Wide enough that a pad's step down from it lands on the slider under it.
+        let defaults = Rect::new(c.right() - 140.0 * k, c.y, 140.0 * k, c.h);
+        if self.button(p, ctx, defaults, "Defaults", true) {
+            out.settings
+                .extend(crate::options::HorizonOptions::movement_defaults(
+                    orbit.movement,
+                ));
+            for name in CAMERA_PREFERENCES.into_iter().chain([slope]) {
+                if let Some(v) = preference_default(name) {
+                    set_preference(name, v, out);
+                }
+            }
+        }
+        if ctx.input.hover(&defaults) {
+            self.tip = Some((
+                format!("{} Defaults", names[at]),
+                vec![DEFAULTS_NOTE.to_owned()],
+            ));
+        }
+        // The field of view, and what an ultrawide screen does with it.
+        for (i, name) in CAMERA_PREFERENCES.into_iter().enumerate() {
+            let Some(sheet_row) = sheet::row_of_preference(PageId::Client, name) else {
+                continue;
+            };
+            #[allow(clippy::cast_precision_loss)]
+            let (l, c) = row(3.2 + i as f32);
+            self.mark(sheet_row.caption, c);
+            let (caption, note, impact) = (sheet_row.caption, sheet_row.note, sheet_row.impact);
+            self.caption(p, ctx, l, area, caption, note, None, impact);
+            if right_clicked(ctx, l, c) {
+                if let Some(v) = preference_default(name) {
+                    set_preference(name, v, out);
+                }
+            }
+            match store::inq_value(name) {
+                Some(PrefValue::Float(v)) => {
+                    let (lo, hi) = self.range_of(name);
+                    let track = Rect::new(c.x, c.y, c.w - 64.0 * k, c.h);
+                    let v = kit::track_slider(p, ctx, track, (v - lo) / (hi - lo)).map_or(v, |t| {
+                        let v = lo + t * (hi - lo);
+                        set_preference(name, PrefValue::Float(v), out);
+                        v
+                    });
+                    p.text_in(
+                        &value_style,
+                        Rect::new(track.right() + 8.0 * k, c.y, 56.0 * k, c.h),
+                        Align::Right,
+                        &format!("{v:.0}°"),
+                    );
+                }
+                Some(PrefValue::Bool(on)) => {
+                    if let Some(on) = kit::checkbox(p, ctx, c, on) {
+                        set_preference(name, PrefValue::Bool(on), out);
+                    }
+                }
+                _ => {}
+            }
         }
         for (i, (caption, name, on)) in [
             ("Reverse Horizontal Turning", "reverse-x", orbit.reverse_x),
@@ -3542,31 +3703,31 @@ impl Windows {
                 "first-person",
                 orbit.first_person,
             ),
-            (
-                "Recentre Camera When Moving",
-                "camera-recentre-moving",
-                orbit.recentre_moving,
-            ),
-            (MATCH_TURNING, "camera-match-turning", orbit.match_turning),
-            ("Camera Trails Character", "camera-trails", orbit.trailing),
         ]
         .into_iter()
         .enumerate()
         {
             #[allow(clippy::cast_precision_loss)]
-            let (l, c) = row(1.0 + i as f32);
+            let (l, c) = row(5.2 + i as f32);
             self.mark(caption, c);
             p.text_in(&label, l, Align::Left, caption);
             if let Some(v) = kit::checkbox(p, ctx, c, on) {
                 out.settings.push((name.into(), v.to_string()));
             }
+            reset(ctx, (l, c), name, out);
         }
         // The camera's own speeds and limits, each a slider over its range, its value beside it.
         {
             use pyreal_client_runtime::orbit::limits;
-            let value_style =
-                TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
-            let sliders: [CameraSlider; 6] = [
+            let sliders: [CameraSlider; 7] = [
+                (
+                    "Camera Distance",
+                    crate::options::CAMERA_DISTANCE_KEY,
+                    orbit.distance,
+                    limits::DISTANCE,
+                    |v| format!("{v:.2} m"),
+                    false,
+                ),
                 (
                     "Mouse Turning Speed",
                     "mouse-turn",
@@ -3609,7 +3770,7 @@ impl Windows {
                 ),
                 // The time it takes, as a speed: quicker to the right, at once at the right end.
                 (
-                    "Camera Recentre Speed",
+                    "Camera Recenter Speed",
                     "camera-recentre",
                     orbit.recentre,
                     limits::RECENTRE,
@@ -3627,15 +3788,16 @@ impl Windows {
                 sliders.into_iter().enumerate()
             {
                 #[allow(clippy::cast_precision_loss)]
-                let (l, c) = row(8.0 + i as f32);
+                let (l, c) = row(if i == 0 { 2.2 } else { 8.2 + i as f32 });
                 self.mark(caption, c);
-                // The keys turn it as fast as the character turns: they have no speed to set.
-                if name == "key-turn" && orbit.match_turning {
+                // Classic's keys turn it as fast as the original game's: they have no speed to set.
+                if name == "key-turn" && orbit.classic() {
                     let dim = label.colour(ctx.colours.dim());
                     p.text_in(&dim, l, Align::Left, caption);
-                    p.text_in(&dim, c, Align::Left, "The character's");
+                    p.text_in(&dim, c, Align::Left, "The original game's");
                     continue;
                 }
+                reset(ctx, (l, c), name, out);
                 p.text_in(&label, l, Align::Left, caption);
                 let track = Rect::new(c.x, c.y, c.w - 64.0 * k, c.h);
                 let flip = |t: f32| if quicker_right { 1.0 - t } else { t };
@@ -3653,31 +3815,33 @@ impl Windows {
         }
         // Whether the camera leans with the ground: the profile's own setting, which the other
         // interfaces' cameras follow too.
-        let (l, c) = row(14.0);
+        let (l, c) = row(15.2);
         self.mark(ALIGN_TO_SLOPE, c);
         p.text_in(&label, l, Align::Left, ALIGN_TO_SLOPE);
-        let slope = pyreal_client_contract::options::names::CAMERA_ALIGN_TO_SLOPE;
+        if let Some(v) = preference_default(slope).filter(|_| right_clicked(ctx, l, c)) {
+            set_preference(slope, v, out);
+        }
         if let Some(PrefValue::Bool(on)) = store::inq_value(slope) {
             if let Some(on) = kit::checkbox(p, ctx, c, on) {
                 set_preference(slope, PrefValue::Bool(on), out);
             }
         }
         // The minimap: north up (the arrow showing the character's facing), or turning with them.
-        let (l, c) = row(15.0);
+        let (l, c) = row(16.2);
         self.mark("Lock Minimap North", c);
+        reset(ctx, (l, c), "minimap-rotates", out);
         p.text_in(&label, l, Align::Left, "Lock Minimap North");
         if let Some(v) = kit::checkbox(p, ctx, c, !self.options_page.minimap_rotates) {
             out.settings
                 .push(("minimap-rotates".into(), (!v).to_string()));
         }
         // The pad, under a heading of its own.
-        let heading =
-            TextStyle::new(Family::Heading, 18.4, ctx.colours.heading()).edge(ctx.colours.edge());
-        let (l, _) = row(16.2);
+        let (l, _) = row(17.4);
         p.text_in(&heading, l, Align::Left, "Gamepad (Experimental)");
         let pad = self.options_page.pad;
-        let (l, c) = row(17.2);
+        let (l, c) = row(18.4);
         self.mark("Gamepad Mode", c);
+        reset(ctx, (l, c), "gamepad", out);
         p.text_in(&label, l, Align::Left, "Gamepad Mode");
         if let Some(v) = kit::checkbox(p, ctx, c, pad.enabled) {
             out.settings.push(("gamepad".into(), v.to_string()));
@@ -3691,12 +3855,13 @@ impl Windows {
             p.text_in(&dim, at, Align::Left, NO_PAD);
         }
         {
-            let (l, c) = row(18.2);
+            let (l, c) = row(19.4);
             self.mark("Movement in Gamepad Mode", c);
+            reset(ctx, (l, c), "gamepad-movement", out);
             p.text_in(&label, l, Align::Left, "Movement in Gamepad Mode");
-            let schemes = [MovementMode::Camera, MovementMode::Character];
+            let schemes = MovementMode::ALL;
             let at = schemes.iter().position(|m| *m == pad.movement).unwrap_or(0);
-            let names = ["Camera-based", "Character-based"];
+            let names = MOVEMENT_NAMES;
             if let Some(i) = self.dropdown(p, ctx, "Movement in Gamepad Mode", c, &names, at) {
                 out.settings.push((
                     "gamepad-movement".into(),
@@ -3722,8 +3887,9 @@ impl Windows {
         .enumerate()
         {
             #[allow(clippy::cast_precision_loss)]
-            let (l, c) = row(19.2 + i as f32);
+            let (l, c) = row(20.4 + i as f32);
             self.mark(caption, c);
+            reset(ctx, (l, c), name, out);
             p.text_in(&label, l, Align::Left, caption);
             if let Some(v) = kit::slider(p, ctx, c, value, lo, hi) {
                 out.settings.push((name.into(), format!("{v:.2}")));
@@ -3731,6 +3897,16 @@ impl Windows {
         }
         p.list.pop_clip();
     }
+}
+
+/// A right click on a Camera row's caption or control, taken.
+fn right_clicked(ctx: &mut Ctx<'_>, l: Rect, c: Rect) -> bool {
+    let row = Rect::new(l.x, l.y, c.right() - l.x, l.h);
+    let clicked = ctx.input.pressed[1] && ctx.input.hover(&row);
+    if clicked {
+        ctx.input.pressed[1] = false;
+    }
+    clicked
 }
 
 /// A camera setting's slider: its caption, its settings name, its value, its range, how its
@@ -3803,6 +3979,8 @@ enum Line {
     EquipmentSets,
     /// Whether DreamWeave's own windows and readings are shown.
     DreamWeaveInterface,
+    /// Whether another custom server's window is shown: its switch's key, caption and note.
+    ServerInterface(&'static (&'static str, &'static str, &'static str)),
     /// Whether the chat tells of a notable place joining the map.
     AnnouncePlaces,
     /// Whether the Vendor window shows the vendor's terms.
@@ -3837,6 +4015,8 @@ enum Line {
     DeathRecap,
     /// Whether RynthSuite is on.
     RynthSuite,
+    /// Whether the inventory's broom sorts by RynthSort's rules.
+    RynthSortBags,
     /// Under the Experimental Features heading, that these features are unfinished.
     ExperimentalWarning,
     /// A Maps and Awareness setting.
@@ -3887,14 +4067,13 @@ const RULE_TRY_FIELD: u32 = 0x0C4A_7191;
 /// The id of the Also Highlight text box.
 const ALSO_HIGHLIGHT_FIELD: u32 = 0x0C4A_7180;
 
-/// The game's settings this interface leaves off its pages: what its own HUD, camera, chat,
-/// salvage window and pick-ups do their own way, so the setting would change nothing here. The
-/// channels the world sends are always all of them ([`crate::ui::chat::LISTENING`]): the tabs
-/// choose what shows. Timestamps and bad language are the chat's own settings
+/// The game's settings this interface leaves off its pages: what its own HUD, camera, chat
+/// and pick-ups do their own way, so the setting would change nothing here. The channels the
+/// world sends are always all of them ([`crate::ui::chat::LISTENING`]): the tabs choose what
+/// shows. Timestamps and bad language are the chat's own settings
 /// ([`crate::chat_settings`]).
-const HIDDEN_ROWS: [&str; 22] = [
+const HIDDEN_ROWS: [&str; 21] = [
     "Keep Combat Targets in View",
-    "Salvage Multiple Materials at Once",
     "Use Main Pack as Default for Picking Up Items",
     "Vivid Targeting Indicator",
     "Display Tooltips",
@@ -3922,13 +4101,39 @@ const HIDDEN_ROWS: [&str; 22] = [
 const FULL_SCREEN: &str = "Full Screen";
 
 /// The game camera's heading; this interface has its own camera, with its own settings. The one
-/// setting under it this camera follows, [`ALIGN_TO_SLOPE`], is on the Controls page.
+/// setting under it this camera follows, [`ALIGN_TO_SLOPE`], is on the Camera page.
 const HIDDEN_HEADINGS: [&str; 1] = ["Camera and Mouse"];
 
-/// The caption of the box that has the camera keys turn the camera as fast as the character turns.
-const MATCH_TURNING: &str = "Turn Camera at Character's Speed";
+/// The movement scheme's caption on the Camera page, and the heading of the settings under it.
+pub const CONFIGURATION: &str = "Camera Movement Configuration";
+pub const MOVEMENT_OPTIONS: &str = "Movement Options";
+/// At the top of the Camera page.
+pub const RESET_NOTE: &str =
+    "Right click on the slider settings to reset to their individual default values.";
+/// The profile's settings the Camera page shows under its distance, which the sheet has under the
+/// screen's.
+const CAMERA_PREFERENCES: [&str; 2] = [names::FIELD_OF_VIEW, names::WIDE_SCREEN_VIEW];
 
-/// The caption of the Controls page's box for the profile's Align Camera to Slope, as the game
+/// Whether `preference` is shown on the Camera page and so left off the Graphics one.
+fn on_camera_tab(preference: &str) -> bool {
+    CAMERA_PREFERENCES.contains(&preference)
+}
+
+/// The value a profile setting's reset gives it.
+fn preference_default(name: &str) -> Option<PrefValue> {
+    let row = sheet::row_of_preference(PageId::Client, name)?;
+    row.default_for(name).map(PrefValue::from)
+}
+
+const DEFAULTS_NOTE: &str =
+    "Reset the Movement Options to the defaults for this configuration. Right-click an option to reset only that one.";
+
+/// The movement schemes' names, in [`MovementMode::ALL`]'s order.
+///
+/// [`MovementMode::ALL`]: pyreal_client_runtime::orbit::MovementMode::ALL
+const MOVEMENT_NAMES: [&str; 3] = ["Classic", "Character-based", "Camera-based"];
+
+/// The caption of the Camera page's box for the profile's Align Camera to Slope, as the game
 /// camera's own heading captions it.
 const ALIGN_TO_SLOPE: &str = "Align Camera to Slope";
 
@@ -3941,6 +4146,11 @@ pub(crate) fn hidden_row(row: &Row) -> bool {
     HIDDEN_ROWS.contains(&row.caption)
         || matches!(row.value, Value::Opacity(_))
         || (cfg!(target_os = "macos") && row.caption == FULL_SCREEN)
+}
+
+/// Whether `row` stands indented under the row before it, which it needs on.
+fn nested_row(row: &Row) -> bool {
+    matches!(row.value, Value::Check(performance::DETAILED))
 }
 
 /// Whether a world speaking the November 1999 client's protocol keeps what the row changes: of
@@ -4009,6 +4219,7 @@ enum AwarenessRow {
     ActivityCard,
     EventNotices,
     EventSound,
+    NearbyHealth,
 }
 
 impl AwarenessRow {
@@ -4040,6 +4251,7 @@ impl AwarenessRow {
                 | Self::ActivityCard
                 | Self::EventNotices
                 | Self::EventSound
+                | Self::NearbyHealth
         )
     }
 
@@ -4058,6 +4270,7 @@ impl AwarenessRow {
             Self::ActivityCard => s.activity_card,
             Self::EventNotices => s.event_notices,
             Self::EventSound => s.event_sound,
+            Self::NearbyHealth => s.nearby_health,
             _ => false,
         }
     }
@@ -4075,6 +4288,7 @@ impl AwarenessRow {
             Self::ActivityCard => "Show Activity Card",
             Self::EventNotices => "Show World Event Notices",
             Self::EventSound => "Play a Sound for World Events",
+            Self::NearbyHealth => "Show Health of Nearby Creatures",
         }
     }
 
@@ -4082,7 +4296,7 @@ impl AwarenessRow {
         match self {
             Self::RadarRings => "Draws faint rings on the radar at these distances, each with its distance beside it.",
             Self::RadarMarkers => "How the markers on the radar are stylized.",
-            Self::MiniMap => "Draws the land under the radar's markers as it looks from above, with buildings and trees, and lets the radar zoom out to four times its reach.",
+            Self::MiniMap => "Draws the map under the radar's markers, with its roads, rivers and buildings, and lets the radar zoom out to sixteen times its reach.",
             Self::HealthBars => "Shows a health bar under the names of creatures. Target and Attackers covers your target, all the monsters near you and players who hit you. All Nearby adds pets, and other players on Empyrean worlds. DreamWeave and Empyrean worlds send the health of all the creatures near you. Most other worlds send your selection's alone, so other creatures there show their name and level.",
             Self::BarDebuffs => "Show your debuffs and their remaining durations above the creature's name and below the target bar. Requires Health Bars.",
             Self::QuestMarkers => "Mark nearby quest givers with a gold ! for available quests, a silver ? for active quests and a check mark for quests ready to turn in.",
@@ -4091,6 +4305,7 @@ impl AwarenessRow {
             Self::ActivityCard => "Shows a card under the radar with where your Thread or a World Event stands: monsters killed, the boss, entries left on your gem, the time left and the reward to claim. Your kill tasks in progress are listed on it too.",
             Self::EventNotices => "Shows a notice when a World Event is announced, with its town on the Activity card as a link that sets your waypoint. The daily World Event is counted down to in its last 30 minutes.",
             Self::EventSound => "Plays the chat alert chime when a World Event is announced. It needs Show World Event Notices on, and Enable Chat Alerts on under Sound.",
+            Self::NearbyHealth => "Asks the server for the health of the 20 creatures nearest you, and shows it in the bars under their names. It needs Health Bars on.",
         }
     }
 
@@ -4100,6 +4315,7 @@ impl AwarenessRow {
             Self::ActivityCard => a::ACTIVITY_CARD_KEY,
             Self::EventNotices => a::EVENT_NOTICES_KEY,
             Self::EventSound => a::EVENT_SOUND_KEY,
+            Self::NearbyHealth => a::NEARBY_HEALTH_KEY,
             _ => a::KEYS[self as usize],
         }
     }
@@ -4114,7 +4330,8 @@ impl AwarenessRow {
             | Self::BarDebuffs
             | Self::QuestMarkers
             | Self::AllDebuffs
-            | Self::OwnBars => a::PLATES_FEATURE,
+            | Self::OwnBars
+            | Self::NearbyHealth => a::PLATES_FEATURE,
             Self::ActivityCard | Self::EventNotices | Self::EventSound => {
                 crate::ui::activity::FEATURE
             }
@@ -4150,7 +4367,8 @@ impl AwarenessRow {
             | Self::OwnBars
             | Self::ActivityCard
             | Self::EventNotices
-            | Self::EventSound => (Vec::new(), 0),
+            | Self::EventSound
+            | Self::NearbyHealth => (Vec::new(), 0),
         }
     }
 
@@ -4171,7 +4389,8 @@ impl AwarenessRow {
             | Self::OwnBars
             | Self::ActivityCard
             | Self::EventNotices
-            | Self::EventSound => "",
+            | Self::EventSound
+            | Self::NearbyHealth => "",
         }
     }
 }
@@ -4196,6 +4415,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
         let rows: Vec<_> = rows
             .into_iter()
             .filter(|r| r.needs.met(state.era.as_ref()) && !hidden_row(r))
+            .filter(|r| !r.preference().is_some_and(on_camera_tab))
             .filter(|r| !state.wire_1999 || row_on_1999_wire(r))
             .filter(|r| !effect_left_out(r, state))
             .collect();
@@ -4318,6 +4538,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
         out.extend(experimental_lines(EXPERIMENTAL_ROWS).map(|l| (tab::INTERFACE, l)));
         out.push((tab::INTERFACE, Line::Heading(BUILT_IN_HEADING)));
         out.push((tab::INTERFACE, Line::RynthSuite));
+        out.push((tab::INTERFACE, Line::RynthSortBags));
     }
     out
 }
@@ -4336,7 +4557,14 @@ fn server_options(state: &GameState) -> Option<(Line, &'static [AwarenessRow])> 
                 AwarenessRow::EventSound,
             ],
         )),
-        _ => None,
+        id => {
+            let rows: &[AwarenessRow] = if id == super::servers::leaftide::ID {
+                &[AwarenessRow::NearbyHealth]
+            } else {
+                &[]
+            };
+            super::servers::about(Some(id)).map(|a| (Line::ServerInterface(&a.show), rows))
+        }
     }
 }
 
@@ -4485,10 +4713,11 @@ mod hidden_tests {
         assert!(!lines.iter().any(|l| matches!(l, Line::Heading("Windows"))));
         let n = lines.len();
         assert!(
-            matches!(lines[n - 2], Line::Heading("Built-In Integrations")),
+            matches!(lines[n - 3], Line::Heading("Built-In Integrations")),
             "{lines:?}"
         );
-        assert!(matches!(lines[n - 1], Line::RynthSuite), "{lines:?}");
+        assert!(matches!(lines[n - 2], Line::RynthSuite), "{lines:?}");
+        assert!(matches!(lines[n - 1], Line::RynthSortBags), "{lines:?}");
         assert_eq!(RYNTHSUITE_CAPTION, "Enable RynthSuite");
     }
 
@@ -4550,17 +4779,18 @@ mod hidden_tests {
         );
     }
 
-    /// Every behaviour row left on the Character page is hidden, so its heading is gone from the
-    /// Character tab.
+    /// The salvage setting is the one behaviour row the Character tab shows.
     #[test]
-    fn the_character_tab_shows_no_behaviour_row() {
+    fn the_character_tab_shows_the_salvage_row_alone_of_the_behaviour_rows() {
         let behaviour = sheet::page(PageId::Character)
             .headings
             .iter()
             .find(|h| h.text.token == Some("ID_CharacterOption_UIBehavior_Section"))
             .unwrap();
         for r in behaviour.rows {
-            assert!(hidden_row(r), "{}", r.caption);
+            let salvage = r.value
+                == Value::Option(pyreal_client_contract::view::PlayerOption::SalvageMultiple);
+            assert_eq!(hidden_row(r), !salvage, "{}", r.caption);
         }
     }
 
@@ -4585,7 +4815,7 @@ mod hidden_tests {
                 "{title}"
             );
         }
-        // The one camera setting brought onto the Controls page keeps the sheet's caption.
+        // The one camera setting brought onto the Camera page keeps the sheet's caption.
         let slope = pyreal_client_contract::options::names::CAMERA_ALIGN_TO_SLOPE;
         assert!(sheet::rows_for(PageId::Client)
             .any(|r| r.value == Value::Check(slope) && r.caption == ALIGN_TO_SLOPE));

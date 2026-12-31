@@ -141,6 +141,45 @@ fn the_horizon_interface_reads_the_client_s_version_the_host_names() {
     let _ = std::fs::remove_dir_all(&state);
 }
 
+/// The Shadow of the Seventh Mule used in play: the server says the character holds eight packs
+/// (property 7), and the Inventory window's state has the eighth place at once.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_horizon_interface_has_the_eighth_pack_place_as_soon_as_the_server_gives_it() {
+    use pyreal_client_model::qualities::{StatKey, StatType, StatValue};
+    use pyreal_primitives::ObjectId;
+    let me = ObjectId(0x5000_0001);
+    let state = std::env::temp_dir().join(format!("pyreal-horizon-packs-{}", std::process::id()));
+    let mut c = Client::before_the_world(&state);
+    let mut player = pyreal_client_model::Weenie::new(me);
+    player.pwd.items_capacity = Some(102);
+    player.pwd.containers_capacity = Some(7);
+    player.valid = true;
+    let world = &mut c.app.objects.world;
+    world.tables.weenies.insert(me, player);
+    world.player = Some(me);
+    c.app.host_state.in_world = true;
+    let shown = |c: &mut Client| {
+        let read = pyreal_horizon::state::snapshot(&c.app.ui_context(), Vec::new());
+        (read.pack_capacity, read.side_pack_places)
+    };
+    assert_eq!(shown(&mut c), (Some(102), Some(7)));
+    assert!(c.app.objects.world.apply_stat_update(
+        me,
+        StatKey::new(StatType::Int, 7),
+        StatValue::Int(8),
+        1,
+        &mut pyreal_client_model::RecordingSink::default(),
+    ));
+    assert_eq!(
+        shown(&mut c),
+        (Some(102), Some(8)),
+        "the main pack is as it was"
+    );
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
 fn a_line_the_horizon_interface_sends_reaches_the_game_and_its_answer_reaches_the_chat() {
@@ -505,6 +544,7 @@ fn a_keep_item_the_horizon_interface_drops_on_the_world_is_picked_on_yes_where_i
             title: "Keep",
             text: "Ivory Long Sword is marked Keep. Do you still want to give or drop it?".into(),
             at: (412.0, 233.0),
+            key: None,
         });
     horizon.frame_input.mouse = (600.0, 400.0);
     c.frame();
@@ -2040,7 +2080,7 @@ fn in_the_horizon_interface_s_and_a_back_up_and_step_left_through_a_cast_in_eith
     let state = std::env::temp_dir().join(format!("pyreal-horizon-slide-{}", std::process::id()));
     let mut c = Client::new(&state);
     c.frame();
-    for movement in [MovementMode::Camera, MovementMode::Character] {
+    for movement in MovementMode::ALL {
         c.shell
             .horizon
             .ui
@@ -2174,7 +2214,7 @@ impl Client {
 fn the_horizon_stick_and_mouse_run_are_the_players_own_movement_to_a_frame_hook() {
     use crate::platform::keys::MouseButton;
     use pyreal_client_runtime::orbit::MovementMode;
-    for movement in [MovementMode::Camera, MovementMode::Character] {
+    for movement in MovementMode::ALL {
         let state = std::env::temp_dir().join(format!(
             "pyreal-horizon-watch-{movement:?}-{}",
             std::process::id()
@@ -2240,7 +2280,7 @@ fn the_horizon_stick_and_mouse_run_are_the_players_own_movement_to_a_frame_hook(
 fn a_journeys_steering_under_horizon_is_the_games_own_movement() {
     use pyreal_client_contract::actions::{movement as a, Action};
     use pyreal_client_runtime::orbit::MovementMode;
-    for movement in [MovementMode::Camera, MovementMode::Character] {
+    for movement in MovementMode::ALL {
         let state = std::env::temp_dir().join(format!(
             "pyreal-horizon-steer2-{movement:?}-{}",
             std::process::id()
@@ -2452,6 +2492,104 @@ fn using_a_layout_s_defaults_sets_every_key_to_that_layout_s() {
     let _ = std::fs::remove_dir_all(&state);
 }
 
+/// A key the player changes on the key page while the key map cannot be written works for this
+/// run, and the chat says once that it cannot be saved, naming the key map: again only when the
+/// file has been written since. A file that is not read-only but cannot be written is told too.
+/// Behaviour: keymap.storage.a-key-map-that-cannot-be-written-is-told-once-by-its-name
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_key_that_cannot_be_saved_is_told_once_by_the_name_of_its_key_map() {
+    use pyreal_horizon::ui::game::KeyRequest;
+    let state = std::env::temp_dir().join(format!("pyreal-unsaved-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&state).expect("the settings folder");
+    let mut c = Client::new(&state);
+    let path = state.join(crate::input::horizon_scheme::HORIZON_KEYMAP_FILE);
+    let action =
+        pyreal_client_contract::actions::names::action_for_enum_name("UseQuickSlot_1").unwrap();
+    let map = pyreal_input::presentation::rows_of(action)
+        .next()
+        .expect("a row")
+        .map;
+    let mut told: Vec<String> = Vec::new();
+    let mut change = |c: &mut Client, request| {
+        c.shell
+            .horizon
+            .ui
+            .as_mut()
+            .unwrap()
+            .key_requests
+            .push(request);
+        for _ in 0..3 {
+            c.frame();
+            let said = c.app.objects.world.scroll.pending();
+            told.extend(
+                said.iter()
+                    .map(|l| l.body.clone())
+                    .filter(|b| b.starts_with("Your keys can't be saved")),
+            );
+        }
+        told.dedup();
+        std::mem::take(&mut told)
+    };
+    let clear = || KeyRequest::Clear {
+        map: map.0,
+        action: action.0,
+        slot: 0,
+    };
+    let name = crate::input::horizon_scheme::HORIZON_KEYMAP_FILE;
+    let read_only = format!("Your keys can't be saved: the key map {name} is read-only.");
+    let set_read_only = |on: bool| {
+        let mut flags = std::fs::metadata(&path).expect("its flags").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        flags.set_readonly(on);
+        std::fs::set_permissions(&path, flags).expect("its flags set");
+    };
+
+    assert!(
+        change(&mut c, KeyRequest::RestoreDefaults).is_empty(),
+        "the key map was saved"
+    );
+    let saved = std::fs::read(&path).expect("the key map");
+
+    set_read_only(true);
+    let keys = |c: &Client| {
+        let input = c.shell.shared.input.as_ref().expect("the input");
+        input.keys_for_action(action, map).len()
+    };
+    let before = keys(&c);
+    let first = change(&mut c, clear());
+    assert_eq!(keys(&c), before - 1, "the change works for this run");
+    let mut more = change(&mut c, KeyRequest::RestoreDefaults);
+    more.extend(change(&mut c, clear()));
+    let left = std::fs::read(&path).expect("the key map");
+    set_read_only(false);
+    assert_eq!(first, [read_only.as_str()]);
+    assert!(more.is_empty(), "once, not for every key: {more:?}");
+    assert_eq!(left, saved, "the file is as it was");
+
+    let written = change(&mut c, KeyRequest::RestoreDefaults);
+    assert!(written.is_empty(), "nothing to say of a key that was saved");
+    set_read_only(true);
+    let again = change(&mut c, clear());
+    set_read_only(false);
+    assert_eq!(
+        again,
+        [read_only.as_str()],
+        "told again when it fails again"
+    );
+
+    change(&mut c, KeyRequest::RestoreDefaults);
+    std::fs::remove_dir_all(&state).expect("the settings folder goes");
+    assert_eq!(
+        change(&mut c, clear()),
+        [format!(
+            "Your keys can't be saved: the key map {name} can't be written."
+        )]
+    );
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
 /// Keypad Enter opens the map view in both layouts, and for a player whose key map was saved before
 /// it did.
 #[test]
@@ -2460,14 +2598,18 @@ fn keypad_enter_is_the_map_view_in_both_layouts_and_over_an_older_saved_key_map(
     use pyreal_horizon::options::{HorizonOptions, KeyLayout};
     for layout in [KeyLayout::Modern, KeyLayout::Classic] {
         let state = std::env::temp_dir().join(format!("pyreal-map-key-{}", std::process::id()));
+        // The layout is in the settings file, as a change of layout puts its own keys back.
         std::fs::create_dir_all(&state).unwrap();
-        let start = || {
-            let options = HorizonOptions {
-                key_layout: Some(layout),
-                ..HorizonOptions::default()
-            };
-            Client::with(&state, options)
+        let options = HorizonOptions {
+            key_layout: Some(layout),
+            ..HorizonOptions::default()
         };
+        std::fs::write(
+            state.join(pyreal_horizon::options::FILE_NAME),
+            options.to_text(),
+        )
+        .unwrap();
+        let start = || Client::with(&state, options.clone());
         let mut c = start();
         assert!(key_does(&c, 0x9C, "CameraViewMapMode"), "{layout:?}");
         assert!(key_does(&c, 0x52, "CameraViewDefault"), "{layout:?}");
@@ -2487,6 +2629,79 @@ fn keypad_enter_is_the_map_view_in_both_layouts_and_over_an_older_saved_key_map(
         c.finish();
         let _ = std::fs::remove_dir_all(&state);
     }
+}
+
+/// A player who gave keypad Enter something of their own keeps it there, and off the map view.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_player_s_own_keypad_enter_is_not_taken_by_the_map_view() {
+    use pyreal_horizon::options::{HorizonOptions, KeyLayout};
+    let named = |n| pyreal_client_contract::actions::names::action_for_enum_name(n).expect(n);
+    for layout in [KeyLayout::Modern, KeyLayout::Classic] {
+        let state = std::env::temp_dir().join(format!("pyreal-map-own-{}", std::process::id()));
+        // The layout is in the settings file, as a change of layout puts its own keys back.
+        std::fs::create_dir_all(&state).unwrap();
+        let options = HorizonOptions {
+            key_layout: Some(layout),
+            ..HorizonOptions::default()
+        };
+        std::fs::write(
+            state.join(pyreal_horizon::options::FILE_NAME),
+            options.to_text(),
+        )
+        .unwrap();
+        let start = || Client::with(&state, options.clone());
+        let mut c = start();
+        let input = c.shell.shared.input.as_mut().expect("input");
+        assert!(input.save_horizon_keymap().unwrap());
+        c.finish();
+        let file = state.join(crate::input::horizon_scheme::HORIZON_KEYMAP_FILE);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let mut saved = pyreal_input::keymap::MasterInputMap::from_keymap_text(&text).unwrap();
+        let key = pyreal_input::scheme::keyboard_key(&saved, 0x9C, 0).expect("a key");
+        for section in &mut saved.sections {
+            section.unbind_by_key(&key);
+        }
+        let home = pyreal_input::presentation::rows_of(named("USE"))
+            .next()
+            .expect("a row")
+            .input_map();
+        saved.create_input_map(home).add_mapping(key, named("USE"));
+        std::fs::write(&file, saved.to_keymap_text()).unwrap();
+        let c = start();
+        assert!(key_does(&c, 0x9C, "USE"), "{layout:?}");
+        assert!(!key_does(&c, 0x9C, "CameraViewMapMode"), "{layout:?}");
+        c.finish();
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+/// Keypad Enter sends the chat line as Enter does, without opening the map view.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn keypad_enter_sends_a_chat_line_and_opens_the_map_view_only_with_the_line_shut() {
+    let state = std::env::temp_dir().join(format!("pyreal-map-chat-{}", std::process::id()));
+    let mut c = Client::new(&state);
+    for _ in 0..2 {
+        c.frame();
+    }
+    // The actions a press of `scan` sends on to the game.
+    let sent = |c: &mut Client, scan| {
+        let before = c.app.actions.stats().submitted;
+        tap(c, 0x0D, scan, None);
+        c.app.actions.stats().submitted - before
+    };
+    for scan in [0x1C, 0x9C] {
+        tap(&mut c, 0x0D, 0x1C, None);
+        tap(&mut c, 0x48, 0x23, Some("h"));
+        assert_eq!(chat_line(&c), (true, true));
+        assert_eq!(sent(&mut c, scan), 0, "{scan:#x} only sends the line");
+        assert_eq!(chat_line(&c), (false, false), "{scan:#x} sends it");
+    }
+    assert!(sent(&mut c, 0x9C) > 0, "with the line shut it goes on");
+    assert_eq!(chat_line(&c), (false, false), "and opens no line");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
@@ -2619,6 +2834,257 @@ fn with_inverted_camera_keys_the_modern_arrows_and_the_classic_keypad_turn_the_o
     assert_eq!(does(0x48), ["CameraRotateDown"], "keypad 8");
     assert_eq!(does(0x50), ["CameraRotateUp"], "keypad 2");
     c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// Press or let go of the key at `scan`.
+fn hold(c: &mut Client, scan: u16, pressed: bool) {
+    c.shell.queue_window_event(HostEvent::KeyboardInput {
+        key: pyreal_input::keys::Key::new(0, scan),
+        pressed,
+        text: None,
+    });
+    c.frame();
+}
+
+/// The ways the look keys turn and tilt the view while `scan` is held: left, right, up, down.
+fn looks_while_held(c: &mut Client, scan: u16) -> [bool; 4] {
+    let looks = |c: &Client| {
+        let i = c.app.input;
+        [i.look_left, i.look_right, i.look_up, i.look_down]
+    };
+    hold(c, scan, true);
+    let held = looks(c);
+    hold(c, scan, false);
+    assert_eq!(looks(c), [false; 4], "{scan:#x} let go");
+    held
+}
+
+/// The original game's 4 moved the camera left, so the view turned right, and its 8 raised it, so
+/// the view tilted down ([`crate::input::horizon_scheme::moves_the_camera`]).
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_classic_keypad_moves_the_camera_as_the_original_game_did_under_each_movement() {
+    use pyreal_client_runtime::orbit::MovementMode;
+    use pyreal_horizon::options::{HorizonOptions, KeyLayout};
+    const LEFT: [bool; 4] = [true, false, false, false];
+    const RIGHT: [bool; 4] = [false, true, false, false];
+    const UP: [bool; 4] = [false, false, true, false];
+    const DOWN: [bool; 4] = [false, false, false, true];
+    let state = std::env::temp_dir().join(format!("pyreal-keypad-ways-{}", std::process::id()));
+    let start = |layout, movement, inverted| {
+        let mut options = HorizonOptions {
+            key_layout: Some(layout),
+            inverted_camera_keys: inverted,
+            ..HorizonOptions::default()
+        };
+        options.orbit.movement = movement;
+        Client::with(&state, options)
+    };
+    let keypad = [0x4B, 0x4D, 0x48, 0x50];
+    for movement in MovementMode::ALL {
+        for (inverted, ways) in [
+            (false, [RIGHT, LEFT, DOWN, UP]),
+            (true, [LEFT, RIGHT, UP, DOWN]),
+        ] {
+            let mut c = start(KeyLayout::Classic, movement, inverted);
+            for (scan, way) in keypad.into_iter().zip(ways) {
+                assert_eq!(
+                    looks_while_held(&mut c, scan),
+                    way,
+                    "{scan:#x} under {movement:?}, inverted {inverted}"
+                );
+            }
+            c.finish();
+            let _ = std::fs::remove_dir_all(&state);
+        }
+    }
+    // With keypad / held the arrows are the same camera keys and the pointer turns the camera; let
+    // go, the arrows are the movement's again.
+    let mut c = start(KeyLayout::Classic, MovementMode::Classic, false);
+    for key in [0xB5, 0x3C] {
+        hold(&mut c, key, true);
+        assert!(c.app.mouse_look, "{key:#x}");
+        assert_eq!(looks_while_held(&mut c, 0xCB), RIGHT, "and the left arrow");
+        assert_eq!(looks_while_held(&mut c, 0xC8), DOWN, "and the up arrow");
+        // A button let go meanwhile leaves the key holding the camera.
+        c.app.ui_context().orbit_button(true, true);
+        c.app.ui_context().orbit_button(true, false);
+        assert!(c.app.mouse_look, "{key:#x}");
+        hold(&mut c, key, false);
+        assert!(!c.app.mouse_look, "{key:#x}");
+        assert_eq!(looks_while_held(&mut c, 0xCB), [false; 4], "an arrow alone");
+    }
+    // A key held as the layout changes is let go.
+    hold(&mut c, 0x4B, true);
+    assert!(c.app.input.look_right);
+    let options = &mut c.shell.horizon.ui.as_mut().expect("up").ui.options;
+    options.key_layout = Some(KeyLayout::Modern);
+    c.frame();
+    c.frame();
+    assert!(!c.app.input.look_right && !c.app.input.look_left);
+    // Modern's arrows turn the view the way they point.
+    assert_eq!(looks_while_held(&mut c, 0xCB), LEFT, "Modern's left arrow");
+    assert_eq!(looks_while_held(&mut c, 0xC8), UP, "Modern's up arrow");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// Classic's number pad has the original game's keys, and so has F2, the alternate camera's other.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_classic_number_pad_has_the_original_game_s_keys() {
+    let state = std::env::temp_dir().join(format!("pyreal-keypad-names-{}", std::process::id()));
+    let c = Client::with(
+        &state,
+        pyreal_horizon::options::HorizonOptions {
+            key_layout: Some(pyreal_horizon::options::KeyLayout::Classic),
+            ..pyreal_horizon::options::HorizonOptions::default()
+        },
+    );
+    let input = c.shell.shared.input.as_ref().expect("input");
+    let live = &input.manager.keymap;
+    let maps = input.manager.shipped_maps.as_ref().expect("shipped");
+    for (scan, original) in [
+        (0x52, "CameraViewDefault"),
+        (0x4F, ""),
+        (0x50, "CameraRotateDown"),
+        (0x51, ""),
+        (0x4B, "CameraRotateLeft"),
+        (0x4C, "CameraViewLookDown"),
+        (0x4D, "CameraRotateRight"),
+        (0x47, ""),
+        (0x48, "CameraRotateUp"),
+        (0x49, ""),
+        (0x53, "CameraViewFirstPerson"),
+        (0x9C, "CameraViewMapMode"),
+        (0x4E, "CameraMoveAway"),
+        (0x4A, "CameraMoveToward"),
+        (0x37, "CaptureScreenshot"),
+        (0xB5, "CameraActivateAlternateMode"),
+        (0x3C, "CameraActivateAlternateMode"),
+        (0x45, ""),
+    ] {
+        let named = if original.is_empty() {
+            vec![]
+        } else {
+            vec![original]
+        };
+        let mut shipped = bindings_of(&maps.0, live, scan, 0);
+        shipped.extend(bindings_of(&maps.1, live, scan, 0));
+        assert_eq!(shipped, named, "{scan:#x} in the original game");
+        assert_eq!(bindings_of(live, live, scan, 0), named, "{scan:#x}");
+    }
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A Classic key map saved before the interface had the floor view and the alternate camera takes
+/// their keys, but not one the player has given something else.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn an_older_classic_key_map_takes_the_floor_view_and_the_alternate_camera_and_keeps_its_own_keys() {
+    use crate::input::horizon_scheme::HORIZON_KEYMAP_FILE;
+    let state = std::env::temp_dir().join(format!("pyreal-keypad-older-{}", std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join(pyreal_horizon::options::FILE_NAME),
+        "key-layout=classic\n",
+    )
+    .unwrap();
+    let mut c = classic(&state);
+    let input = c.shell.shared.input.as_mut().expect("input");
+    assert!(input.save_horizon_keymap().unwrap());
+    c.finish();
+    // As an earlier Pyreal saved it, with jump on keypad 5.
+    let file = state.join(HORIZON_KEYMAP_FILE);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut saved = pyreal_input::keymap::MasterInputMap::from_keymap_text(&text).unwrap();
+    let named = |n| pyreal_client_contract::actions::names::action_for_enum_name(n).expect(n);
+    let (floor, alternate) = (
+        named("CameraViewLookDown"),
+        named("CameraActivateAlternateMode"),
+    );
+    for section in &mut saved.sections {
+        let arrows = section.input_map_id == pyreal_input::ALTERNATE_CAMERA_MAP;
+        section.retain(|_, a| !arrows && a != floor && a != alternate);
+    }
+    let five = pyreal_input::scheme::keyboard_key(&saved, 0x4C, 0).unwrap();
+    let home = pyreal_input::presentation::rows_of(named("MovementJump"))
+        .next()
+        .unwrap()
+        .input_map();
+    saved
+        .create_input_map(home)
+        .add_mapping(five, named("MovementJump"));
+    std::fs::write(&file, saved.to_keymap_text()).unwrap();
+    let mut c = classic(&state);
+    assert!(key_does(&c, 0xB5, "CameraActivateAlternateMode"));
+    assert!(!key_does(&c, 0x4C, "CameraViewLookDown"));
+    let input = c.shell.shared.input.as_ref().expect("input");
+    assert!(jumps_on(input, &five));
+    hold(&mut c, 0xB5, true);
+    assert_eq!(
+        looks_while_held(&mut c, 0xCB),
+        [false, true, false, false],
+        "/ and the left arrow"
+    );
+    hold(&mut c, 0xB5, false);
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A Classic player who had turned Inverted Camera Keys on for the original game's directions keeps
+/// them with it off, whether or not the settings are saved, and a key of their own stays theirs.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn an_inverted_classic_player_keeps_the_original_s_directions_and_their_own_keys() {
+    use pyreal_horizon::options::{HorizonOptions, KeyLayout};
+    let state = std::env::temp_dir().join(format!("pyreal-keypad-keep-{}", std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();
+    let options = |inverted, earlier| HorizonOptions {
+        key_layout: Some(KeyLayout::Classic),
+        inverted_camera_keys: inverted,
+        earlier_classic_inversion: earlier,
+        ..HorizonOptions::default()
+    };
+    // Their settings are in the file, as a change of layout puts its own keys back.
+    std::fs::write(
+        state.join(pyreal_horizon::options::FILE_NAME),
+        options(true, false).to_text(),
+    )
+    .unwrap();
+    // Their saved map: the inverted keypad, with jump on its 2.
+    let mut c = Client::with(&state, options(true, false));
+    let input = c.shell.shared.input.as_mut().expect("input");
+    let jump =
+        pyreal_client_contract::actions::names::action_for_enum_name("MovementJump").unwrap();
+    let map = pyreal_input::presentation::rows_of(jump)
+        .next()
+        .unwrap()
+        .input_map();
+    let two = pyreal_input::scheme::keyboard_key(&input.manager.keymap, 0x50, 0).unwrap();
+    assert!(input.set_binding(map, jump, None, two));
+    assert!(key_does(&c, 0x4B, "CameraRotateRight"));
+    let input = c.shell.shared.input.as_mut().expect("input");
+    assert!(input.save_horizon_keymap().unwrap());
+    c.finish();
+    for start in 0..2 {
+        let mut c = Client::with(&state, options(true, true));
+        let ui = &c.shell.horizon.ui.as_ref().expect("up").ui;
+        assert!(!ui.options.inverted_camera_keys, "start {start}");
+        assert!(key_does(&c, 0x4B, "CameraRotateLeft"), "start {start}");
+        assert_eq!(
+            looks_while_held(&mut c, 0x4B),
+            [false, true, false, false],
+            "start {start}"
+        );
+        assert!(jumps_on(
+            c.shell.shared.input.as_ref().expect("input"),
+            &two
+        ));
+        c.finish();
+    }
     let _ = std::fs::remove_dir_all(&state);
 }
 

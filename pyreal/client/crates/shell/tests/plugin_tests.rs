@@ -675,7 +675,7 @@ impl Client {
 fn a_run_key_held_for_twenty_seconds_keeps_automation_waiting_until_three_seconds_after_it_is_let_go(
 ) {
     use pyreal_client_runtime::orbit::MovementMode;
-    for movement in [MovementMode::Camera, MovementMode::Character] {
+    for movement in MovementMode::ALL {
         let mut c = Client::automating(&format!("held-{movement:?}"));
         c.shell
             .horizon

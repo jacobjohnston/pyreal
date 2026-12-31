@@ -330,7 +330,7 @@ fn block_of_cell(id: pyreal_primitives::CellId) -> (i32, i32) {
 /// degrees east of north to forty-seven and a half west of it, half a degree a step, never moving.
 /// Behind it the camera swings from the block to the south into the body's own block:
 ///
-/// * `orbit`: the Horizon interface's camera at its own distance, at the spot the turn was seen at
+/// * `orbit`: the Horizon interface's camera, 6 m off, at the spot the turn was seen at
 ///   (`0xA9B40019`, 5.6 m from the line).
 /// * `game`: the classic and modern interfaces' camera, which stands closer, 2.2 m from the line.
 ///
@@ -349,6 +349,7 @@ fn turning_on_the_spot_leaves_the_window_where_the_player_stands() {
         if orbit {
             let c = scene.ws_mut().character.as_mut().expect("a body");
             c.camera.orbit_active = true;
+            c.camera.orbit.distance = 6.0;
             c.camera.place_orbit_anew();
         }
         place(&mut scene, home, 86.600_27, y, (-4.023f32).to_radians());

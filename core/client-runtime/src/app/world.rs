@@ -360,6 +360,7 @@ impl<S: Shell> App<S> {
         self.orbit_keys = crate::orbit::MovementKeys::default();
         self.orbit_pending.clear();
         self.orbit_look = (0.0, 0.0);
+        self.look_key = false;
         self.mouse_look_button(false);
         self.last_viewer_block = None;
         self.last_viewer_cell = None;

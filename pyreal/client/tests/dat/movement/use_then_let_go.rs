@@ -39,10 +39,7 @@ fn attach_endpoint(app: &mut App) {
 fn far_item(camera: Option<MovementMode>) -> (App, ObjectId, Position) {
     let (mut app, item, at) = player_steered_with_item(15.0);
     app.ui_context()
-        .set_orbit_camera(camera.map(|movement| OrbitSettings {
-            movement,
-            ..OrbitSettings::default()
-        }));
+        .set_orbit_camera(camera.map(OrbitSettings::defaults));
     attach_endpoint(&mut app);
     (app, item, at)
 }
@@ -101,7 +98,7 @@ fn a_movement_key_let_go_during_the_servers_walk_leaves_the_walk_going() {
 /// use, and letting it go ends the run.
 #[test]
 fn a_double_click_with_the_right_button_held_leaves_the_walk_going() {
-    for movement in [MovementMode::Camera, MovementMode::Character] {
+    for movement in MovementMode::ALL {
         let (mut app, item, at) = far_item(Some(movement));
         app.ui_context().orbit_button(true, true);
         frames(&mut app, 10);

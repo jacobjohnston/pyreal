@@ -95,7 +95,7 @@ impl SimWorld {
     /// The swept camera's step, which follows the simulation step in `App::frame`.
     pub fn update_viewer(&mut self, input: CameraInput, now: LocalTime, dt: f64) {
         let mut scene = self.scene_mut();
-        pyreal_client_runtime::camera::update_viewer(&mut *scene, input, now, dt);
+        pyreal_client_runtime::camera::update_viewer(&mut *scene, (1920, 1080), input, now, dt);
     }
 
     /// Build the blocks the window has queued.

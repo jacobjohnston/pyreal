@@ -18,6 +18,7 @@ use pyreal_client_contract::requests::Outbox;
 use pyreal_client_contract::view::GameView;
 use pyreal_client_contract::UiRequest;
 use pyreal_client_runtime::interaction::UiMouseEvent;
+use pyreal_client_runtime::perf_parts::{self, Part};
 use pyreal_client_runtime::present::Presentation as _;
 use pyreal_client_runtime::shell::{Shell, UiNotices};
 use pyreal_input::host::HostEvent;
@@ -43,7 +44,9 @@ const RETAIL_PAGES: &[(&str, crate::ui::panels::WindowId)] = &[
 ];
 
 mod pad_mode;
+#[cfg(feature = "tablet")]
 mod touch_mode;
+#[cfg(feature = "tablet")]
 pub use touch_mode::{REACH as THUMB_REACH, STICK_SIDE};
 mod popouts;
 pub use popouts::SCRIPT_PANES;
@@ -283,6 +286,8 @@ pub struct HorizonFrontEnd {
     pub origins: std::collections::BTreeMap<ObjectId, (i32, i32)>,
     /// Where the point over each object's body that its name stands on is on screen.
     pub tops: crate::state::Tops,
+    /// The rings the radar draws, metres out ([`Self::radar_rings`]).
+    radar_rings: &'static [f32],
     /// The objects the shell is asked to project for the next frame.
     pub wanted_projections: Vec<ObjectId>,
     /// The objects the last world draw could see, as the shell reports them: `None` before a
@@ -290,6 +295,8 @@ pub struct HorizonFrontEnd {
     pub in_sight: Option<std::collections::BTreeSet<ObjectId>>,
     /// The interface's settings file.
     settings_path: Option<PathBuf>,
+    /// When the player last zoomed the camera, until its distance is saved.
+    zoomed_at: Option<f64>,
     /// The runtime placed the portal space this frame: the swirl is drawn under everything.
     pub portal: bool,
     /// The key bindings as the input manager holds them, which the shell keeps up to date.
@@ -330,10 +337,14 @@ pub struct HorizonFrontEnd {
     /// Gamepad mode's state.
     pub pad_mode: pad_mode::PadMode,
     /// The fingers on a touch screen.
+    #[cfg(feature = "tablet")]
     touch_mode: touch_mode::TouchMode,
     /// The creation tables the shell last handed over, kept across a session's end.
     chargen: Option<std::rc::Rc<pyreal_ui_logic::chargen::CharGenTables>>,
 }
+
+/// Seconds after the camera was last zoomed before its distance is saved.
+const ZOOM_SAVED_AFTER: f64 = 1.0;
 
 impl HorizonFrontEnd {
     /// The front end over `art`, started with `options`; its settings are saved to
@@ -398,9 +409,11 @@ impl HorizonFrontEnd {
             projections: Projections::new(),
             origins: std::collections::BTreeMap::new(),
             tops: crate::state::Tops::new(),
+            radar_rings: &[],
             wanted_projections: Vec::new(),
             in_sight: None,
             settings_path,
+            zoomed_at: None,
             portal: false,
             creation_built: None,
             creation_palettes: pyreal_scene::preview::PaletteSetCache::default(),
@@ -418,6 +431,7 @@ impl HorizonFrontEnd {
             chat_words: None,
             focus_enabled: [true; 14],
             pad_mode: pad_mode::PadMode::default(),
+            #[cfg(feature = "tablet")]
             touch_mode: touch_mode::TouchMode::default(),
             chargen: None,
             carry_asked: None,
@@ -556,6 +570,16 @@ impl HorizonFrontEnd {
             WaypointCommand::Travel(to) => self.ui.windows.travel_command(&to),
             other => self.ui.windows.waypoints.command(other),
         }
+    }
+
+    /// A typed `@sense`, carried out on the interface's Sense list; the line to print.
+    pub fn sense_command(&mut self, name: &str) -> String {
+        let refusal =
+            crate::ui::game::feature_refusal(&self.world_policy, crate::ui::sense::FEATURE);
+        let dir = self.ui.hud.settings_dir.clone();
+        self.ui.windows.sense.load(dir.as_deref());
+        let now = self.ui.time;
+        self.ui.windows.sense_command(name, refusal, now)
     }
 
     /// The game asks for the vendor's buying tab.
@@ -1029,10 +1053,13 @@ impl HorizonFrontEnd {
         now: LocalTime,
         mut notices: UiNotices,
     ) -> bool {
+        self.keep_zoom(cx.take_orbit_zoom(), now);
         // This interface's own camera, with the movement scheme and pointer directions chosen,
         // and its bodies drawn between keyframes and between ticks when those are chosen.
+        #[cfg_attr(not(feature = "tablet"), allow(unused_mut))]
         let mut orbit = self.ui.options.orbit_in_effect();
         // A thumbstick runs the way it points, as a pad's does.
+        #[cfg(feature = "tablet")]
         if self.ui.touch.on {
             orbit.movement = self.ui.options.pad.movement;
         }
@@ -1053,9 +1080,11 @@ impl HorizonFrontEnd {
         cx.set_held_shortcut_slots(self.ui.windows.bar_button_slots());
         cx.show_shortcut_slots(self.ui.hud.action_slots());
         if let Some(id) = cx.take_world_menu() {
+            #[cfg(feature = "tablet")]
             if id == ObjectId(0) {
                 self.ui.windows.wheel_asked = Some(crate::ui::wheel::Held::Ground);
-            } else {
+            }
+            if id != ObjectId(0) {
                 self.ui.windows.ask_world_menu(id);
             }
         }
@@ -1091,6 +1120,7 @@ impl HorizonFrontEnd {
         let damage_hits = cx.take_damage_hits();
         let proc_scripts = cx.take_proc_scripts();
         let own_deaths = cx.hud_mut().take_own_deaths();
+        let began = std::time::Instant::now();
         let mut state = crate::state::snapshot(cx, chat);
         self.keep_shortcuts(cx, &state);
         if let Some(item) = self.carry_asked.take() {
@@ -1130,7 +1160,6 @@ impl HorizonFrontEnd {
             clicked,
             cancelled,
         });
-        state.above = cx.present().above();
         state.full_screen = cx.full_screen_offered().then(|| cx.full_screen());
         state.window_sizes = Some(cx.window_sizes());
         state.hifi = cx.hifi_availability();
@@ -1163,6 +1192,7 @@ impl HorizonFrontEnd {
         }
         self.focus_enabled = state.chat_focus.enabled;
         state.teleporting = cx.teleporting();
+        self.radar_rings = self.ui.options.awareness.rings(&state);
         {
             let places: std::collections::BTreeMap<_, _> =
                 crate::state::nameplate_candidates(&state)
@@ -1210,6 +1240,7 @@ impl HorizonFrontEnd {
                 .map(|id| (*id, view.item_wcid(*id)))
                 .collect();
             let magic = &cx.model().magic;
+            state.spell_table.clone_from(&magic.spell_table);
             state.cast_at = magic.cast_at.map(|(count, on, spell)| {
                 let spell = magic
                     .spell_table
@@ -1369,7 +1400,9 @@ impl HorizonFrontEnd {
         if let Some(keys) = state.key_bindings.as_mut() {
             crate::ui::panels::admin::offer_admin_key(keys, state.is_admin);
             crate::ui::hud::offer_rynthsuite_keys(keys, self.ui.options.rynthsuite);
-            crate::ui::hud::offer_dreamweave_key(keys, dreamweave);
+            let server = self.ui.windows.server_window.name();
+            crate::ui::hud::offer_dreamweave_key(keys, dreamweave || server.is_some());
+            crate::ui::hud::name_server_key(keys, server);
         }
         state.spell_tab_keys = spell_tab_keys(self.keys.as_ref());
         // A disconnection's notice, in the game's words: a token of the disconnect table, or the
@@ -1390,6 +1423,7 @@ impl HorizonFrontEnd {
         {
             let view = cx.hud().view(cx.objects());
             state.game_time = view.game_date_time();
+            state.day_clock = view.day_clock();
         }
         // The barber's special option, in the game's words.
         if let Some((token, _)) = self.ui.windows.world.barber.special_option() {
@@ -1409,9 +1443,12 @@ impl HorizonFrontEnd {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         // LINT-OK: a clock in milliseconds, wrapping as the host's press times do.
         self.popout_input(cx, (now.0 * 1000.0) as u64 as u32);
-        let out = self
-            .ui
-            .frame(&mut self.list, screen_f, dt, &state, &mut self.frame_input);
+        perf_parts::add(Part::UiState, began);
+        let out = perf_parts::time(Part::UiLayout, || {
+            self.ui
+                .frame(&mut self.list, screen_f, dt, &state, &mut self.frame_input)
+        });
+        let began = std::time::Instant::now();
         self.examine_open = self
             .ui
             .windows
@@ -1431,6 +1468,7 @@ impl HorizonFrontEnd {
         self.was_gameplay = Some(gameplay);
         self.carry_out(cx, out);
         self.hand_on_requests(cx, now);
+        perf_parts::add(Part::UiActions, began);
         changed
     }
 
@@ -1593,6 +1631,7 @@ impl HorizonFrontEnd {
                 .collect();
             // The components kept listed though none are carried, and those running low.
             state.desired_components = view.desired_components();
+            state.mana_stones_wanted = view.mana_stones_wanted();
             state.player_desc_serial = view.player_desc_serial();
             let watch = &self.ui.windows.component_watch;
             let carried = |wcid: u32| {
@@ -1617,6 +1656,7 @@ impl HorizonFrontEnd {
                     &state.components,
                     &state.components_kept,
                 ),
+                &state.mana_stones,
                 watch,
             );
             let shop = view.shop();
@@ -1895,6 +1935,43 @@ impl HorizonFrontEnd {
         }
     }
 
+    /// The camera's distance as the player zoomed it, kept in the settings at once and saved once
+    /// they have stopped zooming.
+    fn keep_zoom(&mut self, zoomed: Option<f32>, now: LocalTime) {
+        if let Some(distance) = zoomed {
+            self.ui.options.orbit.distance = distance;
+            self.zoomed_at = Some(now.0);
+        }
+        if self
+            .zoomed_at
+            .is_some_and(|at| now.0 - at >= ZOOM_SAVED_AFTER)
+        {
+            self.zoomed_at = None;
+            if let Some(path) = &self.settings_path {
+                if let Err(e) = self.ui.options.save_distance(path) {
+                    self.errors.push(format!("{}: {e}", path.display()));
+                }
+            }
+        }
+    }
+
+    /// Turn Inverted Camera Keys off for a Classic player who had it on for the original game's
+    /// directions ([`crate::options::HorizonOptions::earlier_classic_inversion`]), and save it.
+    /// Returns whether it was turned off.
+    pub fn keep_classic_camera_directions(&mut self) -> bool {
+        let options = &mut self.ui.options;
+        if !std::mem::take(&mut options.earlier_classic_inversion) {
+            return false;
+        }
+        options.inverted_camera_keys = false;
+        if let Some(path) = &self.settings_path {
+            if let Err(e) = options.save(path) {
+                self.errors.push(format!("{}: {e}", path.display()));
+            }
+        }
+        true
+    }
+
     /// The interface's own settings, changed in System Configuration: applied live and saved.
     pub fn apply_settings(&mut self, settings: &[(String, String)]) {
         let mut options = self.ui.options.clone();
@@ -1907,16 +1984,13 @@ impl HorizonFrontEnd {
                 }
                 "movement" => {
                     if let Some(m) = crate::options::parse_movement(value) {
-                        options.orbit.movement = m;
+                        options.orbit = options.orbit.choosing(m);
                     }
                 }
                 "reverse-x" => options.orbit.reverse_x = value == "true",
                 "reverse-y" => options.orbit.reverse_y = value == "true",
                 "sidestep" => options.orbit.sidestep = value == "true",
                 "first-person" => options.orbit.first_person = value == "true",
-                "camera-recentre-moving" => options.orbit.recentre_moving = value == "true",
-                "camera-match-turning" => options.orbit.match_turning = value == "true",
-                "camera-trails" => options.orbit.trailing = value == "true",
                 "gamepad" => options.pad.enabled = value == "true",
                 "gamepad-movement" => {
                     if let Some(m) = crate::options::parse_movement(value) {
@@ -1988,9 +2062,11 @@ impl HorizonFrontEnd {
                 }
                 key if options.combat_numbers.set(key, value) => {}
                 key if options.awareness.set(key, value) => {}
+                key if options.server_windows.set(key, value) => {}
                 key if options.nav_marks.set(key, value) => {}
                 key if options.rynth_colours.set(key, value) => {}
                 key if options.land_view.set(key, value) => {}
+                key if options.vision.set(key, value) => {}
                 "low-health" => {
                     if let Some(at) = crate::ui::low_health::LowHealthAt::from_word(value) {
                         options.low_health = at;
@@ -2000,6 +2076,7 @@ impl HorizonFrontEnd {
                 crate::options::RYNTHSUITE_KEY | "automation-menu" => {
                     options.rynthsuite = value == "true";
                 }
+                crate::options::RYNTHSORT_BAGS_KEY => options.rynthsort_bags = value == "true",
                 "spell-rows" => {
                     if let Some(n) = crate::options::parse_rows(value) {
                         options.spell_rows = n;
@@ -2049,8 +2126,13 @@ impl HorizonFrontEnd {
                         options.distance_units = u;
                     }
                 }
-                "mouse-turn" | "key-turn" | "tilt-min" | "tilt-max" | "camera-height"
-                | "camera-recentre" => {
+                "mouse-turn"
+                | "key-turn"
+                | "tilt-min"
+                | "tilt-max"
+                | "camera-height"
+                | "camera-recentre"
+                | crate::options::CAMERA_DISTANCE_KEY => {
                     if let Ok(v) = value.parse::<f32>() {
                         let o = &mut options.orbit;
                         *match name.as_str() {
@@ -2059,6 +2141,7 @@ impl HorizonFrontEnd {
                             "tilt-min" => &mut o.pitch_min,
                             "tilt-max" => &mut o.pitch_max,
                             "camera-recentre" => &mut o.recentre,
+                            crate::options::CAMERA_DISTANCE_KEY => &mut o.distance,
                             _ => &mut o.height,
                         } = v;
                         options.orbit = options.orbit.held_to_ranges();
@@ -2168,8 +2251,6 @@ impl HorizonFrontEnd {
             &[]
         };
         cx.present_mut().set_awake(awake);
-        cx.present_mut()
-            .ask_above(self.ui.hud.above_ask.take().filter(|_| shown));
         #[allow(clippy::cast_precision_loss)] // window pixels
         let pointer = (self.tele_pointer.0 as f32, self.tele_pointer.1 as f32);
         cx.present_mut()
@@ -2241,36 +2322,44 @@ impl HorizonFrontEnd {
             self.creation_built = None;
         }
         if self.creation_built.as_ref() != Some(&built) {
-            present.preview_remove_all_objects(id);
-            let dressed = present.preview_add_object_dressed(id, &store, built.0, Some(&built.1));
-            if !matches!(dressed, Ok(Some(_))) {
-                self.errors.push(format!(
-                    "the creation model {:08X} did not load",
-                    built.0 .0
-                ));
-            }
-            // The body's own idle, from its sex's motion table; the still standing pose where
-            // the table has none.
-            let idle = idle_cycle(&*assets, motions);
-            present.preview_clear_sequence_anims(id, 0);
-            if idle.is_empty() {
-                if let Some(a) = pyreal_client_runtime::assets::enum_did(
-                    &*store,
-                    pyreal_scene::preview::UIASSET_GROUP,
-                    rest,
-                ) {
-                    present.preview_set_sequence_animation(id, 0, a, true, 0, 0.0);
+            // The same body in another look is dressed where it stands.
+            let same_body = self
+                .creation_built
+                .as_ref()
+                .is_some_and(|b| (b.0, b.2) == (built.0, built.2));
+            if !same_body || !present.preview_redress(id, 0, &built.1) {
+                present.preview_remove_all_objects(id);
+                let dressed =
+                    present.preview_add_object_dressed(id, &store, built.0, Some(&built.1));
+                if !matches!(dressed, Ok(Some(_))) {
+                    self.errors.push(format!(
+                        "the creation model {:08X} did not load",
+                        built.0 .0
+                    ));
                 }
-            } else {
-                for (n, anim) in idle.iter().enumerate() {
-                    present.preview_set_sequence_animation(
-                        id,
-                        0,
-                        anim.anim_id,
-                        n == 0,
-                        anim.low_frame,
-                        anim.framerate,
-                    );
+                // The body's own idle, from its sex's motion table; the still standing pose where
+                // the table has none.
+                let idle = idle_cycle(&*assets, motions);
+                present.preview_clear_sequence_anims(id, 0);
+                if idle.is_empty() {
+                    if let Some(a) = pyreal_client_runtime::assets::enum_did(
+                        &*store,
+                        pyreal_scene::preview::UIASSET_GROUP,
+                        rest,
+                    ) {
+                        present.preview_set_sequence_animation(id, 0, a, true, 0, 0.0);
+                    }
+                } else {
+                    for (n, anim) in idle.iter().enumerate() {
+                        present.preview_set_sequence_animation(
+                            id,
+                            0,
+                            anim.anim_id,
+                            n == 0,
+                            anim.low_frame,
+                            anim.framerate,
+                        );
+                    }
                 }
             }
             self.creation_built = Some(built);
@@ -2946,6 +3035,95 @@ impl HorizonFrontEnd {
         } else {
             self.ui.windows.close(id);
         }
+    }
+
+    /// RynthAi's `/ra gear`: the Active Gear window open or closed.
+    pub fn gear_window(&mut self, open: bool) {
+        let now = self.ui.time;
+        let id = crate::ui::panels::WindowId::ActiveGear;
+        if open {
+            self.ui.windows.open(id, now);
+        } else {
+            self.ui.windows.close(id);
+        }
+    }
+
+    /// `/rsort` opens or closes RynthSort's window; `toggle` false only opens it.
+    pub fn rynth_sort_window(&mut self, toggle: bool) {
+        let now = self.ui.time;
+        let id = crate::ui::panels::WindowId::RynthSort;
+        if toggle {
+            self.ui.windows.toggle(id, now);
+        } else {
+            self.ui.windows.open(id, now);
+        }
+    }
+
+    /// Whether RynthSort's window is open.
+    #[must_use]
+    pub fn rynth_sort_shown(&self) -> bool {
+        self.ui
+            .windows
+            .is_open(crate::ui::panels::WindowId::RynthSort)
+    }
+
+    /// `/ro` with the words after it, and the folder RynthOracle keeps its files in.
+    pub fn rynth_oracle(&mut self, words: Vec<String>, suite: Option<&std::path::Path>) {
+        let oracle = &mut self.ui.windows.rynth_oracle;
+        if let Some(dir) = suite {
+            oracle.state.set_folder(dir);
+        }
+        oracle.commands.extend(words);
+    }
+
+    /// `/rv` with the words after it, the folder RynthVision keeps its markers in and where the
+    /// character is.
+    pub fn rynth_vision(
+        &mut self,
+        words: Vec<String>,
+        suite: Option<&std::path::Path>,
+        here: crate::ui::panels::rynth_vision::Here,
+    ) {
+        let vision = &mut self.ui.windows.vision;
+        if let Some(dir) = suite {
+            vision.set_folder(dir);
+        }
+        vision.commands.extend(words);
+        vision.here = here;
+    }
+
+    /// The floor RynthVision's light puts under the world's ambient light at `place`,
+    /// `0xRRGGBB`; 0 for none.
+    #[must_use]
+    pub fn vision_light(&self, place: crate::rynth_vision::light::Place) -> u32 {
+        let o = &self.ui.options;
+        if o.rynthsuite {
+            o.vision.light.floor(place)
+        } else {
+            0
+        }
+    }
+
+    /// The rings the radar draws, metres out.
+    #[must_use]
+    pub const fn radar_rings(&self) -> &'static [f32] {
+        self.radar_rings
+    }
+
+    /// RynthVision's settings and the markers near the character, nearest first; `None` while
+    /// RynthSuite is off or the game isn't being played.
+    #[must_use]
+    pub fn vision_shown(
+        &self,
+    ) -> Option<(
+        crate::rynth_vision::Settings,
+        Vec<(crate::rynth_vision::markers::Marker, f32)>,
+    )> {
+        let o = &self.ui.options;
+        if !o.rynthsuite || !self.in_gameplay() || self.ui.hidden.is_some() {
+            return None;
+        }
+        Some((o.vision, self.ui.windows.vision.near(&o.vision)))
     }
 
     /// RynthAi's `/ra ammo show` opens the Settings window at its Combat tab, where Make ammo is.
@@ -4021,6 +4199,29 @@ mod tests {
             !front.talk_focus_notice(TalkFocus::Monarch, off(TalkFocus::Monarch)),
             "a destination already off is no edge"
         );
+    }
+
+    #[test]
+    fn a_zoom_is_kept_at_once_and_saved_when_the_player_has_stopped_zooming() {
+        let dir = std::env::temp_dir().join(format!("pyreal-kept-zoom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(crate::options::FILE_NAME);
+        HorizonOptions::default().save(&path).unwrap();
+        let mut front = HorizonFrontEnd::new(
+            Arc::new(Art::empty()),
+            HorizonOptions::default(),
+            Some(path.clone()),
+        );
+        let saved = || HorizonOptions::load(&path).orbit.distance;
+        front.keep_zoom(Some(4.5), LocalTime(10.0));
+        front.keep_zoom(Some(5.5), LocalTime(10.8));
+        assert!((front.ui.options.orbit.distance - 5.5).abs() < 1e-6);
+        front.keep_zoom(None, LocalTime(11.5));
+        assert!((saved() - 3.5).abs() < 1e-6, "still zooming a moment ago");
+        front.keep_zoom(None, LocalTime(11.9));
+        assert!((saved() - 5.5).abs() < 1e-6);
+        assert!(front.errors.is_empty(), "{:?}", front.errors);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

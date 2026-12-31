@@ -71,10 +71,7 @@ fn steered(orbit: Option<crate::orbit::MovementMode>) -> (App<NullShell>, NullSh
         ..crate::scene::SceneConfig::default()
     })
     .expect("the world loads");
-    app.orbit = orbit.map(|movement| crate::orbit::OrbitSettings {
-        movement,
-        ..crate::orbit::OrbitSettings::default()
-    });
+    app.orbit = orbit.map(crate::orbit::OrbitSettings::defaults);
     app.install_frame_hook(Box::new(Steering::default()));
     for _ in 0..10 {
         assert!(app.frame(&mut shell));
@@ -489,6 +486,37 @@ fn turning_the_character_with_the_mouse_is_the_players_movement() {
         // Steering is no movement a journey or a plugin gives way to.
         assert!(seen.iter().all(|t| !t.0 && !t.1), "{seen:?}");
     }
+}
+
+/// Under Classic the view comes round after a fast mouse: not far behind the character it turns with
+/// the right button, and further when the left one sends it round them.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn classic_s_view_comes_after_the_mouse_and_stays_near_behind_a_character_it_turns() {
+    use crate::orbit::MovementMode;
+    let behind = |movement, steers: bool| {
+        let (mut app, mut shell) = steered(Some(movement));
+        app.orbit_keys.buttons = (!steers, steers);
+        app.mouse_look_button(true);
+        app.cursor_moved(30.0, 30.0);
+        for x in 1..=20 {
+            app.cursor_moved(30.0 + f64::from(x) * 20.0, 30.0);
+            run(&mut app, &mut shell, 1);
+        }
+        let world = app.world.as_ref().expect("a world");
+        let orbit = &world.character.as_ref().expect("a body").camera.orbit;
+        ((orbit.movement_heading(false) - orbit.facing_degrees() + 540.0).rem_euclid(360.0) - 180.0)
+            .abs()
+    };
+    let turning = behind(MovementMode::Classic, true);
+    let round = behind(MovementMode::Classic, false);
+    let quick = behind(MovementMode::Character, true);
+    assert!((25.0..45.0).contains(&turning), "{turning}");
+    assert!(round > turning + 10.0, "{round}, turning them {turning}");
+    assert!(quick < 15.0, "{quick}");
 }
 
 /// Each control says what the player did, for automation's log.

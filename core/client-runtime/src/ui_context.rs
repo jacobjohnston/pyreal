@@ -738,6 +738,16 @@ impl<'a, S: Shell> UiContext<'a, S> {
         self.app.orbit = settings;
     }
 
+    /// The distance the player has zoomed the orbit camera to since last asked
+    /// ([`crate::orbit::OrbitCamera::take_zoomed`]).
+    pub fn take_orbit_zoom(&mut self) -> Option<f32> {
+        let c = self.app.world.as_mut()?.character.as_mut()?;
+        c.camera
+            .orbit_active
+            .then(|| c.camera.orbit.take_zoomed())
+            .flatten()
+    }
+
     /// Where the experimental rendering effects stand on the device the client draws with, for
     /// the options page.
     #[must_use]
@@ -857,7 +867,8 @@ impl<'a, S: Shell> UiContext<'a, S> {
             keys.buttons.0 = pressed;
         }
         let (left, right) = keys.buttons;
-        self.app.mouse_look_button(left || right);
+        self.app
+            .mouse_look_button(left || right || self.app.look_key);
         if let Some(settings) = self.app.orbit {
             let run = self.app.orbit_keys.mouse_run(left && right, settings);
             self.app.orbit_pending.extend(run);

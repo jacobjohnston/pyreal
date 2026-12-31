@@ -62,8 +62,8 @@ fn the_focus_reaches_a_slider_and_knows_where_its_knob_is() {
     let mut h = Harness::new(Default::default());
     h.ui.windows.open(WindowId::Options, -1.0);
     h.frame(&state);
-    // The Controls tab, where the camera's sliders are.
-    h.ui.windows.options_page.tab = pyreal_horizon::ui::panels::options::tab::CONTROLS;
+    // The Camera tab, where the camera's sliders are.
+    h.ui.windows.options_page.tab = pyreal_horizon::ui::panels::options::tab::CAMERA;
     h.frame(&state);
     h.frame(&state);
     let snap = h.input.nav.last.clone();
@@ -88,6 +88,49 @@ fn the_focus_reaches_a_slider_and_knows_where_its_knob_is() {
     };
     assert!(x0 < x1 && (0.0..=1.0).contains(&t));
     assert!(slider.layer > 0, "in the window, not the HUD under it");
+}
+
+/// The d-pad rests on each of the Camera page's first options in turn, down the page and up.
+#[test]
+fn the_focus_steps_through_the_movement_options_one_at_a_time() {
+    pyreal_client_contract::options::store::init();
+    let state = in_world();
+    let mut h = Harness::new(Default::default());
+    h.ui.windows.open(WindowId::Options, -1.0);
+    h.frame(&state);
+    h.ui.windows.options_page.tab = pyreal_horizon::ui::panels::options::tab::CAMERA;
+    h.frame(&state);
+    h.frame(&state);
+    let snap = h.input.nav.last.clone();
+    let middle = |label: &str| {
+        let r = h.ui.windows.options_page.control(label).expect(label);
+        r.y + r.h / 2.0
+    };
+    let mut rows = [
+        "Camera Movement Configuration",
+        "Defaults",
+        "Camera Distance",
+        "Field of View",
+        "Expand View on Ultrawide Displays",
+        "Reverse Horizontal Turning",
+        "Reverse Vertical Turning",
+        "Sidestep Instead of Running",
+        "Zoom In to First Person",
+        "Mouse Turning Speed",
+    ]
+    .map(middle);
+    let mut cursor = Cursor::default();
+    cursor.enter(&snap, snap.layers.len());
+    for dir in [Dir::Down, Dir::Up] {
+        for (i, row) in rows.iter().enumerate() {
+            let at = centre(cursor.focus.expect("a focus").rect).1;
+            assert!((at - row).abs() < 3.0, "{dir:?} {i}: at {at}, not {row}");
+            if i + 1 < rows.len() {
+                assert_eq!(cursor.step(&snap, dir), Stepped::Moved, "{dir:?} {i}");
+            }
+        }
+        rows.reverse();
+    }
 }
 
 #[test]

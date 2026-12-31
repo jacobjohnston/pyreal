@@ -125,6 +125,14 @@ impl FreeCamera {
         self.pitch = (self.pitch - dy * MOUSE_SENSITIVITY).clamp(-PITCH_LIMIT, PITCH_LIMIT);
     }
 
+    /// This view tipped down so that what was in its middle is shown `share` of the screen's height
+    /// above it, seen with vertical field of view `fov_y` (radians).
+    #[must_use]
+    pub fn lifted(&self, share: f32, fov_y: f32) -> Self {
+        let down = math::atanf(2.0 * share * math::tanf(fov_y * 0.5));
+        Self::new(self.position, self.yaw, self.pitch - down)
+    }
+
     /// The camera's `Frame`, in the client's convention.
     ///
     /// The quaternion is `q_z(yaw) · q_x(pitch)`, whose rotation matrix — in the row-per-local-axis
@@ -1644,8 +1652,11 @@ pub fn mouse_look(scene: &mut dyn crate::present::SceneMut, dx: f32, dy: f32, no
 ///
 /// Without a body there is nothing to pivot on and the debug free camera is left alone;
 /// that is the `--no-character` path, and it is the *only* thing the debug camera still does.
+///
+/// `screen` is the size of the back buffer, for how far up the screen the view is lifted.
 pub fn update_viewer(
     scene: &mut dyn crate::present::SceneMut,
+    screen: (u32, u32),
     input: CameraInput,
     now: LocalTime,
     dt: f64,
@@ -1664,7 +1675,9 @@ pub fn update_viewer(
     let Some(f) = c.camera_render_frame() else {
         return;
     };
-    scene.world_mut().camera = FreeCamera::from_frame(&f);
+    let lift = c.camera.view_lift();
+    let fov_y = scene.view_params(screen.0, screen.1).fov_y_rad;
+    scene.world_mut().camera = FreeCamera::from_frame(&f).lifted(lift, fov_y);
     trace_live_camera(scene, &f);
 }
 
@@ -2201,6 +2214,7 @@ impl CameraControl {
                 // Reset View leaves the eyes and goes back behind the character, as the game's did.
                 C::SetDefaultOffsets => self.orbit.reset_view(),
                 C::ToggleMapMode => self.orbit.toggle_map_view(),
+                C::ToggleLookDown => self.orbit.toggle_floor_view(),
                 C::Closer { .. } => self.orbit.start_zoom(true),
                 C::Farther { .. } => self.orbit.start_zoom(false),
                 C::StopCloser | C::StopFarther => self.orbit.stop_zoom(),
@@ -2439,6 +2453,7 @@ impl CameraControl {
         // The way the body is drawn facing, which between ticks is not quite the way physics has
         // it: followed rather than the ticks' own, the camera turns with it every frame.
         let heading = (physics + self.drawn_turn).rem_euclid(360.0);
+        self.orbit.player_yaw = -heading.to_radians();
         if !self.orbit.placed {
             self.orbit.place_behind(heading);
         }
@@ -2594,6 +2609,17 @@ impl CameraControl {
         )
     }
 
+    /// How far up the screen the drawn view is lifted, clear of the bars along its foot
+    /// ([`crate::orbit::VIEW_LIFT`]): not at all at the character's eyes.
+    #[must_use]
+    pub fn view_lift(&self) -> f32 {
+        if self.orbit_active {
+            crate::orbit::VIEW_LIFT * (1.0 - self.orbit.first_person_share())
+        } else {
+            0.0
+        }
+    }
+
     /// How far the body is faded out where it is drawn because the orbit camera is at (or on its
     /// way to) the character's eyes: 0 not at all, 1 not drawn, its shadow still cast.
     #[must_use]
@@ -2617,8 +2643,9 @@ impl CameraControl {
     /// (looking at `at`), their forward laid into the ground as the game's camera lays it while
     /// they move; [`crate::orbit::LEVEL`] otherwise.
     fn orbit_lean(&self, pivot: &PivotState, heading: f32, at: Vec3) -> Vec3 {
-        // At the character's eyes, and far above them, the view does not lean with the ground.
-        if self.orbit.map_view || self.orbit.first_person_share() > 0.0 {
+        // At the character's eyes, and looking down from above them, the view does not lean with
+        // the ground.
+        if self.orbit.map_view || self.orbit.floor_view || self.orbit.first_person_share() > 0.0 {
             return crate::orbit::LEVEL;
         }
         let away = self.orbit.eye(at).origin.sub(at);
@@ -3672,7 +3699,7 @@ mod tests {
         let mut c = CameraControl::new(PLAYER);
         c.orbit_active = true;
         let mut now = 1.0;
-        for _ in 0..14 {
+        for _ in 0..12 {
             notch(&mut c, now);
             now += 1.0 / 30.0;
         }

@@ -671,6 +671,17 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
         assert!(own.contains(&(key.to_owned(), "true".to_owned())), "{key}");
     }
 
+    // So does Infinite Leaftide's, which starts off.
+    let nearby = pyreal_horizon::ui::awareness::NEARBY_HEALTH_KEY;
+    assert!(!own.iter().any(|(k, _)| k == nearby) && !keys.contains(&nearby));
+    let leaftide = GameState {
+        connected: true,
+        server_id: Some("infinite-leaftide".into()),
+        ..state.clone()
+    };
+    let (_, own) = defaults_on(&mut h, &leaftide, tab::INTERFACE);
+    assert!(own.contains(&(nearby.to_owned(), "false".to_owned())));
+
     let (named, own) = defaults_on(&mut h, &state, tab::GRAPHICS);
     assert!(named.contains(&names::SHADOWS) && named.contains(&all::DISPLAY_FULL_SCREEN));
     for kept in [
@@ -678,6 +689,8 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
         all::PERFORMANCE_PANEL,
         all::CAMERA_STIFFNESS,
         all::CAMERA_ALIGN_TO_SLOPE,
+        all::FIELD_OF_VIEW,
+        all::WIDE_SCREEN_VIEW,
     ] {
         assert!(!named.contains(&kept), "{kept}");
     }

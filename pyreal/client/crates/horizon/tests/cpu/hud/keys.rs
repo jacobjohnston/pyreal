@@ -251,7 +251,7 @@ fn in_the_classic_layout_the_fellowship_keys_are_shift_with_f1_to_f9() {
 }
 
 #[test]
-fn a_new_player_is_asked_for_a_key_layout_once_in_the_world_and_enter_takes_classic() {
+fn a_new_player_is_asked_for_keys_and_movement_once_in_the_world_and_enter_takes_classic() {
     use pyreal_horizon::options::{HorizonOptions, KeyLayout};
     let state = world();
     let mut asked = Harness::new(HorizonOptions {
@@ -264,6 +264,14 @@ fn a_new_player_is_asked_for_a_key_layout_once_in_the_world_and_enter_takes_clas
     assert!(answered
         .settings
         .contains(&("key-layout".into(), KeyLayout::Classic.word().into())));
+    assert!(answered
+        .settings
+        .contains(&("movement".into(), "classic".into())));
+    assert_eq!(
+        KeyLayout::Modern.movement(),
+        HorizonOptions::default().orbit.movement,
+        "Modern is as it was"
+    );
     let mut chosen = Harness::new(HorizonOptions::default());
     chosen.frame(&state);
     chosen.input.keys.push(0x0D);
@@ -272,7 +280,7 @@ fn a_new_player_is_asked_for_a_key_layout_once_in_the_world_and_enter_takes_clas
             .frame(&state)
             .settings
             .iter()
-            .any(|(k, _)| k == "key-layout"),
+            .any(|(k, _)| k == "key-layout" || k == "movement"),
         "a player who has chosen is not asked"
     );
 }

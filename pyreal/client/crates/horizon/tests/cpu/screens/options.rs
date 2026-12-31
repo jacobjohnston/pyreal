@@ -12,7 +12,7 @@ use pyreal_horizon::ui::game::{
     ChatWindow, GameState, KeyBindingsView, KeyCapture, KeyRequest, KeyRow,
 };
 use pyreal_horizon::ui::input::vk;
-use pyreal_horizon::ui::panels::options::RESOLUTION_CAPTION;
+use pyreal_horizon::ui::panels::options::{CONFIGURATION, RESET_NOTE, RESOLUTION_CAPTION};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::Outcome;
 
@@ -412,6 +412,77 @@ fn the_performance_panel_box_is_on_the_interface_tab() {
     assert_eq!(store::inq_value(name), Some(PrefValue::Bool(true)));
 }
 
+/// Show Detailed Info is the row under Performance Panel, indented, and takes no press while the
+/// panel is off.
+#[test]
+fn show_detailed_info_stands_indented_under_the_performance_panel() {
+    use pyreal_client_contract::options::performance as perf;
+    assert_eq!(perf::DETAILED_CAPTION, "Show Detailed Info");
+    assert_eq!(perf::DETAILED, "Debug.PerformancePanelDetailed");
+    store::init();
+    let state = in_world();
+    let mut h = options_on("Interface", &state);
+    scroll_to(&mut h, &state, perf::DETAILED_CAPTION);
+    let (panel, detail) = (
+        control(&h, perf::CAPTION),
+        control(&h, perf::DETAILED_CAPTION),
+    );
+    let k = panel.h / 28.0;
+    assert!((detail.y - panel.y - 34.0 * k).abs() < 0.5, "the next row");
+    // Where each caption's first letter is drawn.
+    let list = control(&h, "list");
+    let left = |r: Rect| {
+        let quads = h.list.quads.iter().filter(|q| q.clip == Some(list));
+        quads
+            .map(|q| q.dst)
+            .filter(|q| q.y >= r.y && q.bottom() <= r.bottom() && q.x < r.x)
+            .map(|q| q.x)
+            .fold(f32::INFINITY, f32::min)
+    };
+    let indent = left(detail) - left(panel);
+    assert!((indent - 16.0 * k).abs() < 3.0 * k, "{indent} at {k}");
+
+    let press = |h: &mut Harness| {
+        let r = control(h, perf::DETAILED_CAPTION);
+        click_at(h, &state, r.x + 10.0, r.y + r.h / 2.0).requests
+    };
+    assert!(press(&mut h).is_empty(), "greyed while the panel is off");
+    let _ = store::set_value(perf::PERFORMANCE_PANEL, PrefValue::Bool(true));
+    h.frame(&state);
+    assert_eq!(
+        press(&mut h),
+        [UiRequest::SetPreference(
+            perf::DETAILED,
+            PrefValue::Bool(true)
+        )]
+    );
+}
+
+/// Use RynthSort for Tidy Pack stands under Enable RynthSuite, off to begin with, and takes no
+/// press while RynthSuite is off.
+#[test]
+fn the_rynthsort_bags_box_stands_under_rynthsuite_and_needs_it_on() {
+    use pyreal_horizon::ui::panels::options::{RYNTHSORT_BAGS_CAPTION, RYNTHSUITE_CAPTION};
+    assert_eq!(RYNTHSORT_BAGS_CAPTION, "Use RynthSort for Tidy Pack");
+    let state = in_world();
+    let mut h = options_on("Interface", &state);
+    assert!(!h.ui.windows.options_page.rynthsort_bags);
+    scroll_to(&mut h, &state, RYNTHSORT_BAGS_CAPTION);
+    let r = control(&h, RYNTHSORT_BAGS_CAPTION);
+    assert!(r.y > control(&h, RYNTHSUITE_CAPTION).y);
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert_eq!(
+        out.settings,
+        [("rynthsort-bags".to_owned(), "true".to_owned())]
+    );
+    h.ui.options.rynthsuite = false;
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(control(&h, RYNTHSORT_BAGS_CAPTION), r, "the row stays");
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert!(out.settings.is_empty(), "{:?}", out.settings);
+}
+
 /// Enable RynthSuite is a box under Built-In Integrations on the Interface tab, ticked by
 /// default. Unticking it asks for the setting off and closes RynthAi's windows; a saved off
 /// starts with them shut and ticking it again offers them.
@@ -540,10 +611,12 @@ fn on_server(server: Option<&str>) -> GameState {
 
 /// The captions of a server's own options on the page, from the list's top to its end.
 fn server_rows(h: &mut Harness, state: &GameState) -> Vec<&'static str> {
-    const ALL: [&str; 3] = [
+    const ALL: [&str; 5] = [
         "Show DreamWeave Interface",
         "Show Quest Markers on NPCs",
         "Show Debuffs on All Monsters",
+        "Show Conquest Interface",
+        "Show JawnTide Interface",
     ];
     let page = h.ui.windows.options_page.tab;
     h.ui.windows.options_page.scroll[page] = 0.0;
@@ -597,6 +670,23 @@ fn dreamweave_s_options_show_only_while_connected_to_it() {
         assert!(server_rows(&mut h, &state).is_empty());
     }
     assert_eq!(server_rows(&mut h, &on_server(Some("dreamweave"))), whole);
+}
+
+/// Another custom server with a window has its own switch under the same heading.
+#[test]
+fn a_custom_server_s_switch_shows_only_while_connected_to_it() {
+    let state = on_server(Some("conquest"));
+    let mut h = options_on("Interface", &state);
+    let caption = "Show Conquest Interface";
+    assert_eq!(server_rows(&mut h, &state), [caption]);
+    scroll_to(&mut h, &state, caption);
+    let r = control(&h, caption);
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    let off = ("server-window-conquest".to_owned(), "false".to_owned());
+    assert_eq!(out.settings, [off]);
+    let jawntide = on_server(Some("jawntide"));
+    assert_eq!(server_rows(&mut h, &jawntide), ["Show JawnTide Interface"]);
+    assert!(server_rows(&mut h, &on_server(Some("levistras"))).is_empty());
 }
 
 /// A saved off unticks each feature's box.
@@ -882,7 +972,7 @@ fn while_a_key_is_awaited_enter_and_escape_reach_the_game_and_its_question_is_an
 }
 
 #[test]
-fn the_pages_are_character_chat_interface_graphics_sound_controls_and_key_bindings() {
+fn the_pages_are_character_chat_interface_graphics_sound_camera_and_key_bindings() {
     let state = in_world();
     let h = options_on("Character", &state);
     for gone in ["Game / Support", "Style"] {
@@ -894,7 +984,7 @@ fn the_pages_are_character_chat_interface_graphics_sound_controls_and_key_bindin
         "Interface",
         "Graphics",
         "Sound",
-        "Controls",
+        "Camera",
         "Key Bindings",
     ] {
         assert!(h.ui.windows.options_page.control(tab).is_some(), "{tab}");
@@ -1096,27 +1186,256 @@ fn the_interface_follows_its_window_frame_by_frame_and_a_choice_waits_for_one_th
 }
 
 #[test]
-fn the_controls_page_sets_the_movement_scheme_and_the_turning_directions() {
+fn the_camera_page_sets_the_movement_scheme_and_the_turning_directions() {
     let state = in_world();
-    let mut h = options_on("Controls", &state);
-    let out = choose(&mut h, &state, "Movement", 0);
+    let mut h = options_on("Camera", &state);
+    let out = choose(&mut h, &state, CONFIGURATION, 0);
+    assert_eq!(
+        out.settings,
+        [("movement".to_owned(), "classic".to_owned())]
+    );
+    let out = choose(&mut h, &state, CONFIGURATION, 2);
     assert_eq!(out.settings, [("movement".to_owned(), "camera".to_owned())]);
-    let r = control(&h, "Reverse Horizontal Turning");
-    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
-    assert_eq!(out.settings, [("reverse-x".to_owned(), "true".to_owned())]);
-    scroll_to_foot(&mut h, &state);
+    scroll_to(&mut h, &state, "Movement in Gamepad Mode");
     let out = choose(&mut h, &state, "Movement in Gamepad Mode", 1);
     assert_eq!(
         out.settings,
         [("gamepad-movement".to_owned(), "character".to_owned())]
     );
+    scroll_to(&mut h, &state, "Reverse Horizontal Turning");
+    let r = control(&h, "Reverse Horizontal Turning");
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert_eq!(out.settings, [("reverse-x".to_owned(), "true".to_owned())]);
+}
+
+/// A right click on the control captioned `label`.
+fn right_click(h: &mut Harness, state: &GameState, label: &str) -> Outcome {
+    scroll_to(h, state, label);
+    let r = control(h, label);
+    h.move_to(r.x + 10.0, r.y + r.h / 2.0);
+    h.input.pressed[1] = true;
+    h.frame(state)
+}
+
+/// Movement Options' Defaults sets every option under it to the configuration's own defaults, and
+/// leaves the configuration and the pad's settings alone.
+#[test]
+fn defaults_sets_the_movement_options_to_the_configuration_s_own() {
+    use pyreal_client_contract::options::names::{
+        CAMERA_ALIGN_TO_SLOPE, FIELD_OF_VIEW, WIDE_SCREEN_VIEW,
+    };
+    use pyreal_client_runtime::orbit::{MovementMode, OrbitSettings};
+    store::init();
+    let state = in_world();
+    for movement in MovementMode::ALL {
+        let mut h = options_on("Camera", &state);
+        h.ui.options.orbit = OrbitSettings {
+            movement,
+            distance: 9.0,
+            reverse_x: true,
+            sidestep: true,
+            pitch_max: 0.1,
+            height: 2.0,
+            ..OrbitSettings::default()
+        };
+        h.frame(&state);
+        let out = click(&mut h, &state, "Defaults");
+        let mut text = format!(
+            "movement={}\n",
+            pyreal_horizon::options::movement_word(movement)
+        );
+        for (key, value) in &out.settings {
+            text.push_str(&format!("{key}={value}\n"));
+        }
+        assert_eq!(
+            out.settings.len(),
+            pyreal_horizon::options::MOVEMENT_KEYS.len()
+        );
+        assert_eq!(
+            HorizonOptions::parse(&text).orbit,
+            OrbitSettings::defaults(movement)
+        );
+        assert_eq!(
+            out.requests,
+            [
+                UiRequest::SetPreference(FIELD_OF_VIEW, PrefValue::Float(90.0)),
+                UiRequest::SetPreference(WIDE_SCREEN_VIEW, PrefValue::Bool(false)),
+                UiRequest::SetPreference(CAMERA_ALIGN_TO_SLOPE, PrefValue::Bool(true)),
+            ]
+        );
+    }
+}
+
+/// Field of View and the ultrawide box under it are on the Camera tab and not the Graphics one.
+#[test]
+fn the_camera_page_sets_the_field_of_view_and_a_right_click_puts_it_back() {
+    use pyreal_client_contract::options::names::{FIELD_OF_VIEW, WIDE_SCREEN_VIEW};
+    store::init();
+    let state = in_world();
+    let (fov, wide) = ("Field of View", "Expand View on Ultrawide Displays");
+    let mut h = options_on("Graphics", &state);
+    for _ in 0..200 {
+        for caption in [fov, wide] {
+            assert!(h.ui.windows.options_page.control(caption).is_none());
+        }
+        let page = h.ui.windows.options_page.tab;
+        h.ui.windows.options_page.scroll[page] += 20.0;
+        h.frame(&state);
+    }
+    let mut h = options_on("Camera", &state);
+    let r = control(&h, fov);
+    let out = click_at(&mut h, &state, r.right() - 64.0, r.y + r.h / 2.0);
+    let [UiRequest::SetPreference(FIELD_OF_VIEW, PrefValue::Float(v))] = out.requests[..] else {
+        panic!("{:?}", out.requests);
+    };
+    assert!(v > 150.0, "the right end is the widest: {v}");
+    let r = control(&h, wide);
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert_eq!(
+        out.requests,
+        [UiRequest::SetPreference(
+            WIDE_SCREEN_VIEW,
+            PrefValue::Bool(true)
+        )]
+    );
+    for (caption, name, value) in [
+        (fov, FIELD_OF_VIEW, PrefValue::Float(90.0)),
+        (wide, WIDE_SCREEN_VIEW, PrefValue::Bool(false)),
+    ] {
+        let out = right_click(&mut h, &state, caption);
+        assert!(out.settings.is_empty(), "{caption}: {:?}", out.settings);
+        assert_eq!(
+            out.requests,
+            [UiRequest::SetPreference(name, value.clone())]
+        );
+        assert_eq!(store::inq_value(name), Some(value));
+    }
+}
+
+/// A right click on an option of the page sets that one back to its default and does nothing else.
+#[test]
+fn a_right_click_on_a_camera_option_sets_it_back_to_its_default() {
+    use pyreal_client_contract::options::names::CAMERA_ALIGN_TO_SLOPE;
+    use pyreal_client_runtime::orbit::{MovementMode, OrbitSettings};
+    store::init();
+    let state = in_world();
+    let mut h = options_on("Camera", &state);
+    h.ui.options.orbit = OrbitSettings {
+        distance: 9.0,
+        ..OrbitSettings::defaults(MovementMode::Classic)
+    };
+    h.frame(&state);
+    let at =
+        |h: &Harness, caption: &str| h.ui.windows.options_page.control(caption).expect("shown");
+    assert!(
+        at(&h, RESET_NOTE).bottom() <= at(&h, CONFIGURATION).y,
+        "the note about it is at the top"
+    );
+    for (caption, key, value) in [
+        ("Camera Distance", "camera-distance", "2.871084"),
+        ("Reverse Horizontal Turning", "reverse-x", "false"),
+        ("Reverse Vertical Turning", "reverse-y", "false"),
+        ("Sidestep Instead of Running", "sidestep", "false"),
+        ("Zoom In to First Person", "first-person", "true"),
+        ("Mouse Turning Speed", "mouse-turn", "0.005"),
+        ("Lowest Tilt", "tilt-min", "-1.5"),
+        ("Highest Tilt", "tilt-max", "1.139597"),
+        ("Camera Height", "camera-height", "0"),
+        ("Camera Recenter Speed", "camera-recentre", "0.2"),
+        ("Lock Minimap North", "minimap-rotates", "false"),
+        ("Gamepad Mode", "gamepad", "false"),
+        ("Movement in Gamepad Mode", "gamepad-movement", "camera"),
+    ] {
+        let out = right_click(&mut h, &state, caption);
+        assert_eq!(out.settings, [(key.to_owned(), value.to_owned())]);
+        assert!(out.requests.is_empty(), "{caption}: {:?}", out.requests);
+    }
+    for (caption, key) in [
+        ("Stick Dead Zone", "gamepad-dead-zone"),
+        ("Camera Speed", "gamepad-camera-speed"),
+    ] {
+        let out = right_click(&mut h, &state, caption);
+        assert_eq!(out.settings.len(), 1, "{caption}");
+        assert_eq!(out.settings[0].0, key);
+    }
+    let out = right_click(&mut h, &state, "Align Camera to Slope");
+    assert!(out.settings.is_empty());
+    assert_eq!(
+        out.requests,
+        [UiRequest::SetPreference(
+            CAMERA_ALIGN_TO_SLOPE,
+            PrefValue::Bool(true)
+        )]
+    );
+    // The configuration's default goes with the keys.
+    for (keys, word) in [
+        (pyreal_horizon::options::KeyLayout::Modern, "character"),
+        (pyreal_horizon::options::KeyLayout::Classic, "classic"),
+    ] {
+        h.ui.options.key_layout = Some(keys);
+        h.ui.options.orbit.movement = MovementMode::Camera;
+        h.frame(&state);
+        let out = right_click(&mut h, &state, CONFIGURATION);
+        assert_eq!(out.settings, [("movement".to_owned(), word.to_owned())]);
+    }
+}
+
+/// Choosing a configuration sets the camera's distance, tilt limits and height to its own, and
+/// keeps the rest.
+#[test]
+fn choosing_a_configuration_sets_its_own_distance_tilts_and_height() {
+    use pyreal_client_runtime::orbit::{MovementMode, OrbitSettings};
+    let h = Harness::new(HorizonOptions {
+        orbit: OrbitSettings {
+            distance: 9.0,
+            height: 1.0,
+            pitch_min: -0.4,
+            reverse_y: true,
+            ..OrbitSettings::defaults(MovementMode::Character)
+        },
+        ..HorizonOptions::default()
+    });
+    let mut front = pyreal_horizon::runtime::HorizonFrontEnd::new(
+        std::sync::Arc::clone(&h.ui.art),
+        h.ui.options.clone(),
+        None,
+    );
+    front.apply_settings(&[("movement".to_owned(), "classic".to_owned())]);
+    assert_eq!(
+        front.ui.options.orbit,
+        OrbitSettings {
+            reverse_y: true,
+            ..OrbitSettings::defaults(MovementMode::Classic)
+        }
+    );
+    front.apply_settings(&[("camera-distance".to_owned(), "5".to_owned())]);
+    assert!((front.ui.options.orbit.distance - 5.0).abs() < 1e-6);
+}
+
+/// Classic's camera keys turn it as fast as the original game's, with no speed of their own to set.
+#[test]
+fn key_turning_speed_is_not_set_under_classic_movement() {
+    use pyreal_client_runtime::orbit::MovementMode;
+    let state = in_world();
+    let mut h = options_on("Camera", &state);
+    for movement in MovementMode::ALL {
+        h.ui.options.orbit.movement = movement;
+        h.frame(&state);
+        let r = control(&h, "Key Turning Speed");
+        let out = click_at(&mut h, &state, r.x + 20.0, r.y + r.h / 2.0);
+        assert_eq!(
+            out.settings.iter().any(|(name, _)| name == "key-turn"),
+            movement != MovementMode::Classic,
+            "{movement:?}"
+        );
+    }
 }
 
 /// Zoom In to First Person is on to begin with, and its box turns it off.
 #[test]
-fn the_controls_page_turns_zooming_in_to_first_person_off() {
+fn the_camera_page_turns_zooming_in_to_first_person_off() {
     let state = in_world();
-    let mut h = options_on("Controls", &state);
+    let mut h = options_on("Camera", &state);
     assert!(h.ui.options.orbit.first_person, "on to begin with");
     let r = control(&h, "Zoom In to First Person");
     let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
@@ -1124,53 +1443,6 @@ fn the_controls_page_turns_zooming_in_to_first_person_off() {
         out.settings,
         [("first-person".to_owned(), "false".to_owned())]
     );
-}
-
-/// The camera begins as the original game's was, and a box for each way it differs turns that round.
-#[test]
-fn the_controls_page_sets_how_far_the_camera_behaves_as_the_original_s() {
-    let state = in_world();
-    for (caption, name, on) in [
-        (
-            "Recentre Camera When Moving",
-            "camera-recentre-moving",
-            false,
-        ),
-        (
-            "Turn Camera at Character's Speed",
-            "camera-match-turning",
-            true,
-        ),
-        ("Camera Trails Character", "camera-trails", true),
-    ] {
-        let mut h = options_on("Controls", &state);
-        let r = control(&h, caption);
-        let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
-        assert_eq!(out.settings, [(name.to_owned(), (!on).to_string())]);
-        let mut read = HorizonOptions::parse(&format!("{name}={}", !on)).orbit;
-        assert_ne!(read, HorizonOptions::default().orbit, "{name} is read");
-        match name {
-            "camera-recentre-moving" => read.recentre_moving = on,
-            "camera-match-turning" => read.match_turning = on,
-            _ => read.trailing = on,
-        }
-        assert_eq!(read, HorizonOptions::default().orbit, "and only that");
-    }
-}
-
-/// The camera keys have no speed of their own to set while they turn it as the character turns.
-#[test]
-fn key_turning_speed_is_set_only_while_the_camera_does_not_turn_at_the_character_s() {
-    let state = in_world();
-    let mut h = options_on("Controls", &state);
-    let r = control(&h, "Key Turning Speed");
-    let out = click_at(&mut h, &state, r.x + 20.0, r.y + r.h / 2.0);
-    assert!(out.settings.is_empty(), "{:?}", out.settings);
-    h.ui.options.orbit.match_turning = false;
-    h.frame(&state);
-    let r = control(&h, "Key Turning Speed");
-    let out = click_at(&mut h, &state, r.x + 20.0, r.y + r.h / 2.0);
-    assert_eq!(out.settings[0].0, "key-turn");
 }
 
 /// Turn the wheel over the page until it is at its foot.
@@ -1186,9 +1458,9 @@ fn scroll_to_foot(h: &mut Harness, state: &GameState) {
 /// On a screen too short for the whole page, the wheel brings its last row into sight, where it
 /// takes a press.
 #[test]
-fn the_controls_page_scrolls_to_its_last_row_on_a_short_screen() {
+fn the_camera_page_scrolls_to_its_last_row_on_a_short_screen() {
     let state = in_world();
-    let mut h = options_on("Controls", &state);
+    let mut h = options_on("Camera", &state);
     h.screen = (1280.0, 500.0);
     h.frame(&state);
     let list = control(&h, "list");
@@ -1219,7 +1491,7 @@ fn the_controls_page_scrolls_to_its_last_row_on_a_short_screen() {
 fn gamepad_mode_ticked_with_no_pad_says_no_controller_is_connected() {
     use pyreal_horizon::ui::panels::options::NO_PAD;
     let state = in_world();
-    let mut h = options_on("Controls", &state);
+    let mut h = options_on("Camera", &state);
     let shown = |h: &Harness| h.ui.windows.options_page.control(NO_PAD).is_some();
     assert!(!shown(&h), "not while the box is unticked");
     h.ui.options.pad.enabled = true;
@@ -1241,11 +1513,11 @@ fn gamepad_mode_ticked_with_no_pad_says_no_controller_is_connected() {
 }
 
 #[test]
-fn the_controls_page_turns_the_profile_s_align_camera_to_slope_off_and_on_again() {
+fn the_camera_page_turns_the_profile_s_align_camera_to_slope_off_and_on_again() {
     use pyreal_client_contract::options::names::CAMERA_ALIGN_TO_SLOPE;
     store::init();
     let state = in_world();
-    let mut h = options_on("Controls", &state);
+    let mut h = options_on("Camera", &state);
     assert_eq!(
         store::inq_value(CAMERA_ALIGN_TO_SLOPE),
         Some(PrefValue::Bool(true)),
@@ -1270,9 +1542,10 @@ fn the_controls_page_turns_the_profile_s_align_camera_to_slope_off_and_on_again(
 }
 
 #[test]
-fn the_controls_page_switches_gamepad_mode_on_and_sets_its_dead_zone_and_camera_speed() {
+fn the_camera_page_switches_gamepad_mode_on_and_sets_its_dead_zone_and_camera_speed() {
     let state = in_world();
-    let mut h = options_on("Controls", &state);
+    let mut h = options_on("Camera", &state);
+    scroll_to(&mut h, &state, "Gamepad Mode");
     let r = control(&h, "Gamepad Mode");
     let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
     assert_eq!(out.settings, [("gamepad".to_owned(), "true".to_owned())]);
@@ -1290,12 +1563,12 @@ fn the_controls_page_switches_gamepad_mode_on_and_sets_its_dead_zone_and_camera_
 }
 
 #[test]
-fn the_controls_page_sets_how_quickly_the_camera_comes_round_slowly_at_the_left_at_once_at_the_right(
-) {
+fn the_camera_page_sets_how_quickly_the_camera_comes_round_slowly_at_the_left_at_once_at_the_right()
+{
     use pyreal_client_runtime::orbit::limits;
     let state = in_world();
-    let mut h = options_on("Controls", &state);
-    let r = control(&h, "Camera Recentre Speed");
+    let mut h = options_on("Camera", &state);
+    let r = control(&h, "Camera Recenter Speed");
     // Its track leaves room at its right for the value shown beside it.
     let mut set_at = |x: f32| {
         let out = click_at(&mut h, &state, x, r.y + r.h / 2.0);
@@ -1325,17 +1598,17 @@ fn the_controls_page_sets_how_quickly_the_camera_comes_round_slowly_at_the_left_
 #[test]
 fn an_open_dropdown_list_takes_the_presses_over_it_and_a_press_elsewhere_only_closes_it() {
     let state = in_world();
-    let mut h = options_on("Controls", &state);
-    let r = control(&h, "Movement");
+    let mut h = options_on("Camera", &state);
+    let r = control(&h, CONFIGURATION);
     click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
     assert!(h.ui.windows.options_page.menu.is_some());
-    // A press on the list, over the check box under it, is the list's: choosing the scheme
-    // already in use asks for nothing, and the box under it does not change.
-    let reverse = control(&h, "Reverse Horizontal Turning");
+    // A press on the list, over the slider under it, is the list's: choosing the scheme
+    // already in use asks for nothing, and the slider under it does not change.
+    let under = control(&h, "Camera Distance");
     let out = click_at(
         &mut h,
         &state,
-        reverse.x + 10.0,
+        under.x + 10.0,
         r.y + r.h + 2.0 + 1.5 * r.h.max(24.0),
     );
     assert!(out.settings.is_empty(), "{:?}", out.settings);
@@ -1351,8 +1624,8 @@ fn an_open_dropdown_list_takes_the_presses_over_it_and_a_press_elsewhere_only_cl
     assert!(h.ui.windows.options_page.menu.is_none());
     assert_eq!(
         h.ui.windows.options_page.tab,
-        pyreal_horizon::ui::panels::options::tab::CONTROLS,
-        "still on Controls"
+        pyreal_horizon::ui::panels::options::tab::CAMERA,
+        "still on Camera"
     );
     // Escape closes the list, not the window.
     click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
@@ -2406,6 +2679,63 @@ fn the_interface_tab_s_confirmations_set_the_character_s_options() {
             );
         }
     }
+}
+
+/// The Character tab has the game's salvage setting, which sends the character's option, and not
+/// in a world that salvages one material at a time.
+#[test]
+fn the_character_tab_s_salvage_setting_sets_the_character_s_option() {
+    use pyreal_client_contract::options::sheet;
+    use pyreal_client_contract::view::PlayerOption as P;
+    store::init();
+    let row = sheet::row_of_option(P::SalvageMultiple).expect("the salvage row");
+    let shown = |state: &GameState| {
+        let mut h = options_on("Character", state);
+        h.ui.windows.character_options = vec![(
+            "Interface Behavior".to_owned(),
+            vec![pyreal_horizon::ui::panels::CharacterOption {
+                option: P::SalvageMultiple,
+                label: row.caption.to_owned(),
+                help: String::new(),
+                needs: row.needs,
+            }],
+        )];
+        h.frame(state);
+        h
+    };
+    for on in [false, true] {
+        let mut state = GameState {
+            options: vec![(P::SalvageMultiple, on)],
+            ..in_world()
+        };
+        let mut h = shown(&state);
+        let r = control(&h, row.caption);
+        let out = click_at(&mut h, &state, r.x + r.w / 2.0, r.y + r.h / 2.0);
+        assert_eq!(
+            out.requests,
+            [UiRequest::SetPlayerOption(P::SalvageMultiple, !on)]
+        );
+        state.era = Some(pyreal_primitives::EraFeatures {
+            salvaging: false,
+            ..pyreal_primitives::EraFeatures::ALL
+        });
+        let h = shown(&state);
+        assert!(h.ui.windows.options_page.control(row.caption).is_none());
+    }
+}
+
+/// A character whose world has the salvage setting off gets it turned on as it enters.
+#[test]
+fn entering_the_world_turns_the_salvage_setting_on() {
+    use pyreal_client_contract::view::PlayerOption as P;
+    let state = GameState {
+        options_known: true,
+        ..in_world()
+    };
+    let turn_on = UiRequest::SetPlayerOption(P::SalvageMultiple, true);
+    let mut h = Harness::new(HorizonOptions::default());
+    assert!(h.frame(&state).requests.contains(&turn_on));
+    assert!(!h.frame(&state).requests.contains(&turn_on));
 }
 
 /// Allow Window Pop-Outs stands right under Color Scheme where the host offers windows of their

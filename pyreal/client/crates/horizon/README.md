@@ -13,10 +13,10 @@ world renderer and key handling. It draws the screens before the world at the wi
 - **The camera** circles the character. The wheel zooms, and holding either mouse button turns it
   with the pointer (the directions can be reversed in Settings). Hold V to look at the character's
   front.
-- **Movement.** Camera-based, the default: W runs where the camera looks, S turns the character
-  round and runs toward the camera, and A, D, Q and E step sideways. Character-based, chosen in
-  Settings: W and S move forward and back, A and D turn, Q and E step sideways. Space jumps, R
-  runs on, holding Shift walks, and X stops.
+- **Movement** (Camera Movement Configuration in Settings). Character-based, the default: W and S move forward and back, A and D turn, Q and E
+  step sideways. Classic moves the same way, with a camera like the original game's. Camera-based:
+  W runs where the camera looks, S turns the character round and runs toward the camera, and A, D,
+  Q and E step sideways. Space jumps, R runs on, holding Shift walks, and X stops.
 - **Keys.** Horizon keeps its own key map, so its keys never change the other interfaces'. C
   character, I or B inventory, M map, J or L journal, K settings, `;` allegiance, O friends, P
   spellbook. Tab and Shift-Tab pick the next and previous creature. F uses the selection, Shift+F
@@ -67,7 +67,7 @@ equips, and LB and RB switch packs or tabs. On a text line an on-screen keyboard
 ## Settings
 
 The interface scale and colour scheme (the Settings window's Interface page) and the camera's
-settings (its Controls page) are kept in `horizon.txt` beside the preferences. Its key map is `dereth-horizon.keymap`
+settings (its Camera page) are kept in `horizon.txt` beside the preferences. Its key map is `dereth-horizon.keymap`
 there, and how each character last looked is in `horizon-looks.txt`.
 
 The interface is drawn at 100%, 150%, 200% or 300%. A step is offered only when the window is big

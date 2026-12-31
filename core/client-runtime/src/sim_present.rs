@@ -347,6 +347,9 @@ impl Presentation for SimPresentation {
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         self.device.set_waypoint_ring(ring);
     }
+    fn set_range_rings(&mut self, rings: Option<pyreal_client_contract::overlay::RangeRings>) {
+        self.device.set_range_rings(rings);
+    }
     fn set_waypoint_beacon(
         &mut self,
         beacon: Option<pyreal_client_contract::overlay::WaypointBeacon>,
@@ -592,6 +595,9 @@ macro_rules! impl_sim_scene_reads {
             }
             fn game_date_time(&self) -> Option<(String, String)> {
                 self.halves().0.game_date_time()
+            }
+            fn day_clock(&self) -> Option<pyreal_client_contract::view::DayClock> {
+                self.halves().0.day_clock()
             }
             fn render_preferences(&self) -> crate::render_prefs::RenderPreferences {
                 self.halves().1.cfg.render
@@ -864,10 +870,9 @@ mod tests {
         })
         .expect("the world loads");
         if orbit {
-            app.orbit = Some(crate::orbit::OrbitSettings {
-                movement: crate::orbit::MovementMode::Character,
-                ..crate::orbit::OrbitSettings::default()
-            });
+            app.orbit = Some(crate::orbit::OrbitSettings::defaults(
+                crate::orbit::MovementMode::Character,
+            ));
         }
         // The server's motion for the player in the magic stance, at `forward` (an index into
         // the command table: 3 is Ready, 51 a cast gesture).
@@ -1004,10 +1009,7 @@ mod tests {
             ..SceneConfig::default()
         })
         .expect("the world loads");
-        app.orbit = Some(crate::orbit::OrbitSettings {
-            movement,
-            ..crate::orbit::OrbitSettings::default()
-        });
+        app.orbit = Some(crate::orbit::OrbitSettings::defaults(movement));
         app.objects.world.magic.spell_table = Some(Arc::new(table));
         let server_motion = |app: &mut App<NullShell>, stamp: u16, forward: u16| {
             let buf = pyreal_protocol::movement::MovementBuffer {
@@ -1256,10 +1258,7 @@ mod tests {
             ..SceneConfig::default()
         })
         .expect("the world loads");
-        app.orbit = Some(crate::orbit::OrbitSettings {
-            movement,
-            ..crate::orbit::OrbitSettings::default()
-        });
+        app.orbit = Some(crate::orbit::OrbitSettings::defaults(movement));
         for _ in 0..30 {
             assert!(app.frame(&mut shell));
         }
@@ -1275,6 +1274,59 @@ mod tests {
             assert!(app.frame(&mut shell));
         }
         (app, shell)
+    }
+
+    /// The character stands a twelfth of the screen above its middle in every movement mode, clear
+    /// of the bars along its foot, and the view from their eyes is not lifted. The camera itself
+    /// is not turned.
+    #[test]
+    #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+    fn every_movement_mode_shows_the_character_above_the_middle_of_the_screen() {
+        use crate::orbit::{MovementMode, VIEW_LIFT};
+        use pyreal_primitives::frame::V3 as _;
+        for movement in MovementMode::ALL {
+            let (mut app, mut shell) = camera_turned_off(movement);
+            let world = app.world.as_ref().expect("a world");
+            let c = world.character.as_ref().expect("a body");
+            let (feet, d) = (c.render_frame_of(c.position()).origin, c.drawn_offset());
+            let feet = pyreal_primitives::Vec3::new(feet.x + d.x, feet.y + d.y, feet.z + d.z);
+            let view = world.camera.frame();
+            let eye = c.camera_render_frame().expect("a view");
+            assert_eq!(view.origin, eye.origin, "{movement:?}: the eye stays");
+            let fov = app
+                .present
+                .scene(Some(world))
+                .expect("a scene")
+                .view_params(64, 64)
+                .fov_y_rad;
+            let at = c.camera.orbit.raised_pivot(feet).sub(view.origin);
+            let (right, ahead, up) = crate::pick_geometry::viewer_axes(&view);
+            let half = at.dot(ahead) * pyreal_primitives::num::math::tanf(fov * 0.5);
+            let (x, y) = (at.dot(right) / half / 2.0, at.dot(up) / half / 2.0);
+            assert!(
+                x.abs() < 0.002 && (y - VIEW_LIFT).abs() < 0.002,
+                "{movement:?}: {x} across and {y} up the screen from its middle"
+            );
+            let orbit = &mut app
+                .world
+                .as_mut()
+                .and_then(|w| w.character.as_mut())
+                .expect("a body")
+                .camera
+                .orbit;
+            orbit.set_first_person(true);
+            for _ in 0..90 {
+                assert!(app.frame(&mut shell));
+            }
+            let world = app.world.as_ref().expect("a world");
+            let c = world.character.as_ref().expect("a body");
+            let own = crate::camera::FreeCamera::from_frame(&c.camera_render_frame().expect("one"));
+            assert!(c.camera.from_the_eyes());
+            assert!(
+                (world.camera.pitch - own.pitch).abs() < 1e-5,
+                "{movement:?}"
+            );
+        }
     }
 
     /// `n` frames, and after each how far, in degrees clockwise, the body is drawn facing from
@@ -1305,7 +1357,7 @@ mod tests {
     )]
     fn at_the_eyes_the_clients_own_steering_turns_the_character_and_the_view_with_it() {
         use crate::orbit::MovementMode;
-        for movement in [MovementMode::Character, MovementMode::Camera] {
+        for movement in MovementMode::ALL {
             let (mut app, mut shell) = camera_turned_off(movement);
             app.orbit.as_mut().expect("the camera").first_person = true;
             assert!(app.frame(&mut shell));
@@ -1358,7 +1410,7 @@ mod tests {
     )]
     fn at_the_eyes_a_turn_the_game_makes_is_not_turned_back_once_it_ends() {
         use crate::orbit::MovementMode;
-        for movement in [MovementMode::Character, MovementMode::Camera] {
+        for movement in MovementMode::ALL {
             for by in [20.0_f32, 90.0, -140.0] {
                 let (mut app, mut shell) = camera_turned_off(movement);
                 app.orbit.as_mut().expect("the camera").first_person = true;
@@ -1407,7 +1459,7 @@ mod tests {
     fn at_the_eyes_the_turning_key_a_journey_holds_turns_the_character() {
         use crate::orbit::MovementMode;
         use pyreal_client_contract::actions::movement::{TURN_LEFT, TURN_RIGHT};
-        for movement in [MovementMode::Character, MovementMode::Camera] {
+        for movement in MovementMode::ALL {
             for (key, way) in [(TURN_RIGHT, 1.0_f32), (TURN_LEFT, -1.0)] {
                 let (mut app, mut shell) = camera_turned_off(movement);
                 app.orbit.as_mut().expect("the camera").first_person = true;

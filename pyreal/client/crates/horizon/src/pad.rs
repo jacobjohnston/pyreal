@@ -1,7 +1,7 @@
 //! Gamepad mode: the whole game played with a pad, laid out as a console role-playing game's
 //! controller is. Out of it the pad does nothing but switch it on (any button pressed or trigger
 //! pulled, or a stick pushed well over); a key pressed switches it off again, as does the Settings
-//! window's Controls tab. The mouse may be used beside the pad (to drag onto the cross hotbars):
+//! window's Camera tab. The mouse may be used beside the pad (to drag onto the cross hotbars):
 //! while it moves or presses, it keeps the pointer.
 //!
 //! In the world (no panel holding the focus):

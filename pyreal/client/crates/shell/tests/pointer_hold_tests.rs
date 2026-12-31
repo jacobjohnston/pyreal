@@ -491,6 +491,46 @@ fn a_pointer_held_by_putting_it_back_turns_the_camera_at_the_rate_the_pointer_di
     c.finish();
 }
 
+/// Classic's keypad `/`, held with no button down, turns the camera with the pointer as a drag
+/// does, and lets the pointer go where it was held.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_alternate_camera_s_key_turns_the_camera_with_the_pointer_while_it_is_held() {
+    let mut c = Client::with_presentation("alternate", || {
+        Box::new(pyreal_client_runtime::sim_present::SimPresentation::new(
+            800, 600,
+        ))
+    });
+    c.body();
+    let options = &mut c.shell.horizon.ui.as_mut().expect("up").ui.options;
+    options.key_layout = Some(pyreal_horizon::options::KeyLayout::Classic);
+    c.report(400.0, 250.0);
+    let key = |c: &mut Client, pressed| {
+        c.shell.queue_window_event(HostEvent::KeyboardInput {
+            key: pyreal_input::keys::Key::new(0, 0xB5),
+            pressed,
+            text: None,
+        });
+        for _ in 0..2 {
+            assert!(c.app.frame(&mut c.shell));
+        }
+    };
+    let yaw = c.orbit().yaw;
+    c.report(402.0, 250.0);
+    assert!(turned(yaw, c.orbit().yaw).abs() < 1e-6, "not held");
+    key(&mut c, true);
+    c.report(403.0, 250.0);
+    c.report(430.0, 250.0);
+    assert!(turned(yaw, c.orbit().yaw).abs() > 0.05, "held");
+    assert_eq!(asked(), [Asked::Hold((430.0, 250.0))]);
+    key(&mut c, false);
+    assert_eq!(asked().len(), 2, "let go");
+    let yaw = c.orbit().yaw;
+    c.report(500.0, 250.0);
+    assert!(turned(yaw, c.orbit().yaw).abs() < 1e-6, "let go");
+    c.finish();
+}
+
 /// The client closing during a drag shows the pointer again.
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
@@ -517,7 +557,7 @@ fn closing_the_client_during_a_drag_lets_the_pointer_go() {
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
 fn a_right_drag_in_the_horizon_interface_examines_nothing_where_it_is_let_go() {
     use pyreal_client_runtime::orbit::MovementMode;
-    for movement in [MovementMode::Character, MovementMode::Camera] {
+    for movement in MovementMode::ALL {
         HOLDS.set(true);
         let mut c = Client::new("horizon-examine");
         let options = &mut c.shell.horizon.ui.as_mut().unwrap().ui.options;

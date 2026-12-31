@@ -632,8 +632,9 @@ impl InputShell {
             }
         } else {
             self.manager.release_pressed_keys();
+            let fired = self.fired();
             self.retiring_actions
-                .extend(self.manager.take_events().iter().map(InputEvent::to_action));
+                .extend(fired.iter().map(InputEvent::to_action));
             self.retiring_session = true;
             self.character_session_input_maps = false;
         }

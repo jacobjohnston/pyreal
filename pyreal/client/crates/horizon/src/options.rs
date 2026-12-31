@@ -91,6 +91,8 @@ pub struct HorizonOptions {
     pub equipment_sets: bool,
     /// The windows, pages and chat readings only one server has, such as DreamWeave's, are shown.
     pub server_interfaces: bool,
+    /// The Show switch of each other custom server's window.
+    pub server_windows: crate::ui::panels::servers::Switches,
     /// The chat tells of a notable place joining the map.
     pub announce_places: bool,
     /// The Vendor window shows the vendor's terms beside its tabs.
@@ -115,6 +117,8 @@ pub struct HorizonOptions {
     pub death_recap_opens: bool,
     /// RynthSuite's automation and its windows are on; a new player starts with it on.
     pub rynthsuite: bool,
+    /// The inventory's broom sorts by RynthSort's rules in place of tidying the open pack.
+    pub rynthsort_bags: bool,
     /// How many rows the spell bar shows ([`crate::ui::hud::SPELL_ROWS`]).
     pub spell_rows: usize,
     /// How many rows the shortcut bar shows ([`crate::ui::hud::ACTION_ROWS`]).
@@ -135,6 +139,8 @@ pub struct HorizonOptions {
     pub rynth_colours: crate::rynth_colours::Settings,
     /// RynthSuite's views of the land a character can't cross.
     pub land_view: crate::land_view::Settings,
+    /// RynthVision's ring, light, markers and gains.
+    pub vision: crate::rynth_vision::Settings,
     /// The radar's rings, markers and land.
     pub awareness: crate::ui::awareness::Settings,
     /// How the chat input line works: Modern or the original game's Classic.
@@ -152,6 +158,9 @@ pub struct HorizonOptions {
     pub key_layout: Option<KeyLayout>,
     /// The camera keys turn and tilt the camera the opposite ways.
     pub inverted_camera_keys: bool,
+    /// Read from a Classic player's file of before version 3 with [`Self::inverted_camera_keys`]
+    /// on, which then gave the original game's directions; off gives them now. Not written.
+    pub earlier_classic_inversion: bool,
     /// The log's tabs, the windows that hold them and the windows' places and opacities.
     pub chat: crate::chat_tabs::ChatTabs,
     /// How the log reads: its text size, timestamps, highlights and file.
@@ -180,9 +189,6 @@ impl Default for HorizonOptions {
             script: Vec::new(),
             orbit: pyreal_client_runtime::orbit::OrbitSettings {
                 movement: pyreal_client_runtime::orbit::MovementMode::Character,
-                recentre_moving: false,
-                match_turning: true,
-                trailing: true,
                 ..pyreal_client_runtime::orbit::OrbitSettings::default()
             },
             pad: crate::pad::PadSettings::default(),
@@ -203,6 +209,7 @@ impl Default for HorizonOptions {
             rarity_colours: true,
             equipment_sets: true,
             server_interfaces: true,
+            server_windows: crate::ui::panels::servers::Switches::default(),
             announce_places: true,
             vendor_terms: true,
             monster_weaknesses: true,
@@ -215,6 +222,7 @@ impl Default for HorizonOptions {
             low_health: crate::ui::low_health::LowHealthAt::default(),
             death_recap_opens: false,
             rynthsuite: true,
+            rynthsort_bags: false,
             spell_rows: 1,
             action_rows: 1,
             status_style: crate::ui::hud::StatusStyle::default(),
@@ -225,6 +233,7 @@ impl Default for HorizonOptions {
             nav_marks: crate::nav_marks::Settings::default(),
             rynth_colours: crate::rynth_colours::Settings::default(),
             land_view: crate::land_view::Settings::default(),
+            vision: crate::rynth_vision::Settings::default(),
             awareness: crate::ui::awareness::Settings::default(),
             chat_style: crate::ui::chat::ChatStyle::default(),
             colour_scheme: crate::ui::scheme::ColourScheme::default(),
@@ -233,6 +242,7 @@ impl Default for HorizonOptions {
             track_monster_places: true,
             key_layout: Some(KeyLayout::Modern),
             inverted_camera_keys: false,
+            earlier_classic_inversion: false,
             chat: crate::chat_tabs::ChatTabs::default(),
             chat_look: crate::chat_settings::ChatSettings::default(),
             chat_rules: crate::chat_rules::ChatRules::default(),
@@ -306,6 +316,16 @@ impl KeyLayout {
         }
     }
 
+    /// The movement a new player who answers with it is given.
+    #[must_use]
+    pub const fn movement(self) -> pyreal_client_runtime::orbit::MovementMode {
+        use pyreal_client_runtime::orbit::MovementMode;
+        match self {
+            Self::Modern => MovementMode::Character,
+            Self::Classic => MovementMode::Classic,
+        }
+    }
+
     /// The layout a settings file's word names.
     #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
@@ -332,6 +352,7 @@ impl HorizonOptions {
         let mut version = 0;
         // A file from before the layouts were offered is an existing player's: Modern.
         let mut layout_named = false;
+        let mut distance_named = false;
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -352,13 +373,14 @@ impl HorizonOptions {
                         o.orbit.movement = m;
                     }
                 }
+                CAMERA_DISTANCE_KEY => {
+                    distance_named = true;
+                    parse_number(value, &mut o.orbit.distance);
+                }
                 "reverse-x" => o.orbit.reverse_x = parse_switch(value),
                 "reverse-y" => o.orbit.reverse_y = parse_switch(value),
                 "sidestep" => o.orbit.sidestep = parse_switch(value),
                 "first-person" => o.orbit.first_person = parse_switch(value),
-                "camera-recentre-moving" => o.orbit.recentre_moving = parse_switch(value),
-                "camera-match-turning" => o.orbit.match_turning = parse_switch(value),
-                "camera-trails" => o.orbit.trailing = parse_switch(value),
                 "gamepad" => o.pad.enabled = parse_switch(value),
                 "gamepad-movement" => {
                     if let Some(m) = parse_movement(value) {
@@ -416,9 +438,11 @@ impl HorizonOptions {
                 }
                 key if o.combat_numbers.set(key, value) => {}
                 key if o.awareness.set(key, value) => {}
+                key if o.server_windows.set(key, value) => {}
                 key if o.nav_marks.set(key, value) => {}
                 key if o.rynth_colours.set(key, value) => {}
                 key if o.land_view.set(key, value) => {}
+                key if o.vision.set(key, value) => {}
                 "low-health" => {
                     if let Some(at) = crate::ui::low_health::LowHealthAt::from_word(value) {
                         o.low_health = at;
@@ -427,6 +451,7 @@ impl HorizonOptions {
                 crate::ui::death_recap::OPENS_KEY => o.death_recap_opens = parse_switch(value),
                 // The Automations switch's key, before it became Enable RynthSuite.
                 RYNTHSUITE_KEY | "automation-menu" => o.rynthsuite = parse_switch(value),
+                RYNTHSORT_BAGS_KEY => o.rynthsort_bags = parse_switch(value),
                 "spell-rows" => {
                     if let Some(n) = parse_rows(value) {
                         o.spell_rows = n;
@@ -499,11 +524,17 @@ impl HorizonOptions {
                 }
             }
         }
-        if version < VERSION {
+        if version < 2 {
             o.take_new_defaults();
         }
         if !layout_named {
             o.key_layout = Some(KeyLayout::Modern);
+        }
+        // Until version 3 Classic's camera keys had the original game's directions only inverted.
+        o.earlier_classic_inversion =
+            version < 3 && o.key_layout == Some(KeyLayout::Classic) && o.inverted_camera_keys;
+        if !distance_named {
+            o.orbit = with_own_camera(o.orbit);
         }
         o.orbit = o.orbit.held_to_ranges();
         if !ordered {
@@ -522,13 +553,11 @@ impl HorizonOptions {
             "scale={}
 cursor-size={}
 movement={}
+{CAMERA_DISTANCE_KEY}={}
 reverse-x={}
 reverse-y={}
 sidestep={}
 first-person={}
-camera-recentre-moving={}
-camera-match-turning={}
-camera-trails={}
 gamepad={}
 gamepad-movement={}
 gamepad-dead-zone={}
@@ -567,6 +596,7 @@ effects-ending={}
 low-health={}
 death-recap-opens={}
 rynthsuite={}
+{RYNTHSORT_BAGS_KEY}={}
 spell-rows={}
 action-rows={}
 status-bar-style={}
@@ -583,13 +613,11 @@ key-layout={}
             scale_word(self.scale),
             scale_word(Some(self.cursor_size)),
             movement_word(self.orbit.movement),
+            self.orbit.distance,
             self.orbit.reverse_x,
             self.orbit.reverse_y,
             self.orbit.sidestep,
             self.orbit.first_person,
-            self.orbit.recentre_moving,
-            self.orbit.match_turning,
-            self.orbit.trailing,
             self.pad.enabled,
             movement_word(self.pad.movement),
             self.pad.dead_zone,
@@ -628,6 +656,7 @@ key-layout={}
             self.low_health.word(),
             self.death_recap_opens,
             self.rynthsuite,
+            self.rynthsort_bags,
             self.spell_rows,
             self.action_rows,
             self.status_style.word(),
@@ -648,9 +677,11 @@ key-layout={}
         ));
         text.push_str(&self.combat_numbers.to_text());
         text.push_str(&self.awareness.to_text());
+        text.push_str(&self.server_windows.to_text());
         text.push_str(&self.nav_marks.to_text());
         text.push_str(&self.rynth_colours.to_text());
         text.push_str(&self.land_view.to_text());
+        text.push_str(&self.vision.to_text());
         let _ = writeln!(text, "{VERSION_KEY}={VERSION}");
         for (key, value) in self.chat_look.entries() {
             let _ = writeln!(text, "{key}={value}");
@@ -702,9 +733,60 @@ key-layout={}
                 INTERFACE_KEYS.contains(key)
                     || crate::ui::combat_numbers::KEYS.contains(key)
                     || crate::ui::awareness::KEYS.contains(key)
+                    || crate::ui::panels::servers::is_switch(key)
             })
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect()
+    }
+
+    /// The Movement Options at `movement`'s defaults, as the settings file writes them: what their
+    /// Defaults button sets.
+    #[must_use]
+    pub fn movement_defaults(
+        movement: pyreal_client_runtime::orbit::MovementMode,
+    ) -> Vec<(String, String)> {
+        Self::camera_defaults(movement, &MOVEMENT_KEYS)
+    }
+
+    /// The settings with these `keys` at `movement`'s defaults, as the settings file writes them.
+    #[must_use]
+    pub fn camera_defaults(
+        movement: pyreal_client_runtime::orbit::MovementMode,
+        keys: &[&str],
+    ) -> Vec<(String, String)> {
+        Self {
+            orbit: pyreal_client_runtime::orbit::OrbitSettings::defaults(movement),
+            ..Self::default()
+        }
+        .to_text()
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(key, _)| keys.contains(key))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+    }
+
+    /// Write the camera's distance alone into the settings file at `path`, the rest of it as it
+    /// stands there: a zoom is no reason to write over what another client has saved since.
+    ///
+    /// # Errors
+    /// When the file cannot be written.
+    pub fn save_distance(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return self.save(path);
+        };
+        let line = format!("{CAMERA_DISTANCE_KEY}={}", self.orbit.distance);
+        let named = |l: &str| {
+            l.split_once('=')
+                .is_some_and(|(k, _)| k == CAMERA_DISTANCE_KEY)
+        };
+        let mut lines: Vec<&str> = text.lines().collect();
+        match lines.iter().position(|l| named(l)) {
+            Some(at) => lines[at] = &line,
+            // A file from before the distance was kept.
+            None => return self.save(path),
+        }
+        std::fs::write(path, lines.join("\n") + "\n")
     }
 
     /// An older file wrote every setting: those still at a default that changed in version 2
@@ -742,12 +824,47 @@ key-layout={}
     }
 }
 
+/// The camera's distance's key.
+pub const CAMERA_DISTANCE_KEY: &str = "camera-distance";
+
+/// The settings file's keys the Camera tab shows under Movement Options.
+pub const MOVEMENT_KEYS: [&str; 12] = [
+    CAMERA_DISTANCE_KEY,
+    "reverse-x",
+    "reverse-y",
+    "sidestep",
+    "first-person",
+    "mouse-turn",
+    "key-turn",
+    "tilt-min",
+    "tilt-max",
+    "camera-height",
+    "camera-recentre",
+    "minimap-rotates",
+];
+
+/// `orbit` from a file written before the camera's distance was kept: at its movement's own
+/// distance, and at its tilt limits where they are still the ones every movement had.
+fn with_own_camera(
+    orbit: pyreal_client_runtime::orbit::OrbitSettings,
+) -> pyreal_client_runtime::orbit::OrbitSettings {
+    use pyreal_client_runtime::orbit::{OrbitSettings, PITCH_MAX, PITCH_MIN};
+    let own = OrbitSettings::defaults(orbit.movement);
+    let kept = |now: f32, was: f32, own: f32| if (now - was).abs() < 1e-6 { own } else { now };
+    OrbitSettings {
+        distance: own.distance,
+        pitch_min: kept(orbit.pitch_min, PITCH_MIN, own.pitch_min),
+        pitch_max: kept(orbit.pitch_max, PITCH_MAX, own.pitch_max),
+        ..orbit
+    }
+}
+
 /// The settings file's word for Inverted Camera Keys.
 pub const INVERTED_CAMERA_KEYS: &str = "inverted-camera-keys";
 
 /// The settings file's version, which says which defaults it was written with.
 pub const VERSION_KEY: &str = "settings-version";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The Cursor Size's key.
 pub const CURSOR_SIZE_KEY: &str = "cursor-size";
@@ -780,7 +897,8 @@ pub const EQUIPMENT_SETS_KEY: &str = "equipment-sets";
 /// The Show DreamWeave Interface switch's key, from when it was Server-Specific Interfaces.
 pub const SERVER_INTERFACES_KEY: &str = "server-interfaces";
 
-/// The keys of the options the Interface tab shows on their own server alone.
+/// The keys of the options the Interface tab shows on DreamWeave alone. Each other custom server
+/// has its Show switch ([`crate::ui::panels::servers::Switches`]).
 pub const SERVER_KEYS: [&str; 6] = [
     SERVER_INTERFACES_KEY,
     crate::ui::awareness::QUEST_MARKERS_KEY,
@@ -826,9 +944,12 @@ pub const TRACK_MONSTERS_KEY: &str = "track-monster-places";
 /// The Enable RynthSuite switch's key.
 pub const RYNTHSUITE_KEY: &str = "rynthsuite";
 
+/// The Use RynthSort for Tidy Pack switch's key.
+pub const RYNTHSORT_BAGS_KEY: &str = "rynthsort-bags";
+
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 35] = [
+pub const INTERFACE_KEYS: [&str; 36] = [
     "scale",
     CURSOR_SIZE_KEY,
     "colour-scheme",
@@ -859,6 +980,7 @@ pub const INTERFACE_KEYS: [&str; 35] = [
     BARS_LOCKED_KEY,
     crate::ui::death_recap::OPENS_KEY,
     RYNTHSUITE_KEY,
+    RYNTHSORT_BAGS_KEY,
     "status-bar-style",
     "party-list-size",
     "waypoints",
@@ -936,6 +1058,7 @@ pub fn movement_word(m: pyreal_client_runtime::orbit::MovementMode) -> &'static 
     match m {
         pyreal_client_runtime::orbit::MovementMode::Camera => "camera",
         pyreal_client_runtime::orbit::MovementMode::Character => "character",
+        pyreal_client_runtime::orbit::MovementMode::Classic => "classic",
     }
 }
 
@@ -946,6 +1069,7 @@ pub fn parse_movement(s: &str) -> Option<pyreal_client_runtime::orbit::MovementM
     match s.trim().to_ascii_lowercase().as_str() {
         "camera" => Some(MovementMode::Camera),
         "character" => Some(MovementMode::Character),
+        "classic" => Some(MovementMode::Classic),
         _ => None,
     }
 }
@@ -1251,7 +1375,8 @@ mod tests {
         );
         let o = HorizonOptions {
             orbit: OrbitSettings {
-                movement: MovementMode::Character,
+                movement: MovementMode::Classic,
+                distance: 4.25,
                 reverse_x: true,
                 reverse_y: false,
                 sidestep: true,
@@ -1262,9 +1387,6 @@ mod tests {
                 height: 0.75,
                 recentre: 0.5,
                 first_person: false,
-                recentre_moving: true,
-                match_turning: false,
-                trailing: false,
             },
             ..HorizonOptions::default()
         };
@@ -1274,7 +1396,7 @@ mod tests {
             OrbitSettings {
                 movement: MovementMode::Character,
                 reverse_y: true,
-                ..HorizonOptions::default().orbit
+                ..OrbitSettings::default()
             },
             "an unknown scheme keeps the default"
         );
@@ -1291,6 +1413,48 @@ camera-height=lots",
         );
         assert!(held.pitch_max.abs() < 1e-6);
         assert!(held.height.abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_file_from_before_the_distance_was_kept_has_its_movement_s_own_and_its_chosen_tilts() {
+        use pyreal_client_runtime::orbit::{MovementMode, OrbitSettings, PITCH_MAX, PITCH_MIN};
+        let old = |movement: &str, low: f32| {
+            let text = format!("movement={movement}\ntilt-min={low}\ntilt-max={PITCH_MAX}");
+            HorizonOptions::parse(&text).orbit
+        };
+        let classic = OrbitSettings::defaults(MovementMode::Classic);
+        assert_eq!(old("classic", PITCH_MIN), classic);
+        let chosen = OrbitSettings {
+            pitch_min: -0.5,
+            ..classic
+        };
+        assert_eq!(old("classic", -0.5), chosen, "one the player set is kept");
+        let character = OrbitSettings::defaults(MovementMode::Character);
+        assert_eq!(old("character", PITCH_MIN), character);
+    }
+
+    #[test]
+    fn a_zoom_is_saved_without_writing_over_what_another_client_has_saved_since() {
+        let dir = std::env::temp_dir().join(format!("pyreal-zoom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        let mut here = HorizonOptions::default();
+        here.save_distance(&path).unwrap();
+        assert_eq!(
+            HorizonOptions::load(&path),
+            here,
+            "with no file, all of them"
+        );
+        let there = HorizonOptions {
+            compare_worn: true,
+            ..HorizonOptions::default()
+        };
+        there.save(&path).unwrap();
+        here.orbit.distance = 6.25;
+        here.save_distance(&path).unwrap();
+        let read = HorizonOptions::load(&path);
+        assert!(read.compare_worn && (read.orbit.distance - 6.25).abs() < 1e-6);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1311,7 +1475,8 @@ camera-height=lots",
     }
 
     #[test]
-    fn a_new_player_is_asked_for_a_key_layout_and_an_existing_one_keeps_modern() {
+    fn a_new_player_is_asked_for_a_key_layout_and_an_existing_one_keeps_their_keys_and_movement() {
+        use pyreal_client_runtime::orbit::MovementMode;
         let missing =
             std::env::temp_dir().join(format!("pyreal-no-horizon-{}.txt", std::process::id()));
         let new = HorizonOptions::load(&missing);
@@ -1337,6 +1502,19 @@ camera-height=lots",
             HorizonOptions::parse("key-layout=sideways").key_layout,
             Some(KeyLayout::Modern)
         );
+        // Whoever has a settings file is not asked, and moves as they did.
+        for (kept, movement) in [
+            ("scale=1.5", MovementMode::Character),
+            ("movement=camera\nkey-layout=classic", MovementMode::Camera),
+            (
+                "movement=character\nkey-layout=classic",
+                MovementMode::Character,
+            ),
+        ] {
+            let o = HorizonOptions::parse(kept);
+            assert!(!o.asks_key_layout(), "{kept}");
+            assert_eq!(o.orbit.movement, movement, "{kept}");
+        }
     }
 
     #[test]
@@ -1350,6 +1528,22 @@ camera-height=lots",
             };
             assert_eq!(HorizonOptions::parse(&o.to_text()).inverted_camera_keys, on);
         }
+    }
+
+    #[test]
+    fn only_an_older_classic_file_with_inverted_camera_keys_is_marked_for_its_directions() {
+        let earlier = |text: &str| HorizonOptions::parse(text).earlier_classic_inversion;
+        let on = "inverted-camera-keys=true\n";
+        assert!(earlier(&format!(
+            "key-layout=classic\n{on}settings-version=2"
+        )));
+        assert!(!earlier(&format!(
+            "key-layout=modern\n{on}settings-version=2"
+        )));
+        assert!(!earlier("key-layout=classic\nsettings-version=2"));
+        assert!(!earlier(&format!(
+            "key-layout=classic\n{on}settings-version=3"
+        )));
     }
 
     #[test]

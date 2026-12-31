@@ -248,7 +248,7 @@ const MODERN_CAMERA_KEYS: [u16; 4] = [0xCB, 0xCD, 0xC8, 0xD0];
 const CLASSIC_CAMERA_KEYS: [u16; 4] = [0x4B, 0x4D, 0x48, 0x50];
 
 /// Classic's keypad with Inverted Camera Keys on: 4 and 6 turn the camera, and 8 and 2 tilt it,
-/// the opposite ways to the original game's.
+/// the opposite ways to the original game's ([`moves_the_camera`]).
 pub const CLASSIC_INVERTED_KEYS: &[(u16, u32, &str)] = &[
     (0x4B, 0, "CameraRotateRight"),
     (0x4D, 0, "CameraRotateLeft"),
@@ -263,6 +263,21 @@ fn inverted(name: &'static str) -> &'static str {
         "CameraRotateRight" => "CameraRotateLeft",
         "CameraRotateUp" => "CameraRotateDown",
         "CameraRotateDown" => "CameraRotateUp",
+        other => other,
+    }
+}
+
+/// The look `action` is under the orbit camera, which reads Rotate Left as the view turning left,
+/// where the original game's Rotate Left moved the camera left, swinging the view right, and its
+/// Rotate Up raised the camera, looking down. Any other action is as it is.
+#[must_use]
+pub fn moves_the_camera(action: ActionId) -> ActionId {
+    use pyreal_client_contract::actions::camera as c;
+    match action {
+        c::ROTATE_LEFT => c::ROTATE_RIGHT,
+        c::ROTATE_RIGHT => c::ROTATE_LEFT,
+        c::ROTATE_UP => c::ROTATE_DOWN,
+        c::ROTATE_DOWN => c::ROTATE_UP,
         other => other,
     }
 }
@@ -342,10 +357,11 @@ pub fn classic_map(
     inverted_camera: bool,
 ) -> MasterInputMap {
     let mut map = pyreal_input::InputManager::load_over_defaults(None, shipped, Some(action_map));
-    // The windows and views the interface has no place for keep no key.
+    // The windows and views the interface has no place for keep no key. The alternate camera's
+    // own keys, the arrows while its key is held, are on no page and stay.
     for section in &mut map.sections {
         let id = section.input_map_id;
-        if is_page_map(id) {
+        if is_page_map(id) && id != pyreal_input::ALTERNATE_CAMERA_MAP {
             section.retain(|_, action| on_page(id, action));
         }
     }
@@ -736,14 +752,17 @@ impl InputShell {
         if layout == self.horizon_layout {
             return false;
         }
-        self.horizon_layout = layout;
         let Some(path) = self.horizon.as_ref().map(|h| h.path.clone()) else {
+            self.horizon_layout = layout;
             return true;
         };
+        // The keys held are let go as the old layout reads them.
         let active = self.horizon_active;
         if active {
+            self.manager.release_pressed_keys();
             self.activate_horizon(false);
         }
+        self.horizon_layout = layout;
         let defaults = self.horizon_defaults();
         self.horizon = Some(HorizonKeymap {
             map: defaults.clone(),
@@ -905,6 +924,8 @@ impl InputShell {
         self.set_active_input_maps(&[]);
         self.set_mode_input_maps(&[]);
         self.manager.set_text_mode(false);
+        let released = self.fired();
+        self.events.extend(released);
         self.manager.keymap = next;
         // In the Horizon interface Ctrl and Alt make a key a different command: Ctrl+C is not C.
         self.manager.exact_command_modifiers = horizon;
@@ -1060,6 +1081,15 @@ mod tests {
                 .all(|(scan, _, _)| !CLASSIC_CAMERA_KEYS.contains(scan)),
             "Classic keeps the original game's keypad until inverted"
         );
+    }
+
+    #[test]
+    fn neither_layout_gives_an_item_action_a_key() {
+        use pyreal_input::presentation::{Group, ROWS};
+        for row in ROWS.iter().filter(|r| r.group == Group::Items) {
+            let mut given = HORIZON_KEYS.iter().chain(CLASSIC_KEYS);
+            assert!(given.all(|k| k.2 != row.action_name), "{}", row.label);
+        }
     }
 
     #[test]

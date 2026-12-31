@@ -244,7 +244,8 @@ impl InputShell {
         self.manager.meta_key_mode = 0;
         self.manager.set_key_hit_handler(false);
         self.manager.take_key_hits();
-        self.events.extend(self.manager.take_events());
+        let fired = self.fired();
+        self.events.extend(fired);
         let mut actions = std::mem::take(&mut self.runtime_pending);
         actions.extend(self.take_events().iter().map(InputEvent::to_action));
         actions
@@ -503,6 +504,19 @@ impl InputShell {
         handled
     }
 
+    /// Drain what the device input fired. In the Classic layout the camera keys move the camera the
+    /// way they are named, as the original game's did ([`horizon_scheme::moves_the_camera`]).
+    fn fired(&mut self) -> Vec<InputEvent> {
+        let mut events = self.manager.take_events();
+        if self.horizon_active && self.horizon_layout == pyreal_horizon::options::KeyLayout::Classic
+        {
+            for e in &mut events {
+                e.action = horizon_scheme::moves_the_camera(e.action);
+            }
+        }
+        events
+    }
+
     /// Make a normalized message available to the active interface immediately.
     pub fn collect_message(&mut self) {
         let (events, chars) = self.drain_message();
@@ -512,7 +526,7 @@ impl InputShell {
 
     /// Drain one normalized message before the next one changes focus or text mode.
     pub fn drain_message(&mut self) -> (Vec<InputEvent>, Vec<char>) {
-        let events = self.manager.take_events();
+        let events = self.fired();
         let chars = self.manager.take_characters();
         self.stats.actions_fired += events.len() as u64;
         self.stats.characters += chars.len() as u64;
@@ -534,7 +548,7 @@ impl InputShell {
         let injected = std::mem::take(&mut self.injected);
         self.stats.actions_fired += injected.len() as u64;
         self.events.extend(injected);
-        let fired = self.manager.take_events();
+        let fired = self.fired();
         self.stats.actions_fired += fired.len() as u64;
         self.events.extend(fired);
         let chars = self.manager.take_characters();
