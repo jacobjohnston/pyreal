@@ -97,9 +97,7 @@ fn settings_tips(h: &mut Harness, state: &GameState, seen: &mut Vec<Tip>) {
     open(h, state, "rynth-settings");
     let controls = control;
     for t in rynth_settings::tabs() {
-        let Some(at) = controls(h, &format!("tab {}", t.name)) else {
-            continue;
-        };
+        let at = super::rynth_settings::reach_tab(h, state, t.name);
         click_rect(h, state, at);
         h.ui.windows.rynth_settings.scroll = 0.0;
         h.frame(state);
@@ -107,7 +105,7 @@ fn settings_tips(h: &mut Harness, state: &GameState, seen: &mut Vec<Tip>) {
         let top = controls(h, "summary")
             .or_else(|| controls(h, "pyreal options"))
             .map_or(win.y + 80.0, |r| r.bottom() + 4.0);
-        let left = at.right() + 24.0;
+        let left = at.right() + 40.0;
         let bottom = win.bottom() - 30.0;
         for _ in 0..60 {
             // Each row once, at the middle of a control on it.
@@ -305,7 +303,7 @@ fn draw_rynthsuite_tooltips_for_a_person_to_look_at() {
         open(&mut h, &state, "rynth-settings");
         super::rynth_settings::fed(&mut h);
         h.frame(&state);
-        let at = control(&h, &format!("tab {tab}")).expect("the tab");
+        let at = super::rynth_settings::reach_tab(&mut h, &state, tab);
         click_rect(&mut h, &state, at);
         let win = rect_of(&h, WindowId::RynthSettings);
         // Scrolled until the row is in the upper part of the window, its tooltip below it.

@@ -10,6 +10,10 @@ use pyreal_horizon::ui::panels::translate::engine::Answer;
 use pyreal_horizon::ui::panels::translate::{KeyAnswer, KeyAsk};
 use pyreal_horizon::ui::panels::WindowId;
 
+use pyreal_horizon::ui::panels::rynth_settings::Val;
+use pyreal_horizon::ui::Outcome;
+
+use super::common::settings_tab;
 use crate::Harness;
 
 fn in_world() -> GameState {
@@ -55,6 +59,13 @@ fn click(h: &mut Harness, state: &GameState, label: &str) {
     h.frame(state);
 }
 
+/// Sets the row `id` of RynthSuite Settings, and draws a frame.
+fn set(h: &mut Harness, state: &GameState, id: &str, val: &Val) {
+    let w = &mut h.ui.windows;
+    w.rynth_write(state, id, val, 1.0, &mut Outcome::default());
+    h.frame(state);
+}
+
 fn opened(state: &GameState, d: &std::path::Path) -> Harness {
     let mut h = Harness::with_built_in_art();
     h.ui.hud.settings_dir = Some(d.to_path_buf());
@@ -96,13 +107,20 @@ fn nothing_is_sent_until_it_is_turned_on_and_given_a_key() {
         h.frame(&state);
     }
     assert!(h.ui.windows.translate.engine.outbox.is_empty());
+    state.new_chat.clear();
     // Tells are private, so they are heard once the player ticks them.
     h.ui.windows.translate.settings.listen |= Channel::Tell.bit();
-    // The player's key typed in the Settings tab: the next line heard goes to the service.
-    click(&mut h, &state, "tab Settings");
-    click(&mut h, &state, "key");
-    h.input.chars = "my-own-key".chars().collect();
-    h.frame(&state);
+    // The player's key given on RynthSuite Settings' Service tab, which the gear opens: the next
+    // line heard goes to the service.
+    click(&mut h, &state, "settings");
+    assert!(h.ui.windows.is_open(WindowId::RynthSettings));
+    assert_eq!(settings_tab(&h), "Service");
+    set(
+        &mut h,
+        &state,
+        "service/translation-service/api-key",
+        &Val::Text("my-own-key".into()),
+    );
     assert_eq!(h.ui.windows.translate.settings.key, "my-own-key");
     state.new_chat = vec![ChatLine {
         text: "<Tell:IIDString:1342177281:Bob>Bob<\\Tell> tells you, \"buenos dias\"".into(),
@@ -163,8 +181,12 @@ fn the_switches_say_where_translated_lines_are_sent() {
         );
     }
     // Another service is named once chosen.
-    click(&mut h, &state, "tab Settings");
-    click(&mut h, &state, "provider DeepL");
+    set(
+        &mut h,
+        &state,
+        "service/translation-service/service",
+        &Val::Pick(1),
+    );
     assert!(h.ui.windows.translate.sent_to().contains("DeepL"));
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -224,15 +246,11 @@ fn the_key_goes_to_the_secret_store_once_typed_and_is_read_back_only_when_needed
     let d = dir("key");
     let state = in_world();
     let mut h = opened(&state, &d);
-    click(&mut h, &state, "tab Settings");
-    click(&mut h, &state, "key");
-    h.input.chars = "my-own".chars().collect();
-    h.frame(&state);
-    h.input.chars = "-key".chars().collect();
-    h.frame(&state);
-    let t = &mut h.ui.windows.translate;
-    assert!(t.key_asks.is_empty(), "still being typed");
-    click(&mut h, &state, "tab Channels");
+    let row = "service/translation-service/api-key";
+    set(&mut h, &state, row, &Val::Text(" my-own-key ".into()));
+    // The row never gives the key back.
+    let shown = h.ui.windows.rynth_live(&state)[row].clone();
+    assert_eq!(shown, Val::Text(String::new()));
     h.frame(&state);
     let t = &mut h.ui.windows.translate;
     assert_eq!(
@@ -258,8 +276,8 @@ fn the_key_goes_to_the_secret_store_once_typed_and_is_read_back_only_when_needed
     assert!(h.ui.windows.translate.key_asks.is_empty());
 
     // Cleared: forgotten in the store too, and never read back on the way.
-    h.ui.windows.translate.settings.key.clear();
-    h.frame(&state);
+    let clear = "service/translation-service/saved-key";
+    set(&mut h, &state, clear, &Val::Bool(true));
     h.frame(&state);
     let t = &mut h.ui.windows.translate;
     assert_eq!(
@@ -268,6 +286,23 @@ fn the_key_goes_to_the_secret_store_once_typed_and_is_read_back_only_when_needed
     );
     t.key_answer(KeyAnswer::Kept(String::new(), Ok(())));
     assert!(!t.settings.has_credentials());
+
+    // One saved but not read yet is forgotten too, and an answer on its way does not bring it back.
+    t.settings.key_kept = true;
+    h.frame(&state);
+    assert_eq!(
+        std::mem::take(&mut h.ui.windows.translate.key_asks),
+        [KeyAsk::Read]
+    );
+    set(&mut h, &state, clear, &Val::Bool(true));
+    let t = &mut h.ui.windows.translate;
+    t.key_answer(KeyAnswer::Read(Ok(Some("my-own-key".into()))));
+    assert!(t.settings.key.is_empty() && !t.settings.has_credentials());
+    h.frame(&state);
+    assert_eq!(
+        std::mem::take(&mut h.ui.windows.translate.key_asks),
+        [KeyAsk::Keep(String::new())]
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -290,6 +325,89 @@ fn a_key_an_earlier_version_wrote_to_the_file_leaves_it_once_the_store_has_it() 
     assert!(
         !text.contains("old-key") && text.contains("\"key_kept\": true"),
         "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn its_rows_set_the_channels_languages_and_the_rest_and_the_test_waits_for_what_it_needs() {
+    let d = dir("rows");
+    let state = in_world();
+    let mut h = opened(&state, &d);
+    let listen = "channels/channels/listen-on";
+    set(&mut h, &state, listen, &Val::Text("Tell,LFG".into()));
+    let s = &h.ui.windows.translate.settings;
+    assert_eq!(s.listen, Channel::Tell.bit() | Channel::Lfg.bit());
+    let send = s.send;
+    let defaults = "channels/channels/default-channels";
+    set(&mut h, &state, defaults, &Val::Bool(true));
+    let live = h.ui.windows.rynth_live(&state);
+    assert_eq!(
+        live[listen],
+        Val::Text("General,Trade,LFG,Roleplay,Society,Olthoi".into())
+    );
+    assert_eq!(h.ui.windows.translate.settings.send, send);
+    // French is third of the languages to translate into, and fourth after Auto-detect.
+    set(
+        &mut h,
+        &state,
+        "languages/incoming/receive-language",
+        &Val::Pick(2),
+    );
+    set(
+        &mut h,
+        &state,
+        "languages/incoming/incoming-source-language",
+        &Val::Pick(3),
+    );
+    set(
+        &mut h,
+        &state,
+        "translation/messages/translation-bypass-prefix",
+        &Val::Text("toolong".into()),
+    );
+    set(
+        &mut h,
+        &state,
+        "service/translation-service/minimum-request-interval",
+        &Val::Num(10.0),
+    );
+    let s = &h.ui.windows.translate.settings;
+    assert_eq!(
+        (s.receive.as_str(), s.inbound_source.as_str()),
+        ("fr", "fr")
+    );
+    assert_eq!((s.raw_prefix.as_str(), s.min_interval_ms), ("tool", 250));
+    let live = h.ui.windows.rynth_live(&state);
+    assert_eq!(live["languages/incoming/receive-language"], Val::Pick(2));
+    // Test waits for a key, the switch and a message.
+    let test = "service/test/test";
+    assert!(h.ui.windows.rynth_held(&state)[test].contains("API key"));
+    set(
+        &mut h,
+        &state,
+        "service/translation-service/api-key",
+        &Val::Text("k".into()),
+    );
+    set(
+        &mut h,
+        &state,
+        "translation/chat-translate/translate-chat",
+        &Val::Bool(true),
+    );
+    assert!(h.ui.windows.rynth_held(&state)[test].contains("test message"));
+    set(
+        &mut h,
+        &state,
+        "service/test/test-message",
+        &Val::Text("good day".into()),
+    );
+    assert!(!h.ui.windows.rynth_held(&state).contains_key(test));
+    set(&mut h, &state, test, &Val::Bool(true));
+    let calls = std::mem::take(&mut h.ui.windows.translate.engine.outbox);
+    assert!(
+        calls.len() == 1 && calls[0].body.contains("good day"),
+        "{calls:?}"
     );
     let _ = std::fs::remove_dir_all(&d);
 }

@@ -76,7 +76,7 @@ pub fn in_sight(popups: &[Popup], windows: &[(u64, Rect)]) -> Vec<Rect> {
         .flat_map(|p| {
             let from = windows
                 .iter()
-                .position(|(key, _)| *key == p.by.key)
+                .rposition(|(key, _)| *key == p.by.key)
                 .map_or(0, |at| at + 1);
             let over: Vec<Rect> = windows[from..].iter().map(|(_, r)| *r).collect();
             p.rect.less(&over)

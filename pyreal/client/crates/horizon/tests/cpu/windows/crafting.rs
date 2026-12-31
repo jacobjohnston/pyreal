@@ -1,6 +1,5 @@
-//! RynthSuite's Crafting window: Auto-confirm crafting, Make Kits and Make Kits When Low, and the
-//! tinkering calculator, every change asked of the run controller as a `/ra autoconfirm`,
-//! `/ra kits` or `/ra tinker` word.
+//! RynthSuite's Crafting window: Make Kits and the tinkering calculator, every change asked of the
+//! run controller as a `/ra kits` or `/ra tinker` word, and the gear that opens its settings.
 
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
@@ -9,6 +8,7 @@ use pyreal_horizon::ui::panels::automation::{
 };
 use pyreal_horizon::ui::panels::WindowId;
 
+use super::common::settings_tab;
 use crate::Harness;
 
 fn in_world() -> GameState {
@@ -103,13 +103,9 @@ fn opened(state: &GameState, v: CraftingView) -> Harness {
 }
 
 #[test]
-fn the_switches_ask_for_their_words_and_make_kits_asks_once_more_first() {
+fn make_kits_asks_once_more_first() {
     let state = in_world();
     let mut h = opened(&state, view());
-    click(&mut h, &state, "auto confirm");
-    assert_eq!(asked(&mut h), [words("autoconfirm on")]);
-    click(&mut h, &state, "kits when low");
-    assert_eq!(asked(&mut h), [words("kits auto on")]);
     // The first press asks; Cancel takes it back, and Make Them starts the run.
     click(&mut h, &state, "make 0");
     assert!(asked(&mut h).is_empty());
@@ -279,8 +275,8 @@ fn the_tinkering_page_asks_for_the_bench_the_item_the_counts_and_assessments() {
     assert_eq!(asked(&mut h), [words("tinker assess")]);
     // The Kits page is a tab away, as it was.
     click(&mut h, &state, "page Kits");
-    click(&mut h, &state, "auto confirm");
-    assert_eq!(asked(&mut h), [words("autoconfirm on")]);
+    assert_eq!(h.ui.windows.crafting_tab, 0);
+    let _ = control(&h, "make 0");
 }
 
 #[test]
@@ -366,4 +362,13 @@ fn min_chance_typed_is_asked_for_as_it_is_typed() {
     assert_eq!(set.len(), 1, "{set:?}");
     assert_eq!(set[0][..2], words("tinker floor")[..]);
     assert!(set[0][2].contains('5') && set[0][2].len() == 2, "{set:?}");
+}
+
+#[test]
+fn the_gear_opens_the_crafting_tab_of_rynthsuite_settings() {
+    let state = in_world();
+    let mut h = opened(&state, view());
+    click(&mut h, &state, "settings");
+    assert!(h.ui.windows.is_open(WindowId::RynthSettings));
+    assert_eq!(settings_tab(&h), "Crafting");
 }

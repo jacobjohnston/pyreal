@@ -7,7 +7,9 @@
 //! panel has a control for and Pyreal has nothing behind is left out of the view, so the panel
 //! greys it and says so.
 
+use pyreal_automation::rynth_sort::screen::ScreenAsk;
 use pyreal_plugin_api::BotFeature;
+use pyreal_rynth_oracle::command::Tab;
 use pyreal_rynthai_panel as panel;
 
 use panel::{
@@ -143,6 +145,24 @@ pub struct RynthAiWindow {
     pub(super) popped_screen: Option<(f32, f32)>,
     /// It was last drawn popped out.
     was_popped: bool,
+    /// How far down the player put the dashboard.
+    pub(super) down: Option<Down>,
+}
+
+/// How far down the screen the dashboard was put, and where it was drawn, moved up where it didn't
+/// fit there: it goes back once it does, as when it is minimized again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Down {
+    put: f32,
+    drawn: f32,
+}
+
+impl Down {
+    /// Where a dashboard now at `y` was put: moved since by something else, that is its place.
+    fn of(down: Option<Self>, y: f32) -> f32 {
+        down.filter(|d| (d.drawn - y).abs() < 0.5)
+            .map_or(y, |d| d.put)
+    }
 }
 
 /// Whether the dashboard stands in the interface's own window frame, with its title bar. It
@@ -170,6 +190,10 @@ pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
         WindowId::Camp => Glyph::Pin,
         WindowId::Crafting => Glyph::Flask,
         WindowId::TradeShop => Glyph::Coins,
+        WindowId::RynthSort => Glyph::SortAscending,
+        WindowId::RynthVision => Glyph::MapTrifold,
+        WindowId::RynthOracle => Glyph::Scroll,
+        WindowId::QuestTimers | WindowId::VoidTimers => Glyph::Hourglass,
         WindowId::FindFeature => Glyph::Magnifier,
         WindowId::GlobalInventory => Glyph::Globe,
         WindowId::Translate => Glyph::TextAa,
@@ -202,6 +226,11 @@ pub const fn follows_size(id: WindowId) -> bool {
             | WindowId::Camp
             | WindowId::Crafting
             | WindowId::TradeShop
+            | WindowId::RynthSort
+            | WindowId::RynthVision
+            | WindowId::RynthOracle
+            | WindowId::QuestTimers
+            | WindowId::VoidTimers
             | WindowId::FindFeature
             | WindowId::GlobalInventory
             | WindowId::Translate
@@ -282,37 +311,37 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::Camp => WindowId::Camp,
         Window::Crafting => WindowId::Crafting,
         Window::TradeShop => WindowId::TradeShop,
+        Window::RynthSort => WindowId::RynthSort,
+        Window::RynthVision => WindowId::RynthVision,
         Window::FindFeature => WindowId::FindFeature,
         Window::GlobalInventory => WindowId::GlobalInventory,
         Window::Translate => WindowId::Translate,
         Window::DreamWeave => WindowId::DreamWeave,
-        Window::Sorting => WindowId::LootSorting,
         Window::Settings => WindowId::RynthSettings,
         Window::DungeonMap => WindowId::DungeonMap,
         Window::WorldMap => WindowId::Map,
         Window::Inventory => WindowId::Inventory,
         Window::Items | Window::Pets => WindowId::Items,
-        Window::Character | Window::Skills => WindowId::Character,
+        Window::Character | Window::Quests | Window::Fellowship => WindowId::RynthOracle,
+        Window::Skills => WindowId::Character,
         Window::Spells => WindowId::Actions,
-        Window::Quests | Window::QuestTimers => WindowId::Journal,
-        Window::DirtyFighting | Window::Buffing => WindowId::RynthSettings,
-        Window::Fellowship => WindowId::Social,
+        Window::QuestTimers => WindowId::QuestTimers,
+        Window::Buffing => WindowId::RynthSettings,
         Window::ReportProblem => WindowId::BugReport,
         // RynthSuite's Meta panel.
         Window::Meta => WindowId::Meta,
-        // Item Counts and the Experience Tracker are answered apart (`rynthai_has`).
-        Window::ExperienceTracker | Window::ItemCounts => return None,
+        // The three on the HUD are answered apart (`rynthai_has`).
+        Window::ExperienceTracker | Window::ItemCounts | Window::DayNight => return None,
         Window::Lua => WindowId::Lua,
     })
 }
 
-const ALL_WINDOWS: [Window; 33] = [
+const ALL_WINDOWS: [Window; 35] = [
     Window::Monsters,
     Window::Buffing,
     Window::Routes,
     Window::LootRules,
     Window::Meta,
-    Window::Sorting,
     Window::Settings,
     Window::DungeonMap,
     Window::WorldMap,
@@ -328,12 +357,16 @@ const ALL_WINDOWS: [Window; 33] = [
     Window::ReportProblem,
     Window::CommandButtons,
     Window::TimedCommands,
+    Window::ActiveGear,
     Window::Crafting,
     Window::FindFeature,
     Window::GlobalInventory,
     Window::Translate,
     Window::TradeShop,
+    Window::RynthSort,
+    Window::RynthVision,
     Window::ExperienceTracker,
+    Window::DayNight,
     Window::QuestTimers,
     Window::DirtyFighting,
     Window::Camp,
@@ -394,12 +427,13 @@ const EXPLORE_ROW: &str = "Dungeon explore";
 
 /// The Patrol drawer's and the Options menu's settings that are engine settings, as the Settings
 /// window binds them: each one's key and how its value is written.
-const KNOB_SETTINGS: [(Setting, &str, Code); 5] = [
+const KNOB_SETTINGS: [(Setting, &str, Code); 6] = [
     (Setting::ApproachRange, "combat.approach", Code::Num),
     (Setting::AvoidHazards, "hunt.avoid_floors", Code::Flag),
     (Setting::DistanceFromWalls, "hunt.wall_metres", Code::Num),
     (Setting::FightSelected, "combat.selected_first", Code::Flag),
     (Setting::DebuffAll, "combat.debuff_all", Code::Flag),
+    (Setting::DirtyFighting, "combat.dirty_fighting", Code::Flag),
 ];
 
 /// The Patrol drawer's settings that Where to Hunt has.
@@ -418,6 +452,26 @@ const RECHARGE_HOLDS: [(Setting, &str); 3] = [
     (Setting::ReplenishMana, RECHARGE_VITALS[2]),
 ];
 
+/// What the target bar shows: the monster being fought, or else what the player has selected.
+fn target_bar(a: &super::automation::AutomationView, state: &GameState) -> Option<panel::Target> {
+    let selected = state.target.as_ref();
+    if let Some((id, name, percent)) = &a.combat.fought {
+        return Some(panel::Target {
+            name: name.clone(),
+            health: selected
+                .filter(|t| t.id.0 == *id)
+                .and_then(|t| t.health)
+                .or_else(|| percent.map(|p| f32::from(p) / 100.0)),
+            fought: true,
+        });
+    }
+    selected.map(|t| panel::Target {
+        name: t.name.clone(),
+        health: crate::ui::hud::target_health(t).map(|(h, _)| h),
+        fought: false,
+    })
+}
+
 /// Where the dashboard itself lies in its window, in screen pixels from the window's top left
 /// corner, as last drawn: `(x, y, width, height)`. Its drawers lie round it. Before it is first
 /// drawn, nothing.
@@ -432,7 +486,9 @@ pub fn keep(state: &panel::State) -> Option<(f32, f32, f32, f32)> {
 /// do, and is a surface and a layer of the pad's focus as they are.
 ///
 /// The dashboard (`keep`, [`keep`]) and its drawers stay on the screen, and opening a drawer never moves
-/// it unless the drawer needs the room. `saved` is where the dashboard was left.
+/// it unless the drawer needs the room. `saved` is where the dashboard was left, and `down` how far
+/// down the player put it.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn bare_window(
     p: &mut Painter<'_>,
     ctx: &mut Ctx<'_>,
@@ -441,6 +497,7 @@ pub(super) fn bare_window(
     default_pos: (f32, f32),
     saved: Option<(i32, i32)>,
     keep: Option<(f32, f32, f32, f32)>,
+    down: &mut Option<Down>,
 ) -> pyreal_ui_kit::widgets::WindowOut {
     p.surface();
     let k = p.scale;
@@ -450,6 +507,8 @@ pub(super) fn bare_window(
     // LINT-OK: a place on the screen.
     let saved = saved.map(|(x, y)| (x as f32 - kx, y as f32 - ky));
     let (mut x, mut y) = s.pos.or(saved).unwrap_or(default_pos);
+    let mut put = Down::of(*down, y);
+    y = put;
     if let Some((gx, gy)) = s.grab {
         if ctx.input.down[0] {
             x = ctx.input.mouse.0 - gx;
@@ -459,17 +518,23 @@ pub(super) fn bare_window(
             s.grab = None;
         }
     }
-    // Whatever the scale, the dashboard stays on the screen.
-    x = if w <= p.screen.0 {
-        x.clamp(0.0, p.screen.0 - w)
-    } else {
-        x.min(p.screen.0 - kw - kx).max(-kx)
-    };
-    y = if kh < p.screen.1 {
-        y.clamp(-ky, p.screen.1 - kh - ky)
-    } else {
-        -ky
-    };
+    // Whatever the scale, the dashboard stays on the screen, once drawn and its size known.
+    if keep.is_some() {
+        x = if w <= p.screen.0 {
+            x.clamp(0.0, p.screen.0 - w)
+        } else {
+            x.min(p.screen.0 - kw - kx).max(-kx)
+        };
+        y = if kh < p.screen.1 {
+            y.clamp(-ky, p.screen.1 - kh - ky)
+        } else {
+            -ky
+        };
+    }
+    if s.grab.is_some() {
+        put = y;
+    }
+    *down = Some(Down { put, drawn: y });
     s.pos = Some((x, y));
     let rect = Rect::new(x, y, w, h);
     ctx.input
@@ -582,6 +647,9 @@ impl Windows {
             .into_iter()
             .filter(|w| match w {
                 Window::ExperienceTracker => self.xp_tracker.on,
+                Window::DayNight => self.day_night_shown(),
+                Window::Character => self.oracle_shows(Tab::Character),
+                Window::Fellowship => self.oracle_shows(Tab::Fellowship),
                 _ => place(*w).is_some_and(|id| self.is_open(id)),
             })
             .collect();
@@ -716,7 +784,6 @@ impl Windows {
             pet_summon: a.pet.as_ref().filter(|_| state.in_world).map(|p| p.summon),
             translate: Some(self.translate.remote()),
         };
-        let sort_refused = super::sort::refusal(state);
         // The looter's Loot Mode, for the star by the loot profile.
         let loot_rares = a.loot.as_ref().map(|_| Switch {
             on: a.knobs.get(LOOT_MODE).is_some_and(|v| v == "rares"),
@@ -752,10 +819,10 @@ impl Windows {
             looting: switch(BotFeature::Loot),
             meta,
             sort: Some(Switch {
-                on: self.sort_loot,
-                not: sort_refused,
+                on: a.auto_sort,
+                not: state.feature_refusal(super::sort::FEATURE),
             }),
-            sorting: self.sorting_loot(state) && state.item_run.is_some(),
+            sorting: a.sort_moving,
             hunt: {
                 let mut hunt = switch(BotFeature::CombatRoam);
                 // In a dungeon the Hunt key is the Patrol key: on while the patrol runs.
@@ -809,6 +876,8 @@ impl Windows {
                 dungeon: indoors.map(|c| format!("{:04X}", c >> 16)),
                 routes: hunt.routes.clone(),
             },
+            vitals: [state.health, state.stamina, state.mana].map(|v| (v.current, v.max)),
+            target: target_bar(a, state),
             selected: state.target.as_ref().map(|t| t.name.clone()),
             hunt_window: self.hunt_window(state),
             pop_out: self.rynthai_pop_out(),
@@ -836,6 +905,7 @@ impl Windows {
             Window::ExperienceTracker => {
                 state.in_world && state.allows_feature(crate::ui::session_rates::FEATURE)
             }
+            Window::DayNight => state.in_world,
             // Only on DreamWeave, while Show DreamWeave Interface is on.
             Window::DreamWeave => state.in_world && self.dreamweave_shown(state),
             _ => place(w).is_some_and(|id| self.offers(id)),
@@ -960,6 +1030,18 @@ impl Windows {
         }
     }
 
+    /// The dashboard, its tabs and its open drawers on the game's window, as last drawn.
+    pub(super) fn dashboard_parts(&self) -> Vec<Rect> {
+        let s = &self.rynthai.state;
+        let Some((x, y)) = self.states.get(&WindowId::RynthAi).and_then(|w| w.pos) else {
+            return Vec::new();
+        };
+        s.parts
+            .iter()
+            .map(|r| Rect::new(x + s.dash_left + r.x, y + r.y, r.w, r.h))
+            .collect()
+    }
+
     /// The RynthAi window's body.
     pub(super) fn rynthai_window(
         &mut self,
@@ -988,6 +1070,10 @@ impl Windows {
         };
         let o = panel::frame(p, ctx, body, &view, &mut self.rynthai.state);
         self.rynthai.view = view;
+        // Its ground takes the pointer from the world, as any window's does.
+        if self.dashboard_parts().iter().any(|r| ctx.input.hover(r)) {
+            ctx.hot = true;
+        }
         if let Some((w, h)) = self.rynthai.state.body {
             self.rynthai.size = Some(if FRAMED {
                 pyreal_ui_kit::widgets::window_size_for(p, (w, h))
@@ -1026,10 +1112,11 @@ impl Windows {
             // Where the dashboard itself was left, its drawers and the room made for them aside,
             // kept with its prefs once it is let go.
             let left = self.rynthai.state.dash_left - self.rynthai.state.aside();
+            let down = self.rynthai.down;
             let at = s.pos.map(|(x, y)| {
                 (
                     pyreal_primitives::num::to_i32((x + left).round()),
-                    pyreal_primitives::num::to_i32(y.round()),
+                    pyreal_primitives::num::to_i32(Down::of(down, y).round()),
                 )
             });
             if s.grab.is_none() && at.is_some() && at != self.rynthai.state.prefs.at {
@@ -1354,8 +1441,8 @@ impl Windows {
                     .request(AutomationRequest::Meta(MetaRequest::Switch(on)));
             }
             Request::Switch(Key::Sort, on) => {
-                out.settings
-                    .push(("sort-loot".into(), if on { "true" } else { "false" }.into()));
+                self.automation
+                    .request(AutomationRequest::Sort(ScreenAsk::Auto(on)));
             }
             Request::Switch(Key::Patrol, on) => self.rynthai_patrol(on),
             Request::Switch(Key::Camp, on) => self.camp_switch(on),
@@ -1386,6 +1473,10 @@ impl Windows {
                 out.settings
                     .push((super::xp_tracker::ON_KEY.into(), on.to_string()));
             }
+            Request::Toggle(Window::DayNight) => {
+                let on = !self.day_night_shown();
+                self.show_day_night(on);
+            }
             // The Buffing key's right-click: the Settings window on its Buffing tab, closed again
             // from there.
             Request::Toggle(Window::Buffing) => {
@@ -1401,6 +1492,12 @@ impl Windows {
                     self.open(WindowId::RynthSettings, now);
                 }
             }
+            Request::Toggle(Window::Character) => {
+                self.show_oracle(Tab::Character, now);
+            }
+            Request::Toggle(Window::Fellowship) => {
+                self.show_oracle(Tab::Fellowship, now);
+            }
             Request::Toggle(w) => {
                 self.note_from_automation(w);
                 if let Some(id) = place(w) {
@@ -1415,13 +1512,8 @@ impl Windows {
                 self.open(WindowId::Inventory, now);
             }
             Request::Open(w) => {
-                match w {
-                    Window::QuestTimers => self.show_journal_tab(super::JournalTab::Timers),
-                    Window::Pets => self.item_rules.show_pets(),
-                    Window::DirtyFighting => {
-                        self.rynth_settings.show_tab("Combat");
-                    }
-                    _ => {}
+                if w == Window::Pets {
+                    self.item_rules.show_pets();
                 }
                 self.note_from_automation(w);
                 if let Some(id) = place(w) {

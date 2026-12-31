@@ -19,14 +19,23 @@
 
 pub mod audit;
 mod bind;
+mod crafting;
 mod draw;
 mod frame;
 mod hotkeys;
+mod inventory;
+mod oracle;
 pub mod ports;
 pub mod schema;
+mod sort;
+mod translate;
+mod vision;
 
 use std::collections::HashMap;
 
+use pyreal_rynthai_panel::flat::{self, Look};
+use pyreal_rynthai_panel::glyphs::Glyph;
+use pyreal_rynthai_panel::ui::Ui;
 use pyreal_rynthai_panel::Setting;
 
 use super::{WindowId, Windows};
@@ -37,13 +46,39 @@ use crate::ui::paint::Painter;
 use crate::ui::Outcome;
 
 pub use bind::{
-    gate_of, Bind, Client, Code, HuntField, LandField, LootField, MarkField, Press, LAYOUT_OPEN,
-    LOG_FOLDER, NOTHING_POPPED, NO_CHARACTER, NO_CORPSE, NO_FOLDER,
+    gate_of, Bind, Client, Code, CorpseWord, HuntField, LandField, LootField, MarkField, Press,
+    LAYOUT_OPEN, LOG_FOLDER, NOTHING_POPPED, NO_CHARACTER, NO_CORPSE, NO_FOLDER,
 };
+pub use crafting::CraftField;
+pub use inventory::RecordField;
+pub use oracle::{OracleField, OraclePress};
 pub use ports::{Gap, Port, Status};
+pub use sort::SortField;
+pub use translate::{TranslateField, TranslatePress};
+pub use vision::VisionField;
 
 /// The tab with the hotkeys editor, which `/rc hotkeys` opens.
 pub const HOTKEYS_TAB: &str = "Hotkeys";
+
+/// RynthOracle's tabs, which its windows and `/ro about` open.
+pub const QUESTS_TAB: &str = "Quests";
+pub const TIMERS_TAB: &str = "Timers";
+pub const GUIDE_TAB: &str = "Guide";
+pub const ASK_TAB: &str = "Ask";
+pub const ABOUT_TAB: &str = "About";
+
+/// The tabs the Crafting, RynthSort, Global Inventory and Chat Translate windows open.
+pub const CRAFTING_TAB: &str = "Crafting";
+pub const SORTING_TAB: &str = "Sorting";
+pub const RECORDS_TAB: &str = "Records";
+pub const TRANSLATION_TAB: &str = "Translation";
+pub const SERVICE_TAB: &str = "Service";
+
+/// RynthVision's tabs, which its window opens.
+pub const TERRAIN_TAB: &str = "Terrain";
+pub const LIGHT_TAB: &str = "Light";
+pub const MARKERS_TAB: &str = "Markers";
+pub const GAINS_TAB: &str = "Combat Text";
 
 /// What a row asked of the HUD's layout, carried out by the interface after the windows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,6 +111,8 @@ pub enum Kind {
     Note,
     /// A line RynthAi fills in from what is running; it has none here.
     Status,
+    /// Words Pyreal fills in from how things stand now.
+    Says,
     Bool {
         default: bool,
     },
@@ -99,11 +136,20 @@ pub enum Kind {
         default: &'static str,
         hint: &'static str,
     },
+    /// A text box whose characters are never shown, and whose value isn't read back.
+    Secret {
+        hint: &'static str,
+    },
     Colour {
         default: u32,
     },
     Button {
         caption: &'static str,
+    },
+    /// A grid of switches by their names; the value is the names that are on, with commas between.
+    Checks {
+        default: &'static str,
+        items: &'static [&'static str],
     },
     /// RynthAi's trace categories.
     Trace,
@@ -182,6 +228,10 @@ impl Row {
         Self::new("", Kind::Status, label, "", when)
     }
 
+    pub const fn says(id: &'static str) -> Self {
+        Self::new(id, Kind::Says, "", "", Cond::Always)
+    }
+
     pub const fn boolean(
         id: &'static str,
         label: &'static str,
@@ -258,6 +308,16 @@ impl Row {
         Self::new(id, Kind::Text { default, hint }, label, tip, when)
     }
 
+    pub const fn secret(
+        id: &'static str,
+        label: &'static str,
+        tip: &'static str,
+        hint: &'static str,
+        when: Cond,
+    ) -> Self {
+        Self::new(id, Kind::Secret { hint }, label, tip, when)
+    }
+
     pub const fn colour(
         id: &'static str,
         label: &'static str,
@@ -278,6 +338,17 @@ impl Row {
         Self::new(id, Kind::Button { caption }, label, tip, when)
     }
 
+    pub const fn checks(
+        id: &'static str,
+        label: &'static str,
+        tip: &'static str,
+        default: &'static str,
+        items: &'static [&'static str],
+        when: Cond,
+    ) -> Self {
+        Self::new(id, Kind::Checks { default, items }, label, tip, when)
+    }
+
     pub const fn trace(
         id: &'static str,
         label: &'static str,
@@ -292,7 +363,7 @@ impl Row {
     pub const fn is_setting(&self) -> bool {
         !matches!(
             self.kind,
-            Kind::Section | Kind::Spacer | Kind::Note | Kind::Status
+            Kind::Section | Kind::Spacer | Kind::Note | Kind::Status | Kind::Says
         )
     }
 
@@ -304,9 +375,11 @@ impl Row {
             Kind::Int { default, .. } => Val::Num(f64::from(default)),
             Kind::Float { default, .. } => Val::Num(f64::from(default)),
             Kind::Combo { default, .. } => Val::Pick(default),
-            Kind::Text { default, .. } => Val::Text(default.to_owned()),
+            Kind::Text { default, .. } | Kind::Checks { default, .. } => {
+                Val::Text(default.to_owned())
+            }
             Kind::Colour { default } => Val::Num(f64::from(default)),
-            Kind::Trace => Val::Text(String::new()),
+            Kind::Trace | Kind::Secret { .. } => Val::Text(String::new()),
             _ => Val::Bool(false),
         }
     }
@@ -357,6 +430,10 @@ pub struct RynthSettingsPanel {
     /// How far the rows are scrolled, in screen pixels.
     pub scroll: f32,
     content: f32,
+    /// How far the tabs are scrolled, in screen pixels, and whether the one shown is to be
+    /// brought into sight.
+    pub tab_scroll: f32,
+    pub(super) show_selected: bool,
     typing: Vec<Typing>,
     /// The list that is open, by its row's id, and where it hangs from.
     picking: Option<&'static str>,
@@ -405,6 +482,7 @@ impl RynthSettingsPanel {
             Some(i) => {
                 self.tab = i;
                 self.scroll = 0.0;
+                self.show_selected = true;
                 self.picking = None;
                 true
             }
@@ -421,6 +499,8 @@ pub(super) struct Data {
     pub held: HashMap<&'static str, String>,
     /// Lists whose items come from the engine.
     pub items: HashMap<&'static str, Vec<String>>,
+    /// What the [`Kind::Says`] rows say now.
+    pub says: HashMap<&'static str, String>,
     pub pinned: Vec<Setting>,
     /// What isn't ported yet is drawn, greyed, with its counts; otherwise it is left out.
     pub unported: bool,
@@ -467,7 +547,19 @@ impl Data {
     }
 }
 
+/// The gear on a plugin's window, which opens its tab here: whether it was pressed.
+pub(super) fn gear(ui: &mut Ui<'_, '_, '_>, r: Rect) -> bool {
+    let tip = "Settings\nOpens RynthSuite Settings on this plugin's page.";
+    flat::icon_key(ui, "settings", r, Glyph::Gear, Look::Plain, None, tip)
+}
+
 impl Windows {
+    /// Opens RynthSuite Settings at the tab named.
+    pub(super) fn open_rynth_settings(&mut self, tab: &str, now: f64) {
+        self.rynth_settings.show_tab(tab);
+        self.open(WindowId::RynthSettings, now);
+    }
+
     /// The RynthSuite Settings window's body.
     pub(super) fn rynth_settings_window(
         &mut self,
@@ -480,6 +572,10 @@ impl Windows {
         let pyreal =
             pyreal_rynthai_panel::theme::Theme::pyreal(ctx.colours.text(), ctx.colours.dim());
         self.rynth_settings.scheme_colours = Some(pyreal.shown(p.art));
+        // Whether a key is saved is looked up only once the tab that says so is open.
+        if tabs()[self.rynth_settings.tab].name == ASK_TAB {
+            self.rynth_oracle.state.want_key();
+        }
         let data = self.rynth_data(state);
         let size = self.drawn_size();
         let panel = &mut self.rynth_settings;

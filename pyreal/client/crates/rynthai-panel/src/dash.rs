@@ -1,7 +1,7 @@
 //! The panel itself, top to bottom as RynthAi's `InstrumentDashboard` draws it: the header (RYNTH,
-//! the run's light and word, lock, options and minimize), the activity line, the controls (RUN /
-//! STOP, the five feature keys, sorting's key, Force rebuff), the launchers, the footer and the
-//! report key. RynthAi's vitals and target bars, and their header buttons, are left out.
+//! the run's light and word, the bars' buttons, lock, options and minimize), the activity line, the
+//! controls (RUN / STOP, the five feature keys, sorting's key, Force rebuff), the launchers, the
+//! footer, and the vitals' and the target's bars.
 //!
 //! Every measure is RynthAi's, in its pixels at the panel's size ([`Ui::px`]).
 
@@ -14,7 +14,8 @@ use crate::icons::{
     self, buff_halo, combat_crossed, loot_chest, meta_states, mix, nav_trail, sort_grid, Canvas, Pt,
 };
 use crate::interface::{
-    Drawer, Key, Masked, NavKind, Output, Popup, Request, Run, Stance, State, Switch, View, Window,
+    Drawer, Key, Masked, NavKind, Output, Popup, Prefs, Request, Run, Setting, Stance, State,
+    Switch, Target, View, Window,
 };
 use crate::theme::{fixed, Theme};
 use crate::ui::{rect, Face, Ui};
@@ -35,7 +36,16 @@ pub const TRAY_H: f32 = 24.0;
 pub const FOOT_H: f32 = 12.0;
 pub const CHIP: f32 = 18.0;
 pub const CHIP_GAP: f32 = 1.0;
-pub const REPORT_H: f32 = 20.0;
+/// A vital's row, the gap to the next, its label's room, its numbers', and the gaps between.
+pub const VITAL_H: f32 = 12.0;
+pub const VITAL_GAP: f32 = 3.0;
+pub const VITAL_LABEL_W: f32 = 16.0;
+pub const VITAL_NUMBER_W: f32 = 62.0;
+pub const VITAL_COL_GAP: f32 = 7.0;
+/// The vitals' bars and the target's segments, how many of those, and the target's name's row.
+pub const BAR_H: f32 = 6.0;
+pub const SEGMENTS: u8 = 15;
+pub const TARGET_H: f32 = 13.0;
 /// The panel's width: the controls' row at RynthAi's measures, with the sorting key.
 pub const WIDTH: f32 =
     2.0 * PAD_X + RUN_W + 2.0 * GAP + 6.0 * KEY_W + 5.0 * KEY_GAP + KEY_GAP + FR_W + 10.0;
@@ -55,7 +65,9 @@ pub mod slot {
     /// The drawers' icons and boxes, over their widgets.
     pub const DRAWER_ART: [usize; 2] = [14, 15];
     pub const POPUP_ART: usize = 16;
-    pub const COUNT: usize = 17;
+    /// The vitals' and the target's bars, which change more often than the panel under them.
+    pub const BARS: usize = 17;
+    pub const COUNT: usize = 18;
 }
 
 /// The features of the five keys, in order.
@@ -183,7 +195,7 @@ pub fn frame(
 
     // The pointer on tabs or a drawer standing over the panel is theirs, not the panel's.
     let mouse = ui.ctx.input.mouse;
-    let edge = Rect::new(origin.0, origin.1, width, 0.0);
+    let edge = Rect::new(origin.0, origin.1, width, state.dash_size.1);
     let held = crate::drawers::over_panel(ui, view, state, &layout, edge, mouse)
         .then(|| Masked::hold(ui.ctx.input));
 
@@ -210,10 +222,17 @@ pub fn frame(
             y += ui.px(GAP);
             y = footer(ui, view, state, x0, y, w);
         }
-        if state.prefs.show_report {
-            y += ui.px(GAP);
-            y = report_key(ui, &mut c, view, out, x0, y, w);
-        }
+    }
+    let mut on_top = Canvas::new();
+    let mut struck = Vec::new();
+    if state.prefs.show_vitals || state.prefs.show_target {
+        let at = Across {
+            panel: (origin.0, width),
+            x0,
+            w,
+        };
+        let prefs = &state.prefs;
+        (y, struck) = bars(ui, &mut on_top, view, prefs, out, at, y);
     }
     y += ui.px(PAD_BOTTOM);
     let height = (y - origin.1).ceil();
@@ -234,6 +253,7 @@ pub fn frame(
     ground.ops.append(&mut c.ops);
     let dash = Rect::new(origin.0, origin.1, width, height);
     show(ui, state, slot::DASH, &ground.ops, dash);
+    show(ui, state, slot::BARS, &on_top.ops, dash);
 
     // The LED, the keys' icons and the activity line's icon move: each a picture of its own.
     led(ui, state, view, origin);
@@ -244,12 +264,16 @@ pub fn frame(
         activity_icon(ui, state, view, activity, at, colour);
     }
     ui.flush_text();
+    for r in struck {
+        ui.fill(r, ui.t.text);
+    }
 
     // The drawers, then the popup over everything.
     if let Some(m) = held {
         m.give(ui.ctx.input);
     }
     let dash_h = height;
+    state.parts = vec![Rect::new(0.0, 0.0, width, height)];
     let drawn = crate::drawers::frame(ui, view, state, out, &layout, dash);
     let tall = dash_h.max(drawn);
     crate::menus::frame(ui, view, state, out);
@@ -416,7 +440,7 @@ fn header(
     // Pop Out stands first while the dashboard can go out, and Dock while it is out.
     let pop_chip = view.pop_out.not.is_none();
     let popped = view.pop_out.on;
-    let chips = if pop_chip { 5.0 } else { 4.0 };
+    let chips = if pop_chip { 7.0 } else { 6.0 };
     let chips_w = chips * chip + (chips - 1.0) * chip_gap;
     let t = ui.t;
 
@@ -456,7 +480,7 @@ fn header(
         if run { "RUNNING" } else { "STOPPED" },
     );
 
-    // The buttons: pop out or dock, lock, options, minimize, close.
+    // The buttons: pop out or dock, the target's bar, the vitals', lock, options, minimize, close.
     let mut cx = x0 + w - chips_w;
     let cy = y + (row_h - chip) * 0.5;
     if pop_chip {
@@ -467,6 +491,37 @@ fn header(
         };
         if chip_button(ui, c, id, glyph, (cx, cy), t.text, tip, false) {
             out.requests.push(Request::PopOut(!popped));
+        }
+        cx += chip + chip_gap;
+    }
+    for (id, glyph, on, tip) in [
+        (
+            "target bar",
+            Glyph::Crosshair,
+            state.prefs.show_target,
+            [
+                "Click to show your target's name and health at the bottom.",
+                "Click to hide your target's name and health at the bottom.",
+            ],
+        ),
+        (
+            "vitals bars",
+            Glyph::Heartbeat,
+            state.prefs.show_vitals,
+            [
+                "Click to show your health, stamina and mana at the bottom.",
+                "Click to hide your health, stamina and mana at the bottom.",
+            ],
+        ),
+    ] {
+        let fg = if on { t.text } else { t.faint };
+        if chip_button(ui, c, id, glyph, (cx, cy), fg, tip[usize::from(on)], false) {
+            if id == "target bar" {
+                state.prefs.show_target = !on;
+            } else {
+                state.prefs.show_vitals = !on;
+            }
+            out.prefs_changed = true;
         }
         cx += chip + chip_gap;
     }
@@ -957,9 +1012,9 @@ fn controls(
         let hit = ui.hit("key Sort", at, true);
         if hit.over {
             let head = if sw.on {
-                "Auto-sort on. Click to turn it off."
+                "Auto-sort (RynthSort) on. Click to turn it off."
             } else {
-                "Auto-sort off. Click to turn it on."
+                "Auto-sort (RynthSort) off. Click to turn it on."
             };
             let mut lines: Vec<&str> = Vec::new();
             if view.sorting {
@@ -968,14 +1023,14 @@ fn controls(
             if let Some(why) = &sw.not {
                 lines.push(why);
             }
-            lines.push("Right-click: the sorting window.");
+            lines.push("Right-click: RynthSort's window.");
             ui.tip(head, &lines);
         }
         if hit.click && sw.not.is_none() {
             out.requests.push(Request::Switch(Key::Sort, !sw.on));
         }
-        if hit.right && view.has(Window::Sorting) {
-            out.requests.push(Request::Toggle(Window::Sorting));
+        if hit.right && view.has(Window::RynthSort) {
+            out.requests.push(Request::Toggle(Window::RynthSort));
         }
         key_face(ui, c, sw.on, hit.over, at);
         keys.push(KeyArt {
@@ -1307,7 +1362,7 @@ const LAUNCHERS: [Launcher; 10] = [
     Launcher {
         icon: Glyph::User,
         label: "Char",
-        tip: "Click to open Character. Right-click for all character panels.",
+        tip: "Click to open RynthOracle on your character. Right-click for all character panels.",
     },
 ];
 
@@ -1561,76 +1616,256 @@ fn figure_w(ui: &Ui<'_, '_, '_>, style: &TextStyle, text: &str) -> f32 {
     ui.measure(style, &wide)
 }
 
-// ── Report a problem ──────────────────────────────────────────────────
+// ── Bars: the vitals, then the target ─────────────────────────────────
 
-const REPORT_TIP: &str = "Open Report a Bug to describe a problem or suggest a feature.";
+/// The vitals' rows: each label, its control's name, its bar's colour, and its switch.
+const VITALS: [(&str, &str, Argb, Setting); 3] = [
+    ("HP", "vital health", fixed::HP, Setting::ReplenishHealth),
+    ("ST", "vital stamina", fixed::ST, Setting::ReplenishStamina),
+    ("MN", "vital mana", fixed::MN, Setting::ReplenishMana),
+];
 
-fn report_key(
+/// Where the bars stand: the panel's left edge and width, and its content's.
+#[derive(Clone, Copy)]
+struct Across {
+    panel: (f32, f32),
+    x0: f32,
+    w: f32,
+}
+
+/// The bars over the panel's bottom edge, under a hairline: where they end, and the lines through
+/// the labels of the vitals not replenished, drawn over the text.
+fn bars(
+    ui: &mut Ui<'_, '_, '_>,
+    c: &mut Canvas,
+    view: &View,
+    prefs: &Prefs,
+    out: &mut Output,
+    at: Across,
+    mut y: f32,
+) -> (f32, Vec<Rect>) {
+    let mut struck = Vec::new();
+    y += ui.px(8.0);
+    let (px, pw) = at.panel;
+    let line = y.floor() + 0.5;
+    c.add_line((px + 1.0, line), (px + pw - 1.0, line), ui.t.line, 1.0);
+    y += ui.px(8.0);
+    if prefs.show_vitals {
+        for i in 0..VITALS.len() {
+            if i > 0 {
+                y += ui.px(VITAL_GAP);
+            }
+            y = vital(ui, c, view, out, i, (at.x0, y, at.w), &mut struck);
+        }
+    }
+    if prefs.show_target {
+        if prefs.show_vitals {
+            y += ui.px(8.0);
+        }
+        y = target(ui, c, view.target.as_ref(), at.x0, y, at.w);
+    }
+    (y, struck)
+}
+
+/// A vital's row: its label, a bar with quarter ticks, and its numbers. The label is the vital's
+/// Replenish switch, and its right-click all three's.
+fn vital(
     ui: &mut Ui<'_, '_, '_>,
     c: &mut Canvas,
     view: &View,
     out: &mut Output,
+    i: usize,
+    (x0, y, w): (f32, f32, f32),
+    struck: &mut Vec<Rect>,
+) -> f32 {
+    let t = ui.t;
+    let (label, name, colour, setting) = VITALS[i];
+    let (cur, max) = view.vitals[i];
+    let h = ui.px(VITAL_H);
+    #[allow(clippy::cast_precision_loss)]
+    // LINT-OK: a vital.
+    let full = if max == 0 {
+        0.0
+    } else {
+        (cur as f32 / max as f32).clamp(0.0, 1.0)
+    };
+    let low = i == 0 && max > 0 && full < 0.25;
+    if low {
+        c.add_rect_filled(
+            (x0 - ui.px(4.0), y - ui.px(1.0)),
+            (x0 + w + ui.px(4.0), y + h + ui.px(1.0)),
+            Theme::a(fixed::HP, 0.16),
+            ui.px(2.0),
+        );
+    }
+
+    let replenished = view.setting(setting).map(|v| v > 0.5);
+    let held = replenished == Some(false);
+    let lf = ui.style(
+        Face::Narrow10,
+        if held {
+            t.faint
+        } else if low {
+            fixed::HP_LOW
+        } else {
+            colour
+        },
+        0.0,
+    );
+    let lw = ui.text(lf, x0, y, h, label);
+    let area = Rect::new(
+        x0 - ui.px(2.0),
+        y - ui.px(1.0),
+        ui.px(VITAL_LABEL_W + 4.0),
+        h + ui.px(2.0),
+    );
+    let hit = ui.hit(name, area, replenished.is_some());
+    let all = VITALS.iter().all(|v| view.setting(v.3) == Some(1.0));
+    if hit.over {
+        vital_tip(ui, setting, replenished, all);
+    }
+    if hit.click {
+        out.requests
+            .push(Request::Set(setting, if held { 1.0 } else { 0.0 }));
+    }
+    if hit.right {
+        out.requests.push(Request::Replenish(!all));
+    }
+    if held {
+        let thick = ui.px(1.0).round().max(1.0);
+        struck.push(Rect::new(
+            x0 - ui.px(1.0),
+            (y + (h - thick) * 0.5).round(),
+            lw + ui.px(2.0),
+            thick,
+        ));
+    }
+
+    let bx = x0 + ui.px(VITAL_LABEL_W + VITAL_COL_GAP);
+    let bw = w - ui.px(VITAL_LABEL_W + VITAL_NUMBER_W + 2.0 * VITAL_COL_GAP);
+    let by = (y + (h - ui.px(BAR_H)) * 0.5).round();
+    let (min, end) = ((bx, by), (bx + bw, by + ui.px(BAR_H)));
+    let r = ui.px(2.0);
+    c.add_rect_filled(min, end, t.inset, r);
+    if full > 0.0 {
+        c.add_rect_filled(min, (bx + bw * full, end.1), colour, r);
+    }
+    for q in [0.25, 0.5, 0.75] {
+        let tx = (bx + bw * q).round() + 0.5;
+        c.add_line((tx, min.1), (tx, end.1), Theme::a(fixed::BLACK, 0.5), 1.0);
+    }
+    c.add_rect(min, end, Theme::a(fixed::BLACK, 0.4), r, 1.0);
+
+    // What it is now bright and its most faint, against the right edge.
+    let (now, most) = if max == 0 {
+        ("--".to_owned(), "/--".to_owned())
+    } else {
+        (cur.to_string(), format!("/{max}"))
+    };
+    let faint = ui.style(Face::Dash10, t.faint, 0.0);
+    let bright = ui.style(Face::Dash10, if low { fixed::HP_LOW } else { t.text }, 0.0);
+    let mx = x0 + w - ui.measure(&faint, &most);
+    ui.text(faint, mx, y, h, &most);
+    let nx = mx - ui.measure(&bright, &now);
+    ui.text(bright, nx, y, h, &now);
+    y + h
+}
+
+fn vital_tip(ui: &mut Ui<'_, '_, '_>, setting: Setting, on: Option<bool>, all: bool) {
+    let (label, _, tip) = crate::drawers::spec(setting);
+    let title = match on {
+        Some(true) => format!("{label} is on"),
+        Some(false) => format!("{label} is off"),
+        None => label.to_owned(),
+    };
+    let mut lines = vec![tip.to_owned()];
+    match on {
+        Some(on) => {
+            lines.push(format!(
+                "Click to turn it {}.",
+                if on { "off" } else { "on" }
+            ));
+            lines.push(format!(
+                "Right-click to turn Replenish Vitals {} for health, stamina and mana.",
+                if all { "off" } else { "on" }
+            ));
+        }
+        None => lines.push("It is set once a character is in the world.".to_owned()),
+    }
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    ui.tip(&title, &lines);
+}
+
+/// The target's name and health, then its health in segments. The monster being fought has a
+/// sword, a selection a crosshair.
+fn target(
+    ui: &mut Ui<'_, '_, '_>,
+    c: &mut Canvas,
+    of: Option<&Target>,
     x0: f32,
-    y: f32,
+    mut y: f32,
     w: f32,
 ) -> f32 {
     let t = ui.t;
-    let (p, s) = ((x0, y), (w, ui.px(REPORT_H)));
-    let r = ui.px(3.0);
-    let usable = view.has(Window::ReportProblem);
-    let hit = ui.hit("report", Rect::new(p.0, p.1, s.0, s.1), usable);
-    if hit.over {
-        ui.tip_text(REPORT_TIP);
-    }
-    let lit = view.is_open(Window::ReportProblem);
-    let end = (p.0 + s.0, p.1 + s.1);
-    c.add_rect_filled(
-        p,
-        end,
-        if hit.over || lit {
-            t.key
-        } else {
-            Theme::a(t.key, 0.55)
-        },
-        r,
+    let health = of.and_then(|o| o.health).map(|h| h.clamp(0.0, 1.0));
+    let colour = match health {
+        None => t.faint,
+        Some(h) if h >= 0.66 => fixed::ST,
+        Some(h) if h >= 0.33 => fixed::GOLD,
+        Some(_) => fixed::HP,
+    };
+    let (h, icon) = (ui.px(TARGET_H), ui.px(11.0));
+    let (glyph, fg) = if of.is_some_and(|o| o.fought) {
+        (Glyph::Sword, fixed::HP_LOW)
+    } else {
+        (Glyph::Crosshair, t.dim)
+    };
+    ui.glyph(c, glyph, (x0, y), (icon, h), 11.0, fg);
+
+    let numbers = ui.style(Face::Dash10, colour, 0.0);
+    let percent = health.map_or_else(
+        || "\u{2014}".to_owned(),
+        |h| format!("{}%", pyreal_primitives::num::to_i32((h * 100.0).round())),
     );
-    c.add_rect(
-        p,
-        end,
-        if hit.over {
-            Theme::a(fixed::GOLD, 0.8)
-        } else {
-            t.line
-        },
-        r,
-        1.0,
+    let pw = ui.measure(&numbers, &percent);
+    ui.text(numbers, x0 + w - pw, y, h, &percent);
+    let nx = x0 + icon + ui.px(5.0);
+    let clip = Rect::new(
+        nx,
+        y - ui.px(2.0),
+        (x0 + w - pw - ui.px(8.0) - nx).max(1.0),
+        h + ui.px(4.0),
     );
-    let mut label = "REPORT A PROBLEM OR FEATURE";
-    let f = ui.style(
+    let name = ui.style(
         Face::Narrow10,
-        if hit.over || lit { t.text } else { t.dim },
-        0.14,
+        if of.is_some() { t.text } else { t.faint },
+        0.1,
     );
-    let (icon_box, gap) = (ui.px(14.0), ui.px(5.0));
-    let mut lw = ui.measure(&f, label);
-    if icon_box + gap + lw > w - ui.px(8.0) {
-        label = "PROBLEM OR FEATURE";
-        lw = ui.measure(&f, label);
+    let words = of.map_or_else(|| "NO TARGET".to_owned(), |o| o.name.to_uppercase());
+    ui.text_clipped(name, nx, y, h, &words, clip);
+    if ui.measure(&name, &words) > clip.w {
+        let row = Rect::new(x0, y, w, h);
+        if ui.hit("target", row, true).over {
+            ui.tip_text(of.map_or("", |o| o.name.as_str()));
+        }
     }
-    let cx = (x0 + (w - (icon_box + gap + lw)) * 0.5).round();
-    ui.glyph(
-        c,
-        Glyph::Warning,
-        (cx, y),
-        (icon_box, s.1),
-        12.0,
-        fixed::GOLD,
-    );
-    ui.text(f, cx + icon_box + gap, y, s.1, label);
-    if hit.click {
-        out.requests.push(Request::Toggle(Window::ReportProblem));
+    y += h + ui.px(4.0);
+
+    let gap = ui.px(2.0);
+    let n = f32::from(SEGMENTS);
+    let sw = (w - gap * (n - 1.0)) / n;
+    let end = y + ui.px(BAR_H);
+    for i in (0..SEGMENTS).map(f32::from) {
+        let x = x0 + i * (sw + gap);
+        let (a, b) = ((x.round(), y), ((x + sw).round(), end));
+        if health.is_some_and(|h| i / n <= h) {
+            c.add_rect_filled(a, b, colour, ui.px(1.0));
+        } else {
+            c.add_rect_filled(a, b, t.inset, ui.px(1.0));
+            c.add_rect(a, b, Theme::a(fixed::WHITE, 0.035), ui.px(1.0), 1.0);
+        }
     }
-    y + s.1
+    end
 }
 
 /// The run state the light and RUN show, for tests.

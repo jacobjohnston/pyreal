@@ -253,7 +253,8 @@ fn caps(text: &str) -> String {
 }
 
 /// `text` cut with an ellipsis to fit `w` in `style`.
-fn fitted(
+#[must_use]
+pub fn fitted(
     ui: &Ui<'_, '_, '_>,
     style: &pyreal_ui_kit::paint::TextStyle,
     text: &str,
@@ -825,6 +826,8 @@ pub struct Entry<'w> {
     /// A filter's box: a Clear button inside its right end while it holds text, and Escape
     /// empties it.
     pub clear: bool,
+    /// Its characters are drawn as stars.
+    pub secret: bool,
 }
 
 impl Default for Entry<'static> {
@@ -844,6 +847,7 @@ impl Entry<'static> {
             max: 64,
             unit: "",
             clear: false,
+            secret: false,
         }
     }
 
@@ -857,6 +861,7 @@ impl Entry<'static> {
             max: 64,
             unit: "",
             clear: false,
+            secret: false,
         }
     }
 }
@@ -872,6 +877,7 @@ impl<'w> Entry<'w> {
             max: 64,
             unit: "",
             clear: true,
+            secret: false,
         }
     }
 
@@ -975,14 +981,14 @@ pub fn entry(
             return false;
         }
         let style = ui.style(face, t.accent, 0.0);
-        let shown = fitted(ui, &style, text, inner.w);
+        let shown = fitted(ui, &style, &stars(text, entry.secret), inner.w);
         let at = placed(ui, &style, &shown);
         ui.text(style, at.x, r.y, r.h, &shown);
         if unit_w > 0.0 {
             let end = at.x + ui.measure(&style, &shown) + ui.px(UNIT_GAP);
             ui.text(unit_style, end.round(), r.y, r.h, entry.unit);
         }
-        if shown != *text && over {
+        if shown != *text && over && !entry.secret {
             ui.tip(text, &[]);
         }
         return false;
@@ -990,9 +996,10 @@ pub fn entry(
     ui.ctx.input.text_focus = true;
     let style = ui.style(face, t.text, 0.0);
     edit::begin(ui.ctx.input, edit::line_key(r, id), text);
-    let area = placed(ui, &style, text);
+    let words = stars(text, entry.secret);
+    let area = placed(ui, &style, &words);
     let double = pressed_in && ui.ctx.input.double;
-    edit::pointer(ui.p, ui.ctx.input, &style, text, area, pressed_in, double);
+    edit::pointer(ui.p, ui.ctx.input, &style, &words, area, pressed_in, double);
     edit::keys(ui.ctx.input, text, entry.max);
     let entered = ui.ctx.input.take_key(vk::ENTER);
     if ui.ctx.input.take_key(vk::ESCAPE) {
@@ -1001,9 +1008,10 @@ pub fn entry(
     let top = ui.p.text_top(&style, r.y, r.h);
     let caret_top = (r.y + (r.h - ui.p.line_height(&style)) / 2.0).round();
     let blink = *focus == id && (ui.ctx.time * 2.0).fract() < 0.5;
-    let area = placed(ui, &style, text);
+    let words = stars(text, entry.secret);
+    let area = placed(ui, &style, &words);
     if unit_w > 0.0 {
-        let end = (area.x + ui.measure(&style, text)).min(inner.right()) + ui.px(UNIT_GAP);
+        let end = (area.x + ui.measure(&style, &words)).min(inner.right()) + ui.px(UNIT_GAP);
         ui.text(unit_style, end.round(), r.y, r.h, entry.unit);
     }
     let selection = selection_colour(ui);
@@ -1011,7 +1019,7 @@ pub fn entry(
         ui.p,
         &mut ui.ctx.input.edit,
         &style,
-        text,
+        &words,
         area,
         top,
         caret_top,
@@ -1019,6 +1027,15 @@ pub fn entry(
         selection,
     );
     entered
+}
+
+/// `text`, or a star for each of its characters.
+fn stars(text: &str, secret: bool) -> std::borrow::Cow<'_, str> {
+    if secret {
+        "*".repeat(text.chars().count()).into()
+    } else {
+        text.into()
+    }
 }
 
 /// The selection in a typed box: the accent, seen through.

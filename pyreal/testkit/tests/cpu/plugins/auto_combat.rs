@@ -842,6 +842,15 @@ dirty_fighting_then = \"medium\"
         last(&mut run).as_deref(),
         Some("Auto-Combat: attacking Drudge Skulker low at 85 percent.")
     );
+    let stands = |run: &mut PluginRun| {
+        let n = run.host().automation().expect("the engine");
+        n.dirty_fighting_line("The rotation").expect("skills read")
+    };
+    let said = stands(&mut run);
+    assert!(
+        said.ends_with("Nothing has landed on Drudge Skulker yet. The next attack aims low."),
+        "{said}"
+    );
     run.reply_after(
         0.0,
         pyreal_testkit::plugins::ui_event(&pyreal_protocol::comms::CommunicationTextboxString {
@@ -853,6 +862,11 @@ dirty_fighting_then = \"medium\"
     assert_eq!(
         last(&mut run).as_deref(),
         Some("Auto-Combat: attacking Drudge Skulker medium at 85 percent.")
+    );
+    let said = stands(&mut run);
+    assert!(
+        said.contains("Drudge Skulker: Low 1") && said.ends_with("The next attack aims medium."),
+        "{said}"
     );
     dir.cleanup().expect("cleaned up");
 }

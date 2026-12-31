@@ -1254,6 +1254,32 @@ fn drain_health_two_is_cast_when_the_first_level_is_out_of_components() {
 }
 
 #[test]
+fn an_attack_passed_over_for_its_components_is_told() {
+    let told = |f: &mut Fight| -> Vec<(String, &'static str)> {
+        let all = f.engine.take_passed().into_iter();
+        all.map(|p| (p.spell, p.instead)).collect()
+    };
+    let first = "Drain Health Other I".to_owned();
+    let mut f = drain_levels(&[1, 2], 1000);
+    short_of(&mut f, &[1]);
+    assert_eq!(first_cast(&mut f), Some(drain_id(2)));
+    f.run(20);
+    let lower = "Auto-Combat casts a lower level of it instead.";
+    let another = "Auto-Combat casts another level of it instead.";
+    assert_eq!(told(&mut f), [(first.clone(), another)]);
+    // The server refuses it.
+    let mut g = drain_levels(&[1, 2], 1000);
+    g.refuse_casts.push_back("failed (0x0400)".into());
+    on(&mut g);
+    g.run(20);
+    assert_eq!(told(&mut g), [(first, lower)]);
+    // Everything is carried.
+    let mut h = drain_levels(&[1, 2], 1000);
+    assert_eq!(first_cast(&mut h), Some(drain_id(1)));
+    assert!(told(&mut h).is_empty());
+}
+
+#[test]
 fn a_mage_knowing_only_drain_health_five_and_six_casts_the_better_by_score() {
     // At 400 Life Magic, VI takes 40 percent to V's 30.
     let mut f = drain_levels(&[5, 6], 1000);

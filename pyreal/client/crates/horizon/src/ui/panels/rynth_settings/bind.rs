@@ -8,12 +8,19 @@ use std::collections::HashMap;
 use pyreal_plugin_api::BotFeature;
 use pyreal_rynthai_panel::{HuntSet, Setting};
 
+use super::crafting::{self, CraftField};
+use super::inventory::RecordField;
+use super::oracle::{self, OracleField, OraclePress};
 use super::ports::{self, Port};
+use super::sort::SortField;
+use super::translate::{self, TranslateField, TranslatePress};
+use super::vision::VisionField;
 use super::{draw, tabs, Data, HudAsk, Kind, Val, Windows};
 use crate::rynth_colours;
 use crate::ui::game::GameState;
 use crate::ui::panels::automation::combat::{HuntAsk, Tune};
 use crate::ui::panels::automation::{feature_gate, AutomationRequest, CombatRequest, LootAsk};
+use crate::ui::panels::rynth_sort::Sheet;
 use crate::ui::panels::rynthai::METRES_PER_YARD;
 use crate::ui::panels::{item_counts, tidy, WindowId};
 use crate::ui::Outcome;
@@ -67,6 +74,9 @@ pub const ROUTE_UNSAVED: &str =
 
 /// What it says of Stop Going To My Corpse with no walk to stop.
 pub const NO_CORPSE_WALK: &str = "No trip to your corpse is pending or in progress.";
+
+/// Why Auto Cram can't be used while RynthSort's Auto-sort is on.
+const CRAM_ASIDE: &str = "Off while RynthSort's Auto-sort is on: RynthSort keeps your packs sorted, and the two would move the same items.";
 
 /// What it says of Bring Windows Back with nothing popped out.
 pub const NOTHING_POPPED: &str = "No panel is popped out.";
@@ -178,8 +188,6 @@ pub enum MarkField {
 /// ([`crate::land_view`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LandField {
-    /// RynthAi's Show Terrain Passability.
-    Terrain,
     /// RynthNav's Navmesh View rows.
     Mesh,
     Floor,
@@ -203,6 +211,9 @@ pub enum Client {
     LowPower,
     /// Remember Open Windows and Positions.
     RememberWindows,
+    /// The Day/Night timer on the HUD, and its dark box.
+    DayNight,
+    DayNightBox,
     /// Track Monster Locations: the Journal's Spawns tab noting where monsters are seen.
     TrackMonsters,
     /// The breadcrumb trail kept and drawn.
@@ -213,6 +224,8 @@ pub enum Client {
     Mark(MarkField),
     /// The land a character can't cross, coloured on the ground.
     Land(LandField),
+    /// Use RynthSort for Tidy Pack.
+    SortTidy,
 }
 
 /// What a button of the window does.
@@ -239,6 +252,12 @@ pub enum Press {
     BuffsLeftOut,
     /// One of Auto-Combat's `/ra` words, such as Make ammo now.
     Combat(&'static [&'static str]),
+    Oracle(OraclePress),
+    Translate(TranslatePress),
+    /// Open RynthSort's window at its handy list.
+    HandyList,
+    /// Open RynthVision's window at its markers.
+    Markers,
 }
 
 /// Where a ported row's value lives.
@@ -256,6 +275,18 @@ pub enum Bind {
     Engine(&'static str, Code),
     /// One of Pyreal's own settings.
     Client(Client),
+    /// One of RynthOracle's settings.
+    Oracle(OracleField),
+    /// One of RynthSort's.
+    Sort(SortField),
+    /// One of RynthVision's.
+    Vision(VisionField),
+    /// One of Global Inventory's.
+    Records(RecordField),
+    /// One of Chat Translate's.
+    Translate(TranslateField),
+    /// One of Auto-Confirm Crafting's or Make Kits When Low's.
+    Craft(CraftField),
     /// A button that does something.
     Press(Press),
     /// A button that opens one of Pyreal's windows.
@@ -328,6 +359,8 @@ impl Bind {
                     "the Settings window's Interface page: Remember Window Layout"
                         .to_owned()
                 }
+                Client::DayNight => "the Day/Night timer on the HUD".to_owned(),
+                Client::DayNightBox => "the Day/Night timer's dark box".to_owned(),
                 Client::Crumbs => "the breadcrumb trail switch".to_owned(),
                 Client::TrackMonsters => "the places the Journal's Spawns tab notes".to_owned(),
                 Client::RecordSpacing => "the route recorder's spacing".to_owned(),
@@ -341,7 +374,6 @@ impl Bind {
                 }
                 .to_owned(),
                 Client::Land(f) => match f {
-                    LandField::Terrain => "the land colored where it can't be crossed",
                     LandField::Mesh => "the land colored where it can and can't be crossed",
                     LandField::Floor => "that coloring's walkable ground",
                     LandField::Walls => "that coloring's ground that can't be crossed",
@@ -349,7 +381,16 @@ impl Bind {
                     LandField::Detail => "that coloring's most triangles",
                 }
                 .to_owned(),
+                Client::SortTidy => {
+                    "the Settings window's Interface page: Use RynthSort for Tidy Pack".to_owned()
+                }
             },
+            Self::Oracle(f) => f.says().to_owned(),
+            Self::Sort(f) => f.says().to_owned(),
+            Self::Vision(f) => f.says().to_owned(),
+            Self::Records(f) => f.says().to_owned(),
+            Self::Translate(f) => f.says().to_owned(),
+            Self::Craft(f) => f.says().to_owned(),
             Self::Press(p) => match p {
                 Press::ResetColours => "sets the Custom colors to the color scheme's",
                 Press::DockAll => "docks every popped-out panel",
@@ -365,6 +406,10 @@ impl Bind {
                 Press::BuffsLeftOut => "lists the left out buffs in chat",
                 Press::Scrolls => "opens the Spellbook's Research tab",
                 Press::Combat(_) => "sends Auto-Combat a command",
+                Press::Oracle(p) => p.says(),
+                Press::Translate(p) => p.says(),
+                Press::HandyList => "opens RynthSort at its handy list",
+                Press::Markers => "opens RynthVision at its markers",
             }
             .to_owned(),
             Self::Open(id) => format!("opens the {} window", id.title()),
@@ -373,11 +418,11 @@ impl Bind {
     }
 }
 
-fn whole(n: f64) -> u32 {
+pub(super) fn whole(n: f64) -> u32 {
     u32::try_from(pyreal_primitives::num::to_i64_f64(n.round()).max(0)).unwrap_or(0)
 }
 
-fn number(v: &Val) -> f64 {
+pub(super) fn number(v: &Val) -> f64 {
     match v {
         Val::Num(n) => *n,
         Val::Bool(b) => f64::from(u8::from(*b)),
@@ -408,6 +453,14 @@ fn scale_steps(w: &Windows) -> (Vec<f32>, Vec<String>) {
         .chain(steps.iter().map(|s| crate::scale::label(*s)))
         .collect();
     (steps, names)
+}
+
+/// What `/ra owncorpse` asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CorpseWord {
+    Where,
+    Go,
+    Stop,
 }
 
 /// The place of the newest death's corpse, while one out on the land is on record.
@@ -479,6 +532,12 @@ fn read_client(w: &Windows, state: &GameState, c: Client) -> Read {
         Client::RememberWindows => {
             read.value = Some(Val::Bool(w.options_page.remember_windows));
         }
+        Client::DayNight => {
+            read.value = Some(Val::Bool(w.rynthai.state.prefs.day_night));
+        }
+        Client::DayNightBox => {
+            read.value = Some(Val::Bool(w.rynthai.state.prefs.day_night_box));
+        }
         Client::TrackMonsters => {
             read.value = Some(Val::Bool(!w.monsters.places_off));
         }
@@ -487,10 +546,13 @@ fn read_client(w: &Windows, state: &GameState, c: Client) -> Read {
                 .in_world
                 .then(|| Val::Num(f64::from(w.navigation.view.spacing_tenths) / 10.0));
         }
+        Client::SortTidy => {
+            read.value = Some(Val::Bool(w.options_page.rynthsort_bags));
+            read.held = state.feature_refusal(crate::ui::panels::sort::FEATURE);
+        }
         Client::Land(f) => {
             let l = w.options_page.land_view;
             read.value = Some(match f {
-                LandField::Terrain => Val::Pick(l.terrain.pick()),
                 LandField::Mesh => Val::Bool(l.mesh),
                 LandField::Floor => Val::Bool(l.floor),
                 LandField::Walls => Val::Bool(l.walls),
@@ -515,7 +577,14 @@ fn read_client(w: &Windows, state: &GameState, c: Client) -> Read {
 
 /// Whether a button can be pressed now: its value (none with no character) and why it is held.
 fn read_press(w: &Windows, state: &GameState, p: Press) -> Read {
-    let needs_character = !matches!(p, Press::ResetColours | Press::DockAll | Press::LogFolder);
+    let needs_character = !matches!(
+        p,
+        Press::ResetColours
+            | Press::DockAll
+            | Press::LogFolder
+            | Press::Oracle(_)
+            | Press::Translate(_)
+    );
     if needs_character && !state.in_world {
         return Read {
             value: None,
@@ -549,7 +618,11 @@ fn read_press(w: &Windows, state: &GameState, p: Press) -> Read {
         | Press::Word(_)
         | Press::Scrolls
         | Press::Combat(_)
+        | Press::HandyList
+        | Press::Markers
         | Press::BuffsLeftOut => None,
+        Press::Translate(p) => p.held(&w.translate),
+        Press::Oracle(p) => p.held(&w.rynth_oracle.state).map(str::to_owned),
         Press::LogFolder => w
             .options_page
             .settings_dir
@@ -560,6 +633,16 @@ fn read_press(w: &Windows, state: &GameState, p: Press) -> Read {
         value: Some(Val::Bool(false)),
         items: None,
         held,
+    }
+}
+
+/// What the live line `id` says now, from whichever plugin's tab it is on.
+fn line(w: &Windows, state: &GameState, id: &str) -> String {
+    match id.split_once('/').map_or(id, |(tab, _)| tab) {
+        "crafting" => crafting::line(w.automation.view.crafting.as_ref(), id),
+        "translation" | "service" => translate::line(&w.translate, id),
+        "light" => w.vision_light_says(),
+        _ => oracle::line(&w.rynth_oracle.state, state, id),
     }
 }
 
@@ -638,6 +721,8 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
             Bind::Engine(key, code) => {
                 if let Some(why) = gate_of(key).and_then(gate) {
                     held.insert(port.id, why);
+                } else if key == "rynth.auto_cram" && a.auto_sort {
+                    held.insert(port.id, CRAM_ASIDE.to_owned());
                 }
                 a.knobs
                     .get(key)
@@ -670,6 +755,27 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
                 }
                 read.value
             }
+            // Kept for the PC: no character is needed.
+            Bind::Oracle(f) => Some(f.read(&w.rynth_oracle.state)),
+            Bind::Records(f) => Some(f.read(&w.global_inventory)),
+            Bind::Vision(f) => Some(f.read(&w.options_page)),
+            Bind::Translate(f) => Some(f.read(&w.translate)),
+            Bind::Sort(f) => {
+                if f == SortField::Auto {
+                    if let Some(why) = state.feature_refusal(crate::ui::panels::sort::FEATURE) {
+                        held.insert(port.id, why);
+                    }
+                }
+                a.sort_settings
+                    .as_ref()
+                    .filter(|_| state.in_world)
+                    .map(|s| f.read(s))
+            }
+            Bind::Craft(f) => a
+                .crafting
+                .as_ref()
+                .filter(|_| state.in_world)
+                .map(|v| f.read(v)),
             Bind::Press(p) => {
                 if matches!(p, Press::LootTimers | Press::UnboxNow | Press::Word(_)) {
                     if let Some(why) = gate(BotFeature::Loot) {
@@ -697,6 +803,12 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
         live,
         held,
         items,
+        says: tabs()
+            .iter()
+            .flat_map(|t| t.rows.iter())
+            .filter(|r| matches!(r.kind, Kind::Says))
+            .map(|r| (r.id, line(w, state, r.id)))
+            .collect(),
         pinned: w.rynthai.state.prefs.pinned.clone(),
         unported: w.rynth_unported.0,
         game_keys: crate::ui::panels::hotkey_actions::game_keys(state),
@@ -724,6 +836,10 @@ impl Windows {
         };
         match port.bind {
             Bind::Client(c) => self.rynth_client(c, val, now, out),
+            Bind::Vision(f) => {
+                let (key, value) = f.write(&mut self.options_page, val);
+                out.settings.push((key.to_owned(), value));
+            }
             Bind::Press(p) => self.rynth_press(p, state, now, out),
             bind => self.rynth_apply(bind, val),
         }
@@ -800,7 +916,23 @@ impl Windows {
                     self.automation.request(AutomationRequest::Knob(key, word));
                 }
             }
-            Bind::Client(_) | Bind::Press(_) | Bind::Open(_) | Bind::Hotkeys => {}
+            Bind::Oracle(field) => field.write(&mut self.rynth_oracle.state, val),
+            Bind::Records(field) => field.write(&mut self.global_inventory, val),
+            Bind::Translate(field) => field.write(&mut self.translate, val),
+            Bind::Sort(field) => {
+                if let Some(s) = self.automation.view.sort_settings.as_mut() {
+                    let ask = field.write(s, whole(n));
+                    self.automation.request(AutomationRequest::Sort(ask));
+                }
+            }
+            Bind::Craft(field) => {
+                if let Some(v) = self.automation.view.crafting.as_mut() {
+                    let words = field.write(v, whole(n));
+                    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                    self.automation_word(&words);
+                }
+            }
+            Bind::Client(_) | Bind::Vision(_) | Bind::Press(_) | Bind::Open(_) | Bind::Hotkeys => {}
         }
     }
 
@@ -865,6 +997,15 @@ impl Windows {
                     on.to_string(),
                 ));
             }
+            Client::DayNight => self.show_day_night(on),
+            Client::DayNightBox => self.box_day_night(on),
+            Client::SortTidy => {
+                self.options_page.rynthsort_bags = on;
+                out.settings.push((
+                    crate::options::RYNTHSORT_BAGS_KEY.to_owned(),
+                    on.to_string(),
+                ));
+            }
             Client::TrackMonsters => {
                 self.monsters.places_off = !on;
                 out.settings.push((
@@ -891,12 +1032,9 @@ impl Windows {
                 }
             }
             Client::Land(field) => {
-                use crate::land_view::{
-                    Terrain, DETAIL_KEY, FLOOR_KEY, MESH_KEY, RADIUS_KEY, TERRAIN_KEY, WALLS_KEY,
-                };
+                use crate::land_view::{DETAIL_KEY, FLOOR_KEY, MESH_KEY, RADIUS_KEY, WALLS_KEY};
                 let n = number(val);
                 let (key, value) = match field {
-                    LandField::Terrain => (TERRAIN_KEY, Terrain::from_pick(pick).word().to_owned()),
                     LandField::Mesh => (MESH_KEY, on.to_string()),
                     LandField::Floor => (FLOOR_KEY, on.to_string()),
                     LandField::Walls => (WALLS_KEY, on.to_string()),
@@ -931,6 +1069,36 @@ impl Windows {
         for (key, colour) in rynth_colours::COLOUR_KEYS.iter().zip(colours.all()) {
             out.settings
                 .push(((*key).to_owned(), rynth_colours::word(colour)));
+        }
+    }
+
+    /// `/ra owncorpse`: where the corpse lies, or this window's Go To My Corpse or Stop Going.
+    pub(in crate::ui::panels) fn corpse_word(
+        &mut self,
+        ask: CorpseWord,
+        state: &GameState,
+        now: f64,
+        out: &mut Outcome,
+    ) -> String {
+        let at = corpse_of(self, state)
+            .map(|w| pyreal_client_model::cmd::waypoint::place_text(w.ns, w.ew));
+        let press = match ask {
+            CorpseWord::Where => {
+                return at.map_or_else(
+                    || NO_CORPSE.to_owned(),
+                    |at| format!("Your corpse is at {at}."),
+                )
+            }
+            CorpseWord::Go => Press::GoToCorpse,
+            CorpseWord::Stop => Press::StopCorpse,
+        };
+        if let Some(why) = read_press(self, state, press).held {
+            return why;
+        }
+        self.rynth_press(press, state, now, out);
+        match ask {
+            CorpseWord::Go => format!("Going to your corpse at {}.", at.unwrap_or_default()),
+            _ => "Stopped going to your corpse.".to_owned(),
         }
     }
 
@@ -987,6 +1155,13 @@ impl Windows {
             Press::Word(words) | Press::Combat(words) => self.automation_word(words),
             Press::BuffsLeftOut => self.automation_word(&["buff", "skipped"]),
             Press::Scrolls => self.open(WindowId::Scribe, now),
+            Press::Oracle(p) => p.run(&mut self.rynth_oracle.state),
+            Press::Translate(p) => p.run(&mut self.translate),
+            Press::HandyList => {
+                self.rynth_sort.show(Sheet::Handy);
+                self.open(WindowId::RynthSort, now);
+            }
+            Press::Markers => self.show_vision_markers(now),
             Press::LogFolder => {
                 if let Some(dir) = &self.options_page.settings_dir {
                     let dir = dir.join(LOG_FOLDER);

@@ -25,7 +25,6 @@ use crate::ui::{Face, Ui};
 pub const TAB_W: f32 = 19.0;
 pub const TAB_H: f32 = 22.0;
 pub const TAB_GAP: f32 = 2.0;
-pub const TABS_TOP: f32 = 30.0;
 pub const SLIDE_SECONDS: f32 = 0.16;
 
 /// Seconds at rest before the panel standing elsewhere (by more than [`MOVED`] pixels) is the
@@ -84,6 +83,12 @@ pub const fn def(d: Drawer) -> (Glyph, &'static str, Option<&'static str>, &'sta
             None,
             "Script windows: show or hide the windows of your running scripts.",
         ),
+        Drawer::Report => (
+            Glyph::Warning,
+            "REPORT",
+            None,
+            "Open Report a Bug to describe a problem or suggest a feature.",
+        ),
     }
 }
 
@@ -98,6 +103,7 @@ pub const fn width(d: Drawer) -> f32 {
         Drawer::Remote => 216.0,
         // Two columns, so all of it fits under the panel, and the margins and gap between.
         Drawer::Recharge => RECHARGE_W[0] + RECHARGE_W[1] + COLUMN_GAP + 16.0,
+        Drawer::Report => 0.0,
     }
 }
 
@@ -130,8 +136,9 @@ pub fn toggle(state: &mut State, d: Drawer, out: &mut Output) {
     out.prefs_changed = true;
 }
 
-/// Moves `d`'s tab to the other edge (closed).
+/// Moves `d`'s tab to the other edge. Open, it opens there, closing the one open there.
 pub fn move_side(state: &mut State, d: Drawer, out: &mut Output) {
+    let open = [state.prefs.left, state.prefs.right].contains(&Some(d));
     if state.prefs.left == Some(d) {
         state.prefs.left = None;
     }
@@ -142,6 +149,9 @@ pub fn move_side(state: &mut State, d: Drawer, out: &mut Output) {
         state.prefs.moved.remove(i);
     } else {
         state.prefs.moved.push(d);
+    }
+    if open {
+        toggle(state, d, out);
     }
     out.prefs_changed = true;
 }
@@ -196,7 +206,12 @@ pub fn layout(ui: &Ui<'_, '_, '_>, state: &mut State, left: f32, width_px: f32) 
             Side::Right => state.prefs.right,
         }
         .filter(|d| side_of(state, *d) == side && here(state).any(|h| h == *d));
+        // One moved to the other edge is there now, not sliding in here.
+        let gone = state.slide[i].1.is_some_and(|d| side_of(state, d) != side);
         let (t, key) = &mut state.slide[i];
+        if gone {
+            *key = None;
+        }
         if open.is_some() && *key != open {
             *key = open;
             *t = 0.0;
@@ -276,7 +291,17 @@ pub fn layout(ui: &Ui<'_, '_, '_>, state: &mut State, left: f32, width_px: f32) 
     l
 }
 
-/// Where side `side`'s tabs stand beside the panel `dash`.
+/// The top of something `h` tall that stands from `y`: higher where it would go past the bottom of
+/// the screen. A window of the panel's own grows to hold it.
+fn on_screen(ui: &Ui<'_, '_, '_>, state: &State, y: f32, h: f32) -> f32 {
+    if state.own_window {
+        y
+    } else {
+        y.min((ui.p.screen.1 - h).max(0.0).floor())
+    }
+}
+
+/// Where side `side`'s tabs stand beside the panel `dash`: centred down it, and on the screen.
 fn tabs_area(ui: &Ui<'_, '_, '_>, state: &State, l: &Layout, side: Side, dash: Rect) -> Rect {
     let (tw, th, gap) = (ui.px(TAB_W), ui.px(TAB_H), ui.px(TAB_GAP));
     let pushed = l.pushed[index(side)];
@@ -285,8 +310,15 @@ fn tabs_area(ui: &Ui<'_, '_, '_>, state: &State, l: &Layout, side: Side, dash: R
         Side::Right => dash.right() - pushed,
     };
     let n = here(state).filter(|d| side_of(state, *d) == side);
-    let h = n.fold(0.0, |h, _| h + th + gap) - gap;
-    Rect::new(x, dash.y + ui.px(TABS_TOP), tw, h.max(1.0))
+    let h = (n.fold(0.0, |h, _| h + th + gap) - gap).max(1.0);
+    let y = (dash.y + (dash.h - h) * 0.5).round();
+    // A window of the panel's own starts at the panel's top.
+    let y = if state.own_window {
+        y.max(dash.y)
+    } else {
+        on_screen(ui, state, y, h).max(0.0)
+    };
+    Rect::new(x, y, tw, h)
 }
 
 /// The part slid out of side `side`'s drawer `d`, and the left edge the whole of it is drawn from:
@@ -314,7 +346,8 @@ fn panel_area(
     };
     let chrome = ui.px(7.0) + ui.px(20.0) + ui.px(5.0) + ui.px(8.0);
     let h = (chrome + body_height(ui, view, state, d)).ceil();
-    (Rect::new(win_x.round(), dash.y, shown, h), x)
+    let y = on_screen(ui, state, dash.y, h);
+    (Rect::new(win_x.round(), y, shown, h), x)
 }
 
 /// Whether `at` is on tabs or a drawer that stand over the panel `dash`, whose own controls are
@@ -356,20 +389,30 @@ pub fn frame(
             continue;
         }
         let area = tabs_area(ui, state, l, side, dash);
-        tabs(ui, state, out, side, area);
+        tabs(ui, view, state, out, side, area);
+        let from_panel = |r: Rect| Rect::new(r.x - dash.x, r.y - dash.y, r.w, r.h);
+        state.parts.push(from_panel(area));
         reach = reach.max(area.bottom() - dash.y);
         if let (Some(d), shown) = l.shown[i] {
             if shown >= 1.0 {
                 let area = panel_area(ui, view, state, l, side, d, dash);
                 panel(ui, view, state, out, i, d, area);
-                reach = reach.max(area.0.h);
+                state.parts.push(from_panel(area.0));
+                reach = reach.max(area.0.bottom() - dash.y);
             }
         }
     }
     reach
 }
 
-fn tabs(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, side: Side, area: Rect) {
+fn tabs(
+    ui: &mut Ui<'_, '_, '_>,
+    view: &View,
+    state: &mut State,
+    out: &mut Output,
+    side: Side,
+    area: Rect,
+) {
     let t = ui.t;
     let (tw, th, gap) = (ui.px(TAB_W), ui.px(TAB_H), ui.px(TAB_GAP));
     let right = side == Side::Right;
@@ -383,14 +426,18 @@ fn tabs(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, side: Side
             continue;
         }
         let at = Rect::new(x, y, tw, th);
+        let slides = d.slides();
         let open = match side {
+            _ if !slides => view.is_open(Window::ReportProblem),
             Side::Left => state.prefs.left == Some(d),
             Side::Right => state.prefs.right == Some(d),
         };
         let hit = ui.hit(&format!("tab {}", d.key()), at, true);
         let (icon, _, _, tip) = def(d);
         if hit.over {
-            let head = if open {
+            let head = if !slides {
+                tip.to_owned()
+            } else if open {
                 "Hide the drawer.".to_owned()
             } else {
                 format!("{tip} Click to slide it out.")
@@ -402,7 +449,11 @@ fn tabs(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, side: Side
             ui.tip_text(&full);
         }
         if hit.click {
-            toggle(state, d, out);
+            if slides {
+                toggle(state, d, out);
+            } else {
+                out.requests.push(Request::Toggle(Window::ReportProblem));
+            }
         }
         if hit.right {
             state.popup = Some((Popup::Side(d), ui.ctx.input.mouse));
@@ -426,7 +477,12 @@ fn tabs(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, side: Side
                 0.0,
             );
         }
-        ui.glyph(&mut c, icon, (at.x, at.y), (tw, th), 12.0, t.text);
+        let fg = if slides {
+            t.text
+        } else {
+            Theme::a(fixed::GOLD, if hit.over || open { 1.0 } else { 0.7 })
+        };
+        ui.glyph(&mut c, icon, (at.x, at.y), (tw, th), 12.0, fg);
         y += th + gap;
     }
     // Cut to the strip of tabs: each tab's frame reaches past its inner edge by its rounding,
@@ -458,6 +514,7 @@ fn body_height(ui: &Ui<'_, '_, '_>, view: &View, state: &State, d: Drawer) -> f3
         }
         Drawer::Remote => remote_height(ui, view),
         Drawer::Scripts => script_windows_height(ui, view),
+        Drawer::Report => 0.0,
         Drawer::Recharge => RECHARGE
             .iter()
             .map(|column| {
@@ -520,6 +577,7 @@ fn panel(
         Drawer::Recharge => recharge(ui, view, out, x0, y),
         Drawer::Pinned => pinned(ui, view, state, out, x0, y, w),
         Drawer::Scripts => script_windows(ui, view, out, (x0, y), w),
+        Drawer::Report => {}
     }
     show(ui, state, slot::DRAWER_ART[i], &c.ops, visible);
     ui.flush_text();
@@ -825,6 +883,12 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
             "Debuff Monsters First",
             Kind::Check,
             "Debuff all monsters in range before attacking.",
+        ),
+        Setting::DirtyFighting => (
+            "Dirty Fighting Heights",
+            Kind::Check,
+            "Aim attacks at the height of the next Dirty Fighting effect the target is without. \
+             Click to choose the order and see how it stands.",
         ),
         Setting::LowPowerBackground => (
             "Low-Power Background Mode",
@@ -1590,7 +1654,7 @@ fn labelled(ui: &mut Ui<'_, '_, '_>, name: &str, label: Rect, field: Rect) {
 const REMOTE_STATS: [&str; 6] = ["Time", "XP/h", "Lum/h", "Lum 5m", "Pass-up", "Kills/h"];
 
 fn remote_height(ui: &Ui<'_, '_, '_>, _view: &View) -> f32 {
-    // Stats (3 rows), target, pet, the two buttons, the loot profile, the slots, rebuff.
+    // Stats (3 rows), target, pet, the two buttons, the loot profile, rebuff.
     3.0 * ui.px(18.0)
         + ui.px(6.0)
         + 2.0 * ui.px(20.0)
@@ -1598,9 +1662,6 @@ fn remote_height(ui: &Ui<'_, '_, '_>, _view: &View) -> f32 {
         + ui.px(22.0)
         + ui.px(6.0)
         + ui.px(22.0)
-        + ui.px(6.0)
-        + ui.px(SECTION)
-        + 5.0 * ui.px(30.0)
         + ui.px(6.0)
         + ui.px(22.0)
 }
@@ -2005,8 +2066,10 @@ mod tests {
         move_side(&mut s, Drawer::Files, &mut out);
         assert_eq!(s.prefs.left, None);
         assert_eq!(side_of(&s, Drawer::Files), Side::Right);
-        toggle(&mut s, Drawer::Files, &mut out);
         assert_eq!(s.prefs.right, Some(Drawer::Files));
+        toggle(&mut s, Drawer::Files, &mut out);
+        move_side(&mut s, Drawer::Files, &mut out);
+        assert_eq!((s.prefs.left, s.prefs.right), (None, None));
         assert!(out.prefs_changed);
     }
 }

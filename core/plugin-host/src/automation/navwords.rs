@@ -62,7 +62,7 @@ pub fn jump_args(args: &[String]) -> Result<NewStep, String> {
 }
 
 impl Native {
-    /// One of RynthAi's route words: `verb` is `nav`, `navtrail` or `navrec`.
+    /// One of RynthAi's route words: `verb` is `nav`, `navtrail`, `navrec` or `addnavpt`.
     ///
     /// # Errors
     /// Why it was not done.
@@ -88,6 +88,17 @@ impl Native {
                 })
             }
             "navtrail" => self.nav_trail_word(&first, rest),
+            "addnavpt" => {
+                self.nav_try(NavAsk::Add(NewStep::Point, At::End))?;
+                Ok(format!(
+                    "Added a waypoint as step {}, to {}.",
+                    self.route_edit.points().len(),
+                    self.route_edit
+                        .file
+                        .as_deref()
+                        .unwrap_or("the unsaved route")
+                ))
+            }
             _ => match first.as_str() {
                 "" => Ok(NAV_USAGE.into()),
                 "save" => {

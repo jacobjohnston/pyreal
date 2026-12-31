@@ -1,6 +1,7 @@
 //! Scripted worlds with a fake clock: every test drives the engine tick by tick.
 
 mod actions;
+mod active_gear;
 mod away;
 mod buff;
 mod chain;

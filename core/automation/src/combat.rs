@@ -1567,6 +1567,12 @@ struct Reaches {
     corridor: usize,
 }
 
+/// What the Out of components window says is done about an attack or debuff.
+const LOWER_LEVEL: &str = "Auto-Combat casts a lower level of it instead.";
+const OTHER_LEVEL: &str = "Auto-Combat casts another level of it instead.";
+const OTHER_SPELL: &str = "Auto-Combat casts another spell instead.";
+const NOT_CAST: &str = "Auto-Combat can't cast it until you carry more.";
+
 /// The elements tried in turn when none of the one chosen can be cast (RynthAi's
 /// WeaponPlanner.FallbackOrder).
 const FALLBACK_ORDER: [DamageType; 8] = [
@@ -2094,6 +2100,10 @@ struct State {
     kitting: kitting::Kitting,
     /// The Chat Messages lines since the controller last asked.
     routine: Vec<(crate::activity::Routine, String)>,
+    /// The spells passed over for a component, for the Out of components window, and when the
+    /// debuffs were last looked over for one.
+    short_spells: crate::components::PassedSpells,
+    short_debuffs_at: Option<Duration>,
 }
 
 impl std::fmt::Debug for State {
@@ -2295,6 +2305,8 @@ pub fn auto_combat<C: From<Command> + 'static>(
         fletcher: fletching::Fletcher::default(),
         kitting: kitting::Kitting::default(),
         routine: Vec::new(),
+        short_spells: crate::components::PassedSpells::default(),
+        short_debuffs_at: None,
     }));
     (
         vec![Box::new(AutoCombat { s: Rc::clone(&s) })],
@@ -2359,6 +2371,37 @@ impl CombatHandle {
             }
         };
         field.monsters.iter().map(|m| (m.id, aim(m))).collect()
+    }
+
+    /// How the Dirty Fighting rotation stands, on the monster fought where there is one.
+    #[must_use]
+    pub fn dirty_fighting(
+        &self,
+        field: Option<&Field>,
+        c: Option<&Character>,
+        now: Duration,
+    ) -> power::Rotation {
+        let s = self.s.borrow();
+        let set = &s.settings;
+        let target = s.target.as_ref().map(|t| {
+            let m = field.and_then(|f| f.monster(t.id));
+            let next = m.filter(|_| set.dirty_fighting).map(|m| {
+                let rule = set.rules.rule_of(m, &s.matching);
+                s.blow(t.id, rule, field.and_then(Field::held), c, now).0
+            });
+            let left = |h: &Height| (*h, s.afflicted.left(t.id, *h, now));
+            power::Struck {
+                name: t.name.clone(),
+                effects: set.dirty_fighting_order.iter().map(left).collect(),
+                next,
+            }
+        });
+        power::Rotation {
+            on: set.dirty_fighting,
+            order: set.dirty_fighting_order.clone(),
+            then: set.dirty_fighting_then,
+            target,
+        }
     }
 
     /// Attack Through Doors: while `on`, the door opener has the fight's turn: nothing is
@@ -3306,6 +3349,36 @@ impl State {
     fn stocked(&self, sp: &CombatSpell, c: Option<&Character>) -> bool {
         !self.no_components.contains_key(&sp.id)
             && c.is_none_or(|c| crate::components::lacking(c, sp.id).is_none())
+    }
+
+    /// `wanted` was passed over for its components, if it was, and `cast` goes for it.
+    fn note_short(
+        &mut self,
+        c: &Character,
+        wanted: &CombatSpell,
+        cast: Option<&CombatSpell>,
+        now: Duration,
+    ) {
+        if cast.is_some_and(|sp| sp.id == wanted.id) || self.stocked(wanted, Some(c)) {
+            return;
+        }
+        let instead = match cast {
+            Some(sp) if sp.kind == wanted.kind && sp.level < wanted.level => LOWER_LEVEL,
+            Some(sp) if sp.kind == wanted.kind => OTHER_LEVEL,
+            Some(_) => OTHER_SPELL,
+            None => NOT_CAST,
+        };
+        self.short_spells
+            .note(Some(c), (wanted.id, &wanted.name), instead, now);
+    }
+
+    /// The server refused `spell` for a component.
+    fn refused_short(&mut self, spell: u32, field: &Field, c: Option<&Character>, now: Duration) {
+        self.no_components.insert(spell, now + NO_COMPONENTS_FOR);
+        if let Some(sp) = field.spells.iter().find(|sp| sp.id == spell) {
+            self.short_spells
+                .note(c, (spell, &sp.name), LOWER_LEVEL, now);
+        }
     }
 
     /// Whether `m` may be fought: in range and the area hunted, alive, on the character's
@@ -6837,7 +6910,7 @@ fn stall_step<C: From<Command>>(
                 ),
             );
             s.walk_from = Some((m.id, m.distance));
-            cancel(s, "cancelling the attack to send it again")
+            cancel(s, "canceling the attack to send it again")
         }
         2 => {
             s.note_on(
@@ -6847,7 +6920,7 @@ fn stall_step<C: From<Command>>(
             );
             s.target = None;
             s.skipped = Some((m.id, now + STALL_SKIP));
-            cancel(s, "cancelling the attack to choose the monster again")
+            cancel(s, "canceling the attack to choose the monster again")
         }
         3 => {
             s.note_on(
@@ -7788,6 +7861,17 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             && weapon.as_ref().is_none_or(|w| w.arm == Arm::Caster);
         // Debuffs first, from a caster.
         let due = s.debuffs_due(&m, &rule, &field, c, now, damage);
+        let looked = s
+            .short_debuffs_at
+            .is_some_and(|t| now.saturating_sub(t) < Duration::from_secs(1));
+        if let Some(c) = c.filter(|c| c.components_required && !looked) {
+            s.short_debuffs_at = Some(now);
+            let supplied = crate::components::supplied(c);
+            for (d, sp) in s.debuffs_due(&m, &rule, &field, Some(&supplied), now, damage) {
+                let cast = due.iter().find(|(o, _)| *o == d).map(|(_, sp)| sp);
+                s.note_short(c, &sp, cast, now);
+            }
+        }
         // Debuffs wait for mana only on a monster the rule says only to debuff; any other is
         // fought without them meanwhile.
         let short = due
@@ -8151,7 +8235,18 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             if let Some(step) = s.script_attack(&m, &field, c, now) {
                 return step;
             }
-            let Some(plan) = s.choose_attack(&m, &rule, &field, c, here, damage) else {
+            let plan = s.choose_attack(&m, &rule, &field, c, here, damage);
+            // What it would cast with the components it lacks.
+            let wanted = |s: &State| {
+                let c = c.filter(|c| c.components_required)?;
+                let supplied = crate::components::supplied(c);
+                let best = s.choose_attack(&m, &rule, &field, Some(&supplied), here, damage)?;
+                Some((c, best.spell))
+            };
+            let Some(plan) = plan else {
+                if let Some((c, best)) = wanted(&s) {
+                    s.note_short(c, &best, None, now);
+                }
                 // With its arc walled and no other spell for it, it is looked at again soon.
                 let open = Monster {
                     lob: None,
@@ -8208,6 +8303,9 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             }
             if s.spell_too_soon(m.id, now) {
                 return Step::Working;
+            }
+            if let Some((c, best)) = wanted(&s) {
+                s.note_short(c, &best, Some(&sp), now);
             }
             s.last_spell = Some((now, m.id));
             s.say(format!("Casting {} at {}.", sp.name, m.name), false);
@@ -8468,7 +8566,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             ) => {
                 let resisted = s.last_debuff.take().is_none();
                 if answer.code() == Some(NO_COMPONENTS) {
-                    s.no_components.insert(spell, now + NO_COMPONENTS_FOR);
+                    s.refused_short(spell, &field, view.world.character.as_deref(), now);
                 }
                 let (name, metres) = field
                     .monster(target)
@@ -8594,14 +8692,14 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             (Some(Sent::Script(spell)), Answer::Failed(_))
                 if answer.code() == Some(NO_COMPONENTS) =>
             {
-                s.no_components.insert(spell, now + NO_COMPONENTS_FOR);
+                s.refused_short(spell, &field, view.world.character.as_deref(), now);
                 After::More
             }
             (Some(Sent::Bolt { spell, .. }), Answer::Failed(_))
                 if answer.code() == Some(NO_COMPONENTS) =>
             {
                 // A lower level goes next.
-                s.no_components.insert(spell, now + NO_COMPONENTS_FOR);
+                s.refused_short(spell, &field, view.world.character.as_deref(), now);
                 if let Some(sp) = field.spells.iter().find(|sp| sp.id == spell) {
                     let line = format!(
                         "{} is short of components, so a lower level is cast for 10 minutes.",
@@ -8672,6 +8770,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         s.target = None;
         s.idle = None;
         s.peace_tries = 0;
+    }
+
+    fn take_passed(&mut self) -> Vec<crate::components::PassedOver> {
+        self.s.borrow_mut().short_spells.take()
     }
 
     fn take_routine(&mut self) -> Vec<(crate::activity::Routine, String)> {

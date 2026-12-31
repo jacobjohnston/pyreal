@@ -24,6 +24,9 @@ pub const RECKLESS_BAND: (u8, u8) = (20, 80);
 pub const EFFECT_LASTS: Duration = Duration::from_secs(20);
 pub const EFFECT_RENEWED: Duration = Duration::from_secs(5);
 
+/// The server's best chance for a hit that does damage to leave an effect.
+pub const EFFECT_CHANCE: f64 = 0.25;
+
 /// How the line telling of a Dirty Fighting effect begins.
 pub const EFFECT_LINE: &str = "Dirty Fighting! ";
 
@@ -196,6 +199,104 @@ pub fn order_letters(order: &[Height]) -> String {
         .collect()
 }
 
+/// A height as the player reads it.
+#[must_use]
+pub const fn height_name(h: Height) -> &'static str {
+    match h {
+        Height::High => "High",
+        Height::Medium => "Medium",
+        Height::Low => "Low",
+    }
+}
+
+/// An order in words: "High, Medium, Low", or "Low only".
+#[must_use]
+pub fn order_words(order: &[Height]) -> String {
+    match order {
+        [one] => format!("{} only", height_name(*one)),
+        _ => {
+            let names: Vec<&str> = order.iter().map(|h| height_name(*h)).collect();
+            names.join(", ")
+        }
+    }
+}
+
+/// The chance for a hit that does damage to leave its height's effect, with these buffed skills:
+/// less when Dirty Fighting is under the weapon's.
+#[must_use]
+pub fn effect_chance(dirty: u32, weapon: u32) -> f64 {
+    if weapon == 0 || dirty >= weapon {
+        EFFECT_CHANCE
+    } else {
+        EFFECT_CHANCE * f64::from(dirty) / f64::from(weapon)
+    }
+}
+
+/// How the rotation stands, for its window and `/ra dfheight`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rotation {
+    pub on: bool,
+    pub order: Vec<Height>,
+    /// The height once the order's effects are on; none is the attack height set.
+    pub then: Option<Height>,
+    pub target: Option<Struck>,
+}
+
+/// The monster fought, as the rotation has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Struck {
+    pub name: String,
+    /// The order's heights, each with the time its effect has left.
+    pub effects: Vec<(Height, Option<Duration>)>,
+    /// Where the next attack is aimed, with the rotation on.
+    pub next: Option<Height>,
+}
+
+impl Rotation {
+    /// How it stands in words, the switch `name` first. `chance` is a hit's, none untrained.
+    #[must_use]
+    pub fn line(&self, name: &str, chance: Option<f64>) -> String {
+        let on = if self.on { "on" } else { "off" };
+        let Some(chance) = chance else {
+            return format!(
+                "{name} is {on}. Dirty Fighting is not trained, so attacks use the attack height \
+                 you set."
+            );
+        };
+        let then = self
+            .then
+            .map_or("the attack height you set", |h| height_name(h));
+        let mut line = format!(
+            "{name} is {on}. The order is {}, then {then}. Each hit has about a {:.0} percent \
+             chance.",
+            order_words(&self.order),
+            chance * 100.0
+        );
+        let Some(t) = &self.target else {
+            line.push_str(" No target.");
+            return line;
+        };
+        if t.effects.iter().all(|(_, left)| left.is_none()) {
+            line.push_str(&format!(" Nothing has landed on {} yet.", t.name));
+        } else {
+            let each: Vec<String> = t
+                .effects
+                .iter()
+                .map(|(h, left)| match left.map(|l| l.as_secs_f64().ceil()) {
+                    None => format!("{} off", height_name(*h)),
+                    Some(s) if s <= 1.0 => format!("{} 1 second", height_name(*h)),
+                    Some(s) => format!("{} {s:.0} seconds", height_name(*h)),
+                })
+                .collect();
+            line.push_str(&format!(" {}: {}.", t.name, each.join(", ")));
+        }
+        if let Some(h) = t.next {
+            line.push_str(&format!(" The next attack aims {}.", h.key()));
+        }
+        line
+    }
+}
+
 /// The height whose effect a line says the character named `me` put on a monster, and that
 /// monster's name; none for any other line, another's effect among them.
 #[must_use]
@@ -252,6 +353,13 @@ impl Afflicted {
 
     pub fn forget(&mut self, id: u32) {
         self.0.remove(&id);
+    }
+
+    /// How long the effect of height `h` on monster `id` has left; none when it is off.
+    #[must_use]
+    pub fn left(&self, id: u32, h: Height, now: Duration) -> Option<Duration> {
+        let until = self.0.get(&id)?[slot(h)]?;
+        until.checked_sub(now).filter(|l| !l.is_zero())
     }
 
     /// Where the next blow at `id` is aimed: the first height of `order` whose effect it is
@@ -376,7 +484,62 @@ mod tests {
             Height::High,
             "another monster"
         );
+        assert_eq!(on.left(1, Height::High, at(5)), Some(at(15)));
+        assert_eq!(on.left(1, Height::High, at(20)), None);
         on.forget(1);
         assert_eq!(aim(&on, 5), Height::High);
+        assert_eq!(on.left(1, Height::High, at(5)), None);
+    }
+
+    #[test]
+    fn the_chance_shrinks_with_dirty_fighting_under_the_weapon_skill() {
+        let is = |df, weapon, chance: f64| (effect_chance(df, weapon) - chance).abs() < 1e-9;
+        assert!(is(400, 400, 0.25) && is(500, 400, 0.25) && is(200, 400, 0.125));
+        assert!(is(200, 0, 0.25) && is(0, 400, 0.0));
+    }
+
+    #[test]
+    fn the_rotations_line_says_what_is_on_the_target_and_where_the_next_attack_aims() {
+        let mut r = Rotation {
+            on: true,
+            order: height_order("HML").expect("an order"),
+            ..Rotation::default()
+        };
+        let head =
+            "The rotation is on. The order is High, Medium, Low, then the attack height you \
+                    set. Each hit has about a 25 percent chance.";
+        let says = |r: &Rotation| r.line("The rotation", Some(0.25));
+        assert_eq!(says(&r), format!("{head} No target."));
+        r.target = Some(Struck {
+            name: "Olthoi".into(),
+            effects: r.order.iter().map(|h| (*h, None)).collect(),
+            next: Some(Height::High),
+        });
+        assert_eq!(
+            says(&r),
+            format!("{head} Nothing has landed on Olthoi yet. The next attack aims high.")
+        );
+        let t = r.target.as_mut().expect("a target");
+        t.effects[0].1 = Some(Duration::from_millis(13_200));
+        t.effects[2].1 = Some(Duration::from_millis(900));
+        t.next = Some(Height::Medium);
+        assert_eq!(
+            says(&r),
+            format!(
+                "{head} Olthoi: High 14 seconds, Medium off, Low 1 second. The next attack aims \
+                 medium."
+            )
+        );
+        r = Rotation {
+            order: vec![Height::Low],
+            then: Some(Height::High),
+            ..Rotation::default()
+        };
+        assert_eq!(
+            r.line("The rotation", Some(0.1)),
+            "The rotation is off. The order is Low only, then High. Each hit has about a 10 \
+             percent chance. No target."
+        );
+        assert!(r.line("The rotation", None).contains("not trained"));
     }
 }

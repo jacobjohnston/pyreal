@@ -15,6 +15,8 @@ use pyreal_plugin_api::{ApiVersion, HostCapability, Limits, Value};
 use pyreal_plugin_lua::LuauEngine;
 use pyreal_primitives::ObjectId;
 
+/// RynthAi's Active Gear and `/ra gear`.
+mod active_gear;
 /// The Profile file menu's Import.
 mod importing;
 /// What a plugin may write: its data folder, the client's log and its commands.
@@ -882,7 +884,10 @@ fn a_typed_command_reaches_the_plugin_that_claimed_it() {
         "",
     )]);
     h.frame();
-    assert_eq!(h.verbs, ["xp", "plugin", "shop", "vt", "ra", "mt", "ub"]);
+    assert_eq!(
+        h.verbs,
+        ["xp", "plugin", "shop", "vt", "ra", "mt", "ub", "rsort", "ro", "rv"]
+    );
     h.frame_with(0.05, &[], &[typed("xp", "reset now")]);
     assert_eq!(
         h.printed_text(),
@@ -5063,6 +5068,34 @@ task.after(200, function() show("next") end)
             "next\t383833 333333 383820",
         ]
     );
+}
+
+/// The client's own floor (RynthVision's light) is drawn with a plugin's, the brighter of the two
+/// a channel, and a plugin still reads its own floor alone.
+#[test]
+fn the_clients_own_light_is_drawn_with_a_plugins_floor() {
+    let mut h = Harness::offering(
+        vec![package(
+            "test.lit",
+            r#"
+game.light_floor(0x402010)
+task.after(150, function() print(string.format("%06X", game.light().floor)) end)
+"#,
+            "",
+        )],
+        None,
+        Shared::default(),
+        &[HostCapability::WorldLight],
+    );
+    h.host.set_own_light(0x30_3030);
+    h.light = Some(0x33_3333);
+    h.frame();
+    assert_eq!(h.light_floor, 0x40_3030);
+    h.frame_with(0.2, &[], &[]);
+    assert_eq!(h.console("test.lit"), ["402010"]);
+    h.host.set_own_light(0);
+    h.frame();
+    assert_eq!(h.light_floor, 0x40_2010);
 }
 
 /// A host that does not offer `world.light` (one that draws nothing) refuses a floor and a read

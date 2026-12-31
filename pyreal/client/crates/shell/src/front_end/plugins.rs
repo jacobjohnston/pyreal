@@ -363,6 +363,7 @@ impl<H: Host> ClientShell<H> {
                 host.press_command_key(index);
             }
         }
+        self.follow_vision(cx);
         let Some(host) = host_mut(cx) else {
             if let Some(ui) = self.horizon.ui.as_mut() {
                 ui.set_host_question(None);
@@ -502,8 +503,11 @@ impl<H: Host> ClientShell<H> {
                 }
                 super::automation::ToEngine::Items(c) => host.set_item_lists(c),
                 super::automation::ToEngine::Word(words) => host.automation_word(words),
+                super::automation::ToEngine::CheckGear => host.check_gear(),
+                super::automation::ToEngine::CloseCastWarning => host.close_cast_warning(),
                 super::automation::ToEngine::PluginPanel => host.show_panel(),
                 super::automation::ToEngine::NavStart => host.start_navigation(),
+                super::automation::ToEngine::Sort(ask) => host.sort_ask(ask),
                 super::automation::ToEngine::Knob(key, value) => {
                     host.set_automation_knob(key, &value);
                     // The window is told what the engine holds now, refused or held in range.

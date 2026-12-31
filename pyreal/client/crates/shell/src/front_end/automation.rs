@@ -108,8 +108,14 @@ pub(crate) enum ToEngine {
     Knob(&'static str, String),
     /// A word of `/ra`'s that a window's button says.
     Word(Vec<String>),
+    /// The Active Gear window's Check Items.
+    CheckGear,
+    /// The Out of components window's OK.
+    CloseCastWarning,
     /// Open the plugin panel.
     PluginPanel,
+    /// A change made in RynthSort's window.
+    Sort(pyreal_automation::rynth_sort::ScreenAsk),
     /// Start on the Navigation window.
     NavStart,
 }
@@ -173,8 +179,11 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
         AutomationRequest::Items(a) => return ToEngine::Items(items_change(a)),
         AutomationRequest::Knob(key, value) => return ToEngine::Knob(key, value),
         AutomationRequest::Word(words) => return ToEngine::Word(words),
+        AutomationRequest::CheckGear => return ToEngine::CheckGear,
+        AutomationRequest::CloseCastWarning => return ToEngine::CloseCastWarning,
         AutomationRequest::PluginPanel => return ToEngine::PluginPanel,
         AutomationRequest::NavStart => return ToEngine::NavStart,
+        AutomationRequest::Sort(ask) => return ToEngine::Sort(ask),
         AutomationRequest::EndNavigation => Ask::EndNavigation,
     })
 }
@@ -876,10 +885,16 @@ pub(crate) fn combat_page(n: &Native) -> CombatPage {
             .and_then(|id| f.monster(id))
             .map(|m| (m.id, m.name.clone()))
     });
+    let fought = n.combat.target().and_then(|id| {
+        let m = field?.monster(id)?;
+        let percent = |h: f32| u8::try_from(whole(h.clamp(0.0, 1.0) * 100.0)).unwrap_or(100);
+        Some((m.id, m.name.clone(), m.health.map(percent)))
+    });
     CombatPage {
         rules: s.rules.rules.iter().map(rule_view).collect(),
         weapons,
         selected,
+        fought,
         tested: n.tested.clone(),
         safe: safe_view(&n.away_host.stay_safe),
         hunt: hunt_view(n),
@@ -1445,6 +1460,10 @@ impl AutomationSurface {
         view.pet = Some(pet_remote_view(native));
         view.crafting = Some(crafting_view(native));
         view.trade_shop = Some(trade_shop_view(native));
+        view.sort = native.sort_screen();
+        view.sort_settings = Some(native.sort_settings().into());
+        view.auto_sort = native.auto_sort_on();
+        view.sort_moving = native.sort_moving();
         view.timed = native.timed_rows().map(|list| {
             list.into_iter()
                 .map(|r| pyreal_horizon::ui::panels::automation::TimedRow {
@@ -1460,6 +1479,7 @@ impl AutomationSurface {
         view.gear = Some(native.gear_view().map(gear_view).unwrap_or_default());
         view.dirty_fighting = native.dirty_fighting_view();
         view.camp = Some(camp_view(native));
+        view.cast_warning = native.cast_warning_view();
         view.profiles.clone_from(&self.named.0);
         view.layouts.clone_from(&self.named.1);
         if let Some((_, _, loot, knobs)) = &self.settings {
@@ -1578,6 +1598,24 @@ mod tests {
     /// Every row of the RynthSuite Settings window bound to an engine setting names one the engine
     /// has, words it as the engine takes it, and is held by the same gate. A number at either end
     /// of the row's range is kept as it was written.
+    /// Each `/ra` word the automation leaves to a window is one the interface answers.
+    #[test]
+    fn the_interface_answers_every_word_sent_to_a_window() {
+        for word in pyreal_plugin_host::botwords::WINDOW_WORDS {
+            let line = format!("/ra {word}");
+            assert!(
+                pyreal_horizon::ui::panels::ra_windows::read(&line).is_some(),
+                "{line}"
+            );
+        }
+        for line in ["/ra dfheight show", "/ra buffitems show"] {
+            assert!(
+                pyreal_horizon::ui::panels::ra_windows::read(line).is_some(),
+                "{line}"
+            );
+        }
+    }
+
     #[test]
     fn the_settings_windows_engine_rows_are_the_engines_settings() {
         use pyreal_horizon::ui::panels::rynth_settings::{
@@ -1744,6 +1782,10 @@ mod tests {
                     if w.starts_with('<') { "1" } else { w }.to_owned()
                 });
                 let verb = words.next().unwrap_or_default();
+                // Part of a web address, as /chat/completions.
+                if verb.contains('/') {
+                    continue;
+                }
                 let words: Vec<String> = words.collect();
                 let first = words.first().map(String::as_str).unwrap_or_default();
                 named += 1;
@@ -1774,6 +1816,15 @@ mod tests {
     #[test]
     fn start_and_end_navigation_go_to_the_engine() {
         assert_eq!(ask_of(AutomationRequest::NavStart), ToEngine::NavStart);
+        assert_eq!(
+            ask_of(AutomationRequest::CloseCastWarning),
+            ToEngine::CloseCastWarning
+        );
+        let auto = pyreal_automation::rynth_sort::ScreenAsk::Auto(true);
+        assert_eq!(
+            ask_of(AutomationRequest::Sort(auto.clone())),
+            ToEngine::Sort(auto)
+        );
         assert_eq!(
             ask_of(AutomationRequest::EndNavigation),
             ToEngine::Ask(Ask::EndNavigation)

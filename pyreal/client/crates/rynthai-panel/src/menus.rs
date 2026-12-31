@@ -21,6 +21,9 @@ use crate::ui::{Face, Ui};
 
 const PAD: f32 = 5.0;
 const ITEM_H: f32 = 24.0;
+/// A group's name and hairline in the options menu, and the room above them.
+const GROUP_H: f32 = 24.0;
+const GROUP_TOP: f32 = 8.0;
 /// Where a row's label starts, the room right of its column, and the least gap between the two.
 const LABEL_X: f32 = 26.0;
 const HINT_RIGHT: f32 = 8.0;
@@ -227,15 +230,15 @@ fn fit_width<'i>(ui: &Ui<'_, '_, '_>, w: f32, items: impl IntoIterator<Item = &'
     ui.px(w).max((widest + 2.0 * ui.px(PAD)).ceil())
 }
 
-fn separator(ui: &Ui<'_, '_, '_>, c: &mut Canvas, x: f32, y: f32, w: f32) -> f32 {
-    let ly = (y + ui.px(4.0)).round() + 0.5;
-    c.add_line(
-        (x + ui.px(4.0), ly),
-        (x + w - ui.px(4.0), ly),
-        ui.t.line,
-        1.0,
-    );
-    y + ui.px(9.0)
+/// A group's name, small and faint, with a hairline from it to the right edge; where its rows
+/// start.
+fn group(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, name: &str, x: f32, y: f32, w: f32) -> f32 {
+    let f = ui.style(Face::Narrow9, ui.t.faint, 0.16);
+    let (top, h) = (y + ui.px(GROUP_TOP), ui.px(GROUP_H - GROUP_TOP - 3.0));
+    let after = x + ui.px(6.0) + ui.text(f, x + ui.px(6.0), top, h, name) + ui.px(6.0);
+    let ly = (top + h * 0.5 - ui.px(0.75)).round() + 0.5;
+    c.add_line((after, ly), (x + w - ui.px(6.0), ly), ui.t.line, 1.0);
+    y + ui.px(GROUP_H)
 }
 
 fn act(state: &mut State, out: &mut Output, a: Act) {
@@ -343,7 +346,8 @@ fn pop_out_item(view: &View) -> Item {
     }
 }
 
-fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
+/// The options menu's groups in order, each a name and its rows, without the empty ones.
+fn options_items(view: &View, state: &State) -> Vec<(&'static str, Vec<Item>)> {
     let has = |w| view.has(w);
     let open_or_none = |w: Window| {
         if has(w) {
@@ -359,7 +363,23 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             Act::Unported
         }
     };
-    let main = vec![
+    let look = vec![
+        pop_out_item(view),
+        switch_item(view, Glyph::Battery, Setting::LowPowerBackground),
+    ];
+    let fight = vec![
+        switch_item(view, Glyph::Crosshair, Setting::FightSelected),
+        switch_item(view, Glyph::Flask, Setting::DebuffAll),
+        replenish_item(view),
+        Item::new(
+            Glyph::Sword,
+            drawers::spec(Setting::DirtyFighting).0,
+            on_or_off(view.setting(Setting::DirtyFighting).map(|v| v > 0.5)),
+            drawers::spec(Setting::DirtyFighting).2,
+            open_or_none(Window::DirtyFighting),
+        ),
+    ];
+    let windows = vec![
         Item::new(
             Glyph::Magnifier,
             "Find a Feature",
@@ -367,70 +387,63 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             "Open Find a Feature to search by name or function and go directly to a result.",
             open_or_unported(Window::FindFeature),
         ),
-        pop_out_item(view),
         Item::new(
-            Glyph::Info,
-            "Why Is It Doing That?",
-            "",
-            "Says in chat what the macro is doing and why.",
-            Act::Ask(Request::Why),
-        ),
-        switch_item(view, Glyph::Crosshair, Setting::FightSelected),
-        switch_item(view, Glyph::Flask, Setting::DebuffAll),
-        replenish_item(view),
-        switch_item(view, Glyph::Battery, Setting::LowPowerBackground),
-        Item::new(
-            Glyph::Knife,
+            Glyph::Battery,
             "Active Gear",
-            "",
-            "Opens the Items window, which lists the weapons, wands and consumables Combat uses.",
-            open_or_none(Window::Items),
+            "/ra gear",
+            "Which worn items have their magic on, their mana and how long it lasts.",
+            open_or_none(Window::ActiveGear),
+        ),
+        Item::new(
+            Glyph::MapTrifold,
+            "RynthVision",
+            "/rv show",
+            "Slope and water overlays, the radar range ring, the dungeon light, world markers and gains over your character.",
+            open_or_none(Window::RynthVision),
         ),
         Item::new(
             Glyph::Hourglass,
             "Timed Commands",
-            "",
+            "/ra timed",
             "Set chat commands to run at regular intervals.",
             open_or_unported(Window::TimedCommands),
         ),
         Item::new(
             Glyph::SquaresFour,
             "Command Buttons",
-            "",
+            "/ra buttons",
             "Buttons that say a command.",
             open_or_none(Window::CommandButtons),
         ),
         Item::new(
+            Glyph::Sun,
+            "Day/Night Timer",
+            "/ra daynight",
+            "A small timer on the screen: day or night in Dereth now, and the real time until the next dawn or dusk.",
+            open_or_none(Window::DayNight),
+        ),
+        Item::new(
             Glyph::Coins,
             "Trade Shop",
-            "",
+            "/ra tradeshop",
             "Open Trade Shop to sell items and respond to buyers' tells.",
             open_or_unported(Window::TradeShop),
         ),
+    ];
+    let stuck = vec![
         Item::new(
-            Glyph::Sword,
-            "Dirty Fighting Heights",
-            "",
-            "Open Combat settings to choose attack heights for Dirty Fighting.",
-            if has(Window::DirtyFighting) {
-                Act::Ask(Request::Open(Window::DirtyFighting))
-            } else {
-                Act::None
-            },
+            Glyph::Info,
+            "Why Is It Doing That?",
+            "/ra why",
+            "Says in chat what the macro is doing and why.",
+            Act::Ask(Request::Why),
         ),
         Item::new(
             Glyph::X,
             "Clear Busy",
-            "",
+            "/ra clearbusy",
             "Clear the busy state and stop the character at its current location.",
             Act::Ask(Request::ClearBusy),
-        ),
-        Item::new(
-            Glyph::Warning,
-            "Report a Problem or Feature",
-            "",
-            "Tell the staff what went wrong, or an idea.",
-            open_or_none(Window::ReportProblem),
         ),
     ];
     let on = |b: bool| if b { "ON" } else { "OFF" };
@@ -449,15 +462,27 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             "The footer: frame rate, version and uptimes.",
             Act::Prefs(|s| s.prefs.show_footer = !s.prefs.show_footer),
         ),
-        Item::new(
-            Glyph::Warning,
-            "Show Report Button",
-            on(state.prefs.show_report),
-            "The Report a Problem key at the foot.",
-            Act::Prefs(|s| s.prefs.show_report = !s.prefs.show_report),
-        ),
     ];
-    (main, shows)
+    [
+        ("LOOK", look),
+        ("FIGHT", fight),
+        ("WINDOWS", windows),
+        ("WHEN STUCK", stuck),
+        ("SHOW", shows),
+    ]
+    .into_iter()
+    .map(|(name, items)| (name, ported_only(view, items)))
+    .filter(|(_, items)| !items.is_empty())
+    .collect()
+}
+
+/// A switch's state as its row shows it; nothing while the host hasn't it.
+const fn on_or_off(on: Option<bool>) -> &'static str {
+    match on {
+        Some(true) => "ON",
+        Some(false) => "OFF",
+        None => "",
+    }
 }
 
 /// A setting of the Settings window as an ON or OFF row: greyed while the host hasn't it.
@@ -467,11 +492,7 @@ fn switch_item(view: &View, icon: Glyph, s: Setting) -> Item {
     Item::new(
         icon,
         label,
-        match on {
-            Some(true) => "ON",
-            Some(false) => "OFF",
-            None => "",
-        },
+        on_or_off(on),
         &format!("{tip}\nThe same switch is in the Settings window."),
         on.map_or_else(
             || Act::Not("It is set once a character is in the world.".to_owned()),
@@ -519,14 +540,16 @@ fn options(
     out: &mut Output,
     at: (f32, f32),
 ) -> Rect {
-    let t = ui.t;
     let pad = ui.px(PAD);
-    let (main, shows) = options_items(view, state);
-    let main = ported_only(view, main);
-    let w = fit_width(ui, 232.0, main.iter().chain(&shows));
+    let groups = options_items(view, state);
+    let rows = || groups.iter().flat_map(|(_, items)| items);
+    let w = fit_width(ui, 232.0, rows());
     let step_h = ui.px(24.0);
-    let n = f32::from(u16::try_from(main.len() + shows.len()).unwrap_or(u16::MAX));
-    let h = 2.0 * pad + 2.0 * step_h + 2.0 * ui.px(9.0) + n * ui.px(ITEM_H);
+    let count = |n: usize| f32::from(u16::try_from(n).unwrap_or(u16::MAX));
+    let h = 2.0 * pad
+        + 2.0 * step_h
+        + count(groups.len()) * ui.px(GROUP_H)
+        + count(rows().count()) * ui.px(ITEM_H);
     // Hung from the ⋯ button's right edge.
     let (x, y) = place(ui, (at.0 - w, at.1), w, h);
     let r = Rect::new(x, y, w, h);
@@ -575,22 +598,16 @@ fn options(
         out.prefs_changed = true;
     }
     iy += step_h;
-    iy = separator(ui, &mut c, ix, iy, iw);
     let mut chosen = None;
-    for it in &main {
-        if item_row(ui, &mut c, it, ix, iy, iw) {
-            chosen = Some(it.act.clone());
+    for (name, items) in &groups {
+        iy = group(ui, &mut c, name, ix, iy, iw);
+        for it in items {
+            if item_row(ui, &mut c, it, ix, iy, iw) {
+                chosen = Some(it.act.clone());
+            }
+            iy += ui.px(ITEM_H);
         }
-        iy += ui.px(ITEM_H);
     }
-    iy = separator(ui, &mut c, ix, iy, iw);
-    for it in &shows {
-        if item_row(ui, &mut c, it, ix, iy, iw) {
-            chosen = Some(it.act.clone());
-        }
-        iy += ui.px(ITEM_H);
-    }
-    let _ = t;
     show(ui, state, slot::POPUP_ART, &c.ops, r);
     ui.flush_text();
     if let Some(a) = chosen {
@@ -670,8 +687,18 @@ fn char_items(view: &View) -> Vec<Item> {
             act,
         )
     };
+    // RynthOracle's: its command stands where the others say they are open.
+    let oracle = |icon, label: &str, command: &str, w: Window| {
+        let act = if view.has(w) {
+            Act::Ask(Request::Toggle(w))
+        } else {
+            Act::None
+        };
+        let says = if view.is_open(w) { "OPEN" } else { command };
+        Item::new(icon, label, says, "", act)
+    };
     let mut items = vec![
-        win(Glyph::User, "Character", Window::Character),
+        oracle(Glyph::User, "Character", "/ro character", Window::Character),
         Item::new(
             Glyph::SquaresFour,
             "Mini Remote",
@@ -680,18 +707,8 @@ fn char_items(view: &View) -> Vec<Item> {
             Act::Drawer(Drawer::Remote),
         ),
         win(Glyph::Sparkle, "Spells", Window::Spells),
-        win(Glyph::Scroll, "Quests", Window::Quests),
-        Item::new(
-            Glyph::Hourglass,
-            "Quest Timers",
-            "",
-            "Open Timers in the Journal to see when you can repeat each quest.",
-            if view.has(Window::QuestTimers) {
-                Act::Ask(Request::Open(Window::QuestTimers))
-            } else {
-                Act::None
-            },
-        ),
+        oracle(Glyph::Scroll, "Quests", "/ro", Window::Quests),
+        oracle(Glyph::Hourglass, "Quest Timers", "/ro timers", Window::QuestTimers),
         Item::new(
             Glyph::Heart,
             "Pets",
@@ -714,7 +731,7 @@ fn char_items(view: &View) -> Vec<Item> {
                 Act::Unported
             },
         ),
-        win(Glyph::User, "Fellowship", Window::Fellowship),
+        oracle(Glyph::User, "Fellowship", "/ro fellowship", Window::Fellowship),
         win(Glyph::Star, "Skills", Window::Skills),
         win(Glyph::Backpack, "Inventory", Window::Inventory),
         Item::new(

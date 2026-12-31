@@ -23,6 +23,7 @@
 //! The buyer's side of a shop window between two Pyreal clients runs here too
 //! ([`shop`](mod@shop)), hiding its compact lines from chat.
 
+pub mod active_gear;
 pub mod ammo_words;
 mod areas;
 pub mod auto_vendor;
@@ -30,10 +31,12 @@ pub mod autotrade;
 pub mod away;
 pub mod buff_bot;
 mod camp;
+pub mod cast_warning;
 pub mod combat;
 pub mod crafting;
 mod deaths;
 pub mod diag;
+pub mod dirty_fighting;
 pub mod dun_explore;
 pub mod dun_hunt;
 mod dun_nav_to;
@@ -63,8 +66,10 @@ mod pack_fill;
 pub mod per_day_file;
 pub mod pets;
 mod pickup;
+pub mod ra_words;
 pub mod recall;
 pub mod route_edit;
+pub mod rynth_sort;
 pub mod scribe;
 pub mod shop;
 pub(crate) mod stance_hold;
@@ -788,6 +793,12 @@ pub(crate) fn spell_levels(doc: &toml::Table) -> Option<pyreal_automation::Spell
     pyreal_automation::SpellLevels::parse(&words.join(" ")).ok()
 }
 
+/// Whether the client's last appraisal of item `id` tells a spell cast on it.
+fn tells_a_cast(view: &dyn pyreal_client_contract::GameView, id: ObjectId) -> bool {
+    view.appraisal(id)
+        .is_some_and(|a| a.magic.spells.iter().flatten().any(|s| s.enchantment))
+}
+
 /// What the client's last appraisal of item `id` says is on it: the enchantments on it and, while
 /// it is `worn`, its own spells, with how long ago the appraisal came. An appraisal kept from an
 /// earlier session counts as old. None before it was appraised.
@@ -1348,14 +1359,22 @@ pub struct Native {
     pets_window: Option<String>,
     /// `/ra ammo show` asked for the Settings window at its Combat tab.
     ammo_window: bool,
+    /// What `/ra settings` asked of the settings profiles, for the host to carry out.
+    pub(crate) profile_asks: Vec<files::named::Act>,
     /// The lines sent for a window to answer (`/ra find`), for the interface.
     pub(crate) window_lines: Vec<String>,
+    /// The words after each `/ro`, for RynthOracle's windows.
+    pub(crate) oracle_words: Vec<String>,
+    /// The words after each `/rv`, for RynthVision's window.
+    pub(crate) vision_words: Vec<String>,
     asked_options: Asked,
     /// Whether Auto-Buff has a buff due now, for a meta's NeedToBuff.
     buff_need: pyreal_automation::BuffNeed,
     /// The buffs cast on worn items, kept in `[kept.item_buffs]` over a login.
     kept_casts: pyreal_automation::KeptCasts,
     played: Played,
+    /// An appraisal has told a spell cast on an item ([`Character::reads_tell_casts`]).
+    reads_tell_casts: bool,
     /// A meta asked NeedToBuff: the character is read for it though nothing is switched on.
     need_asked: std::sync::atomic::AtomicBool,
     /// The buffs left out were asked for: said once the character is read.
@@ -1383,6 +1402,12 @@ pub struct Native {
     kits_looked: f64,
     /// The tinkering calculator's reads of the pack.
     pub tinker: tinkering::Tinkering,
+    /// RynthAi's Active Gear: what is worn, and what `/ra gear` asked.
+    pub(crate) gear: active_gear::ActiveGear,
+    /// RynthAi's Dirty Fighting window: the skills as last read.
+    pub(crate) dirty: dirty_fighting::DirtyFighting,
+    /// RynthAi's Out of components window.
+    cast_warning: cast_warning::CastWarning,
     /// Chat Messages lines left out of the chat, for the metas to hear.
     pub meta_heard: Vec<String>,
     /// RynthAi's Timed Commands: the three lists and when each runs; loaded at the first frame
@@ -1481,6 +1506,7 @@ pub struct Native {
     metas_kept: (Option<String>, bool),
     /// RynthAi's Meta Manager, kept in the character's `[meta_schedule]` table.
     meta_schedule: meta_schedule::MetaSchedule,
+    rynth_sort: rynth_sort::RynthSort,
 }
 
 impl std::fmt::Debug for Native {
@@ -1682,6 +1708,7 @@ impl Native {
         let chest_shown = rynth.chest_shown();
         let salvage_shown = rynth.salvage_shown();
         let per_day = rynth.per_day_shared();
+        let sort = rynth_sort::RynthSort::new(files.as_ref(), character, rynth.cram_aside());
         engine.add(Box::new(rynth));
         // Auto-Sell keeps its settings at their defaults; an older file's are passed over.
         engine.add(Box::new(AutoSell::default()));
@@ -1873,12 +1900,16 @@ impl Native {
             pet_reads: Vec::new(),
             pet_life: None,
             pets_window: None,
+            profile_asks: Vec::new(),
             ammo_window: false,
             window_lines: Vec::new(),
+            oracle_words: Vec::new(),
+            vision_words: Vec::new(),
             asked_options,
             buff_need,
             kept_casts,
             played: Played::default(),
+            reads_tell_casts: false,
             need_asked: std::sync::atomic::AtomicBool::new(false),
             left_out_asked: false,
             pickup: pickup::Pickup::default(),
@@ -1895,8 +1926,11 @@ impl Native {
             auto_confirm: crafting::AutoConfirm::default(),
             kits_looked: f64::NEG_INFINITY,
             tinker: tinkering::Tinkering::default(),
+            cast_warning: cast_warning::CastWarning::default(),
             meta_heard: Vec::new(),
             traced: None,
+            gear: active_gear::ActiveGear::default(),
+            dirty: dirty_fighting::DirtyFighting::default(),
             timed: timed::TimedCommandSet::default(),
             timed_run: timed::TimedCommandScheduler::default(),
             timed_now_ms: 0,
@@ -1946,6 +1980,7 @@ impl Native {
             metas: metas_host,
             metas_kept: (chosen, meta_on),
             meta_schedule: kept_schedule,
+            rynth_sort: sort,
         };
         // The Navigation window opens on the route Hunting a route follows.
         native.nav_settings_read();
@@ -2730,6 +2765,7 @@ impl Native {
         self.keep_per_day();
         self.save_timed();
         self.keep_recording();
+        self.rynth_sort.flush();
     }
 
     /// The damage book written to the character's folder when it learned anything.
@@ -3388,6 +3424,7 @@ impl Native {
     /// The player's Keep and Junk marks, by item id, as the interface keeps them.
     pub fn set_marks(&mut self, marks: BTreeMap<u32, Mark>) {
         self.vendoring.set_marks(&marks);
+        self.rynth_sort.set_marks(&marks);
         self.looting.set_marks(marks);
         self.stocked = None;
     }
@@ -3793,8 +3830,8 @@ impl Native {
 
     /// Go on from `old`, the character's engine before its settings were read again: what was on
     /// is asked on again through the world's rules, a timed pause runs out when it would have,
-    /// the Trade Shop stays open, the timed commands keep their times, and nothing starts as at a
-    /// login. What the meta turned on is left to the meta.
+    /// the Trade Shop stays open, the timed commands and the worn items keep their times, and
+    /// nothing starts as at a login. What the meta turned on is left to the meta.
     pub(crate) fn go_on_from(&mut self, old: &mut Self) {
         if std::mem::take(&mut self.login_paused) {
             self.asks.retain(|a| *a != Ask::Pause);
@@ -3832,6 +3869,7 @@ impl Native {
         }
         self.engine.go_on_run(&old.engine);
         self.deaths = std::mem::take(&mut old.deaths);
+        self.reads_tell_casts |= old.reads_tell_casts;
         self.asks.append(&mut old.asks);
         self.login_start &= old.login_start;
         self.login_paused = old.login_paused;
@@ -3841,8 +3879,12 @@ impl Native {
         self.server_status = std::mem::take(&mut old.server_status);
         self.trade_shop
             .go_on_from(std::mem::take(&mut old.trade_shop));
+        self.gear = std::mem::take(&mut old.gear);
+        self.dirty = old.dirty;
         self.timed = std::mem::take(&mut old.timed);
         self.timed_run = std::mem::take(&mut old.timed_run);
+        self.rynth_sort
+            .go_on_from(std::mem::take(&mut old.rynth_sort));
     }
 
     /// A request from the window or a key, carried out at the next tick.
@@ -4056,6 +4098,8 @@ impl Native {
         self.scribe_look(frame);
         self.auto_confirm_step(frame);
         self.tinker_step(frame);
+        self.gear_step(frame);
+        self.dirty_fighting_step(frame);
         // RynthAi's Chat Messages: a kind shown in the chat while its switch is on; the metas
         // hear every line either way.
         for (kind, line) in self.engine.take_routine() {
@@ -4065,6 +4109,7 @@ impl Native {
                 self.meta_heard.push(line);
             }
         }
+        self.cast_warning_step();
         let kit_lines = self.combat.take_kit_lines();
         self.world.told.extend(kit_lines);
         self.tell_server(frame);
@@ -4311,6 +4356,7 @@ impl Native {
     fn end_jobs(&mut self, was_on: bool) {
         self.vendoring.cancel();
         self.pickup.cancel();
+        self.rynth_sort.cancel();
         self.fellow.cancel();
         self.stop_trading();
         self.combat.tinker_stop();
@@ -4517,8 +4563,11 @@ impl Native {
                 let _ = actions.push(NATIVE, plan, now);
             }
         }
-        // What a salvage command came to.
+        // What a salvage command came to, and the chest looter's lines.
         if let Ok(mut shown) = self.salvage_shown.lock() {
+            self.world.told.append(&mut shown.said);
+        }
+        if let Ok(mut shown) = self.chest_shown.lock() {
             self.world.told.append(&mut shown.said);
         }
         self.world.told.extend(nav.take_said());
@@ -5125,6 +5174,7 @@ impl Native {
         if self.scribe_answered(host_id, &result)
             || self.vendoring.settle(host_id, &result)
             || self.pickup.settle(host_id, &result)
+            || self.rynth_sort.settle(host_id, &result)
         {
             return;
         }
@@ -5693,6 +5743,7 @@ impl Native {
         for (id, w) in world.tables.weenies.iter() {
             let t = w.inq_type();
             if w.pwd.wielder_id == Some(me) {
+                self.reads_tell_casts = self.reads_tell_casts || tells_a_cast(view, id);
                 let mana = mana_of(world, id);
                 equipped.push(Item {
                     id: id.0,
@@ -5872,6 +5923,7 @@ impl Native {
             ration_items,
             dispel_items,
             in_fellowship: view.fellowship().is_some(),
+            reads_tell_casts: self.reads_tell_casts,
         })
     }
 }

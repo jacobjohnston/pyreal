@@ -188,9 +188,12 @@ impl Settings {
         if !self.has_credentials() {
             Some(match self.provider {
                 Provider::Libre => {
-                    "Enter your LibreTranslate server address or API key under Settings.".into()
+                    "Enter your LibreTranslate server address or API key on the Service tab of RynthSuite Settings.".into()
                 }
-                p => format!("Enter your {} API key under Settings.", p.name()),
+                p => format!(
+                    "Enter your {} API key on the Service tab of RynthSuite Settings.",
+                    p.name()
+                ),
             })
         } else if !provider::address_ok(&self.url) {
             Some(provider::NOT_SECURE.into())

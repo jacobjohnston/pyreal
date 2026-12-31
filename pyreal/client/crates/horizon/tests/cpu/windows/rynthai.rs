@@ -29,7 +29,7 @@ fn harness(scheme: ColourScheme) -> Harness {
 }
 
 /// The interface in `scheme` with the client's own pieces, and the art it draws with.
-fn harness_and_art(scheme: ColourScheme) -> (Harness, Arc<Art>) {
+pub(super) fn harness_and_art(scheme: ColourScheme) -> (Harness, Arc<Art>) {
     let pieces = pyreal_horizon::pieces::Pieces::built_in();
     let art = Arc::new(Art::new(Arc::new(pieces)).with_scheme(scheme.scheme()));
     let options = HorizonOptions {
@@ -49,7 +49,7 @@ fn harness_and_art(scheme: ColourScheme) -> (Harness, Arc<Art>) {
 }
 
 /// A run with Combat, Auto-Buff and Auto-Loot on, Combat fighting.
-fn running(h: &mut Harness) {
+pub(super) fn running(h: &mut Harness) {
     let v = &mut h.ui.windows.automation.view;
     v.run = RunState::Running;
     v.run_line = "Fighting a Drudge Skulker.".into();
@@ -79,7 +79,7 @@ fn open(h: &mut Harness, state: &GameState) {
     }
 }
 
-fn control(h: &Harness, name: &str) -> Rect {
+pub(super) fn control(h: &Harness, name: &str) -> Rect {
     h.ui.windows
         .rynthai
         .state
@@ -90,7 +90,7 @@ fn control(h: &Harness, name: &str) -> Rect {
         .unwrap_or_else(|| panic!("no control {name}"))
 }
 
-fn click(h: &mut Harness, state: &GameState, r: Rect) {
+pub(super) fn click(h: &mut Harness, state: &GameState, r: Rect) {
     h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
     h.frame(state);
     h.press();
@@ -113,7 +113,10 @@ fn the_window_opens_by_its_name_with_every_section_of_the_dashboard() {
         "RUNNING",
         "COMBAT",
         "STOP",
-        "REPORT A PROBLEM OR FEATURE",
+        "HP",
+        "ST",
+        "MN",
+        "NO TARGET",
     ] {
         assert!(texts.iter().any(|x| x == t), "{t} is not drawn: {texts:?}");
     }
@@ -133,13 +136,15 @@ fn the_window_opens_by_its_name_with_every_section_of_the_dashboard() {
         "force rebuff",
         "launcher Monsters",
         "launcher Char",
-        "report",
+        "target bar",
+        "vitals bars",
         "tab ranges",
         "tab files",
         "tab patrol",
         "tab remote",
         "tab recharge",
         "tab quick",
+        "tab report",
     ] {
         control(&h, c);
     }
@@ -583,7 +588,7 @@ fn a_number_box_with_the_keyboard_keeps_escape_and_the_hud_s_keys() {
 }
 
 /// Auto-Heal's settings as the shell hands them over: RynthAi's defaults.
-fn recharge_view() -> RechargeView {
+pub(super) fn recharge_view() -> RechargeView {
     RechargeView {
         lines: vec![
             ("health_below", 60),
@@ -1271,6 +1276,75 @@ fn a_right_click_on_the_buffing_key_opens_settings_on_its_buffing_tab() {
     );
 }
 
+/// The Sort key is RynthSort's, as in RynthAi: Loot Sorting's setting and window are left alone.
+#[test]
+fn the_sort_key_switches_rynthsorts_auto_sort_and_a_right_click_opens_its_window() {
+    use pyreal_automation::rynth_sort::screen::ScreenAsk;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    h.ui.windows.sort_loot = true;
+    let r = control(&h, "key Sort");
+    for on in [false, true] {
+        h.ui.windows.automation.view.auto_sort = on;
+        h.ui.windows.automation.view.sort_moving = on;
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        h.frame(&state);
+        h.frame(&state);
+        let (head, lines) = h.ui.windows.tip().cloned().expect("a tip");
+        let word = if on {
+            "on. Click to turn it off."
+        } else {
+            "off. Click to turn it on."
+        };
+        assert_eq!(head, format!("Auto-sort (RynthSort) {word}"));
+        assert_eq!(lines.iter().any(|l| l == "Moving items now."), on);
+        assert!(lines
+            .iter()
+            .any(|l| l == "Right-click: RynthSort's window."));
+        let _ = h.ui.windows.automation.take_requests();
+        let settings = click_settings(&mut h, &state, r);
+        let asked = h.ui.windows.automation.take_requests();
+        assert!(
+            asked.contains(&AutomationRequest::Sort(ScreenAsk::Auto(!on))),
+            "{asked:?}"
+        );
+        assert!(
+            !settings.iter().any(|(k, _)| k == "sort-loot"),
+            "{settings:?}"
+        );
+    }
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.input.pressed[1] = false;
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::RynthSort));
+    assert!(!h.ui.windows.is_open(WindowId::LootSorting));
+}
+
+#[test]
+fn the_sort_key_is_greyed_where_the_server_turns_auto_sort_off() {
+    let mut state = in_world();
+    let mut policy = pyreal_plugin_api::policy::WorldPolicy::default();
+    policy.features.insert(
+        "auto_sort".into(),
+        pyreal_plugin_api::policy::FeatureRule::Deny,
+    );
+    state.world_policy = std::sync::Arc::new(policy);
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let r = control(&h, "key Sort");
+    let _ = h.ui.windows.automation.take_requests();
+    click(&mut h, &state, r);
+    let asked = h.ui.windows.automation.take_requests();
+    assert!(
+        !asked
+            .iter()
+            .any(|q| matches!(q, AutomationRequest::Sort(_))),
+        "{asked:?}"
+    );
+}
+
 #[test]
 fn a_right_click_on_the_meta_key_opens_the_meta_window_with_its_rules() {
     use pyreal_horizon::ui::panels::automation::{MetaEditView, MetaRuleDto, MetasView};
@@ -1384,13 +1458,13 @@ fn char_menu(h: &mut Harness, state: &GameState) {
 }
 
 #[test]
-fn active_gear_in_the_options_menu_opens_the_items_window() {
+fn active_gear_in_the_options_menu_opens_its_window() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     open(&mut h, &state);
-    assert!(!h.ui.windows.is_open(WindowId::Items));
+    assert!(!h.ui.windows.is_open(WindowId::ActiveGear));
     options_row(&mut h, &state, "Active Gear");
-    assert!(h.ui.windows.is_open(WindowId::Items));
+    assert!(h.ui.windows.is_open(WindowId::ActiveGear));
 }
 
 #[test]
@@ -1437,6 +1511,18 @@ fn trade_shop_in_the_options_menu_opens_its_window() {
     assert!(!h.ui.windows.is_open(WindowId::TradeShop));
     options_row(&mut h, &state, "Trade Shop");
     assert!(h.ui.windows.is_open(WindowId::TradeShop));
+}
+
+#[test]
+fn day_night_timer_in_the_options_menu_shows_and_hides_it() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    assert!(!h.ui.windows.day_night_shown(), "off at first");
+    options_row(&mut h, &state, "Day/Night Timer");
+    assert!(h.ui.windows.day_night_shown());
+    options_row(&mut h, &state, "Day/Night Timer");
+    assert!(!h.ui.windows.day_night_shown());
 }
 
 #[test]
@@ -1493,16 +1579,15 @@ fn clear_busy_in_the_options_menu_asks_the_client_to_clear_its_busy_state() {
 }
 
 #[test]
-fn dirty_fighting_heights_opens_the_settings_window_on_its_combat_tab() {
-    use pyreal_horizon::ui::panels::rynth_settings;
+fn dirty_fighting_heights_opens_its_window() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     open(&mut h, &state);
-    let name = |h: &Harness| rynth_settings::tabs()[h.ui.windows.rynth_settings.tab].name;
-    assert_ne!(name(&h), "Combat");
+    assert!(!h.ui.windows.is_open(WindowId::DirtyFighting));
     options_row(&mut h, &state, "Dirty Fighting Heights");
-    assert!(h.ui.windows.is_open(WindowId::RynthSettings));
-    assert_eq!(name(&h), "Combat");
+    assert!(h.ui.windows.is_open(WindowId::DirtyFighting));
+    // The row says whether the rotation is on, and opening the window changes nothing.
+    assert!(h.ui.windows.automation.take_requests().is_empty());
 }
 
 #[test]
@@ -1607,17 +1692,39 @@ fn rates_turns_the_experience_tracker_on_and_off() {
 }
 
 #[test]
-fn quest_timers_opens_the_journal_on_its_timers_tab() {
-    use pyreal_horizon::ui::panels::JournalTab;
+fn quest_timers_in_the_char_menu_opens_rynth_oracles_window() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     open(&mut h, &state);
-    h.ui.windows.show_journal_tab(JournalTab::Notebook);
     char_menu(&mut h, &state);
     let r = control(&h, "menu Quest Timers");
     click(&mut h, &state, r);
-    assert!(h.ui.windows.is_open(WindowId::Journal));
-    assert_eq!(h.ui.windows.journal_tab_shown(), Some(JournalTab::Timers));
+    assert!(h.ui.windows.is_open(WindowId::QuestTimers));
+    assert!(!h.ui.windows.is_open(WindowId::Journal));
+}
+
+#[test]
+fn char_shows_rynth_oracle_on_the_character_and_never_shuts_it() {
+    use pyreal_rynth_oracle::command::Tab;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let dash = h.ui.windows.rects(1.0);
+    let right = dash.iter().map(|(_, r)| r.right()).fold(0.0, f32::max);
+    let mut s = h.ui.windows.state(WindowId::RynthOracle);
+    s.pos = Some((right + 20.0, 20.0));
+    h.ui.windows.set_state(WindowId::RynthOracle, s);
+    for _ in 0..2 {
+        let r = control(&h, "launcher Char");
+        click(&mut h, &state, r);
+        assert!(h.ui.windows.is_open(WindowId::RynthOracle));
+        assert_eq!(h.ui.windows.rynth_oracle.state.tab(), Tab::Character);
+    }
+    assert!(!h.ui.windows.is_open(WindowId::Character));
+    char_menu(&mut h, &state);
+    let r = control(&h, "menu Fellowship");
+    click(&mut h, &state, r);
+    assert_eq!(h.ui.windows.rynth_oracle.state.tab(), Tab::Fellowship);
 }
 
 #[test]
@@ -1671,9 +1778,9 @@ fn the_options_menu_opens_and_its_switches_change_what_shows() {
     open(&mut h, &state);
     let r = control(&h, "options");
     click(&mut h, &state, r);
-    let item = control(&h, "menu Show Report Button");
+    let item = control(&h, "menu Show FPS and Timers");
     click(&mut h, &state, item);
-    assert!(!h.ui.windows.rynthai.state.prefs.show_report);
+    assert!(!h.ui.windows.rynthai.state.prefs.show_footer);
     control(&h, "menu Find a Feature");
 }
 
@@ -1703,7 +1810,7 @@ fn the_dashboard_leaves_out_what_isnt_ported_without_rynth_unported() {
             assert_eq!(has(&h, &format!("menu {item}")), shown, "{item} {shown}");
         }
         // What works stays either way.
-        assert!(has(&h, "menu Show Report Button"));
+        assert!(has(&h, "menu Show FPS and Timers"));
         assert!(has(&h, "menu Command Buttons"));
         h.ui.windows.rynthai.state.popup = Some((Popup::Char, (900.0, 300.0)));
         h.frame(&state);
@@ -2102,16 +2209,12 @@ fn draw_the_rynthai_window_for_a_person_to_look_at() {
     }
 }
 
-/// The panel's own rect: its run key's left less its padding, to the report key's right.
+/// The panel's own rect without its padding: from its run key to the close button's right, and
+/// down to its bottom.
 fn dash(h: &Harness) -> Rect {
-    let run = control(h, "run");
-    let report = control(h, "report");
-    Rect::new(
-        run.x,
-        run.y,
-        report.right() - run.x,
-        report.bottom() - run.y,
-    )
+    let (run, close) = (control(h, "run"), control(h, "close"));
+    let bottom = close.y + h.ui.windows.rynthai.state.dash_size.1 - 8.0;
+    Rect::new(run.x, run.y, close.right() - run.x, bottom - run.y)
 }
 
 #[test]
@@ -2212,7 +2315,7 @@ fn bare_it_has_no_title_bar_is_moved_by_its_header_and_closed_by_its_x() {
 }
 
 /// The run key's place, which is the dashboard's: it must not move by a pixel.
-fn run_at(h: &Harness) -> (f32, f32) {
+pub(super) fn run_at(h: &Harness) -> (f32, f32) {
     let r = control(h, "run");
     (r.x, r.y)
 }
@@ -2238,7 +2341,7 @@ fn click_still(h: &mut Harness, state: &GameState, name: &str, at: (f32, f32)) {
 
 /// Open the window with the dashboard left at `saved` (and `left` out on the left), and give
 /// where it stands, checked from its first frame on.
-fn open_at(
+pub(super) fn open_at(
     h: &mut Harness,
     state: &GameState,
     saved: Option<(i32, i32)>,
@@ -2306,7 +2409,7 @@ fn the_dashboard_stays_still_on_every_frame_as_drawers_open_slide_switch_and_clo
 }
 
 /// Whether the control `name` is drawn.
-fn has(h: &Harness, name: &str) -> bool {
+pub(super) fn has(h: &Harness, name: &str) -> bool {
     let controls = &h.ui.windows.rynthai.state.controls;
     controls.iter().any(|(n, _)| n == name)
 }
@@ -3246,7 +3349,7 @@ fn footer_line(h: &Harness) -> Vec<(String, f32)> {
         .find(|(t, _)| t.ends_with(" FPS"))
         .map(|(_, r)| *r)
         .expect("the frame rate drawn");
-    let end = control(h, "report").right();
+    let end = control(h, "close").right();
     rs.text_spans
         .iter()
         .filter(|(_, r)| (r.y - fps.y).abs() < 0.5)
@@ -3354,7 +3457,7 @@ fn draw_the_footer_at_two_frame_rates_for_a_person_to_look_at() {
         for (start, when) in [(13.0 * 60.0 + 44.0, "13m"), (2.0 * 3600.0 + 7.0, "2h")] {
             for fps in [11.0, 52.0] {
                 frame_at(&mut h, &state, fps, start, false);
-                let report = control(&h, "report");
+                let (run, close) = (control(&h, "run"), control(&h, "close"));
                 let items = footer_line(&h);
                 let top =
                     h.ui.windows
@@ -3363,13 +3466,8 @@ fn draw_the_footer_at_two_frame_rates_for_a_person_to_look_at() {
                         .text_spans
                         .iter()
                         .find(|(t, _)| *t == items[0].0)
-                        .map_or(report.y, |(_, r)| r.y);
-                let part = Rect::new(
-                    report.x - 10.0,
-                    top - 8.0,
-                    report.w + 20.0,
-                    report.bottom() - top + 16.0,
-                );
+                        .map_or(run.y, |(_, r)| r.y);
+                let part = Rect::new(run.x - 10.0, top - 8.0, close.right() - run.x + 20.0, 36.0);
                 crate::ui_shots::write_part(
                     &dir.join(format!("rynthai-footer-{size}-{when}-{fps}.png")),
                     &h,

@@ -106,6 +106,8 @@ pub struct CombatPage {
     pub weapons: Vec<String>,
     /// The monster the player has selected: its id and name.
     pub selected: Option<(u32, String)>,
+    /// The monster being fought: its id, its name and, once told, its health in percent.
+    pub fought: Option<(u32, String, Option<u8>)>,
     /// What the last Test said.
     pub tested: Vec<String>,
     /// What happens after a death.

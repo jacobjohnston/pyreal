@@ -83,7 +83,13 @@ pub mod fixed {
     pub const ST_TEXT: Argb = crate::icons::accent::GREEN;
     /// Mana (RynthAi's blue).
     pub const MN_TEXT: Argb = 0xFFB8_C8E0;
-    /// Looting and the report key's mark.
+    /// The bars of the vitals and the target's health, in RynthAi's own red, green and blue.
+    pub const HP: Argb = 0xFFEB_4E46;
+    pub const ST: Argb = 0xFF56_C86D;
+    pub const MN: Argb = 0xFF44_95EA;
+    /// A low health's number.
+    pub const HP_LOW: Argb = 0xFFF9_8075;
+    /// Looting and the Report tab's mark.
     pub const GOLD: Argb = crate::icons::accent::GOLD;
     /// Buffing.
     pub const VIOLET: Argb = crate::icons::accent::VIOLET;

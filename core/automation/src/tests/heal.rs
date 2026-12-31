@@ -4206,6 +4206,27 @@ fn a_level_refused_for_its_components_is_passed_over_for_the_next_lower() {
 }
 
 #[test]
+fn a_vital_spell_passed_over_for_its_components_is_told() {
+    let mut c = healer(300, 0);
+    c.restoratives.clear();
+    c.mana = (40, 400);
+    let s = only(|s| {
+        s.mana_below = Some(50);
+        s.mana_idle_below = 50;
+    });
+    let mut book = (*c.book).clone();
+    let best = book.catalogue.vital_spells[&134].name.clone();
+    book.formulas.insert(134, vec![0x77]);
+    c.book = std::sync::Arc::new(book);
+    c.components_required = true;
+    let mut r = rig_with(&c, s);
+    r.after(0.5);
+    assert_eq!(commands(&r), [cast(133)]);
+    let told: Vec<String> = r.auto.take_passed().into_iter().map(|p| p.spell).collect();
+    assert_eq!(told, [best]);
+}
+
+#[test]
 fn the_health_kit_is_the_first_listed_else_the_best_by_its_name() {
     let mut c = with_kits();
     c.health = HURT;

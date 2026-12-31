@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::{
-    casts_left, component_lacking, kit_chance_in, spell_chance, Act, AutoHeal, Choice,
+    casts_left, component_lacking, components, kit_chance_in, spell_chance, Act, AutoHeal, Choice,
     HealSettings, Method, Restorative, RestorativeKind, Unusable, Vital, VitalEffect, VitalPlan,
-    VitalSpell, HEALING, STAMINA_FLOOR,
+    VitalSpell, HEALING, HEAL_INSTEAD, STAMINA_FLOOR,
 };
 use crate::character::{Character, School, Stance};
 use crate::script_spells::{Kind, Outcome as Asked};
@@ -953,6 +953,7 @@ impl AutoHeal {
             }
         }
         let Some(mut sp) = sp else {
+            self.note_short(x, fam, None);
             return Err(
                 format!("no {} is known at the levels Life Magic allows", fam.name()).into(),
             );
@@ -970,7 +971,28 @@ impl AutoHeal {
                 }
             }
         }
-        self.cast_vital(x, fam, sp)
+        let got = self.cast_vital(x, fam, sp);
+        if matches!(got, Ok(Got::Do(_))) {
+            self.note_short(x, fam, Some(sp.id));
+        }
+        got
+    }
+
+    /// The best level of `fam` was passed over for a component, if it was, and `cast` goes.
+    fn note_short(&mut self, x: &Ctx<'_>, fam: VitalFamily, cast: Option<u32>) {
+        if !x.c.components_required {
+            return;
+        }
+        let c = components::supplied(x.c);
+        let cur = c.mana.0;
+        let costly = |l: &VitalSpell| !fam.heals() && c.mana.1 > 0 && l.mana > cur;
+        let Some(best) = self.tier_spell(&c, x.s, fam, &costly) else {
+            return;
+        };
+        if Some(best.id) != cast && component_lacking(x.c, best.id).is_some() {
+            self.short_spells
+                .note(Some(x.c), (best.id, &best.name), HEAL_INSTEAD, x.now);
+        }
     }
 
     /// CastVital: the spell's own gates, then the cast with the caster it needs held first.

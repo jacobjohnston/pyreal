@@ -60,9 +60,11 @@ pub fn type_of(row: &Row) -> String {
         }
         Kind::Colour { default } => format!("Color, default #{:06X}", default & 0x00FF_FFFF),
         Kind::Button { caption } => format!("Button \"{caption}\""),
+        Kind::Checks { items, .. } => format!("Any of {}", items.join(", ")),
         Kind::Trace => "Trace categories".to_owned(),
         Kind::Hotkeys => "Hotkeys editor".to_owned(),
-        Kind::Section | Kind::Spacer | Kind::Note | Kind::Status => String::new(),
+        Kind::Secret { .. } => "Hidden text, default empty".to_owned(),
+        Kind::Section | Kind::Spacer | Kind::Note | Kind::Status | Kind::Says => String::new(),
     }
 }
 

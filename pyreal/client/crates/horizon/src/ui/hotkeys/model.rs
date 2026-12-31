@@ -451,7 +451,7 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
     ),
     tip(
         act("autosort", "Toggle auto-sort", Does::Switch(Key::Sort)),
-        "Toggle Sort on the dashboard to sort loot into packs.",
+        "Turn RynthSort's Auto-sort on or off. Same as Sort on the dashboard.",
     ),
     lacks(
         "reload",
@@ -616,10 +616,9 @@ pub static BUILT_INS: [HotkeyAction; 49] = [
         ),
         "Set melee attacks to high. Same as /vt opt set defaultmeleeattackheight high.",
     )),
-    more(lacks(
-        "vt:navaddpt",
-        "NavAddPt",
-        "Record routes in Navigation. Pyreal has no command to add a single point.",
+    more(tip(
+        act("vt:navaddpt", "NavAddPt", Does::Chat("/ra addnavpt")),
+        "Add a waypoint where you stand to the open route. Same as /ra addnavpt.",
     )),
     more(tip(
         act("vt:testitem", "TestItem", Does::Chat("/ra loot why")),

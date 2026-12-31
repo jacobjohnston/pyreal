@@ -106,8 +106,6 @@ pub enum Window {
     LootRules,
     /// The meta.
     Meta,
-    /// Sorting's own window.
-    Sorting,
     Settings,
     DungeonMap,
     WorldMap,
@@ -124,16 +122,24 @@ pub enum Window {
     ReportProblem,
     CommandButtons,
     TradeShop,
+    /// RynthSort's window.
+    RynthSort,
+    /// RynthVision's window.
+    RynthVision,
     TimedCommands,
+    /// RynthSuite's Active Gear: the worn items' magic, mana and time left.
+    ActiveGear,
     Crafting,
     FindFeature,
     GlobalInventory,
     Translate,
     /// Pyreal's Experience Tracker on the HUD: open while it shows.
     ExperienceTracker,
-    /// The Journal on its Timers tab.
+    /// The Day/Night timer on the HUD: open while it shows.
+    DayNight,
+    /// RynthOracle's Quest Timers window.
     QuestTimers,
-    /// The Settings window on its Combat tab, where the Dirty Fighting rows are.
+    /// RynthSuite's Dirty Fighting: the rotation of attack heights and how it stands.
     DirtyFighting,
     /// RynthSuite's Camp: this dungeon's spots, and how far Camp fights and loots.
     Camp,
@@ -180,6 +186,8 @@ pub enum Setting {
     FightSelected,
     /// The Options menu's Debuff Monsters First: 1 on, 0 off. Not in a drawer.
     DebuffAll,
+    /// The Options menu's Dirty Fighting Heights: 1 on, 0 off. Not in a drawer.
+    DirtyFighting,
     /// The Options menu's Low-Power Background Mode: 1 on, 0 off. Not in a drawer.
     LowPowerBackground,
 }
@@ -359,6 +367,16 @@ pub enum HuntSet {
     AfterDeath(bool),
 }
 
+/// The target bar: the monster being fought, or what the player has selected.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Target {
+    pub name: String,
+    /// Its health, 0 to 1, once the server has told it.
+    pub health: Option<f32>,
+    /// It is the monster being fought, which need not be selected.
+    pub fought: bool,
+}
+
 /// What the host shows the panel each frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
@@ -378,9 +396,9 @@ pub struct View {
     pub navigation: Switch,
     pub looting: Switch,
     pub meta: Switch,
-    /// Sorting loot into packs; `None` where the host has no sorting.
+    /// RynthSort's Auto-sort; `None` where the host has no RynthSort.
     pub sort: Option<Switch>,
-    /// Items are being moved into their packs now.
+    /// RynthSort is moving items now.
     pub sorting: bool,
     pub hunt: Switch,
     pub patrol_start: Switch,
@@ -410,6 +428,10 @@ pub struct View {
     pub patrol: Patrol,
     /// The running scripts' own windows, script by script.
     pub script_windows: Vec<ScriptWindow>,
+    /// The character's health, stamina and mana, each with its most; `(0, 0)` when unknown.
+    pub vitals: [(u32, u32); 3],
+    /// What the target bar shows.
+    pub target: Option<Target>,
     /// The monster the player has selected, its name, for the Ranges drawer.
     pub selected: Option<String>,
     /// The Outdoor Hunt window's status and settings.
@@ -504,7 +526,7 @@ pub enum Side {
     Right,
 }
 
-/// The drawers.
+/// The drawers, and the Report tab under them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Drawer {
     Ranges,
@@ -515,10 +537,12 @@ pub enum Drawer {
     Pinned,
     /// The scripts' own windows, while a script has one.
     Scripts,
+    /// The Report tab: it opens Report a Bug and slides nothing out.
+    Report,
 }
 
 impl Drawer {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Ranges,
         Self::Files,
         Self::Patrol,
@@ -526,6 +550,7 @@ impl Drawer {
         Self::Recharge,
         Self::Pinned,
         Self::Scripts,
+        Self::Report,
     ];
 
     /// Its name in the panel's file.
@@ -539,15 +564,22 @@ impl Drawer {
             Self::Recharge => "recharge",
             Self::Pinned => "quick",
             Self::Scripts => "scripts",
+            Self::Report => "report",
         }
     }
 
-    /// The side its tab starts on: Recharge and My settings on the right, the others on the
-    /// left. Recharge is wide: on the right it fits beside the panel where it first opens.
+    /// Its tab slides a drawer out: each one's but Report's.
+    #[must_use]
+    pub const fn slides(self) -> bool {
+        !matches!(self, Self::Report)
+    }
+
+    /// The side its tab starts on: Recharge, My settings and Report on the right, the others on
+    /// the left. Recharge is wide: on the right it fits beside the panel where it first opens.
     #[must_use]
     pub const fn starts(self) -> Side {
         match self {
-            Self::Recharge | Self::Pinned => Side::Right,
+            Self::Recharge | Self::Pinned | Self::Report => Side::Right,
             _ => Side::Left,
         }
     }
@@ -556,11 +588,13 @@ impl Drawer {
 /// The player's choices for the panel, kept in its file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prefs {
-    /// Rolled up to the header, the activity line and the keys.
+    /// Rolled up to the header, the activity line, the keys and the bars.
     pub minimized: bool,
     pub show_activity: bool,
     pub show_footer: bool,
-    pub show_report: bool,
+    /// The bars at the bottom: the character's vitals, and the target's health.
+    pub show_vitals: bool,
+    pub show_target: bool,
     /// The panel stays where it is: its header doesn't drag it.
     pub locked: bool,
     /// How opaque its ground is, 0.1 to 1.
@@ -578,6 +612,13 @@ pub struct Prefs {
     pub at: Option<(i32, i32)>,
     /// The Lua window's size as the player left it, in RynthAi pixels.
     pub lua: Option<(i32, i32)>,
+    /// RynthSort's, likewise.
+    pub sort: Option<(i32, i32)>,
+    /// RynthOracle's, its Quest Timers' and its Void window's, likewise.
+    pub oracle: [Option<(i32, i32)>; 3],
+    /// The Day/Night timer on the HUD, and its dark box.
+    pub day_night: bool,
+    pub day_night_box: bool,
 }
 
 impl Default for Prefs {
@@ -586,7 +627,8 @@ impl Default for Prefs {
             minimized: false,
             show_activity: true,
             show_footer: true,
-            show_report: true,
+            show_vitals: true,
+            show_target: true,
             locked: false,
             opacity: 1.0,
             size: 100,
@@ -596,6 +638,10 @@ impl Default for Prefs {
             pinned: Vec::new(),
             at: None,
             lua: None,
+            sort: None,
+            oracle: [None; 3],
+            day_night: false,
+            day_night_box: false,
         }
     }
 }
@@ -671,6 +717,7 @@ impl Setting {
             Self::FailsafeRecall => "hp-failsafe-recall",
             Self::FightSelected => "fight-selected",
             Self::DebuffAll => "debuff-all",
+            Self::DirtyFighting => "dirty-fighting",
             Self::LowPowerBackground => "low-power-background",
         }
     }
@@ -687,7 +734,8 @@ impl Prefs {
             ("minimized", self.minimized.to_string()),
             ("show-activity", self.show_activity.to_string()),
             ("show-footer", self.show_footer.to_string()),
-            ("show-report", self.show_report.to_string()),
+            ("show-vitals", self.show_vitals.to_string()),
+            ("show-target", self.show_target.to_string()),
             ("locked", self.locked.to_string()),
             ("opacity", self.opacity.to_string()),
             ("size", self.size.to_string()),
@@ -700,6 +748,12 @@ impl Prefs {
             ),
             ("at", pair(self.at)),
             ("lua", pair(self.lua)),
+            ("rynth-sort", pair(self.sort)),
+            ("rynth-oracle", pair(self.oracle[0])),
+            ("quest-timers", pair(self.oracle[1])),
+            ("void-timers", pair(self.oracle[2])),
+            ("day-night", self.day_night.to_string()),
+            ("day-night-box", self.day_night_box.to_string()),
         ];
         lines.iter().map(|(k, v)| format!("{k} = {v}\n")).collect()
     }
@@ -725,7 +779,8 @@ impl Prefs {
                 "minimized" => p.minimized = flag,
                 "show-activity" => p.show_activity = flag,
                 "show-footer" => p.show_footer = flag,
-                "show-report" => p.show_report = flag,
+                "show-vitals" => p.show_vitals = flag,
+                "show-target" => p.show_target = flag,
                 "locked" => p.locked = flag,
                 "opacity" => {
                     if let Ok(o) = v.parse::<f32>() {
@@ -737,12 +792,18 @@ impl Prefs {
                         p.size = s.clamp(50, 200);
                     }
                 }
-                "left" => p.left = drawer(v),
-                "right" => p.right = drawer(v),
+                "left" => p.left = drawer(v).filter(|d| d.slides()),
+                "right" => p.right = drawer(v).filter(|d| d.slides()),
                 "moved" => p.moved = v.split(',').filter_map(drawer).collect(),
                 "pinned" => p.pinned = v.split(',').filter_map(setting).collect(),
                 "at" => p.at = pair(v),
                 "lua" => p.lua = pair(v),
+                "rynth-sort" => p.sort = pair(v),
+                "rynth-oracle" => p.oracle[0] = pair(v),
+                "quest-timers" => p.oracle[1] = pair(v),
+                "void-timers" => p.oracle[2] = pair(v),
+                "day-night" => p.day_night = flag,
+                "day-night-box" => p.day_night_box = flag,
                 _ => {}
             }
         }
@@ -849,6 +910,9 @@ pub struct State {
     /// The panel's own size (its drawers aside), in screen pixels, last frame: what stays on
     /// the screen when the window is kept there.
     pub dash_size: (f32, f32),
+    /// The panel, its tabs and its open drawers last frame, in screen pixels from the panel's
+    /// corner: the window is only there.
+    pub parts: Vec<pyreal_ui_kit::draw::Rect>,
     /// Where each side's tabs were cut to this frame (screen pixels): nothing of them is drawn
     /// past it, over the panel.
     pub tab_areas: [Option<pyreal_ui_kit::draw::Rect>; 2],
@@ -917,25 +981,32 @@ mod tests {
             minimized: true,
             show_activity: false,
             show_footer: true,
-            show_report: false,
+            show_vitals: false,
+            show_target: true,
             locked: true,
             opacity: 0.6,
             size: 120,
             left: Some(Drawer::Files),
             right: None,
-            moved: vec![Drawer::Remote, Drawer::Pinned],
+            moved: vec![Drawer::Remote, Drawer::Pinned, Drawer::Report],
             pinned: vec![Setting::Blast, Setting::NavReach],
             at: Some((412, -3)),
             lua: Some((430, 600)),
+            sort: Some((700, 500)),
+            oracle: [Some((720, 610)), None, Some((230, 160))],
+            day_night: true,
+            day_night_box: true,
         };
         assert_eq!(Prefs::from_text(&p.to_text()), p);
     }
 
     #[test]
     fn a_file_with_nonsense_keeps_the_prefs_it_starts_with() {
-        let p = Prefs::from_text("size = huge\nopacity = 9\nleft = nowhere\nwhat = ever\n");
+        let p = Prefs::from_text(
+            "size = huge\nopacity = 9\nleft = nowhere\nright = report\nwhat = ever\n",
+        );
         assert_eq!(p.size, 100);
         assert!((p.opacity - 1.0).abs() < f32::EPSILON);
-        assert_eq!(p.left, None);
+        assert_eq!((p.left, p.right), (None, None));
     }
 }

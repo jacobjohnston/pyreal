@@ -9,6 +9,7 @@
 //! Assist casts.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use crate::character::{Character, School, Spell};
 use crate::heal::VitalSpell;
@@ -122,6 +123,67 @@ pub fn lacking(c: &Character, spell: u32) -> Option<u32> {
         let have = c.components.get(comp).copied().unwrap_or(0);
         usize::try_from(have).unwrap_or(usize::MAX) < listed
     })
+}
+
+/// A spell passed over for a missing component, for RynthAi's Out of components window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassedOver {
+    pub spell: String,
+    /// The sentence on what is done instead.
+    pub instead: &'static str,
+}
+
+/// `c` where components aren't needed: what it would cast with any it lacks.
+#[must_use]
+pub fn supplied(c: &Character) -> Character {
+    Character {
+        components_required: false,
+        ..c.clone()
+    }
+}
+
+/// How long a spell passed over isn't told of again, as long as RynthAi leaves a refused level.
+pub const TOLD_FOR: Duration = Duration::from_secs(600);
+
+/// The spells an activity passed over, each told once every [`TOLD_FOR`] or once more components
+/// are carried.
+#[derive(Debug, Clone, Default)]
+pub struct PassedSpells {
+    told: BTreeMap<u32, Duration>,
+    carried: u64,
+    fresh: Vec<PassedOver>,
+}
+
+impl PassedSpells {
+    /// `spell`, named `name`, was passed over for its components.
+    pub fn note(
+        &mut self,
+        c: Option<&Character>,
+        (spell, name): (u32, &str),
+        instead: &'static str,
+        now: Duration,
+    ) {
+        if let Some(c) = c {
+            let carried = c.components.values().map(|n| u64::from(*n)).sum();
+            if carried > self.carried {
+                self.told.clear();
+            }
+            self.carried = carried;
+        }
+        if self.told.get(&spell).is_some_and(|until| now < *until) {
+            return;
+        }
+        self.told.insert(spell, now + TOLD_FOR);
+        self.fresh.push(PassedOver {
+            spell: name.to_owned(),
+            instead,
+        });
+    }
+
+    /// Those since the last call.
+    pub fn take(&mut self) -> Vec<PassedOver> {
+        std::mem::take(&mut self.fresh)
+    }
 }
 
 /// What one round of casts takes of one component.

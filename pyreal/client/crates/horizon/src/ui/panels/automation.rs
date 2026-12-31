@@ -11,7 +11,10 @@ pub mod metas;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use pyreal_automation::rynth_sort::screen::{Screen, ScreenAsk};
+use pyreal_automation::rynth_sort::SortSettings;
 use pyreal_plugin_api::{gate, BotFeature, Gate, GateContext};
 
 use super::{WindowId, Windows};
@@ -96,6 +99,47 @@ pub struct TimedRow {
     pub macro_only: bool,
     /// When it runs next, in words.
     pub next: String,
+}
+
+/// Whether a worn item's magic is on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GearState {
+    #[default]
+    Unknown,
+    On,
+    Off,
+}
+
+/// One worn item as the Active Gear window shows it, in words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GearRow {
+    pub name: String,
+    pub slot: String,
+    pub state: GearState,
+    /// Why its magic is on, off or not known; empty with nothing to say.
+    pub reason: String,
+    pub mana: String,
+    /// Its mana is under a quarter.
+    pub mana_low: bool,
+    pub time_left: String,
+    /// Its mana lasts under half an hour.
+    pub time_short: bool,
+    /// How many of its spells are on.
+    pub spells: String,
+    /// Its spells by name, and whether each is on.
+    pub spell_list: Vec<(String, bool)>,
+}
+
+/// The Active Gear window's facts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GearView {
+    pub rows: Vec<GearRow>,
+    /// The line over the list; empty until the gear is first read.
+    pub summary: String,
+    /// The player's enchantments can be read.
+    pub readable: bool,
+    /// Check Items under way: how many are asked, of how many.
+    pub checking: Option<(usize, usize)>,
 }
 
 /// One kit as the Crafting window's table shows it.
@@ -302,10 +346,48 @@ pub struct AutomationView {
     pub dirty_fighting: Option<String>,
     /// RynthSuite's Camp, once a character is in the world.
     pub camp: Option<CampView>,
+    /// The Out of components window: the spell passed over, and what is done instead.
+    pub cast_warning: Option<(String, String)>,
     /// RynthSuite's Crafting window, once a character is in the world.
     pub crafting: Option<CraftingView>,
     /// RynthSuite's Trade Shop window, once a character is in the world.
     pub trade_shop: Option<TradeShopView>,
+    /// RynthSort's window, while it is open with a character in the world.
+    pub sort: Option<Arc<Screen>>,
+    /// RynthSort's settings, once a character is in the world.
+    pub sort_settings: Option<SortSettingsView>,
+    /// RynthSort's Auto-sort is on: it owns the packs, and Loot Sorting moves nothing by itself.
+    pub auto_sort: bool,
+    /// RynthSort is moving items.
+    pub sort_moving: bool,
+}
+
+/// RynthSort's settings as RynthSuite Settings shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SortSettingsView {
+    pub auto: bool,
+    pub settle_secs: u32,
+    pub gap_ms: u32,
+    pub sort_in_combat: bool,
+    pub order_in_packs: bool,
+    pub kind_first: bool,
+    pub hold_mins: u32,
+    pub handy_front: bool,
+}
+
+impl From<&SortSettings> for SortSettingsView {
+    fn from(s: &SortSettings) -> Self {
+        Self {
+            auto: s.auto,
+            settle_secs: s.settle_secs,
+            gap_ms: s.gap_ms,
+            sort_in_combat: s.sort_in_combat,
+            order_in_packs: s.order_in_packs,
+            kind_first: s.kind_first,
+            hold_mins: s.hold_mins,
+            handy_front: s.handy_front,
+        }
+    }
 }
 
 /// RynthSuite's Camp as its key and its window show it.
@@ -401,10 +483,16 @@ pub enum AutomationRequest {
     Knob(&'static str, String),
     /// One of the `/ra` words, done as if typed: about what is selected or carried.
     Word(Vec<String>),
+    /// Identify the worn items again: the Active Gear window's Check Items.
+    CheckGear,
+    /// The Out of components window's OK.
+    CloseCastWarning,
     /// Open the plugin panel (`/plugin`), which lists the plugins.
     PluginPanel,
     /// Start on the Navigation window: its route walked, with RynthSuite running.
     NavStart,
+    /// A change made in RynthSort's window.
+    Sort(ScreenAsk),
     /// End Navigation: Hunting a route off, with no route or patrol kept.
     EndNavigation,
 }

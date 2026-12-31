@@ -11,8 +11,9 @@ and turns the requests into automation requests and Pyreal's own windows.
 
 ## Left out on purpose
 
-- RynthAi's vitals bars, its target health bar and the header buttons that toggle them. The
-  Mini Remote's target shows a name with no health bar for the same reason.
+- The health bar of the Mini Remote's target: the dashboard's own target bar shows it.
+- RynthAi's No recharge for now, and the target's stamina and mana rows. Pyreal has Replenish
+  Vitals, which is on while vitals are restored.
 - RynthAi versions of the windows the launchers open: each opens Pyreal's own window.
 
 ## Controls with nothing behind them in Pyreal
@@ -25,12 +26,14 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 | Launchers | Camp | Backed: a click starts and stops Camp, and a right-click opens its window (`horizon/src/ui/panels/camp.rs`). |
 | Options | Find a feature, Classic look | No search window and no tabbed RynthAi look. |
 | Options | Fight selected monster first, Debuff monsters first | No such Auto-Combat switches. |
-| Options | Active gear, Timed commands, Dirty Fighting heights, Clear busy | Not in Pyreal. |
+| Options | Active gear | Backed: it opens the Active Gear window. |
+| Options | Dirty Fighting heights | Backed: it opens the Dirty Fighting window. |
+| Options | Timed commands, Clear busy | Not in Pyreal. |
 | Options | Command buttons | Backed: it opens the Command Buttons window. |
 | Options, Launchers | Trade shop, Buffing, Rates | No such windows in Pyreal. |
 | Options, Launchers | Meta | Backed: it opens the Meta window, RynthCore's Meta panel. |
 | Character menu | Crafting, Global Inventory | No such windows. The Crafting window's Ammo part is on the Settings window's Combat tab. |
-| Character menu | Quest Timers | Backed: it opens the Journal on its Timers tab. |
+| Character menu | Character, Quests, Quest Timers, Fellowship | Backed: they open RynthOracle's windows (`horizon/src/ui/panels/rynth_oracle/`), as `/ro` does. The Char key opens it on the character. |
 | Character menu | Pets | Backed: it opens the Items window at its Pets section, as `/ra pets` does. |
 | Character menu | Item Count, Characters | Not mapped to a window yet. |
 | Character menu | DreamWeave | Backed, on DreamWeave only: RynthSuite's DreamWeave server plugin as a window of its own (`horizon/src/ui/panels/dreamweave.rs`). On any other server the entry is not drawn. |
@@ -85,6 +88,13 @@ maps and the Mini Remote's item slots are not drawn.
 - **Force rebuff.** The key beside the feature keys and the Mini Remote's Rebuff and Full CFB
   all ask Auto-Buff to cast every buff again, item spells included, and a right-click cancels.
   It works while Buffing is on. Pyreal's rules on fights hold, so it waits as other buffs do.
+- **Bars.** The vitals' and the target's bars are RynthAi's, in both views, each with its header
+  button. A vital's label is its Replenish switch, and its right-click Replenish Vitals. A weapon
+  swap held back doesn't turn the target's sword gold.
+- **Side buttons.** RynthAi's start near the panel's top. Here each edge's stand centred down the
+  panel, whatever it shows, and stay on the screen. Report is the last on the right, as in RynthAi.
+- **Options menu.** In RynthAi's groups, each name in line with its hairline (RynthAi's is under
+  it). Find a Feature stands first under WINDOWS, and Low-Power Background Mode under LOOK.
 - **Recharge drawer.** RynthAi keeps these on its settings window's Recharge tab, with No
   recharge for now in its menu and two of them on Spell Combat. Here they are one drawer in two
   columns, its tab on the right edge, writing Auto-Heal's own settings. The menu's Disable recharging is never saved.

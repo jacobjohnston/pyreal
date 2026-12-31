@@ -65,6 +65,8 @@ pub enum Glyph {
     ArrowLeft,
     ArrowRight,
     Heart,
+    /// A heart with a pulse across it: the vitals' bars.
+    Heartbeat,
     Drop,
     Lightning,
     Bag,
@@ -94,6 +96,9 @@ pub enum Glyph {
     Stairs,
     /// A ring with four ticks and a dot in it: the Navigation map's Here.
     Locate,
+    Sun,
+    /// A crescent open to the upper right.
+    Moon,
 }
 
 /// `g` centred in the box at `min` of `size`, `px` pixels across, in `colour`.
@@ -361,6 +366,21 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             line(c, (6.5, 7.0), (6.5, 11.5));
             line(c, (9.5, 7.0), (9.5, 11.5));
         }
+        Glyph::Sun => {
+            ring(c, 8.0, 8.0, 3.4);
+            for i in 0..8u8 {
+                let a = f32::from(i) * TAU / 8.0;
+                let (p0, p1) = (mul(dir(a), 5.4), mul(dir(a), 7.3));
+                line(c, (8.0 + p0.0, 8.0 + p0.1), (8.0 + p1.0, 8.0 + p1.1));
+            }
+        }
+        Glyph::Moon => {
+            // A round of 6 less one of 5.2 up and right of it, from one point they meet at to the
+            // other and back.
+            c.path_arc_to(at(8.0, 8.0), 6.0 * s, 0.227, 4.485, 24);
+            c.path_arc_to(at(11.0, 5.0), 5.2 * s, 3.721, 0.992, 16);
+            c.path_stroke(colour, true, w);
+        }
         Glyph::Star => {
             let pts: Vec<(f32, f32)> = (0..10u8)
                 .map(|i| {
@@ -515,6 +535,16 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             arc(c, 5.0, 6.0, 3.0, PI * 0.75, TAU);
             arc(c, 11.0, 6.0, 3.0, PI, PI * 2.25);
             poly(c, &[(2.9, 8.1), (8.0, 14.0), (13.1, 8.1)], false);
+        }
+        Glyph::Heartbeat => {
+            arc(c, 5.0, 6.0, 3.0, PI, TAU);
+            arc(c, 11.0, 6.0, 3.0, PI, PI * 2.25);
+            poly(c, &[(3.8, 10.0), (8.0, 14.0), (13.1, 8.1)], false);
+            poly(
+                c,
+                &[(0.5, 8.3), (4.5, 8.3), (6.2, 5.8), (8.2, 10.2), (9.5, 8.3)],
+                false,
+            );
         }
         Glyph::Drop => {
             arc(c, 8.0, 10.0, 4.2, -PI * 0.2, PI * 1.2);

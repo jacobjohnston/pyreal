@@ -20,7 +20,7 @@ use pyreal_rynthai_panel::ui::{Face, Ui};
 
 use self::index::{Found, Index, Query, Sort};
 use self::record::{Category, Place, Snapshot};
-use super::{WindowId, Windows};
+use super::{rynth_settings, WindowId, Windows};
 use crate::art::AcArt as _;
 use crate::draw::Rect;
 use crate::ui::game::{GameState, Item};
@@ -405,6 +405,17 @@ impl GlobalInventory {
         }
     }
 
+    /// The window's settings, as they stand.
+    pub(super) const fn settings(&self) -> &store::Settings {
+        &self.settings
+    }
+
+    /// Changes the settings with `f` and saves them.
+    pub(super) fn change(&mut self, f: impl FnOnce(&mut store::Settings)) {
+        f(&mut self.settings);
+        self.save_settings();
+    }
+
     fn save_settings(&mut self) {
         if let Some(d) = self.dir.clone() {
             self.settings.save(&d);
@@ -432,7 +443,7 @@ impl Windows {
         } else {
             now_unix()
         };
-        self.global_inventory.body(&mut ui, panel, &mut focus, now);
+        let settings = self.global_inventory.body(&mut ui, panel, &mut focus, now);
         self.typing_field = focus;
         ui.flush_text();
         let (controls, texts, tip) = ui.finish();
@@ -443,6 +454,9 @@ impl Windows {
         }
         if ctx.input.hover(&panel) && pressed {
             ctx.input.captured = true;
+        }
+        if settings {
+            self.open_rynth_settings(rynth_settings::RECORDS_TAB, ctx.time);
         }
     }
 
@@ -495,8 +509,9 @@ impl GlobalInventory {
         }
     }
 
+    /// The window's contents; whether the gear was pressed.
     #[allow(clippy::too_many_lines)]
-    fn body(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect, focus: &mut u32, now: u64) {
+    fn body(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect, focus: &mut u32, now: u64) -> bool {
         let t = ui.t;
         let (gap, ctl) = (ui.px(6.0), ui.px(flat::CONTROL_H));
         let who = self
@@ -510,9 +525,11 @@ impl GlobalInventory {
         let tabs_r = Rect::new(
             panel.x,
             panel.y + ui.px(flat::ROW_H) + ui.px(2.0),
-            panel.w,
+            panel.w - ctl - gap,
             ctl,
         );
+        let gear = Rect::new(panel.right() - ctl, tabs_r.y, ctl, ctl);
+        let settings = rynth_settings::gear(ui, gear);
         let chars = self.index.as_ref().map_or(0, |i| i.characters.len());
         let chars_label = format!("Characters ({chars})");
         if let Some(chosen) = flat::tabs(
@@ -540,7 +557,7 @@ impl GlobalInventory {
                 ui.px(flat::ROW_H),
                 "Loading inventory files.",
             );
-            return;
+            return settings;
         };
         if self.tab == 0 {
             self.search_tab(ui, area, &index, focus, now);
@@ -548,7 +565,7 @@ impl GlobalInventory {
             self.characters_tab(ui, area, &index, now);
         }
         self.index = Some(index);
-        let _ = (gap, ctl);
+        settings
     }
 
     #[allow(clippy::too_many_lines)]

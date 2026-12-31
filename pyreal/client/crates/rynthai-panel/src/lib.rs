@@ -4,9 +4,9 @@
 //! The panel is RynthAi's (RynthSuite `rc/2026.11.next` at `88a02e28`,
 //! `Plugins/RynthCore.Plugin.RynthAi/Dashboard`): the header with the run's light, the activity
 //! line, RUN and the feature keys with their moving icons, the window launchers, the footer, the
-//! report key, the options and character menus, and the drawers on its edges (Ranges, Loaded
-//! files, Patrol, Mini Remote, My settings, and this client's Recharge), and the Outdoor Hunt
-//! window. It reads a [`View`] the interface fills from the
+//! vitals' and the target's bars, the options and character menus, the drawers on its edges
+//! (Ranges, Loaded files, Patrol, Mini Remote, My settings, and this client's Recharge) with the
+//! Report tab, and the Outdoor Hunt window. It reads a [`View`] the interface fills from the
 //! game and its automation, keeps its own [`State`], and gives back an [`Output`] of
 //! [`Request`]s; it does nothing itself.
 //!
@@ -40,7 +40,7 @@ pub mod ui;
 pub use interface::{
     Drawer, FileAct, FileKind, FileRow, FileVerb, HuntSet, HuntWindow, Key, Masked, NavKind,
     Output, Patrol, PetTone, Popup, Prefs, Remote, Request, Run, ScriptWindow, Setting, Side,
-    Stance, State, Switch, View, Window,
+    Stance, State, Switch, Target, View, Window,
 };
 
 use pyreal_ui_kit::draw::Rect;

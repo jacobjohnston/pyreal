@@ -1479,6 +1479,7 @@ pub static KNOBS: &[Knob] = &[
     flags!("chat.loot_details", Diag, diag.chat.loot_details),
     flags!("chat.casting", Diag, diag.chat.casting),
     flags!("chat.progress", Diag, diag.chat.progress),
+    flags!("chat.components_warning", Diag, diag.components_warning),
     knob(
         "diag.trace",
         Group::Diag,

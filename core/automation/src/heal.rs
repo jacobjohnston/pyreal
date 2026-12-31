@@ -1190,6 +1190,11 @@ fn known(c: &Character) -> Vec<Restorative> {
         .collect()
 }
 
+/// What the Out of components window says is done about a spell for the character itself, and
+/// about one for another.
+const HEAL_INSTEAD: &str = "Auto-Heal uses a lower level of it instead, or a kit or potion.";
+const OTHERS_INSTEAD: &str = "Auto-Heal casts a lower level of it instead, if it can.";
+
 /// The component `spell` can't be cast without now, if any: one the character carries fewer of
 /// than its formula lists.
 fn component_lacking(c: &Character, spell: u32) -> Option<u32> {
@@ -1681,6 +1686,8 @@ pub struct AutoHeal {
     /// In portal space: the failsafe doesn't count.
     portal_space: bool,
     notes: Vec<String>,
+    /// The spells passed over for a component, for the Out of components window.
+    short_spells: components::PassedSpells,
     /// Routine lines for the window's Log.
     details: Vec<String>,
     said: BTreeSet<String>,
@@ -1769,6 +1776,7 @@ impl AutoHeal {
             no_kit_peace: None,
             portal_space: false,
             notes: Vec::new(),
+            short_spells: components::PassedSpells::default(),
             details: Vec::new(),
             said: BTreeSet::new(),
             report: Report::default(),
@@ -2278,7 +2286,7 @@ impl AutoHeal {
                 notes.push(l);
             }
         };
-        let (other, others_said) = self.others_job(c, hold, now);
+        let (other, others_said, others_short) = self.others_job(c, hold, now);
         for l in others_said {
             push(&mut notes, l);
         }
@@ -2319,6 +2327,9 @@ impl AutoHeal {
             self.job = self.dispel_job(c, hold, now).map(Job::Dispel);
         }
         if self.job.is_none() && self.wait.is_none() && self.hold_all.is_none() {
+            if let Some(v) = other.as_ref().map(|o| o.vital).or(others_short) {
+                self.note_short_other(c, v, hold, now);
+            }
             self.job = other.map(Job::Other);
         }
         let low = plans.iter().find(|p| p.low() && !p.held);
@@ -2665,14 +2676,15 @@ impl AutoHeal {
         c: &Character,
         hold: Option<u32>,
         now: Duration,
-    ) -> (Option<Other>, Vec<String>) {
+    ) -> (Option<Other>, Vec<String>, Option<Vital>) {
         let s = &self.settings;
         let mut said = Vec::new();
+        let mut short = None;
         if !s.heals_others() || self.hold_casting.is_some() {
-            return (None, said);
+            return (None, said, None);
         }
         let (Some(party), Some(me)) = (&self.party, self.position) else {
-            return (None, said);
+            return (None, said, None);
         };
         // Infuse Mana Other gives away the character's own mana: only while it can spare it.
         let spare_mana = c.mana.1 > 0 && vitals::pct(c.mana) > s.infuse_own_mana_above;
@@ -2733,10 +2745,14 @@ impl AutoHeal {
                                         seen: m.vitals,
                                     }),
                                     said,
+                                    None,
                                 );
                             }
                         }
                         Err(why) if !topping => {
+                            if matches!(why, Unusable::NoComponent { .. }) {
+                                short.get_or_insert(v);
+                            }
                             said.push(format!(
                                 "{}'s {} is under the others' line, but {}",
                                 m.name,
@@ -2749,7 +2765,27 @@ impl AutoHeal {
                 }
             }
         }
-        (None, said)
+        (None, said, short)
+    }
+
+    /// The best spell for another's `v` was passed over for a component, if it was.
+    fn note_short_other(&mut self, c: &Character, v: Vital, hold: Option<u32>, now: Duration) {
+        if !c.components_required {
+            return;
+        }
+        let best = spell_for_other_holding(&components::supplied(c), &self.settings, v, hold);
+        let Ok(Choice {
+            what,
+            act: Act::Cast(id),
+            ..
+        }) = best
+        else {
+            return;
+        };
+        if component_lacking(c, id).is_some() {
+            self.short_spells
+                .note(Some(c), (id, &what), OTHERS_INSTEAD, now);
+        }
     }
 
     /// Ends the top-off runs that reached their percent, had no cast for [`TOP_OFF_HOLD`], showed
@@ -3209,7 +3245,10 @@ impl AutoHeal {
                     );
                 }
             }
-            (Act::Cast(_), _) if code == Some(0x0400) => {
+            (Act::Cast(id), _) if code == Some(0x0400) => {
+                let c = self.own(view);
+                self.short_spells
+                    .note(c.as_ref(), (id, &choice.what), HEAL_INSTEAD, now);
                 // The level after it goes next.
                 self.set_aside_for(
                     &choice.what,
@@ -4053,6 +4092,10 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
         self.vit.swap_since = None;
         self.buff_run = None;
         self.last_look = None;
+    }
+
+    fn take_passed(&mut self) -> Vec<components::PassedOver> {
+        self.short_spells.take()
     }
 
     fn take_notes(&mut self) -> Vec<String> {

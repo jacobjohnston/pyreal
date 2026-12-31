@@ -1,16 +1,15 @@
-//! RynthSuite's Crafting window (RynthAi's Mini Remote Crafting tab, its Kits part and
-//! Auto-confirm crafting): Auto-confirm crafting and its percent; Make Kits, with Min Chance,
-//! Kits to Make, a row a kit with what the pack makes, its chances and Make Kits, Stop and how the
-//! last run went; and Make Kits When Low with its two numbers. A second page holds the tinkering
-//! calculator. Every change goes to the run controller as a `/ra autoconfirm`, `/ra kits` or
-//! `/ra tinker` word, which keeps the settings.
+//! RynthSuite's Crafting window (RynthAi's Mini Remote Crafting tab, its Kits part): Make Kits,
+//! with Min Chance, Kits to Make, a row a kit with what the pack makes, its chances and Make Kits,
+//! Stop and how the last run went. A second page holds the tinkering calculator. Auto-Confirm
+//! Crafting and Make Kits When Low are on RynthSuite Settings' Crafting tab. Every change goes to
+//! the run controller as a `/ra kits` or `/ra tinker` word, which keeps the settings.
 
 use pyreal_rynthai_panel::flat::{self, Look};
 use pyreal_rynthai_panel::theme::Theme;
 use pyreal_rynthai_panel::ui::{Face, Ui};
 
 use super::automation::CraftingView;
-use super::Windows;
+use super::{rynth_settings, Windows};
 use crate::draw::Rect;
 use crate::ui::kit::Ctx;
 use crate::ui::paint::Painter;
@@ -21,11 +20,8 @@ mod tinker;
 const PAGES: [&str; 2] = ["Kits", "Tinkering"];
 
 /// The number boxes' keyboard ids.
-const PERCENT_FIELD: u32 = 0x0C4A_9000;
 const FLOOR_FIELD: u32 = 0x0C4A_9001;
 const COUNT_FIELD: u32 = 0x0C4A_9002;
-const BELOW_FIELD: u32 = 0x0C4A_9003;
-const UP_TO_FIELD: u32 = 0x0C4A_9004;
 const TINKER_FLOOR_FIELD: u32 = 0x0C4A_9005;
 
 /// A number box being typed into: its field and what it holds.
@@ -36,7 +32,7 @@ pub struct CraftTyping {
 }
 
 /// `text` broken into lines no wider than `w` in `style`.
-fn wrapped(
+pub(super) fn wrapped(
     ui: &Ui<'_, '_, '_>,
     style: &pyreal_ui_kit::paint::TextStyle,
     w: f32,
@@ -70,7 +66,7 @@ impl Windows {
         let size = self.drawn_size();
         let pressed = ctx.input.pressed[0] || ctx.input.pressed[1];
         let mut ui = Ui::with_theme(p, &mut ctx.kit, size, theme);
-        self.crafting_body(&mut ui, panel);
+        let settings = self.crafting_body(&mut ui, panel);
         ui.flush_text();
         let (controls, _, tip) = ui.finish();
         self.crafting_controls = controls;
@@ -79,6 +75,9 @@ impl Windows {
         }
         if ctx.input.hover(&panel) && pressed {
             ctx.input.captured = true;
+        }
+        if settings {
+            self.open_rynth_settings(rynth_settings::CRAFTING_TAB, ctx.time);
         }
     }
 
@@ -134,8 +133,8 @@ impl Windows {
         None
     }
 
-    /// The page tabs, then the chosen page.
-    fn crafting_body(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect) {
+    /// The page tabs, then the chosen page; whether the gear was pressed.
+    fn crafting_body(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect) -> bool {
         let ctl = ui.px(flat::CONTROL_H);
         let tabs_r = Rect::new(panel.x, panel.y, panel.w.min(ui.px(240.0)), ctl);
         let page = self.crafting_tab.min(PAGES.len() - 1);
@@ -145,6 +144,8 @@ impl Windows {
             self.crafting_confirm = false;
             self.tinker_confirm = false;
         }
+        let gear = Rect::new(panel.right() - ctl, panel.y, ctl, ctl);
+        let settings = rynth_settings::gear(ui, gear);
         let top = tabs_r.bottom() + ui.px(8.0);
         let rest = Rect::new(panel.x, top, panel.w, panel.bottom() - top);
         if page == 1 {
@@ -152,6 +153,7 @@ impl Windows {
         } else {
             self.kits_body(ui, rest);
         }
+        settings
     }
 
     #[allow(clippy::too_many_lines)]
@@ -175,57 +177,6 @@ impl Windows {
         let plain = ui.style(Face::Narrow11, t.text, 0.0);
         let mut words: Vec<Vec<String>> = Vec::new();
         let mut y = panel.y;
-
-        // Auto-confirm crafting.
-        y = flat::section(ui, x, y, w, "Auto-Confirm Crafting");
-        let check_w = ui.px(170.0);
-        if let Some(on) = flat::check(
-            ui,
-            "auto confirm",
-            Rect::new(x, y, check_w, ctl),
-            "Auto-Confirm Crafting",
-            v.auto_confirm,
-            Look::Plain,
-        ) {
-            words.push(vec![
-                "autoconfirm".into(),
-                if on { "on" } else { "off" }.into(),
-            ]);
-        }
-        if ui.ctx.over_quiet(&Rect::new(x, y, check_w, ctl)) {
-            ui.tip(
-                "Auto-Confirm Crafting",
-                &[
-                    "When you combine items yourself, such as salvage on an item or a recipe,",
-                    "it says Yes to the server's chance question when the chance is at least",
-                    "the percent here. A lower chance shows the game's dialog as usual, and it",
-                    "never says No. Also /ra autoconfirm.",
-                ],
-            );
-        }
-        let pr = Rect::new(x + check_w + gap, y, ui.px(64.0), ctl);
-        if let Some(n) = self.craft_number(
-            ui,
-            "auto confirm percent",
-            pr,
-            PERCENT_FIELD,
-            v.percent,
-            "%",
-            "The lowest chance it says Yes to, from 50 to 100. Below it the game's dialog shows.",
-        ) {
-            if (50..=100).contains(&n) {
-                words.push(vec!["autoconfirm".into(), n.to_string()]);
-            }
-        }
-        let note = if v.auto_confirm && v.confirmed > 0 {
-            format!("{} confirmed this session.", v.confirmed)
-        } else if v.auto_confirm {
-            v.confirm_status.clone()
-        } else {
-            String::new()
-        };
-        ui.text(dim, pr.right() + gap, y, ctl, &note);
-        y += ctl + gap;
 
         // Make kits.
         y = flat::section(ui, x, y, w, "Make Kits");
@@ -420,88 +371,12 @@ impl Windows {
         }
         y += gap;
 
-        // Make kits when low.
-        y = flat::section(ui, x, y, w, "Make Kits When Low");
-        let check_w = ui.px(160.0);
-        if let Some(on) = flat::check(
-            ui,
-            "kits when low",
-            Rect::new(x, y, check_w, ctl),
-            "Make Kits When Low",
-            v.when_low,
-            Look::Plain,
-        ) {
-            words.push(vec![
-                "kits".into(),
-                "auto".into(),
-                if on { "on" } else { "off" }.into(),
-            ]);
-        }
-        if ui.ctx.over_quiet(&Rect::new(x, y, check_w, ctl)) {
-            ui.tip(
-                "Make Kits When Low",
-                &[
-                    "While the run is going, when you carry fewer Plentiful Healing Kits than",
-                    "When Fewer Than, it makes up to Make Up To from your pack at Min Chance.",
-                    "It waits for a quiet moment with no monster within 35 m, or your Monster",
-                    "Range if that is more, no hit for 20 s and no healing, buffing, looting or",
-                    "fight. The run waits meanwhile, and a monster, a hit, a heal or moving",
-                    "stops it at once. Also /ra kits auto on or off.",
-                ],
-            );
-        }
-        let bx = x + check_w + gap;
-        let label_w = flat::label(ui, bx, y, ctl, "When Fewer Than", t.dim);
-        let br = Rect::new(bx + label_w + gap, y, ui.px(56.0), ctl);
-        if let Some(n) = self.craft_number(
-            ui,
-            "kits below",
-            br,
-            BELOW_FIELD,
-            v.below,
-            "",
-            "A run starts when you carry fewer kits than this, from 1 to 50. Also /ra kits auto below\n\
-             with a number.",
-        ) {
-            if (1..=50).contains(&n) {
-                words.push(vec!["kits".into(), "auto".into(), "below".into(), n.to_string()]);
-            }
-        }
-        let ux = br.right() + gap * 2.0;
-        let label_w = flat::label(ui, ux, y, ctl, "Make Up To", t.dim);
-        let ur = Rect::new(ux + label_w + gap, y, ui.px(56.0), ctl);
-        if let Some(n) = self.craft_number(
-            ui,
-            "kits up to",
-            ur,
-            UP_TO_FIELD,
-            v.up_to,
-            "",
-            "The most kits one run makes, from 1 to 100. It makes fewer when the pack runs out.\n\
-             Also /ra kits auto upto with a number.",
-        ) {
-            if (1..=100).contains(&n) {
-                words.push(vec![
-                    "kits".into(),
-                    "auto".into(),
-                    "upto".into(),
-                    n.to_string(),
-                ]);
-            }
-        }
-        y += ctl + ui.px(2.0);
-        let status = if v.when_low {
-            v.auto_status.clone()
-        } else {
-            "Make Kits When Low is off.".to_owned()
-        };
-        ui.text(dim, x, y, line_h, &status);
         let foot = "The ingredients are Soft Bandages, Treated Hyssop and Treated Mandrake, and \
                     Healing must be trained. Also /ra kits.";
         let lines = wrapped(ui, &dim, w, foot);
         #[allow(clippy::cast_precision_loss)] // LINT-OK: a few lines.
         let foot_h = line_h * lines.len() as f32;
-        let mut foot_y = (y + line_h + gap).max(panel.bottom() - foot_h);
+        let mut foot_y = y.max(panel.bottom() - foot_h);
         for l in lines {
             ui.text(dim, x, foot_y, line_h, &l);
             foot_y += line_h;

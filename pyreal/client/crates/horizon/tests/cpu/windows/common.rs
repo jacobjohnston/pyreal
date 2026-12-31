@@ -82,3 +82,9 @@ pub(crate) fn breaks_text_rules(text: &str) -> Option<&'static str> {
     }
     None
 }
+
+/// The tab RynthSuite Settings shows.
+pub(crate) fn settings_tab(h: &Harness) -> &'static str {
+    let tab = h.ui.windows.rynth_settings.tab;
+    pyreal_horizon::ui::panels::rynth_settings::tabs()[tab].name
+}

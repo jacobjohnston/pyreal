@@ -138,7 +138,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use pyreal_client_contract::chat::interface::ChatMessage;
 use pyreal_client_contract::panels::map::MapClick;
-use pyreal_client_runtime::frame_hook::{FrameHook, HookFrame, PluginQueryAnswer};
+use pyreal_client_runtime::frame_hook::{FrameHook, HookFrame, PluginQueryAnswer, WorldLight};
+use pyreal_client_runtime::perf_parts::{self, Part};
 use pyreal_plugin_api::audit::{self, AuditEntry};
 use pyreal_plugin_api::{
     ApiVersion, AutoDomain, Backing, Context, Event, Game, HostCapability, Limits, Manifest,
@@ -702,6 +703,9 @@ pub struct PluginHost {
     runner_wait: (f64, f64),
     /// When the last frame began, and the time from it to this one, in seconds.
     last_frame: Option<f64>,
+    /// The world's light, and where the selected object is, as the last frame had them.
+    light: Option<WorldLight>,
+    selected_at: Option<pyreal_primitives::Position>,
     frame_gap: f64,
     /// What the time in the VMs is read from.
     vm_clock: Box<dyn VmClock>,
@@ -879,6 +883,8 @@ impl PluginHost {
             runner_back: None,
             runner_wait: (RUNNER_BACK.0, 0.0),
             last_frame: None,
+            light: None,
+            selected_at: None,
             frame_gap: 0.0,
             vm_clock: Box::new(MachineClock::default()),
             loading: false,
@@ -979,6 +985,15 @@ impl PluginHost {
     #[must_use]
     pub fn automation_folder(&self) -> Option<&std::path::Path> {
         self.automation_dir.as_deref()
+    }
+
+    /// The suite folder itself, whichever server the character is on.
+    #[must_use]
+    pub fn suite_root(&self) -> Option<std::path::PathBuf> {
+        let inside = automation::files::suite::inside;
+        self.suite_dir
+            .clone()
+            .or_else(|| self.automation_dir.as_deref().map(inside))
     }
 
     /// The folder the automation's files are in: the folder of the server the character is on in
@@ -1142,12 +1157,43 @@ impl PluginHost {
             .and_then(automation::Native::take_pets_window)
     }
 
+    /// What `/rsort`, or the character's own settings at login, asked of RynthSort's window since
+    /// the last call.
+    pub fn take_sort_window(&mut self) -> Option<automation::rynth_sort::WindowAsk> {
+        self.shared
+            .automation
+            .as_mut()
+            .and_then(automation::Native::take_sort_window)
+    }
+
+    /// Whether RynthSort's window is open, which the character's settings keep.
+    pub fn set_sort_shown(&mut self, shown: bool) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.set_sort_shown(shown);
+        }
+    }
+
+    /// A change made in RynthSort's window.
+    pub fn sort_ask(&mut self, ask: pyreal_automation::rynth_sort::ScreenAsk) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.sort_ask(ask);
+        }
+    }
+
     /// Whether `/ra tradeshop` asked the Trade Shop window open or closed since the last call.
     pub fn take_trade_shop_window(&mut self) -> Option<bool> {
         self.shared
             .automation
             .as_mut()
             .and_then(automation::Native::take_trade_shop_window)
+    }
+
+    /// Whether `/ra gear` asked the Active Gear window open or closed since the last call.
+    pub fn take_gear_window(&mut self) -> Option<bool> {
+        self.shared
+            .automation
+            .as_mut()
+            .and_then(automation::Native::take_gear_window)
     }
 
     /// Whether `/ra ammo show` asked for the Settings window at its Combat tab since the last
@@ -1167,6 +1213,42 @@ impl PluginHost {
             .as_mut()
             .map(|n| std::mem::take(&mut n.window_lines))
             .unwrap_or_default()
+    }
+
+    /// The words after each `/ro` since the last call, for RynthOracle's windows.
+    pub fn take_oracle_words(&mut self) -> Vec<String> {
+        self.shared
+            .automation
+            .as_mut()
+            .map(|n| std::mem::take(&mut n.oracle_words))
+            .unwrap_or_default()
+    }
+
+    /// The words after each `/rv` since the last call, for RynthVision's window.
+    pub fn take_vision_words(&mut self) -> Vec<String> {
+        self.shared
+            .automation
+            .as_mut()
+            .map(|n| std::mem::take(&mut n.vision_words))
+            .unwrap_or_default()
+    }
+
+    /// The ambient light the world was drawn with in the last frame.
+    #[must_use]
+    pub const fn world_light(&self) -> Option<WorldLight> {
+        self.light
+    }
+
+    /// Where the selected object stood in the last frame, while it is out in the world.
+    #[must_use]
+    pub const fn selected_at(&self) -> Option<pyreal_primitives::Position> {
+        self.selected_at
+    }
+
+    /// The client's own floor under the world's ambient light, `0xRRGGBB`; 0 for none. A plugin's
+    /// floor and this one light together, each channel the brighter of the two.
+    pub fn set_own_light(&mut self, floor: u32) {
+        self.shared.own_light = floor;
     }
 
     /// Whether Auto-Loot asked for the main pack to be tidied since the last call.
@@ -1385,6 +1467,13 @@ impl PluginHost {
             .automation
             .as_mut()
             .is_some_and(automation::Native::take_camp_window)
+    }
+
+    /// The Out of components window's OK.
+    pub fn close_cast_warning(&mut self) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.close_cast_warning();
+        }
     }
 
     /// The Active Gear window's Check Items.
@@ -3631,6 +3720,8 @@ impl PluginHost {
             .last_frame
             .replace(frame.local_time)
             .map_or(0.0, |t| (frame.local_time - t).max(0.0));
+        self.light = frame.light;
+        self.selected_at = frame.world.selected.and_then(|id| frame.places.object(id));
         // The status board's changes before this frame are heard in it; this frame's, in the next.
         self.shared.status.begin_frame();
         // What was kept of the last frame's game.
@@ -4073,6 +4164,15 @@ impl PluginHost {
         for words in std::mem::take(&mut self.window_words) {
             self.bot_command("ra", &words, frame);
         }
+        let asked = self
+            .shared
+            .automation
+            .as_mut()
+            .map(|n| std::mem::take(&mut n.profile_asks))
+            .unwrap_or_default();
+        for act in asked {
+            self.named_file(automation::files::named::Kind::Profile, act, None);
+        }
         // The Chat Messages lines kept out of the chat, heard by the meta runner alone, as
         // RynthAi's meta engine hears them.
         let heard = self
@@ -4294,6 +4394,7 @@ impl PluginHost {
         }
 
         // What waited from earlier frames first, then this frame's.
+        let began = std::time::Instant::now();
         self.drain_backlogs(frame);
         for (target, e) in &events {
             self.dispatch(*target, e, frame);
@@ -4301,6 +4402,7 @@ impl PluginHost {
         self.carry_on_long_work(frame);
         self.step_scripts(frame);
         self.tell_scripts(frame);
+        perf_parts::add(Part::Plugins, began);
         let attacking = {
             let c = &frame.world.combat;
             c.repeat_attacking
@@ -4338,6 +4440,7 @@ impl PluginHost {
                 });
         }
         // The automation engine's tick: its actions join the queue before it starts this frame.
+        let began = std::time::Instant::now();
         let sh = &mut self.shared;
         if let Some(n) = sh.automation.as_mut() {
             if context_of(frame) == Context::World {
@@ -4358,6 +4461,7 @@ impl PluginHost {
                 self.route_lines.extend(n.take_route_lines());
             }
         }
+        perf_parts::add(Part::RynthSuite, began);
         self.lease_news();
         let standing_first = self.shared.nav.take_standing_first();
         if !standing_first {
@@ -4397,7 +4501,8 @@ impl PluginHost {
         for (key, down) in std::mem::take(&mut self.shared.camera_out) {
             frame.camera(key, down);
         }
-        frame.light_floor(self.shared.light_floor.as_ref().map_or(0, |(_, f)| *f));
+        let floor = self.shared.light_floor.as_ref().map_or(0, |(_, f)| *f);
+        frame.light_floor(WorldLight::floored(floor, self.shared.own_light).ambient);
         for sound in std::mem::take(&mut self.shared.sounds_out) {
             frame.play_sound(sound);
         }

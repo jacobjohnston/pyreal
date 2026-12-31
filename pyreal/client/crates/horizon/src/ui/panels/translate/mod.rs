@@ -1,8 +1,10 @@
 //! RynthSuite's Chat Translate (RynthAi's `Translate` folder): chat translated through Google
 //! Cloud Translation, DeepL or LibreTranslate with the player's own key. Off by default, with no
 //! key shipped: nothing leaves the client until the player turns it on and gives their key
-//! ([`settings::Settings::ready`]). The host keeps the key ([`KeyAsk`]). The window has the log, a compose box, the channels and the
-//! settings; `/ra translate` as RynthAi has it. The client sends the requests ([`engine::Call`]).
+//! ([`settings::Settings::ready`]). The host keeps the key ([`KeyAsk`]). The window has the log and
+//! a compose box; the channels, the service and the other settings are on RynthSuite Settings' Chat
+//! Translate tabs. `/ra translate` as RynthAi has it. The client sends the requests
+//! ([`engine::Call`]).
 
 pub mod channels;
 pub mod engine;
@@ -19,32 +21,24 @@ use pyreal_rynthai_panel::ui::{Face, Ui};
 
 use self::channels::Channel;
 use self::engine::{Answer, Direction, Engine, ECHO};
-use self::provider::Provider;
 use self::settings::Settings;
-use super::Windows;
+use super::{rynth_settings, Windows};
 use crate::draw::Rect;
 use crate::ui::game::GameState;
 use crate::ui::kit::Ctx;
 use crate::ui::paint::Painter;
 
 /// The typed boxes' keyboard ids.
-pub const KEY_FIELD: u32 = 0x0C4B_2000;
-pub const URL_FIELD: u32 = 0x0C4B_2001;
 pub const COMPOSE_FIELD: u32 = 0x0C4B_2002;
 pub const TELL_FIELD: u32 = 0x0C4B_2003;
-pub const PREFIX_FIELD: u32 = 0x0C4B_2004;
-pub const INTERVAL_FIELD: u32 = 0x0C4B_2005;
-pub const TEST_FIELD: u32 = 0x0C4B_2006;
 
-const TABS: [&str; 4] = ["Log", "Compose", "Channels", "Settings"];
+const TABS: [&str; 2] = ["Log", "Compose"];
 
 /// The language picker open: which language it sets, and the box it hangs from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Receive,
     Send,
-    Source,
-    DefaultSend,
     ComposeChannel,
 }
 
@@ -77,18 +71,14 @@ pub struct Translate {
     key_reading: bool,
     /// The asks not answered yet.
     key_out: usize,
-    /// The key's box is being typed in: the key is kept once that is done.
-    key_typing: bool,
-    /// The window's Settings tab was shown, which shows the key.
-    key_shown: bool,
     who: Option<String>,
     tab: usize,
     pick: Option<(Pick, Rect)>,
-    show_key: bool,
     compose: String,
     compose_channel: Option<Channel>,
     tell: String,
-    test: String,
+    /// The message RynthSuite Settings' Test translates.
+    pub(super) test: String,
     scroll: f32,
     log_seen: usize,
     /// What the window drew this frame, for tests: its controls and its lines.
@@ -131,6 +121,31 @@ impl Translate {
         if let Some(d) = &self.dir {
             self.settings.save(d);
         }
+    }
+
+    /// Changes the settings with `f` and saves them.
+    pub(super) fn change(&mut self, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.settings);
+        self.settings.normalize();
+        self.save();
+    }
+
+    /// Forgets the player's key, one that was not read yet too.
+    pub(super) fn clear_key(&mut self) {
+        if self.settings.key.is_empty() {
+            self.key_out += 1;
+            self.key_asks.push(KeyAsk::Keep(String::new()));
+        }
+        self.change(|s| {
+            s.key.clear();
+            s.key_kept = false;
+            s.key_problem.clear();
+        });
+    }
+
+    /// Translates the test message.
+    pub(super) fn run_test(&mut self) {
+        self.engine.test(&self.settings, &self.test, None);
     }
 
     /// One frame: the settings read for `dir`, this frame's chat heard, the lines typed for it
@@ -187,16 +202,14 @@ impl Translate {
 
     /// Asks the host to read the kept key once it is needed, and to keep one typed.
     fn follow_key(&mut self, on: bool) {
-        let typing = std::mem::take(&mut self.key_typing);
-        let shown = std::mem::take(&mut self.key_shown);
         let s = &mut self.settings;
         if s.key_unread() && self.key_stored.is_empty() {
-            if on && (s.enabled || shown) && !self.key_reading && s.key_problem.is_empty() {
+            if on && s.enabled && !self.key_reading && s.key_problem.is_empty() {
                 self.key_reading = true;
                 self.key_out += 1;
                 self.key_asks.push(KeyAsk::Read);
             }
-        } else if !typing && s.key != self.key_stored {
+        } else if s.key != self.key_stored {
             self.key_stored.clone_from(&s.key);
             s.key_kept &= !s.key.is_empty();
             self.key_out += 1;
@@ -218,8 +231,8 @@ impl Translate {
             KeyAnswer::Read(r) => {
                 self.key_reading = false;
                 match r {
-                    // One typed meanwhile stands.
-                    _ if !s.key.is_empty() => {}
+                    // One typed meanwhile stands, and one forgotten meanwhile stays so.
+                    _ if !s.key.is_empty() || !s.key_kept => {}
                     Ok(Some(key)) => {
                         self.key_stored.clone_from(&key);
                         s.key = key;
@@ -374,7 +387,7 @@ impl Windows {
         let pressed = ctx.input.pressed[0] || ctx.input.pressed[1];
         let mut ui = Ui::with_theme(p, &mut ctx.kit, size, theme);
         let mut focus = self.typing_field;
-        self.translate.body(&mut ui, panel, &mut focus);
+        let settings = self.translate.body(&mut ui, panel, &mut focus);
         self.typing_field = focus;
         ui.flush_text();
         let (controls, texts, tip) = ui.finish();
@@ -386,11 +399,21 @@ impl Windows {
         if ctx.input.hover(&panel) && pressed {
             ctx.input.captured = true;
         }
+        if settings {
+            // The service comes first until it has what it needs.
+            let tab = if self.translate.settings.has_credentials() {
+                rynth_settings::TRANSLATION_TAB
+            } else {
+                rynth_settings::SERVICE_TAB
+            };
+            self.open_rynth_settings(tab, ctx.time);
+        }
     }
 }
 
 impl Translate {
-    fn body(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect, focus: &mut u32) {
+    /// The window's contents; whether the gear was pressed.
+    fn body(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect, focus: &mut u32) -> bool {
         let t = ui.t;
         let (gap, ctl) = (ui.px(6.0), ui.px(flat::CONTROL_H));
         let before = self.settings.clone();
@@ -406,7 +429,7 @@ impl Translate {
         }
         if ui.ctx.over_quiet(&on_r) {
             let mut lines = vec![
-                "Translate chat through the service configured under Settings using your own API key."
+                "Translate chat through the service set in RynthSuite Settings using your own API key."
                     .to_owned(),
                 self.sent_to(),
             ];
@@ -516,19 +539,23 @@ impl Translate {
                 self.engine.pending()
             ),
         };
-        ui.text_clipped(dim, panel.x, y, ui.px(flat::ROW_H), &state, panel);
-        y += ui.px(flat::ROW_H);
+        for line in super::crafting::wrapped(ui, &dim, panel.w, &state) {
+            ui.text_clipped(dim, panel.x, y, ui.px(flat::ROW_H), &line, panel);
+            y += ui.px(flat::ROW_H);
+        }
         if !self.engine.last_error.is_empty() {
             let warn = ui.style(Face::Narrow11, t.accent, 0.0);
             let e = format!("Last error: {}", self.engine.last_error);
             ui.text_clipped(warn, panel.x, y, ui.px(flat::ROW_H), &e, panel);
             y += ui.px(flat::ROW_H);
         }
-        let tabs_r = Rect::new(panel.x, y, panel.w, ctl);
+        let tabs_r = Rect::new(panel.x, y, panel.w - ctl - gap, ctl);
         if let Some(i) = flat::tabs(ui, "tab", tabs_r, &TABS, Some(self.tab), None) {
             self.tab = i;
             self.pick = None;
         }
+        let gear = Rect::new(panel.right() - ctl, y, ctl, ctl);
+        let settings = rynth_settings::gear(ui, gear);
         let area = Rect::new(
             panel.x,
             tabs_r.bottom() + gap,
@@ -537,15 +564,14 @@ impl Translate {
         );
         match self.tab {
             0 => self.log_tab(ui, area),
-            1 => self.compose_tab(ui, area, focus),
-            2 => self.channels_tab(ui, area),
-            _ => self.settings_tab(ui, area, focus),
+            _ => self.compose_tab(ui, area, focus),
         }
         self.picker(ui, panel);
         if self.settings != before {
             self.settings.normalize();
             self.save();
         }
+        settings
     }
 
     fn log_tab(&mut self, ui: &mut Ui<'_, '_, '_>, area: Rect) {
@@ -718,367 +744,6 @@ impl Translate {
         }
     }
 
-    fn channels_tab(&mut self, ui: &mut Ui<'_, '_, '_>, area: Rect) {
-        let t = ui.t;
-        let (gap, ctl) = (ui.px(6.0), ui.px(flat::CONTROL_H));
-        let row_h = ui.px(22.0);
-        let dim = ui.style(Face::Narrow11, t.dim, 0.0);
-        let note =
-            "Listen translates incoming messages. Send translates outgoing messages. Private channels are off by default.";
-        ui.text_clipped(dim, area.x, area.y, ui.px(flat::ROW_H), note, area);
-        let mut y = area.y + ui.px(flat::ROW_H) + gap;
-        let keys = [
-            ("listen all", "Listen on All"),
-            ("listen none", "Listen on None"),
-            ("send all", "Send on All"),
-            ("send none", "Send on None"),
-            ("defaults", "Defaults"),
-        ];
-        #[allow(clippy::cast_precision_loss)] // LINT-OK: five keys.
-        let kw = (area.w - gap * (keys.len() - 1) as f32) / keys.len() as f32;
-        let all = Channel::ALL.iter().fold(0, |m, c| m | c.bit());
-        for (i, (name, label)) in keys.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)] // LINT-OK: five keys.
-            let r = Rect::new(area.x + i as f32 * (kw + gap), y, kw, ctl);
-            if flat::key(ui, name, r, label, Look::Plain) {
-                match *name {
-                    "listen all" => self.settings.listen = all,
-                    "listen none" => self.settings.listen = 0,
-                    "send all" => self.settings.send = all,
-                    "send none" => self.settings.send = 0,
-                    _ => {
-                        self.settings.listen = settings::default_listen();
-                        self.settings.send = settings::default_send();
-                    }
-                }
-            }
-        }
-        y += ctl + gap;
-        let head = Rect::new(area.x, y, area.w, ui.px(flat::ROW_H));
-        let (listen_x, send_x) = (area.x + area.w * 0.5, area.x + area.w * 0.75);
-        flat::table_head(
-            ui,
-            head,
-            &[
-                ("Channel", area.x + ui.px(4.0)),
-                ("Listen", listen_x),
-                ("Send", send_x),
-            ],
-        );
-        y = head.bottom();
-        let text = ui.style(Face::Narrow11, t.text, 0.0);
-        for (i, c) in Channel::ALL.iter().enumerate() {
-            let band = Rect::new(area.x, y, area.w, row_h);
-            if band.bottom() > area.bottom() + 0.5 {
-                break;
-            }
-            flat::table_row(ui, band, i, flat::RowMark::default());
-            ui.text(text, area.x + ui.px(4.0), y, row_h, c.name());
-            let box_h = ui.px(18.0);
-            let by = y + (row_h - box_h) / 2.0;
-            if let Some(v) = flat::check(
-                ui,
-                &format!("listen {}", c.name()),
-                Rect::new(listen_x, by, box_h, box_h),
-                "",
-                self.settings.listens(*c),
-                Look::Plain,
-            ) {
-                self.settings.listen = if v {
-                    self.settings.listen | c.bit()
-                } else {
-                    self.settings.listen & !c.bit()
-                };
-            }
-            if let Some(v) = flat::check(
-                ui,
-                &format!("send {}", c.name()),
-                Rect::new(send_x, by, box_h, box_h),
-                "",
-                self.settings.sends(*c),
-                Look::Plain,
-            ) {
-                self.settings.send = if v {
-                    self.settings.send | c.bit()
-                } else {
-                    self.settings.send & !c.bit()
-                };
-            }
-            if *c == Channel::Local && ui.ctx.over_quiet(&band) {
-                ui.tip("Local", &["Local speech includes NPC dialogue. Translating it uses more of your service quota."]);
-            }
-            y += row_h;
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn settings_tab(&mut self, ui: &mut Ui<'_, '_, '_>, area: Rect, focus: &mut u32) {
-        let t = ui.t;
-        let (gap, ctl) = (ui.px(6.0), ui.px(flat::CONTROL_H));
-        let label_w = ui.px(120.0);
-        let dim = ui.style(Face::Narrow11, t.dim, 0.0);
-        let text = ui.style(Face::Narrow11, t.text, 0.0);
-        let mut y = area.y;
-        let field_x = area.x + label_w;
-        let field_w = area.right() - field_x;
-        // The service.
-        ui.text(text, area.x, y, ctl, "Service");
-        let names: Vec<&str> = Provider::ALL.iter().map(|p| p.name()).collect();
-        let chosen = Provider::ALL
-            .iter()
-            .position(|p| *p == self.settings.provider);
-        let prov_r = Rect::new(field_x, y, field_w, ctl);
-        if let Some(i) = flat::segments(ui, "provider", prov_r, &names, chosen, None) {
-            self.settings.provider = Provider::ALL[i];
-        }
-        if ui.ctx.over_quiet(&prov_r) {
-            let about = match self.settings.provider {
-                Provider::Google => "Enter your Google Cloud Translation API key.",
-                Provider::DeepL => "Enter your DeepL API key. Free plan keys end in :fx.",
-                Provider::Libre => {
-                    "Use your own LibreTranslate server or enter an API key for libretranslate.com."
-                }
-            };
-            ui.tip("Service", &[about, &self.sent_to()]);
-        }
-        y += ctl + gap;
-        // The key.
-        self.key_shown = true;
-        self.key_typing = *focus == KEY_FIELD;
-        ui.text(text, area.x, y, ctl, "API Key");
-        let show_w = ui.px(64.0);
-        let key_r = Rect::new(field_x, y, field_w - show_w - gap, ctl);
-        let hint = if self.settings.provider == Provider::Libre {
-            "API key, if required by your server"
-        } else {
-            "Your API key"
-        };
-        if self.show_key || *focus == KEY_FIELD {
-            flat::entry(
-                ui,
-                "key",
-                key_r,
-                &mut self.settings.key,
-                focus,
-                KEY_FIELD,
-                flat::Entry {
-                    max: 200,
-                    hint,
-                    ..flat::Entry::words()
-                },
-            );
-        } else {
-            let masked: String = if self.settings.key.is_empty() {
-                String::new()
-            } else {
-                "*".repeat(self.settings.key.chars().count().min(24))
-            };
-            flat::field(ui, key_r, &masked, false, false, true, false);
-            if masked.is_empty() {
-                let faint = ui.style(Face::Narrow11, t.faint, 0.0);
-                ui.text(faint, key_r.x + ui.px(6.0), key_r.y, key_r.h, hint);
-            }
-            if ui.hit("key", key_r, true).click {
-                *focus = KEY_FIELD;
-            }
-        }
-        if ui.ctx.over_quiet(&key_r) {
-            ui.tip(
-                "API Key",
-                &[
-                    "Enter your own API key for the selected service. Pyreal does not include one.",
-                    "Pyreal stores the API key in your system password store alongside saved passwords.",
-                ],
-            );
-        }
-        if let Some(v) = flat::check(
-            ui,
-            "show key",
-            Rect::new(key_r.right() + gap, y, show_w, ctl),
-            "Show",
-            self.show_key,
-            Look::Plain,
-        ) {
-            self.show_key = v;
-        }
-        y += ctl + gap;
-        // The address.
-        ui.text(text, area.x, y, ctl, "Address");
-        let url_r = Rect::new(field_x, y, field_w, ctl);
-        let default = self.settings.provider.default_url(&self.settings.key);
-        flat::entry(
-            ui,
-            "url",
-            url_r,
-            &mut self.settings.url,
-            focus,
-            URL_FIELD,
-            flat::Entry {
-                max: 200,
-                hint: default,
-                ..flat::Entry::words()
-            },
-        );
-        if ui.ctx.over_quiet(&url_r) {
-            ui.tip(
-                "Address",
-                &[
-                    "Leave blank to use the service's default address.",
-                    "Enter the address of your LibreTranslate server, such as http://localhost:5000.",
-                    provider::NOT_SECURE,
-                ],
-            );
-        }
-        y += ctl + gap;
-        // The languages.
-        let half = (field_w - gap) / 2.0;
-        ui.text(text, area.x, y, ctl, "Incoming Source Language");
-        let src_r = Rect::new(field_x, y, half, ctl);
-        if flat::dropdown(
-            ui,
-            "source",
-            src_r,
-            &languages::name(&self.settings.inbound_source),
-            Look::Plain,
-        ) {
-            self.pick = Some((Pick::Source, src_r));
-        }
-        if ui.ctx.over_quiet(&src_r) {
-            ui.tip("Incoming Source Language", &["Use Auto-detect for multilingual channels. Select a language to treat all incoming messages as written in that language."]);
-        }
-        let def_r = Rect::new(src_r.right() + gap, y, half, ctl);
-        let def = format!(
-            "Default send language: {}",
-            languages::name(&self.settings.default_send)
-        );
-        if flat::dropdown(ui, "default send", def_r, &def, Look::Plain) {
-            self.pick = Some((Pick::DefaultSend, def_r));
-        }
-        if ui.ctx.over_quiet(&def_r) {
-            ui.tip("Default Send Language", &["Use this language for outgoing messages at login. Change it for the current session in Chat Translate or Mini Remote."]);
-        }
-        y += ctl + gap;
-        // What it does.
-        let checks = [
-            ("skip own", "Skip my own messages", self.settings.skip_own),
-            (
-                "echo in",
-                "Show translations in chat",
-                self.settings.echo_inbound,
-            ),
-            (
-                "echo out",
-                "Show my original message after sending",
-                self.settings.echo_outbound,
-            ),
-            (
-                "original",
-                "Send the original if translation fails",
-                self.settings.original_on_error,
-            ),
-        ];
-        for (i, (name, label, on)) in checks.into_iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)] // LINT-OK: four switches.
-            let (col, row) = ((i % 2) as f32, (i / 2) as f32);
-            let r = Rect::new(
-                area.x + col * (area.w / 2.0),
-                y + row * (ctl + gap),
-                area.w / 2.0 - gap,
-                ctl,
-            );
-            if let Some(v) = flat::check(ui, name, r, label, on, Look::Plain) {
-                match name {
-                    "skip own" => self.settings.skip_own = v,
-                    "echo in" => self.settings.echo_inbound = v,
-                    "echo out" => self.settings.echo_outbound = v,
-                    _ => self.settings.original_on_error = v,
-                }
-            }
-            if name == "echo in" && ui.ctx.over_quiet(&r) {
-                ui.tip("Show Translations in Chat", &["Display each translation in the same chat tab as the original message. Translations also appear on the Log tab."]);
-            }
-        }
-        y += 2.0 * (ctl + gap);
-        ui.text(text, area.x, y, ctl, "Translation Bypass Prefix");
-        let prefix_r = Rect::new(field_x, y, ui.px(60.0), ctl);
-        flat::entry(
-            ui,
-            "prefix",
-            prefix_r,
-            &mut self.settings.raw_prefix,
-            focus,
-            PREFIX_FIELD,
-            flat::Entry {
-                max: 4,
-                ..flat::Entry::words()
-            },
-        );
-        if ui.ctx.over_quiet(&prefix_r) {
-            ui.tip(
-                "Translation Bypass Prefix",
-                &["Start a message with this prefix to skip translation. The prefix is removed before sending."],
-            );
-        }
-        let ms_label_x = prefix_r.right() + gap * 2.0;
-        ui.text(text, ms_label_x, y, ctl, "Minimum Request Interval");
-        let ms_r = Rect::new(area.right() - ui.px(90.0), y, ui.px(90.0), ctl);
-        let mut ms = self.settings.min_interval_ms.to_string();
-        flat::entry(
-            ui,
-            "interval",
-            ms_r,
-            &mut ms,
-            focus,
-            INTERVAL_FIELD,
-            flat::Entry::figures().with_unit("ms"),
-        );
-        if let Ok(v) = ms.trim().parse::<u32>() {
-            if *focus == INTERVAL_FIELD {
-                self.settings.min_interval_ms = v;
-            }
-        }
-        y += ctl + gap;
-        // A test.
-        let test_r = Rect::new(area.x, y, area.w - ui.px(80.0) - gap, ctl);
-        let enter = flat::entry(
-            ui,
-            "test",
-            test_r,
-            &mut self.test,
-            focus,
-            TEST_FIELD,
-            flat::Entry {
-                max: 200,
-                hint: "Test message",
-                ..flat::Entry::words()
-            },
-        );
-        let ready = self.settings.why_not();
-        let go_r = Rect::new(test_r.right() + gap, y, ui.px(80.0), ctl);
-        if (flat::key(
-            ui,
-            "test go",
-            go_r,
-            "Test",
-            ready.as_deref().map_or(Look::Plain, Look::Off),
-        ) || enter)
-            && ready.is_none()
-        {
-            self.engine.test(&self.settings, &self.test, None);
-        }
-        if ui.ctx.over_quiet(&go_r) {
-            ui.tip(
-                "Test",
-                &[
-                    "Translate the test message into the send language and display the result in chat.",
-                    &self.sent_to(),
-                ],
-            );
-        }
-        y += ctl + gap;
-        ui.text_clipped(dim, area.x, y, ui.px(flat::ROW_H), "All characters share these settings. The chat font does not support some scripts, including Chinese, Thai and Arabic.", area);
-    }
-
     /// The language or channel list open, over the window.
     fn picker(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect) {
         let Some((pick, anchor)) = self.pick else {
@@ -1090,10 +755,9 @@ impl Translate {
                 .map(|c| (c.name().to_owned(), String::new()))
                 .collect()
         } else {
-            let auto = pick == Pick::Source;
             languages::LANGUAGES
                 .iter()
-                .filter(|(c, _)| auto || *c != languages::AUTO)
+                .filter(|(c, _)| *c != languages::AUTO)
                 .map(|(c, n)| ((*n).to_owned(), (*c).to_owned()))
                 .collect()
         };
@@ -1119,8 +783,6 @@ impl Translate {
         let current = match pick {
             Pick::Receive => self.settings.receive.clone(),
             Pick::Send => self.engine.send_language(&self.settings).to_owned(),
-            Pick::Source => self.settings.inbound_source.clone(),
-            Pick::DefaultSend => self.settings.default_send.clone(),
             Pick::ComposeChannel => self
                 .compose_channel
                 .unwrap_or(Channel::Fellowship)
@@ -1152,8 +814,6 @@ impl Translate {
             match pick {
                 Pick::Receive => code.clone_into(&mut self.settings.receive),
                 Pick::Send => code.clone_into(&mut self.engine.send_language),
-                Pick::Source => code.clone_into(&mut self.settings.inbound_source),
-                Pick::DefaultSend => code.clone_into(&mut self.settings.default_send),
                 Pick::ComposeChannel => self.compose_channel = Channel::parse(label),
             }
             self.pick = None;
