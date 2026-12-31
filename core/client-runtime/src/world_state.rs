@@ -232,8 +232,6 @@ pub struct WorldState {
     /// The weather this client was asked to draw with `@weather` (CD-039): the day's own until
     /// then. Read by the sky, its light and fog, and the Weather effect.
     pub weather: crate::weather::Weather,
-    /// This session's own salt for the storm roll: which of the calendar's rainy days storm.
-    pub storm_seed: u64,
     /// What the weather the presentation draws asks of the weather's sound: written by the
     /// scene each frame, read by the sound system. Silent without the Weather effect.
     pub weather_sound: pyreal_audio::WeatherSound,
@@ -782,6 +780,12 @@ impl WorldState {
     #[must_use]
     pub fn game_date_time(&self) -> Option<(String, String)> {
         self.clock.date_time_strings()
+    }
+
+    /// Day or night now and how long until it changes, off the same clock.
+    #[must_use]
+    pub fn day_clock(&self) -> Option<pyreal_client_contract::view::DayClock> {
+        self.clock.day_clock()
     }
 
     pub fn resolve_object_targets(&mut self, now: pyreal_primitives::LocalTime) {

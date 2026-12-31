@@ -1,5 +1,6 @@
 //! How finely the water's surface is drawn, Water Detail: a menu under Surfaces & Detail, Off,
-//! Low, Medium or High, drawn inside the better lighting. It is registered with the effects
+//! Low, Medium or High, drawn inside the better lighting. Every level but Off also has the rain wet
+//! the ground, with its puddles. It is registered with the effects
 //! ([`super::fidelity::register`]); the profile keeps a level the player chose, and leaves out one
 //! still [`DEFAULT`] ([`super::fidelity::left_out_of_save`]).
 //!
@@ -16,7 +17,7 @@ pub const CAPTION: &str = "Water Detail";
 /// What the menu does, for the row's tooltip.
 pub const NOTE: &str =
     "Low keeps the surface flat. High adds finer waves at a distance. Off uses the original AC \
-     water.";
+     water and leaves the ground dry in the rain, with no puddles.";
 
 /// The water as it was before the menu, stored as 0.
 pub const LOW: i32 = 0;

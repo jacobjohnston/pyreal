@@ -7,9 +7,10 @@
 //! inversion anywhere, so `Sound.SoundDisabled=True` means sound is **on**. That is part of the file
 //! format: inverting it here silently flips every existing `UserPreferences.ini`.
 //!
-//! **This client's own two.** [`WEATHER_SOUND_KEYS`] are not retail's (retail has no weather
-//! sound): an on/off and a volume for the synthesized rain, wind and thunder, read and written
-//! after the eight. The on/off reads naturally, `Sound.WeatherSound=True` is on.
+//! **This client's own two.** [`WEATHER_SOUND_KEYS`] are not retail's (its rain and
+//! thunder had no setting of their own): an on/off and a volume for the synthesized rain, wind
+//! and thunder, read and written after the eight. The on/off reads naturally,
+//! `Sound.WeatherSound=True` is on.
 //!
 //! **And the chat alert's.** [`CHAT_ALERT_KEYS`] are the chat alert chime's on/off and volume
 //! ([`crate::alert`]), read and written after the rest; `Sound.ChatAlert=True` is on.

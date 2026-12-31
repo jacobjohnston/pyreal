@@ -28,13 +28,15 @@
 //!   dries over a few minutes once the rain stops; none of it under a roof or a porch, indoors, or
 //!   on snow, ice and water;
 //! - the water's ripples take the drops;
-//! - on a stormy day lightning strikes now and then ([`crate::sky_bolts`]), its bolts in the sky and
+//! - in a storm lightning strikes now and then ([`crate::sky_bolts`]), its bolts in the sky and
 //!   its flash on the clouds and the land.
 //!
 //! Snowing or not, snow lies on the roofs and the tops of what stands on snowy land
 //! ([`Weather::lie`]), held on a pitched roof and shed from a steep one, never under a roof.
 //!
-//! Indoors with no view out, nothing is drawn. Weather Effects off, none of it.
+//! Indoors with no view out, nothing is drawn. Weather Effects off, none of it. With Water Detail or
+//! Enhanced Lighting off the ground looks dry in the rain, as retail's did
+//! ([`crate::renderer::Renderer::wet_ground`]).
 
 use crate::gpu::Gpu;
 
@@ -46,6 +48,9 @@ pub const GATHER_SECONDS: f32 = 40.0;
 pub const PART_SECONDS: f32 = 50.0;
 pub const FALLS_AT: f32 = 0.75;
 pub const BROOD_SECONDS: f32 = 20.0;
+/// How hard a storm's rain falls for its lightning to flash in full: retail's thunder starts while
+/// its rain is still light.
+pub const FLASHES_AT: f32 = 0.15;
 /// How long the ground takes to soak while it rains, and to dry once it stops, seconds (from
 /// none to wholly wet and back).
 pub const WET_SECONDS: f32 = 60.0;
@@ -232,7 +237,7 @@ pub struct Weather {
     pub on: bool,
     /// What the day sends ([`Self::falls`]).
     pub wanted: Fall,
-    /// A stormy day: lightning, and heavier rain.
+    /// A storm: lightning, and heavier rain.
     pub storm: bool,
     /// How hard it falls, 0 to 1, and whether a storm's rain flashes ([`Downfall`]).
     pub amount: f32,
@@ -685,13 +690,13 @@ impl Weather {
         self.wet > 0.0 || self.puddles > 0.0 || self.rain > 0.0
     }
 
-    /// Whether the shelter map is wanted: something falls, or the ground is wet.
+    /// Whether the shelter map is wanted: something falls, or the ground is wet and drawn so
+    /// (`wet_ground`, [`crate::renderer::Renderer::wet_ground`]).
     #[must_use]
-    pub fn sheltering(&self) -> bool {
+    pub fn sheltering(&self, wet_ground: bool) -> bool {
         self.on
             && (self.falling()
-                || self.wet > 0.001
-                || self.puddles > 0.001
+                || (wet_ground && (self.wet > 0.001 || self.puddles > 0.001))
                 || (self.cover.max(self.lie) > 0.001 && self.snow_share > 0.001))
     }
 
@@ -805,9 +810,9 @@ impl Weather {
             self.lie = 0.0;
         }
         self.strike = crate::sky_bolts::strike(clock)
-            .filter(|_| on && self.storm && self.lightning && self.rain > 0.5)
+            .filter(|_| on && self.storm && self.lightning && self.rain > 0.0)
             .map(|s| crate::sky_bolts::Strike {
-                flash: s.flash * self.rain,
+                flash: s.flash * (self.rain / FLASHES_AT).min(1.0),
                 ..s
             });
         self.flash = self.strike.map_or(0.0, |s| s.flash);

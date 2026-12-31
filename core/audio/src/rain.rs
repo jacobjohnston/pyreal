@@ -1,7 +1,7 @@
 //! The weather's own sound: rain, and a storm's wind, made as it plays (and with it the
-//! waterfalls', [`crate::falls`]). **Not retail**: the game
-//! has no rain sound. Nothing is a recording, so nothing loops: every drop falls at a moment and
-//! a place of its own, for as long as it rains.
+//! waterfalls', [`crate::falls`]). **Not retail**: the rainy sky's script plays the wave
+//! 0x0A00038B every 2.8 seconds, which this replaces. Nothing is a recording, so nothing loops:
+//! every drop falls at a moment and a place of its own, for as long as it rains.
 //!
 //! The rain is three layers: a wash of pink noise, the hiss of countless far drops; a warm patter
 //! on the ground under it; and drops near enough to hear one by one, each a soft splat of noise

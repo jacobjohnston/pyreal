@@ -257,6 +257,97 @@ impl DaySnow {
     }
 }
 
+/// How fast a sky object's picture runs, tiles a second, for it to be a curtain of falling rain:
+/// every era's run at 1.5 to 2, and no cloud above 0.02.
+const CURTAIN_SPEED: f32 = 1.0;
+
+/// The sky objects whose scripts flash and thunder: End of Retail's and 2005's, and 1999's.
+const THUNDER: [DataId; 2] = [DataId(0x0200_0BA6), DataId(0x0200_058B)];
+
+/// The hours a rainy day group's rain keeps: how far its sky's curtains of rain are shown at each
+/// of the day's sky times. A rainy group with no curtain in its sky rains all day. And the hours it
+/// thunders, while its sky's thunder is up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DayRain {
+    /// Each sky time's start and the rain shown then, 0 to 1; empty when it rains all day.
+    hours: Vec<(f32, f32)>,
+    /// When its thunder starts and ends; the whole day where the two are the same.
+    thunder: Vec<(f32, f32)>,
+}
+
+impl DayRain {
+    /// The rain of `group`, by its curtains' transparency; `None` on a day not named for rain.
+    #[must_use]
+    pub fn of(group: &SkyDayPreset) -> Option<Self> {
+        if !DayKind::Rainy.is(group) {
+            return None;
+        }
+        let curtains: Vec<usize> = group
+            .sky_objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.tex_velocity.1.abs() >= CURTAIN_SPEED)
+            .map(|(i, _)| i)
+            .collect();
+        let thunder = group
+            .sky_objects
+            .iter()
+            .filter(|o| THUNDER.contains(&o.default_gfx_object))
+            .map(|o| (o.begin_time, o.end_time))
+            .collect();
+        if curtains.is_empty() {
+            return Some(Self {
+                hours: Vec::new(),
+                thunder,
+            });
+        }
+        let shown = |t: &SkyTime, i: usize| {
+            t.sky_obj_replace
+                .iter()
+                .find(|r| r.object_index as usize == i && r.transparent >= 0.0)
+                .map_or(1.0, |r| (1.0 - r.transparent / 100.0).clamp(0.0, 1.0))
+        };
+        let hours = group
+            .sky_time
+            .iter()
+            .map(|t| {
+                let most = curtains.iter().map(|&i| shown(t, i)).fold(0.0, f32::max);
+                (t.begin, most)
+            })
+            .collect();
+        Some(Self { hours, thunder })
+    }
+
+    /// How hard it rains at `time` of the day (0 to 1), 0 for not at all: eased from each sky
+    /// time to the next, the last to the first at midnight.
+    #[must_use]
+    pub fn at(&self, time: f32) -> f32 {
+        let Some(&first) = self.hours.first() else {
+            return 1.0;
+        };
+        let next = self.hours.iter().skip(1).position(|h| time < h.0);
+        let i = next.unwrap_or(self.hours.len() - 1);
+        let (begin, a) = self.hours[i];
+        let (end, b) = self.hours.get(i + 1).copied().unwrap_or((1.0, first.1));
+        let span = end - begin;
+        let f = if span > 0.0 {
+            ((time - begin) / span).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        a + (b - a) * f
+    }
+
+    /// Whether it thunders at `time` of the day (0 to 1).
+    #[must_use]
+    #[allow(clippy::float_cmp)] // an object whose start is its end is up all day
+    pub fn thunders_at(&self, time: f32) -> bool {
+        self.thunder
+            .iter()
+            .any(|&(begin, end)| begin == end || (begin < time && time < end))
+    }
+}
+
 /// One ambient-sound row.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AmbientSound {

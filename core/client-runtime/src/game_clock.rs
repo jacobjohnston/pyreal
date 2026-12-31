@@ -22,6 +22,11 @@ pub enum StartTime {
     Absolute(f64),
 }
 
+/// When day and night begin, as fractions of the day: Dawnsong and Evensong, the fifth and the
+/// thirteenth of its sixteen hours, as RynthSuite counts them.
+const DAWN: f32 = 0.25;
+const DUSK: f32 = 0.75;
+
 /// `GameTime` — the Dereth calendar and its current-time calculation.
 ///
 /// `current_week_day` is still not kept: retail zeroes it in the constructor and **no code in the
@@ -59,6 +64,8 @@ pub struct GameClock {
     /// Each day group's snow, in the same order: by name until [`Self::see_sky_snow`] gives what
     /// the sky's records say.
     day_snows: Vec<Option<pyreal_assets::region::DaySnow>>,
+    /// Each day group's hours of rain, in the same order.
+    day_rains: Vec<Option<pyreal_assets::region::DayRain>>,
     /// `current_season`, the index `calc_day_begin` leaves behind.
     pub current_season: usize,
     /// `present_time_of_day`, a float in `[0, 1)`: 0 = midnight, 0.5 = noon.
@@ -111,6 +118,16 @@ impl GameClock {
                     sky.day_groups
                         .iter()
                         .map(|g| pyreal_assets::region::DaySnow::of(g, |_| None))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            day_rains: region
+                .sky_info
+                .as_ref()
+                .map(|sky| {
+                    sky.day_groups
+                        .iter()
+                        .map(pyreal_assets::region::DayRain::of)
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -218,6 +235,31 @@ impl GameClock {
             .map(String::as_str)
     }
 
+    /// Day or night now, by RynthSuite's hours ([`DAWN`] and [`DUSK`]), and the real seconds until
+    /// it changes; `None` when the region names no times of day.
+    #[must_use]
+    pub fn day_clock(&self) -> Option<pyreal_client_contract::view::DayClock> {
+        let now = self.present_time_of_day;
+        let day = (DAWN..DUSK).contains(&now);
+        let (change, whole) = match (day, now < DAWN) {
+            (true, _) => (DUSK, 0.0),
+            (false, true) => (DAWN, 0.0),
+            (false, false) => (DAWN, 1.0),
+        };
+        let left = (change + whole - now) * self.day_length;
+        // The hour that has begun at the change: the last to begin by then.
+        let next = self
+            .times_of_day
+            .iter()
+            .rposition(|begin| *begin <= change + 1e-4)?;
+        Some(pyreal_client_contract::view::DayClock {
+            day,
+            hour: self.time_of_day_name()?.to_owned(),
+            next_hour: self.time_of_day_names.get(next)?.clone(),
+            left: u32::try_from(pyreal_primitives::num::to_i32(left.ceil())).unwrap_or(0),
+        })
+    }
+
     /// The name of the day group the current date picks, the day's own weather ("Rainy"); `None`
     /// when the region's sky has no day groups.
     #[must_use]
@@ -229,6 +271,32 @@ impl GameClock {
             self.day_names.len(),
         );
         self.day_names.get(k).map(String::as_str)
+    }
+
+    /// How hard the present day's own rain falls now, 0 to 1 by the hours its sky keeps; 0 on a
+    /// day that isn't rainy.
+    #[must_use]
+    pub fn present_rain(&self) -> f32 {
+        self.present_day_rain()
+            .map_or(0.0, |r| r.at(self.present_time_of_day))
+    }
+
+    /// Whether the present day's own rain is in one of its hours of thunder now.
+    #[must_use]
+    pub fn present_thunder(&self) -> bool {
+        self.present_day_rain()
+            .is_some_and(|r| r.thunders_at(self.present_time_of_day))
+    }
+
+    /// The hours of rain of the day group the current date picks; `None` on a day not rainy.
+    fn present_day_rain(&self) -> Option<&pyreal_assets::region::DayRain> {
+        let group = pyreal_assets::region::calc_present_day_group(
+            self.current_year,
+            self.days_per_year,
+            self.current_day,
+            self.day_rains.len(),
+        );
+        self.day_rains.get(group).and_then(Option::as_ref)
     }
 
     /// The snow of the day group the current date picks; `None` on a day that doesn't snow.
@@ -409,6 +477,7 @@ mod tests {
             year_spec: "P.Y.".into(),
             day_names: Vec::new(),
             day_snows: Vec::new(),
+            day_rains: Vec::new(),
             current_season: 0,
             present_time_of_day: 0.0,
             time_of_day_begin: -1.0,
@@ -439,6 +508,38 @@ mod tests {
         let region =
             pyreal_world_data::landblock::load_region(&store).expect("the retail region decodes");
         GameClock::new(&region)
+    }
+
+    /// Dawn comes at Dawnsong and dusk at Evensong, half a day of 7620 s apart, and the seconds left
+    /// run down to each.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn the_day_clock_counts_down_to_dawnsong_and_evensong() {
+        let mut c = retail_clock();
+        let mut at = |fraction: f32| {
+            c.set_time_of_day(1.0e6, fraction);
+            c.day_clock().expect("the region names its hours")
+        };
+        let near = |left: u32, want: u32| assert!(left.abs_diff(want) <= 1, "{left} for {want}");
+        let noon = at(0.5);
+        assert!(noon.day);
+        assert_eq!(
+            (noon.hour.as_str(), noon.next_hour.as_str()),
+            ("Midsong", "Evensong")
+        );
+        near(noon.left, 1905);
+        let late = at(0.9);
+        assert!(!late.day);
+        assert_eq!(late.next_hour, "Dawnsong");
+        near(late.left, 2667);
+        let early = at(0.1);
+        assert!(!early.day);
+        near(early.left, 1143);
+        assert!(at(0.2501).day && !at(0.7501).day);
+        near(at(0.7501).left, 3809);
     }
 
     /// Oracle: `UseTime` over the retail region's own constants. A day is 7620 s, so the fraction

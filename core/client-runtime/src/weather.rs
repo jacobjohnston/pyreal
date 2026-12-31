@@ -25,16 +25,13 @@ pub fn apply(ws: &mut WorldState, command: WeatherCommand) -> String {
     weather::describe(ws.weather, days_own(ws))
 }
 
-/// The share of the calendar's rainy days this client draws as storms: one in this many.
-pub const STORM_ONE_IN: u64 = 8;
-
 /// What the day's own weather sends now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaysFall {
     Clear,
     Cloudy,
     Rain,
-    /// Rain the roll made stormy.
+    /// Rain in its hours of thunder.
     Storm,
     /// Snow from the day's group ([`pyreal_assets::region::DaySnow`]), inside its window.
     Snow(Snowfall),
@@ -42,8 +39,9 @@ pub enum DaysFall {
 
 pub use pyreal_assets::region::Snowfall;
 
-/// The day's own weather now: rain on a rainy day (storm on one the roll made stormy), the
-/// day's snow while it falls, cloudy on a cloudy day and clear on any other. A region with no
+/// The day's own weather now: rain in a rainy day's hours of rain (a storm in its hours of
+/// thunder) and cloudy in its dry ones, the day's snow while it falls, cloudy on a cloudy day and
+/// clear on any other. A region with no
 /// days draws no weather, which is clear.
 #[must_use]
 pub fn days_fall(ws: &WorldState) -> DaysFall {
@@ -54,7 +52,9 @@ pub fn days_fall(ws: &WorldState) -> DaysFall {
         .filter(|s| s.falls_at(ws.clock.present_time_of_day));
     match (ws.clock.present_day_name(), snow) {
         (Some(name), _) if DayKind::Rainy.names(name) => {
-            if day_storms(ws.storm_seed, ws.clock.current_year, ws.clock.current_day) {
+            if ws.clock.present_rain() <= 0.0 {
+                DaysFall::Cloudy
+            } else if ws.clock.present_thunder() {
                 DaysFall::Storm
             } else {
                 DaysFall::Rain
@@ -80,9 +80,8 @@ pub fn days_own(ws: &WorldState) -> &'static str {
     }
 }
 
-/// Whether the sky drawn now storms: asked for with `@weather storm`, the day's own rain rolled
-/// into a storm, or the day's blizzard. Only this client rolls a storm; the server's day is a
-/// rainy one.
+/// Whether the sky drawn now storms: asked for with `@weather storm`, the day's own rain in its
+/// hours of thunder, or the day's blizzard.
 #[must_use]
 pub fn storms(ws: &WorldState) -> bool {
     match ws.weather {
@@ -95,53 +94,16 @@ pub fn storms(ws: &WorldState) -> bool {
     }
 }
 
-/// Whether this session's roll made the day's own rain a storm, which a report names so it
-/// replays; a blizzard is the day's own and replays with its date.
+/// Whether the day's own rain storms now, which a report names so a picture of it replays; a
+/// blizzard replays with its date.
 #[must_use]
-pub fn rolled_storm(ws: &WorldState) -> bool {
+pub fn rain_storms(ws: &WorldState) -> bool {
     ws.weather == Weather::Auto && days_fall(ws) == DaysFall::Storm
-}
-
-/// The roll for one rainy day: one in [`STORM_ONE_IN`], the same all day for one `seed`.
-#[must_use]
-pub fn day_storms(seed: u64, year: u32, day: u32) -> bool {
-    let mut x = seed ^ (u64::from(year) << 32 | u64::from(day));
-    // splitmix64's finish, so neighbouring days roll apart.
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^= x >> 31;
-    x.is_multiple_of(STORM_ONE_IN)
-}
-
-/// A salt for the storm roll that differs from one session to the next.
-#[must_use]
-pub fn session_seed() -> u64 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u64(0x0053_544f_524d);
-    h.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn about_one_rainy_day_in_eight_storms_and_a_day_rolls_the_same_all_day() {
-        for seed in [0, 1, 0xdead_beef, u64::MAX] {
-            let stormy = (0..360 * 20)
-                .filter(|d| day_storms(seed, d / 360, d % 360))
-                .count();
-            // 900 expected over twenty years of days.
-            assert!((750..1050).contains(&stormy), "{seed:#x}: {stormy}");
-            assert_eq!(day_storms(seed, 3, 40), day_storms(seed, 3, 40));
-        }
-        assert_ne!(
-            (0..64).map(|d| day_storms(1, 0, d)).collect::<Vec<_>>(),
-            (0..64).map(|d| day_storms(2, 0, d)).collect::<Vec<_>>(),
-            "another session's salt storms on other days"
-        );
-    }
 
     fn retail_region() -> pyreal_assets::Region {
         let store = pyreal_dat::testing::open_store().unwrap_or_else(|| {
@@ -227,10 +189,11 @@ mod tests {
                 .to_owned();
             let lower = name.to_ascii_lowercase();
             let (want, kind) = if lower.contains("rain") {
-                let year = ws.clock.current_year;
-                let day = ws.clock.current_day;
-                let rolled = day_storms(ws.storm_seed, year, day);
-                (if rolled { "storm" } else { "rain" }, 0)
+                match (ws.clock.present_rain() > 0.0, ws.clock.present_thunder()) {
+                    (false, _) => ("cloudy", 1),
+                    (true, true) => ("storm", 0),
+                    (true, false) => ("rain", 0),
+                }
             } else if lower.contains("cloud") {
                 ("cloudy", 1)
             } else {
@@ -349,7 +312,7 @@ mod tests {
 
     /// The day's own weather at each of three times of every day of a year, by the day's name
     /// and the time of day it falls at: what it is called, whether it storms, and whether that
-    /// is this session's roll.
+    /// is its rain's storm.
     fn year_of_weather(ws: &mut WorldState) -> Vec<(String, f32, &'static str, bool, bool)> {
         let mut out = Vec::new();
         for d in 0..360 {
@@ -357,7 +320,7 @@ mod tests {
                 ws.clock.use_time(f64::from(d) * 100.0 + f);
                 let name = ws.clock.present_day_name().unwrap_or_default().to_owned();
                 let time = ws.clock.present_time_of_day;
-                out.push((name, time, days_own(ws), storms(ws), rolled_storm(ws)));
+                out.push((name, time, days_own(ws), storms(ws), rain_storms(ws)));
             }
         }
         out
@@ -378,7 +341,7 @@ mod tests {
                 .collect(),
         );
         let mut seen = std::collections::BTreeSet::new();
-        for (name, time, own, storm, rolled) in year_of_weather(&mut ws) {
+        for (name, time, own, storm, rains) in year_of_weather(&mut ws) {
             let want = match name.as_str() {
                 "Snowy" => "snow",
                 "Blizzard" => "blizzard",
@@ -388,8 +351,8 @@ mod tests {
             };
             assert_eq!(own, want, "{name} at {time}");
             assert_eq!(storm, own == "blizzard", "{name}: only a blizzard storms");
-            // The rolled storm is rain's alone: a report replays a blizzard by its date.
-            assert!(!rolled, "{name}");
+            // Rain's storm is rain's alone: a report replays a blizzard by its date.
+            assert!(!rains, "{name}");
             seen.insert(want);
         }
         assert_eq!(
@@ -420,21 +383,21 @@ mod tests {
                 ("Sunny", Vec::new()),
                 ("Clear", Vec::new()),
                 ("Cloudy", Vec::new()),
-                ("Rainy", Vec::new()),
+                ("Rainy", vec![sky_object(0x0200_0BA6, 0.4, 0.5)]),
                 ("Default", Vec::new()),
             ]),
             &crate::scene::SceneConfig::default(),
         );
         let mut seen = std::collections::BTreeSet::new();
-        for (name, _, own, storm, rolled) in year_of_weather(&mut ws) {
+        for (name, time, own, storm, rains) in year_of_weather(&mut ws) {
             let want = match name.as_str() {
-                "Rainy" if storm => "storm",
+                "Rainy" if 0.4 < time && time < 0.5 => "storm",
                 "Rainy" => "rain",
                 "Cloudy" => "cloudy",
                 _ => "clear",
             };
-            assert_eq!(own, want, "{name}");
-            assert_eq!(rolled, want == "storm", "{name}");
+            assert_eq!(own, want, "{name} at {time}");
+            assert_eq!((storm, rains), (want == "storm", want == "storm"), "{name}");
             seen.insert(want);
         }
         assert_eq!(
@@ -472,8 +435,9 @@ mod tests {
     }
 
     // Oracle: each era's own Region, its days named Sunny, Clear, Cloudy and Rainy, read as
-    // before snow days were added: rain (or the rolled storm) on a rainy day, cloudy on a cloudy
-    // one, clear otherwise, with the sky's records read as a world entry reads them.
+    // before snow days were added: rain (or its storm) in a rainy day's hours and cloudy
+    // in its dry ones, cloudy on a cloudy day, clear otherwise, with the sky's records read as a
+    // world entry reads them.
     #[test]
     #[cfg_attr(
         not(feature = "retail-dats"),
@@ -493,7 +457,9 @@ mod tests {
             for (name, _, own, storm) in era_year(&region, &mut ws) {
                 let lower = name.to_ascii_lowercase();
                 let want = if lower.contains("rain") {
-                    if storm {
+                    if own == "cloudy" {
+                        "cloudy"
+                    } else if storm {
                         "storm"
                     } else {
                         "rain"

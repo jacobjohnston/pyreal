@@ -1,12 +1,13 @@
 //! Weather Sounds: the on/off and the volume of the rain, storm wind and thunder this client
 //! plays in bad weather.
 //!
-//! This is this client's own option, not a retail one: the original had no weather sound. It is a
-//! sound row of the Client page's Sound heading, after Ambient Sounds, on the Horizon interface's
-//! page alone, the only interface the weather is drawn and heard under; in a build with the
-//! high-fidelity presentation both preferences are registered in the option value store
-//! ([`register`]) and saved in the profile's `[Sound]` section. `Sound.WeatherSound` reads
-//! naturally, unlike retail's three `*Disabled` keys: `True` is on.
+//! This is this client's own option, not a retail one: the original played its rain and thunder
+//! from the sky's scripts, with no setting of their own. It is a sound row of the Client page's
+//! Sound heading, after Ambient Sounds, on the Horizon interface's page alone, the only interface
+//! the weather is drawn and heard under; in a build with the high-fidelity presentation both
+//! preferences are registered in the option value store ([`register`]) and saved in the profile's
+//! `[Sound]` section. `Sound.WeatherSound` reads naturally, unlike retail's three `*Disabled`
+//! keys: `True` is on.
 
 use crate::view::PrefValue;
 

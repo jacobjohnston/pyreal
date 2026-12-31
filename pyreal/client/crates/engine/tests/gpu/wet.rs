@@ -209,3 +209,60 @@ fn the_rain_wets_the_open_ground_and_not_under_a_roof_or_in_a_room() {
         "nothing in the room is wet: {wet} against {floor}"
     );
 }
+
+/// The rain's wet ground and puddles go with the water: with it off, or in the client's own light,
+/// soaked ground looks as it does dry, and nothing asks for the shelter map once the rain stops.
+#[test]
+fn the_ground_stays_dry_while_the_water_is_off() {
+    use pyreal_engine::renderer::Calibration;
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = super::engine();
+    let mut loader = AssetLoader::default();
+    load_area(
+        &mut engine,
+        &mut loader,
+        &store,
+        &region,
+        Area {
+            center: 0xA9B4,
+            radius: 0,
+        },
+    );
+    engine.renderer.exposure = pyreal_engine::post::Exposure::Manual(1.0);
+    let light = SkyLight::at(&region, 0, 0.5);
+    let camera = down_at(&store, &region, Vec2::new(130.0, 50.0));
+    let mut look = |calibration, water, wet| {
+        let mut rgba = Vec::new();
+        for _ in 0..4 {
+            let r = &mut engine.renderer;
+            (r.calibration, r.water_on) = (calibration, water);
+            (r.weather.wet, r.weather.puddles) = (wet, wet);
+            rgba = engine
+                .render_to_rgba(&camera, &light, SIZE)
+                .expect("a frame");
+        }
+        (rgba, engine.renderer.shelter.is_some())
+    };
+    for (calibration, water, wets) in [
+        (Calibration::Physical, true, true),
+        (Calibration::Physical, false, false),
+        (Calibration::Retail, true, false),
+        (Calibration::Retail, false, false),
+    ] {
+        let (dry, _) = look(calibration, water, 0.0);
+        let (wet, sheltered) = look(calibration, water, 1.0);
+        let change = mean_difference(&dry, &wet);
+        eprintln!("{calibration:?}, water {water}: soaked {change:.2}");
+        assert_eq!(
+            change > 2.0,
+            wets,
+            "{calibration:?}, water {water}: {change}"
+        );
+        assert!(
+            wets || change < 0.5,
+            "{calibration:?}, water {water}: {change}"
+        );
+        assert_eq!(sheltered, wets, "{calibration:?}, water {water}");
+    }
+}
