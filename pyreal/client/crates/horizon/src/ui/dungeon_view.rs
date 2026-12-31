@@ -300,9 +300,11 @@ pub fn picture(
         );
         return;
     }
-    // A turned picture can't be clipped, so the part the map shows is drawn already turned.
+    // A turned picture can't be clipped, so the part the map shows is drawn already turned; a
+    // large map's at fewer pixels than its layout units, as it is drawn again with each turn.
     let area = scene.area;
-    let k = p.scale;
+    let units = area.w * area.h / (p.scale * p.scale);
+    let k = p.scale * (units / TURNED_MOST).max(1.0).sqrt();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: hundreds.
     let size = (
         (area.w / k).round().max(1.0) as usize,
@@ -340,6 +342,9 @@ pub fn picture(
         p.sprite(&sprite, area, WHITE);
     }
 }
+
+/// The most pixels a turned picture has.
+const TURNED_MOST: f32 = 400_000.0;
 
 /// The part of the dungeon's picture `from` that `view` shows on `size` pixels.
 fn turn(

@@ -1,13 +1,14 @@
 //! The Maps and Awareness settings and what the radar draws with them: range rings, a shape for
-//! each kind of marker, and the land under the radar: the world drawn from straight above, and
-//! nothing until that comes.
+//! each kind of marker, and the land under the radar: the world map about the player, and nothing
+//! until that is built.
 //!
 //! Each feature asks the world's policy first ([`GameState::allows_feature`]), by the keys in
 //! [`pyreal_plugin_api::CLIENT_FEATURES`].
 
+use std::sync::Arc;
+
 use crate::ui::waypoint::Units;
-use pyreal_client_contract::overlay::{AboveAsk, AbovePicture};
-use pyreal_primitives::Position;
+use pyreal_scene::world_map::WorldMap;
 
 use crate::art::Image;
 use crate::draw::{Argb, Rect, WHITE};
@@ -29,9 +30,11 @@ pub const ALL_DEBUFFS_KEY: &str = "all-debuffs";
 pub const ACTIVITY_CARD_KEY: &str = "activity-card";
 pub const EVENT_NOTICES_KEY: &str = "world-event-notices";
 pub const EVENT_SOUND_KEY: &str = "world-event-sound";
+/// The key of Infinite Leaftide's Health of Nearby Creatures.
+pub const NEARBY_HEALTH_KEY: &str = "nearby-health";
 
 /// The settings file's keys, in the order the file writes them.
-pub const KEYS: [&str; 27] = [
+pub const KEYS: [&str; 28] = [
     "radar-rings",
     "radar-markers",
     "mini-map",
@@ -59,6 +62,7 @@ pub const KEYS: [&str; 27] = [
     ACTIVITY_CARD_KEY,
     EVENT_NOTICES_KEY,
     EVENT_SOUND_KEY,
+    NEARBY_HEALTH_KEY,
 ];
 
 /// Each kind of marker the radar can leave out: the mark, its box on the Interface page and its
@@ -366,6 +370,8 @@ pub struct Settings {
     pub event_notices: bool,
     /// An announced World Event plays the chat alert's chime.
     pub event_sound: bool,
+    /// The world is asked for the health of the creatures nearest the player (Infinite Leaftide).
+    pub nearby_health: bool,
     /// The kinds the radar leaves out, a bit for each by its place in [`SHOWN`], and the player's
     /// own corpse after them. They count only under [`MarkerVisibility::Custom`].
     pub radar_hidden: u16,
@@ -387,6 +393,7 @@ impl Default for Settings {
             activity_card: true,
             event_notices: true,
             event_sound: true,
+            nearby_health: false,
             radar_hidden: 0,
             marker_visibility: None,
         }
@@ -409,6 +416,7 @@ impl Settings {
             ACTIVITY_CARD_KEY => Some(if self.activity_card { "true" } else { "false" }),
             EVENT_NOTICES_KEY => Some(if self.event_notices { "true" } else { "false" }),
             EVENT_SOUND_KEY => Some(if self.event_sound { "true" } else { "false" }),
+            NEARBY_HEALTH_KEY => Some(if self.nearby_health { "true" } else { "false" }),
             // Written once chosen; before, it follows the boxes ([`Self::marker_mode`]).
             MARKER_VISIBILITY_KEY => self.marker_visibility.map(MarkerVisibility::word),
             _ => Some(if self.ticked(Visible::of_key(key)?) {
@@ -438,6 +446,7 @@ impl Settings {
             ACTIVITY_CARD_KEY => self.activity_card = value.trim() == "true",
             EVENT_NOTICES_KEY => self.event_notices = value.trim() == "true",
             EVENT_SOUND_KEY => self.event_sound = value.trim() == "true",
+            NEARBY_HEALTH_KEY => self.nearby_health = value.trim() == "true",
             MARKER_VISIBILITY_KEY => {
                 if let Some(m) = MarkerVisibility::from_word(value.trim()) {
                     self.marker_visibility = Some(m);
@@ -1029,81 +1038,131 @@ impl Ground {
 /// How bright the land is under the markers, so they stay clear on it.
 const LAND_DIM: f32 = 0.62;
 
-/// How far past the radar's reach the picture from above goes, as a share of the reach, so the
+/// How far past the radar's reach its square of the map goes, as a share of the reach, so the
 /// player walks on a while before it is drawn again.
-const ABOVE_MARGIN: f32 = 1.4;
+const LAND_MARGIN: f32 = 1.4;
 
-/// How far the player walks, as a share of the reach, before it is asked for again.
-const ABOVE_AGAIN: f32 = 0.2;
+/// How far the player walks, as a share of the reach, before it is drawn again.
+const LAND_AGAIN: f32 = 0.2;
 
-/// How much of the picture's colour is kept, the rest grey, so the markers stay clear on it.
-const ABOVE_COLOUR: f32 = 0.75;
+/// How much of the map's colour is kept, the rest grey, so the markers stay clear on it.
+const LAND_COLOUR: f32 = 0.75;
 
-/// Metres from `a` to `b`, on the landscape.
-fn metres_apart(a: &Position, b: &Position) -> (f32, f32) {
-    let (an, ae) = crate::ui::panels::map::spot(a);
-    let (bn, be) = crate::ui::panels::map::spot(b);
-    #[allow(clippy::cast_possible_truncation)] // LINT-OK: metres within the world.
-    (((bn - an) * 240.0) as f32, ((be - ae) * 240.0) as f32)
+/// A square of the world map: its middle in metres north and east of 0N 0E, how many metres it is
+/// across and how many pixels a side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Square {
+    pub at: (f64, f64),
+    pub across: f32,
+    pub size: u32,
 }
 
-/// The picture from above to ask for at `at` for a radar `radius` pixels reaching `range`
-/// metres: `last` again while it still serves, so the world is not drawn again for nothing.
+/// The square to draw at `at` for a radar `radius` pixels reaching `range` metres: `last` again
+/// while it still serves, so the map is not drawn again for nothing.
 #[must_use]
-pub fn above_ask(last: Option<AboveAsk>, at: Position, range: f32, radius: f32) -> AboveAsk {
-    let across = (2.0 * range * ABOVE_MARGIN / 25.0).ceil() * 25.0;
+pub fn land_square(last: Option<Square>, at: (f64, f64), range: f32, radius: f32) -> Square {
+    let across = (2.0 * range * LAND_MARGIN / 25.0).ceil() * 25.0;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: 128 to 512.
-    let size = ((2.0 * radius * ABOVE_MARGIN / 64.0).ceil() * 64.0).clamp(128.0, 512.0) as u32;
+    let size = ((2.0 * radius * LAND_MARGIN / 64.0).ceil() * 64.0).clamp(128.0, 512.0) as u32;
     if let Some(l) = last {
-        let (n, e) = metres_apart(&l.at, &at);
+        let (n, e) = (at.0 - l.at.0, at.1 - l.at.1);
         if (l.across - across).abs() < 0.5
             && l.size == size
-            && n.abs().max(e.abs()) < range * ABOVE_AGAIN
+            && n.abs().max(e.abs()) < f64::from(range * LAND_AGAIN)
         {
             return l;
         }
     }
-    AboveAsk { at, across, size }
+    Square { at, across, size }
 }
 
-/// A name for `picture`, never nought: another for the same ask drawn again has another name.
-#[must_use]
-pub fn above_name(picture: &AbovePicture) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    let ask = &picture.ask;
-    let o = ask.at.frame.origin;
-    (
-        ask.at.cell.0,
-        o.x.to_bits(),
-        o.y.to_bits(),
-        ask.across.to_bits(),
-        ask.size,
-        picture.drawn,
-    )
-        .hash(&mut h);
-    h.finish() | 1
+/// The square of the world map the radar's round is cut from, kept while it serves.
+#[derive(Debug, Default)]
+pub struct Land {
+    /// The map it is of, the square, and its pixels, blue, green, red and alpha.
+    drawn: Option<(Arc<WorldMap>, Square, Vec<u8>)>,
+    /// Counts the squares drawn.
+    serial: u64,
 }
 
-/// Where `at` stands from the middle of `picture`, metres north and east, while the picture
-/// reaches `range` metres all round it.
-#[must_use]
-pub fn above_offset(picture: &AbovePicture, at: &Position, range: f32) -> Option<(f32, f32)> {
-    let (n, e) = metres_apart(&picture.ask.at, at);
-    (n.abs().max(e.abs()) + range <= picture.ask.across / 2.0).then_some((n, e))
+impl Land {
+    /// Let the square go.
+    pub fn let_go(&mut self) {
+        self.drawn = None;
+    }
+
+    /// The square kept.
+    #[must_use]
+    pub fn square(&self) -> Option<Square> {
+        self.drawn.as_ref().map(|(_, s, _)| *s)
+    }
+
+    /// The square of `map` for a radar `radius` pixels reaching `range` metres about `at`: the one
+    /// kept while it serves, or drawn now.
+    pub fn follow(
+        &mut self,
+        map: &Arc<WorldMap>,
+        at: (f64, f64),
+        range: f32,
+        radius: f32,
+    ) -> Cut<'_> {
+        let kept = self.drawn.take().filter(|(was, ..)| Arc::ptr_eq(was, map));
+        let square = land_square(kept.as_ref().map(|(_, s, _)| *s), at, range, radius);
+        let kept = kept.filter(|(_, s, _)| *s == square);
+        if kept.is_none() {
+            self.serial += 1;
+        }
+        let (_, square, bgra) = self.drawn.insert(kept.unwrap_or_else(|| {
+            let place = (square.at.0 / 240.0, square.at.1 / 240.0);
+            let pixels = map.about(place, square.across, square.size as usize);
+            (Arc::clone(map), square, pixels.bgra)
+        }));
+        Cut {
+            square,
+            bgra,
+            serial: self.serial,
+        }
+    }
 }
 
-/// The round under a radar `radius` pixels reaching `range` metres, cut from `picture` about
-/// `offset` (metres north and east of its middle), north up, dimmed and greyed a little.
-#[must_use]
-pub fn above_round(picture: &AbovePicture, offset: (f32, f32), range: f32, radius: f32) -> Image {
+/// The square a round is cut from.
+#[derive(Debug, Clone, Copy)]
+pub struct Cut<'a> {
+    square: &'a Square,
+    bgra: &'a [u8],
+    /// Which square this is, for [`Ground::draw`].
+    pub serial: u64,
+}
+
+impl Cut<'_> {
+    /// The round about `at` on a radar `radius` pixels reaching `range` metres.
+    #[must_use]
+    pub fn round(&self, at: (f64, f64), range: f32, radius: f32) -> Image {
+        #[allow(clippy::cast_possible_truncation)] // LINT-OK: metres within the square.
+        let offset = (
+            (at.0 - self.square.at.0) as f32,
+            (at.1 - self.square.at.1) as f32,
+        );
+        land_round((self.square, self.bgra), offset, range, radius)
+    }
+}
+
+/// The round under a radar `radius` pixels reaching `range` metres, cut from `square`, drawn as
+/// `pixels`, about `offset` (metres north and east of its middle), north up, dimmed and greyed a
+/// little.
+fn land_round(
+    (square, pixels): (&Square, &[u8]),
+    offset: (f32, f32),
+    range: f32,
+    radius: f32,
+) -> Image {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: hundreds.
     let side = (2.0 * radius).ceil().max(2.0) as usize;
     #[allow(clippy::cast_precision_loss)] // LINT-OK: hundreds of pixels.
     let half = side as f32 / 2.0;
-    let n = picture.ask.size as usize;
+    let n = square.size as usize;
     let mut bgra = vec![0u8; side * side * 4];
-    if n == 0 || picture.bgra.len() < n * n * 4 {
+    if n == 0 || pixels.len() < n * n * 4 {
         return Image {
             width: u32::try_from(side).unwrap_or(0),
             height: u32::try_from(side).unwrap_or(0),
@@ -1111,15 +1170,14 @@ pub fn above_round(picture: &AbovePicture, offset: (f32, f32), range: f32, radiu
         };
     }
     #[allow(clippy::cast_precision_loss)] // LINT-OK: hundreds of pixels.
-    let per_metre = n as f32 / picture.ask.across;
+    let per_metre = n as f32 / square.across;
     #[allow(clippy::cast_precision_loss)] // LINT-OK: hundreds of pixels.
     let (cx, cy) = (
         n as f32 / 2.0 + offset.1 * per_metre,
         n as f32 / 2.0 - offset.0 * per_metre,
     );
-    let at = |x: usize, y: usize, c: usize| {
-        f32::from(picture.bgra[(y.min(n - 1) * n + x.min(n - 1)) * 4 + c])
-    };
+    let at =
+        |x: usize, y: usize, c: usize| f32::from(pixels[(y.min(n - 1) * n + x.min(n - 1)) * 4 + c]);
     for row in 0..side {
         for col in 0..side {
             #[allow(clippy::cast_precision_loss)] // LINT-OK: hundreds of pixels.
@@ -1145,7 +1203,7 @@ pub fn above_round(picture: &AbovePicture, offset: (f32, f32), range: f32, radiu
             let grey = 0.114 * v[0] + 0.587 * v[1] + 0.299 * v[2];
             let i = (row * side + col) * 4;
             for c in 0..3 {
-                let shade = (grey + (v[c] - grey) * ABOVE_COLOUR) * LAND_DIM;
+                let shade = (grey + (v[c] - grey) * LAND_COLOUR) * LAND_DIM;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 // LINT-OK: a colour channel, clamped.
                 {
@@ -1249,37 +1307,27 @@ impl Kills {
 mod tests {
     use super::*;
 
-    fn place(x: f32, y: f32) -> Position {
-        Position {
-            cell: pyreal_primitives::CellId(0xA9B4_0023),
-            frame: pyreal_primitives::Frame::new(
-                pyreal_primitives::Vec3::new(x, y, 10.0),
-                pyreal_primitives::Quat::IDENTITY,
-            ),
-        }
-    }
-
-    /// The picture from above is asked for again only once the player has walked a fifth of the
-    /// reach, or the radar zoomed.
+    /// The square is drawn again only once the player has walked a fifth of the reach, or the radar
+    /// zoomed.
     #[test]
-    fn the_radar_asks_for_the_world_from_above_again_only_when_it_must() {
-        let first = above_ask(None, place(96.0, 60.0), 77.0, 120.0);
-        assert!(first.across >= 2.0 * 77.0 * ABOVE_MARGIN);
+    fn the_map_s_square_is_kept_until_the_player_has_walked_on_or_zoomed() {
+        let first = land_square(None, (10_128.0, 8_076.0), 77.0, 120.0);
+        assert!(first.across >= 2.0 * 77.0 * LAND_MARGIN);
         assert_eq!(first.size % 64, 0);
-        let near = above_ask(Some(first), place(96.0 + 10.0, 60.0 - 5.0), 77.0, 120.0);
-        assert_eq!(near, first, "ten metres on, the same picture serves");
-        let far = above_ask(Some(first), place(96.0 + 20.0, 60.0), 77.0, 120.0);
-        assert_ne!(far.at, first.at, "twenty metres on, a new one is asked for");
-        let zoomed = above_ask(Some(first), place(96.0, 60.0), 154.0, 120.0);
+        let near = land_square(Some(first), (10_123.0, 8_086.0), 77.0, 120.0);
+        assert_eq!(near, first, "ten metres on, the same square serves");
+        let far = land_square(Some(first), (10_128.0, 8_096.0), 77.0, 120.0);
+        assert_ne!(far.at, first.at, "twenty metres on, a new one is drawn");
+        let zoomed = land_square(Some(first), (10_128.0, 8_076.0), 154.0, 120.0);
         assert!(zoomed.across > first.across);
-        let big = above_ask(None, place(96.0, 60.0), 300.0, 400.0);
+        let big = land_square(None, (10_128.0, 8_076.0), 300.0, 400.0);
         assert_eq!(big.size, 512, "never more than 512 pixels");
     }
 
-    /// The round is cut about the player from where they stand in the picture: a mark 20 metres
-    /// east of the picture's middle is at the round's middle once the player stands on it.
+    /// The round is cut about the player from where they stand in the square: a mark 20 metres
+    /// east of the square's middle is at the round's middle once the player stands on it.
     #[test]
-    fn the_round_is_cut_from_the_picture_about_the_player() {
+    fn the_round_is_cut_from_the_square_about_the_player() {
         let size = 128u32;
         let n = size as usize;
         let mut bgra = vec![0u8; n * n * 4];
@@ -1287,34 +1335,17 @@ mod tests {
         for (y, x) in [(64usize, 76usize), (64, 77), (63, 76), (63, 77)] {
             bgra[(y * n + x) * 4..(y * n + x) * 4 + 4].copy_from_slice(&[255, 255, 255, 255]);
         }
-        let picture = AbovePicture {
-            drawn: 1,
-            ask: AboveAsk {
-                at: place(96.0, 60.0),
-                across: 200.0,
-                size,
-            },
-            bgra,
+        let square = Square {
+            at: (0.0, 0.0),
+            across: 200.0,
+            size,
         };
-        let standing = place(116.0, 60.0);
-        let offset = above_offset(&picture, &standing, 50.0).expect("the picture covers it");
-        assert!((offset.0).abs() < 0.01 && (offset.1 - 20.0).abs() < 0.01);
-        assert!(
-            above_offset(&picture, &standing, 90.0).is_none(),
-            "a reach past the picture's edge is not served"
-        );
-        let round = above_round(&picture, offset, 50.0, 32.0);
+        let round = land_round((&square, &bgra), (0.0, 20.0), 50.0, 32.0);
         assert_eq!((round.width, round.height), (64, 64));
         let px = |x: usize, y: usize| round.bgra[(y * 64 + x) * 4];
         assert!(px(32, 32) > 100, "the mark is under the player");
         assert!(px(8, 32) < 10, "and nowhere else");
         assert_eq!(round.bgra[3], 0, "the corners are cut away");
-        // The same ask drawn again, once more of the world has loaded, has a name of its own.
-        let again = AbovePicture {
-            drawn: 2,
-            ..picture.clone()
-        };
-        assert_ne!(above_name(&picture), above_name(&again));
     }
 
     #[test]
@@ -1331,6 +1362,7 @@ mod tests {
             activity_card: false,
             event_notices: false,
             event_sound: false,
+            nearby_health: true,
             radar_hidden: 0b10_1000_0001,
             marker_visibility: Some(MarkerVisibility::Custom),
         };

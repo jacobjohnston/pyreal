@@ -7,7 +7,8 @@
 //! its own is the pop-outs' ([`super::popout::saved`]), and RynthAi's dashboard keeps its own place.
 //!
 //! The file holds one line for each window, `window name open|shut x y`, tabs between, its top-left
-//! corner in screen pixels. A line this build cannot read is written back as it was.
+//! corner in screen pixels, and for a window the player sized `size name w h`, in layout units. A
+//! line this build cannot read is written back as it was.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -33,6 +34,8 @@ pub struct Places {
     loaded_for: Option<String>,
     /// By the window's kept name ([`popout::kept_name`]).
     kept: BTreeMap<String, Kept>,
+    /// The sizes the player gave, by the same names, in layout units.
+    sizes: BTreeMap<String, (i32, i32)>,
     /// Lines this build cannot read, written back as they were.
     others: Vec<String>,
     /// Changed since it was last written.
@@ -71,6 +74,20 @@ fn line(text: &str) -> Option<(&str, Kept)> {
     f.next().is_none().then_some((name, Kept { open, at }))
 }
 
+/// The line `size name w h`, tabs between; `None` for any other.
+fn size_line(text: &str) -> Option<(&str, (i32, i32))> {
+    let mut f = text.split('\t');
+    if f.next()? != "size" {
+        return None;
+    }
+    let name = f.next().filter(|n| !n.is_empty())?;
+    let size: (i32, i32) = (
+        f.next()?.trim().parse().ok()?,
+        f.next()?.trim().parse().ok()?,
+    );
+    (f.next().is_none() && size.0 > 0 && size.1 > 0).then_some((name, size))
+}
+
 impl Places {
     /// Take up the character's file under `dir`, writing out the last character's first. Whether
     /// this is another character than before.
@@ -92,6 +109,7 @@ impl Places {
 
     fn read(&mut self, text: &str) {
         self.kept.clear();
+        self.sizes.clear();
         self.others.clear();
         self.changed = false;
         for l in text.lines() {
@@ -99,7 +117,12 @@ impl Places {
                 Some((name, kept)) => {
                     self.kept.insert(name.to_owned(), kept);
                 }
-                None => self.others.push(l.to_owned()),
+                None => match size_line(l) {
+                    Some((name, size)) => {
+                        self.sizes.insert(name.to_owned(), size);
+                    }
+                    None => self.others.push(l.to_owned()),
+                },
             }
         }
     }
@@ -119,6 +142,9 @@ impl Places {
                 text.push_str(&format!("\t{x}\t{y}"));
             }
             text.push('\n');
+        }
+        for (name, (w, h)) in &self.sizes {
+            text.push_str(&format!("size\t{name}\t{w}\t{h}\n"));
         }
         text
     }
@@ -146,6 +172,24 @@ impl Places {
             return;
         }
         self.kept.insert(name.to_owned(), kept);
+        self.changed = true;
+    }
+
+    /// The size kept of the window named `name`, if the player gave it one.
+    #[must_use]
+    pub fn size(&self, name: &str) -> Option<(i32, i32)> {
+        self.sizes.get(name).copied()
+    }
+
+    /// Note the size the player gave the window named `name`; `None` for the window's own.
+    pub fn note_size(&mut self, name: &str, size: Option<(i32, i32)>) {
+        if !self.loaded() || self.size(name) == size {
+            return;
+        }
+        match size {
+            Some(size) => self.sizes.insert(name.to_owned(), size),
+            None => self.sizes.remove(name),
+        };
         self.changed = true;
     }
 
@@ -202,6 +246,12 @@ impl Windows {
                     continue;
                 };
                 let kept = self.places.get(key);
+                // A character with nothing kept takes the windows as they stand.
+                if id == WindowId::Map
+                    && (kept != Kept::default() || self.places.size(key).is_some())
+                {
+                    self.map_size.restore(self.places.size(key));
+                }
                 if let Some((x, y)) = kept.at {
                     #[allow(clippy::cast_precision_loss)] // LINT-OK: a place on the screen.
                     let at = (x as f32, y as f32);
@@ -233,6 +283,9 @@ impl Windows {
                 at: s.and_then(|s| s.pos).map(whole),
             };
             self.places.note(key, kept);
+            if id == WindowId::Map {
+                self.places.note_size(key, self.map_size.kept());
+            }
         }
         self.places.write(now);
     }
@@ -254,6 +307,23 @@ mod tests {
         };
         s.read(text);
         s
+    }
+
+    #[test]
+    fn a_size_line_reads_its_width_and_height_and_is_written_as_it_was_read() {
+        let text = "window\tmap\topen\t12\t30\nsize\tmap\t800\t400\n";
+        let s = loaded(text);
+        assert_eq!(s.size("map"), Some((800, 400)));
+        assert_eq!(s.size("journal"), None);
+        assert!(s.text().contains("size\tmap\t800\t400\n"));
+        for bad in [
+            "size\tmap\t0\t400",
+            "size\tmap\t800",
+            "size\t\t8\t9",
+            "size\tmap\t1\t2\t3",
+        ] {
+            assert_eq!(size_line(bad), None, "{bad}");
+        }
     }
 
     #[test]

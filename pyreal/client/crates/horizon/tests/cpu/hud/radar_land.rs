@@ -1,12 +1,12 @@
-//! The land under the radar: the world from above once its picture comes, and nothing before it
-//! or while the world is hidden for a portal.
+//! The land under the radar: the world map once it is built, and nothing before it or while the
+//! world is hidden for a portal.
 
 use std::sync::Arc;
 
-use pyreal_client_contract::overlay::AbovePicture;
 use pyreal_horizon::ui::awareness::MiniMap;
 use pyreal_horizon::ui::game::GameState;
 
+use crate::windows as panels;
 use crate::Harness;
 
 fn outdoors() -> GameState {
@@ -26,42 +26,32 @@ fn outdoors() -> GameState {
 }
 
 #[test]
-fn the_radar_shows_no_land_until_the_picture_from_above_comes_and_none_in_a_portal() {
-    let mut state = outdoors();
+fn the_radar_shows_no_land_until_the_map_is_built_and_none_in_a_portal() {
+    let state = outdoors();
     let mut h = Harness::with_built_in_art();
     h.ui.options.awareness.mini_map = MiniMap::Outdoors;
     h.frame(&state);
-    // Asked for, and nothing drawn while it is on its way: not the map's land.
-    let ask =
-        h.ui.hud
-            .above_ask
-            .take()
-            .expect("the picture from above asked for");
-    assert!(!h.ui.hud.radar_ground_drawn());
+    assert!(!h.ui.hud.radar_ground_drawn(), "no map yet");
 
-    #[allow(clippy::cast_possible_truncation)] // LINT-OK: a test picture.
-    let bgra = vec![0x80; (ask.size * ask.size * 4) as usize];
-    state.above = Some(Arc::new(AbovePicture {
-        ask,
-        drawn: 1,
-        bgra: bgra.clone(),
-    }));
+    h.ui.windows.map_view.show(panels::map::drawn());
     h.frame(&state);
-    assert!(h.ui.hud.radar_ground_drawn(), "the picture under the radar");
+    assert!(h.ui.hud.radar_ground_drawn(), "the map under the radar");
+    let square = h.ui.hud.radar_land.square();
+    assert!(square.is_some());
 
-    // In a portal the picture is let go, nothing is asked for and nothing is drawn.
-    h.ui.hud.above_ask = None;
+    // In a portal the land is let go and nothing is drawn.
     let portal = GameState {
         teleporting: true,
         ..state.clone()
     };
     h.frame(&portal);
-    assert_eq!(h.ui.hud.above_ask, None);
+    assert_eq!(h.ui.hud.radar_land.square(), None);
     assert!(!h.ui.hud.radar_ground_drawn());
 
-    // Back in the world it is asked for again.
+    // Back in the world it is drawn again.
     h.frame(&state);
-    assert_eq!(h.ui.hud.above_ask.take(), Some(ask));
+    assert_eq!(h.ui.hud.radar_land.square(), square);
+    assert!(h.ui.hud.radar_ground_drawn());
 }
 
 /// A kind left out under Marker Visibility is not drawn and takes no click; the rest are.
@@ -236,8 +226,9 @@ fn the_radar_zooms_out_to_sixteen_times_its_reach_over_the_land_alone() {
     let state = outdoors();
     let mut h = Harness::with_built_in_art();
     h.ui.options.awareness.mini_map = MiniMap::Outdoors;
+    h.ui.windows.map_view.show(panels::map::drawn());
     h.frame(&state);
-    let across = |h: &Harness| h.ui.hud.above_ask.expect("asked for").across;
+    let across = |h: &Harness| h.ui.hud.radar_land.square().expect("drawn").across;
     let [minus, plus] = radar(&h).2;
     let mut widths = vec![across(&h)];
     for _ in 0..5 {

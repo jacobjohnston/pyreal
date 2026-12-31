@@ -31,6 +31,7 @@ pub mod paint;
 pub mod palette;
 pub mod pieces;
 pub mod resample;
+pub mod resize;
 pub mod scheme;
 pub mod vector;
 pub mod widgets;

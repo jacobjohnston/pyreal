@@ -37,9 +37,22 @@ use crate::ui::Outcome;
 /// The picture's side, in its own pixels.
 #[allow(clippy::cast_precision_loss)] // LINT-OK: 6123.
 pub const MAP_SIZE: f32 = pyreal_scene::world_map::SIDE as f32;
+/// The open sea shown past each side of the picture, in its pixels: room for the names of the
+/// places along the coasts.
+const SEA: f32 = 600.0;
+/// The side of the whole map, the picture and the sea round it, in the picture's pixels.
+pub const WHOLE: f32 = MAP_SIZE + 2.0 * SEA;
+/// The least zoom: the picture and all the sea round it. At 1 the picture alone fills the view.
+pub const LEAST_ZOOM: f32 = MAP_SIZE / WHOLE;
 /// The side of the picture of the whole.
 #[allow(clippy::cast_precision_loss)] // LINT-OK: 2048.
 const OVERVIEW: f32 = pyreal_scene::world_map::OVERVIEW as f32;
+/// How far past each edge of the picture its tiles are drawn, in its pixels.
+#[allow(clippy::cast_precision_loss)] // LINT-OK: 192.
+const PAST: f32 = pyreal_scene::world_map::PAST as f32;
+/// The same of the picture of the whole.
+#[allow(clippy::cast_precision_loss)] // LINT-OK: 65.
+const OVERVIEW_PAST: f32 = pyreal_scene::world_map::OVERVIEW_PAST as f32 * MAP_SIZE / OVERVIEW;
 /// What the picture of the whole is kept under.
 pub const OVERVIEW_KEY: &str = "map.overview";
 /// A tile's side, in its own pixels.
@@ -96,6 +109,12 @@ pub const RESET_ZOOM: &str = "Reset Zoom";
 pub const ZOOM_OUT: &str = "Zoom Out";
 pub const ZOOM_IN: &str = "Zoom In";
 const RESET_ZOOM_TIP: &str = "Shows the whole map.";
+/// The zoom control's track: its name and what its tooltip says.
+const ZOOM: &str = "Zoom";
+const ZOOM_TIP: &str = "Right-click to reset the zoom.";
+/// The button that brings the map to the player: its name and what its tooltip says.
+pub const HERE: &str = "Here";
+const HERE_TIP: &str = "Centers the map on you.";
 /// What a click on a link's arrow offers there.
 pub const CREATE_WAYPOINT: &str = "Set Waypoint";
 /// The right-click menu's choices: on a map item, then anywhere on the map.
@@ -116,7 +135,7 @@ pub const CANCEL: &str = "Cancel";
 /// A map item's tooltip line that names its menu.
 pub(super) const MENU_TIP: &str = "Right-click for more choices.";
 
-/// The zoom the map opens at to show a journal page's place.
+/// The least zoom the map shows a journal page's place or the player's own at.
 const JOURNAL_ZOOM: f32 = 2.5;
 /// A journal page's quill, its side in layout units, its orange and its dark edge.
 const JOURNAL_MARK: f32 = 16.0;
@@ -255,7 +274,7 @@ impl PlaceKind {
     #[must_use]
     pub const fn marked_from(self) -> f32 {
         match self {
-            Self::Town | Self::Landmark => 1.0,
+            Self::Town | Self::Landmark => LEAST_ZOOM,
             Self::Spawn => 1.5,
             Self::Portal | Self::Lifestone | Self::Dungeon => 2.0,
             Self::MeetingHall | Self::Apartments | Self::Bindstone => 3.0,
@@ -673,7 +692,7 @@ pub fn drawn_places_in(
 
 /// A portal's name as its dungeon's: "Portal to Drudge Hideout" and "Drudge Hideout Portal" both
 /// name "Drudge Hideout".
-fn dungeon_name(portal: &str) -> &str {
+pub(super) fn dungeon_name(portal: &str) -> &str {
     portal
         .strip_prefix("Portal to ")
         .or_else(|| portal.strip_suffix(" Portal"))
@@ -711,7 +730,7 @@ fn coords_text(ns: f32, ew: f32) -> String {
 }
 
 /// A tile: how many times as large the picture is made, and its column and row there.
-type Tile = (u32, u32, u32);
+type Tile = (u32, i32, i32);
 
 /// Where the map's picture comes from.
 #[derive(Debug, Default)]
@@ -791,8 +810,8 @@ pub struct MapView {
     pub centre: (f32, f32),
     /// Where the controls over the picture stand this frame.
     pub overlays: Vec<Rect>,
-    /// The controls this frame, by name: the zoom slider and the buttons under the picture, the
-    /// coordinates and the date and time over it, which must never overlap.
+    /// The controls this frame, by name: the zoom slider and the buttons under the picture, which
+    /// must never overlap.
     pub bar: Vec<(&'static str, Rect)>,
     /// Where the pointer last was in a pan under way.
     drag: Option<(f32, f32)>,
@@ -906,21 +925,65 @@ impl MapView {
         (shown.x + (at.0 - area.x) * k, shown.y + (at.1 - area.y) * k)
     }
 
-    /// The view shaped as `area` and held on the picture, at a zoom `area` can show; along a side
-    /// that shows more than the whole picture, the picture stays in the middle.
+    /// Where the name of a mark at `x` on the screen begins, `w` wide and `gap` from the mark's
+    /// middle: right of the mark, or left of it where the name would run past the view's edge and
+    /// the view stands at the world's own.
+    #[must_use]
+    pub fn name_x(&self, area: Rect, x: f32, (gap, w): (f32, f32)) -> f32 {
+        if self.at_edges().1 && x + gap + w > area.right() {
+            x - gap - w
+        } else {
+            x + gap
+        }
+    }
+
+    /// Where a town's name begins, `w` wide under the town at `x` on the screen: in the middle, or
+    /// moved in from the view's edge where the view stands at the world's own.
+    #[must_use]
+    pub fn town_name_x(&self, area: Rect, x: f32, w: f32) -> f32 {
+        let (west, east) = self.at_edges();
+        let mut left = x - w / 2.0;
+        if east {
+            left = left.min(area.right() - w);
+        }
+        if west {
+            left = left.max(area.x);
+        }
+        left
+    }
+
+    /// Whether the view reaches the world's west edge, and its east one.
+    fn at_edges(&self) -> (bool, bool) {
+        let shown = self.shown();
+        (shown.x <= 0.5, shown.right() >= MAP_SIZE - 0.5)
+    }
+
+    /// The view shaped as `area` and held on the picture and the sea round it, at a zoom `area` can
+    /// show; along a side that shows more than all of it, the picture stays in the middle.
     fn settle(&mut self, area: Rect) {
         self.frame = (area.w.max(1.0), area.h.max(1.0));
-        self.zoom = self.zoom.clamp(1.0, most_zoom(area));
+        self.zoom = self.zoom.clamp(LEAST_ZOOM, most_zoom(area));
         let shown = self.shown();
         let hold = |at: f32, span: f32| {
             let half = span / 2.0;
-            if span >= MAP_SIZE {
+            if span >= WHOLE - 1.0 {
                 MAP_SIZE / 2.0
             } else {
-                at.clamp(half, MAP_SIZE - half)
+                at.clamp(half - SEA, MAP_SIZE + SEA - half)
             }
         };
         self.centre = (hold(self.centre.0, shown.w), hold(self.centre.1, shown.h));
+    }
+
+    /// The view the map opens with: the whole picture in the middle.
+    const fn reset(&mut self) {
+        self.zoom = 1.0;
+        self.centre = (MAP_SIZE / 2.0, MAP_SIZE / 2.0);
+    }
+
+    /// Whether the map shows other than it opens with.
+    fn moved(&self) -> bool {
+        self.zoom != 1.0 || self.centre != (MAP_SIZE / 2.0, MAP_SIZE / 2.0)
     }
 
     /// Zoom to `zoom`, picture pixel `anchor` staying where it is on the screen.
@@ -946,11 +1009,10 @@ impl MapView {
     /// the picture it draws.
     fn tiles_under(shown: Rect, times: u32) -> Vec<(Tile, Rect)> {
         let side = tile_side(times);
-        let last = MAP_SIZE - 0.5;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        // LINT-OK: held to the picture.
+        let drawn = past_edges(PAST);
+        #[allow(clippy::cast_possible_truncation)] // LINT-OK: held to what is drawn.
         let under = |from: f32, to: f32| {
-            let at = |v: f32| (v.clamp(0.0, last) / side) as u32;
+            let at = |v: f32| (v.clamp(-PAST, MAP_SIZE + PAST - 0.5) / side).floor() as i32;
             at(from)..=at(to)
         };
         let mut tiles = Vec::new();
@@ -958,8 +1020,8 @@ impl MapView {
             for col in under(shown.x, shown.right()) {
                 #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen.
                 let (x, y) = (col as f32 * side, row as f32 * side);
-                let tile = Rect::new(x, y, side.min(MAP_SIZE - x), side.min(MAP_SIZE - y));
-                if let Some(part) = tile.intersect(&shown) {
+                let tile = Rect::new(x, y, side, side).intersect(&drawn);
+                if let Some(part) = tile.and_then(|t| t.intersect(&shown)) {
                     tiles.push(((times, col, row), part));
                 }
             }
@@ -991,6 +1053,15 @@ impl MapView {
     #[must_use]
     pub fn is_ready(&self) -> bool {
         matches!(self.world.picture, Picture::Ready(_))
+    }
+
+    /// The world the tiles are drawn from, once it is here.
+    #[must_use]
+    pub fn world_map(&self) -> Option<&Arc<WorldMap>> {
+        match &self.world.picture {
+            Picture::Ready(map) => Some(map),
+            _ => None,
+        }
     }
 
     /// Whether the world is being built.
@@ -1065,7 +1136,7 @@ impl MapView {
         let close = magnified * MAP_SIZE > OVERVIEW * STRETCH;
         self.keep_picture(p.art);
         let overview = p.art.lookup(OVERVIEW_KEY).flatten();
-        // The sea under it all, past the picture's edges where the view shows more than it.
+        // One sea under it all and past the picture's edges: the picture is clear over the open sea.
         let [r, g, b] = pyreal_scene::world_map::sea_colour();
         p.fill(area, u32::from_be_bytes([0xFF, r, g, b]));
         let on_screen = |part: Rect| {
@@ -1078,10 +1149,11 @@ impl MapView {
             )
         };
         let draw_overview = |p: &mut Painter<'_>| {
-            let whole_picture = Rect::new(0.0, 0.0, MAP_SIZE, MAP_SIZE);
-            if let (Some(whole), Some(part)) = (&overview, shown.intersect(&whole_picture)) {
-                let k = whole.src.w / MAP_SIZE;
-                let src = Rect::new(part.x * k, part.y * k, part.w * k, part.h * k);
+            let drawn = past_edges(OVERVIEW_PAST);
+            if let (Some(whole), Some(part)) = (&overview, shown.intersect(&drawn)) {
+                let k = whole.src.w / drawn.w;
+                let (x, y) = (part.x - drawn.x, part.y - drawn.y);
+                let src = Rect::new(x * k, y * k, part.w * k, part.h * k);
                 p.sprite(&Sprite { src, ..*whole }, on_screen(part), WHITE);
             }
         };
@@ -1107,10 +1179,8 @@ impl MapView {
                 let map = map.as_ref().filter(|_| !drawn)?;
                 drawn = true;
                 let (_, col, row) = at;
-                p.art.cached(&key, || {
-                    let at = (col as usize, row as usize);
-                    Some(image(map.tile(times as usize, at)))
-                })
+                p.art
+                    .cached(&key, || Some(image(map.tile(times as usize, (col, row)))))
             });
             match tile {
                 Some(tile) => {
@@ -1561,19 +1631,20 @@ pub fn tile_key((times, col, row): Tile) -> String {
     format!("map.tile-{times}-{col}-{row}")
 }
 
+/// The picture and `past` of its pixels more on each side.
+fn past_edges(past: f32) -> Rect {
+    let side = MAP_SIZE + 2.0 * past;
+    Rect::new(-past, -past, side, side)
+}
+
 /// A tile's side in the picture's own pixels, of the picture made `times` as large.
 #[allow(clippy::cast_precision_loss)] // LINT-OK: 1 or 3.
 fn tile_side(times: u32) -> f32 {
     TILE / times as f32
 }
 
-/// What stands before the game's date under the map, as the game's own map window words it.
-pub const DATE_PREFIX: &str = "Date: ";
-/// See [`DATE_PREFIX`].
-pub const TIME_PREFIX: &str = "Time: ";
-
-/// The controls over the map stand this far in from its sides and its foot, clear of the
-/// coordinates written along its edges, in points.
+/// What stands over the map keeps this far in from its sides and from its top and foot, clear of
+/// the coordinates written along its edges, in points.
 pub(super) const OVER_X: f32 = 38.0;
 pub(super) const OVER_Y: f32 = 26.0;
 /// A control's height, the room between two, the magnifier's side on its button, and the most
@@ -1605,34 +1676,24 @@ const GRID_MIN: f32 = 64.0;
 /// The steps the grid's lines may stand apart, in the game's coordinates.
 const GRID_STEPS: [f64; 7] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0];
 
-/// Where the controls stand this frame: in the panel under the map, then over the map's foot.
+/// Where the controls stand this frame, in the panel under the map.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct MapLayout {
     lens: Rect,
+    here: Rect,
     zoom: Rect,
     markers: Rect,
     teleport: Option<Rect>,
-    coords: Option<Rect>,
-    date: Option<Rect>,
-    time: Option<Rect>,
 }
 
 impl MapLayout {
     /// Every control's place.
     fn all(&self) -> Vec<Rect> {
-        [self.lens, self.zoom, self.markers]
+        [self.lens, self.here, self.zoom, self.markers]
             .into_iter()
             .chain(self.teleport)
-            .chain(self.coords)
-            .chain(self.date)
-            .chain(self.time)
             .collect()
     }
-}
-
-/// The player's coordinates' style over the map.
-fn coords_style(ctx: &Ctx<'_>) -> TextStyle {
-    TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge())
 }
 
 /// The panel under the map in `body`, and the map over it.
@@ -1647,10 +1708,9 @@ fn map_split(body: Rect, k: f32) -> (Rect, Rect) {
     (area, Rect::new(area.x, area.bottom(), area.w, h))
 }
 
-/// Where the controls stand: in `panel` under the map the magnifier's button and the zoom
-/// control at the left, and an administrator's Teleport portal, then Markers, at the right; over the foot of `area` the
-/// player's coordinates in the middle over the game's date and time.
-fn map_layout(p: &Painter<'_>, state: &GameState, (area, panel): (Rect, Rect)) -> MapLayout {
+/// Where the controls stand in `panel` under the map: the magnifier's button, Here and the zoom
+/// control at the left, and an administrator's Teleport portal, then Markers, at the right.
+fn map_layout(p: &Painter<'_>, state: &GameState, panel: Rect) -> MapLayout {
     let k = p.scale;
     let (h, gap) = (CONTROL_H * k, CONTROL_GAP * k);
     let y = panel.y + (panel.h - h) / 2.0;
@@ -1660,42 +1720,137 @@ fn map_layout(p: &Painter<'_>, state: &GameState, (area, panel): (Rect, Rect)) -
         .is_admin
         .then(|| Rect::new(markers.x - gap - h, y, h, h));
     let lens = Rect::new(panel.x + PANEL_PAD * k, y, h, h);
+    let here = Rect::new(lens.right() + gap, y, h, h);
     // The zoom control takes the room the buttons leave, up to its most.
     let end = teleport.map_or(markers.x, |t| t.x) - 3.0 * gap;
-    let x = lens.right() + gap;
+    let x = here.right() + gap;
     let zoom = Rect::new(x, y, (end - x).clamp(0.0, ZOOM_W * k), h);
-    let (left, right, bottom) = (
-        area.x + OVER_X * k,
-        area.right() - OVER_X * k,
-        area.bottom() - OVER_Y * k,
-    );
-    let small = TextStyle::new(Family::Body, 12.0, WHITE);
-    let (date, time, row) = match &state.game_time {
-        Some((date, time)) => {
-            let y = bottom - h;
-            let dw = p.measure(&small, &format!("{DATE_PREFIX}{date}")) + 2.0 * CHIP_PAD * k;
-            let tw = p.measure(&small, &format!("{TIME_PREFIX}{time}")) + 2.0 * CHIP_PAD * k;
-            (
-                Some(Rect::new(left, y, dw, h)),
-                Some(Rect::new(right - tw, y, tw, h)),
-                y - gap,
-            )
-        }
-        None => (None, None, bottom),
-    };
-    let coords = state.coords.map(|(n, e)| {
-        let style = TextStyle::new(Family::Body, 14.0, WHITE);
-        let w = p.measure(&style, &coords_text(n, e)) + 2.0 * CHIP_PAD * k;
-        Rect::new(area.x + (area.w - w) / 2.0, row - h, w, h)
-    });
     MapLayout {
         lens,
+        here,
         zoom,
         markers,
         teleport,
-        coords,
-        date,
-        time,
+    }
+}
+
+/// The Dungeon tab's box that lights every level.
+const ALL_LEVELS: &str = "Show All Levels";
+/// The Dungeon tab's level buttons' least and most width, in points.
+const LEVEL_W: (f32, f32) = (32.0, 64.0);
+
+/// Where the Dungeon tab's controls stand: in the two rows under the map, but for the level's
+/// number and the zoom control, which stand over the map's corners where a row has no room.
+struct DungeonBar {
+    up: Rect,
+    down: Rect,
+    level: Rect,
+    level_over_map: bool,
+    here: Rect,
+    all_levels: Rect,
+    zoom: Rect,
+    zoom_over_map: bool,
+    /// What shows: each box's caption, its tooltip and where it is.
+    switches: Vec<(&'static str, &'static str, Rect)>,
+    markers: Rect,
+}
+
+impl DungeonBar {
+    /// The controls that stand over the map.
+    fn over_map(&self) -> impl Iterator<Item = Rect> {
+        let level = self.level_over_map.then_some(self.level);
+        level
+            .into_iter()
+            .chain(self.zoom_over_map.then_some(self.zoom))
+    }
+}
+
+/// The level shown of `n`, counted from the top.
+fn level_words(n: usize, level: usize) -> String {
+    format!("Level {} of {n}", n - level)
+}
+
+/// The Dungeon tab's controls under the map `area`, on level `level` of `n`.
+fn dungeon_bar(
+    p: &Painter<'_>,
+    area: Rect,
+    (n, level): (usize, usize),
+    rynthsuite: bool,
+) -> DungeonBar {
+    let k = p.scale;
+    let small = TextStyle::new(Family::Body, 12.0, WHITE);
+    let (h, over) = (CONTROL_H * k, 8.0 * k);
+    let row = area.bottom() + 10.0 * k;
+    // The first row: the levels at the left, Here and Show All Levels at the right.
+    let text = TextStyle::new(Family::Body, 14.0, WHITE);
+    let words = p.measure(&text, &level_words(n, level));
+    let mut all_w = p.measure(&small, ALL_LEVELS) + 28.0 * k;
+    let level_over_map = area.w < 146.0 * k + words + 12.0 * k + 88.0 * k + all_w;
+    let (level_w, here_w) = if level_over_map {
+        let here = (kit::button_label_width(p, "Here") + 18.0 * k).min(80.0 * k);
+        let left = area.w - all_w - here - 24.0 * k;
+        let one = (left / 2.0).clamp(LEVEL_W.0 * k, LEVEL_W.1 * k);
+        all_w = all_w.min(area.w - 2.0 * one - here - 24.0 * k);
+        (one, here)
+    } else {
+        (LEVEL_W.1 * k, 80.0 * k)
+    };
+    let level = if level_over_map {
+        Rect::new(area.x + over, area.y + over, words + 2.0 * CHIP_PAD * k, h)
+    } else {
+        Rect::new(
+            area.x + 146.0 * k,
+            row + 4.0 * k,
+            words,
+            p.line_height(&text),
+        )
+    };
+    let here = Rect::new(area.right() - all_w - 8.0 * k - here_w, row, here_w, h);
+    let all_levels = Rect::new(area.right() - all_w, row + 2.0 * k, all_w, 22.0 * k);
+    // The second: the World tab's zoom control, as wide as what shows and Markers leave room for.
+    let second = row + 34.0 * k;
+    // Ticked shows which rooms you have walked; unticked lights every room.
+    let mut captions = vec![(
+        "Explored",
+        "Lights the rooms you have walked through. Off, every room is lit.",
+    )];
+    if rynthsuite {
+        captions.push(("Route", "Shows the route open in the Navigation window."));
+    }
+    let boxes: Vec<f32> = captions
+        .iter()
+        .map(|(caption, _)| p.measure(&small, caption) + 28.0 * k)
+        .collect();
+    #[allow(clippy::cast_precision_loss)] // LINT-OK: one or two boxes.
+    let (count, total) = (boxes.len() as f32, boxes.iter().sum::<f32>());
+    let markers_w = kit::button_label_width(p, MARKERS) + 18.0 * k;
+    let room = area.w - total - markers_w - 16.0 * k * (count + 1.0);
+    let zoom_over_map = room < DUNGEON_ZOOM_W.0 * k;
+    let (zoom, mut left, gap) = if zoom_over_map {
+        let w = DUNGEON_ZOOM_W.0 * k;
+        let gap = ((area.w - total - markers_w) / count).clamp(4.0 * k, 16.0 * k);
+        let zoom = Rect::new(area.x + over, area.bottom() - over - h, w, h);
+        (zoom, area.x, gap)
+    } else {
+        let zoom = Rect::new(area.x, second - 2.0 * k, room.min(DUNGEON_ZOOM_W.1 * k), h);
+        (zoom, zoom.right() + 16.0 * k, 16.0 * k)
+    };
+    let mut switches = Vec::with_capacity(captions.len());
+    for ((caption, tip), w) in captions.into_iter().zip(boxes) {
+        switches.push((caption, tip, Rect::new(left, second, w, 22.0 * k)));
+        left += w + gap;
+    }
+    DungeonBar {
+        up: Rect::new(area.x, row, level_w, h),
+        down: Rect::new(area.x + level_w + 6.0 * k, row, level_w, h),
+        level,
+        level_over_map,
+        here,
+        all_levels,
+        zoom,
+        zoom_over_map,
+        switches,
+        markers: Rect::new(area.right() - markers_w, second - 2.0 * k, markers_w, h),
     }
 }
 
@@ -1714,7 +1869,7 @@ type GridLines = Vec<(f64, f32)>;
 
 /// The grid's lines in `view` drawn over `area`: east-west coordinates with where on the screen
 /// each stands across, then north-south ones with where each stands down; at least
-/// [`GRID_MIN`] points apart.
+/// [`GRID_MIN`] points apart. They run on over the sea past the world's edges.
 fn grid(view: &MapView, area: Rect, k: f32) -> (GridLines, GridLines) {
     let shown = view.shown();
     let per_unit = f64::from(area.w / shown.w) * PER_UNIT;
@@ -1723,7 +1878,6 @@ fn grid(view: &MapView, area: Rect, k: f32) -> (GridLines, GridLines) {
         .find(|s| s * per_unit >= f64::from(GRID_MIN * k))
         .unwrap_or(100.0);
     let lines = |lo: f64, hi: f64| {
-        let (lo, hi) = (lo.max(WORLD.0), hi.min(WORLD.1));
         #[allow(clippy::cast_possible_truncation)] // LINT-OK: a few hundred steps at most.
         let (a, b) = ((lo / step).ceil() as i64, (hi / step).floor() as i64);
         #[allow(clippy::cast_precision_loss)] // LINT-OK: as above.
@@ -1784,7 +1938,7 @@ impl Windows {
             .any(|r| r.contains(at.0, at.1))
             || (self.monsters_allowed
                 && super::map_spawns::list_rect(area, k, self.monsters.picks.list.len())
-                    .is_some_and(|r| r.contains(at.0, at.1)))
+                    .is_some_and(|(r, _)| r.contains(at.0, at.1)))
     }
 
     pub(super) fn map(
@@ -1832,7 +1986,7 @@ impl Windows {
         // A pan under way follows the pointer over the controls, which hide it from the picture.
         let pointer = ctx.input.mouse;
         let covered = self.map_menu_cover(p, ctx, state);
-        let lay = map_layout(p, state, (area, panel));
+        let lay = map_layout(p, state, panel);
         self.map_view.overlays = lay.all();
         // Nothing on the picture sees the pointer while it is over a control.
         let over_control = covered.is_none()
@@ -1929,9 +2083,8 @@ impl Windows {
         self.map_route_ask(p, ctx, state, area, out);
     }
 
-    /// The controls, where `lay` puts them: in the panel under the map the zoom slider and Reset,
-    /// an administrator's Places and Teleport, and Markers; over the map's foot the player's
-    /// coordinates, a link, over the game's date and time.
+    /// The controls in the panel under the map, where `lay` puts them: Reset Zoom, Here and the zoom
+    /// slider, an administrator's Teleport, and Markers.
     fn map_overlays(
         &mut self,
         p: &mut Painter<'_>,
@@ -1942,10 +2095,9 @@ impl Windows {
     ) {
         let k = p.scale;
         p.fill(Rect::new(panel.x, panel.y, panel.w, k.max(1.0)), PANEL_RULE);
-        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.text()).edge(ctx.colours.edge());
         // Zoom: closer about the player while they are in view and otherwise about the view's
         // middle, a step at a time with minus and plus, or evenly by the times it magnifies along
-        // the track; all the way out shows the whole map.
+        // the track; all the way out shows the whole map and the sea round it.
         let view = &mut self.map_view;
         let shown = view.shown();
         let anchor = state
@@ -1954,9 +2106,10 @@ impl Windows {
             .filter(|(x, y)| shown.contains(*x, *y))
             .unwrap_or(view.centre);
         let most = most_zoom(area);
-        // The magnifier's button shows the whole map again.
-        let zoomed = view.zoom > 1.0;
-        let reset = kit::button(p, ctx, lay.lens, "", zoomed);
+        // The magnifier's button shows the whole map again, and so does a right click on the zoom
+        // control.
+        let moved = view.moved();
+        let reset = kit::button(p, ctx, lay.lens, "", moved) | ctx.input.right_clicked(&lay.zoom);
         let side = LENS * k;
         let glyph = Rect::new(
             (lay.lens.x + (lay.lens.w - side) / 2.0).round(),
@@ -1964,7 +2117,7 @@ impl Windows {
             side,
             side,
         );
-        let colour = if zoomed {
+        let colour = if moved {
             ctx.colours.text()
         } else {
             p.art.palette().label_disabled
@@ -1975,11 +2128,25 @@ impl Windows {
             view.waypoint_tip = Some((RESET_ZOOM.to_owned(), vec![RESET_ZOOM_TIP.to_owned()]));
         }
         if reset {
-            view.zoom_about(area, 1.0, anchor);
+            view.reset();
+        }
+        // Here brings the map to the player, or in Exploration Mode the camera, close enough to see
+        // what is round them.
+        let placed = state.coords.is_some();
+        let go = kit::button(p, ctx, lay.here, "", placed);
+        kit::glyph_label(p, ctx, lay.here, glyphs::TARGET, "", placed, false);
+        view.bar.push((HERE, lay.here));
+        if ctx.over(&lay.here) {
+            view.waypoint_tip = Some((HERE.to_owned(), vec![HERE_TIP.to_owned()]));
+        }
+        if let (true, Some((n, e))) = (go, state.coords) {
+            view.centre = map_pixel(f64::from(n), f64::from(e));
+            view.zoom = view.zoom.max(JOURNAL_ZOOM);
         }
         let ln = pyreal_primitives::num::math::logf;
-        let at = ln(view.zoom) / ln(most).max(f32::EPSILON);
-        let usable = (view.zoom > 1.0, view.zoom < most);
+        let range = most / LEAST_ZOOM;
+        let at = ln(view.zoom / LEAST_ZOOM) / ln(range).max(f32::EPSILON);
+        let usable = (view.zoom > LEAST_ZOOM, view.zoom < most);
         match kit::step_slider(p, ctx, lay.zoom, at, usable) {
             Some(kit::StepSlide::Step(step)) => {
                 let by = if step < 0 {
@@ -1990,12 +2157,16 @@ impl Windows {
                 view.zoom_about(area, view.zoom * by, anchor);
             }
             Some(kit::StepSlide::To(t)) => {
-                view.zoom_about(area, pyreal_primitives::num::math::powf(most, t), anchor);
+                let zoom = LEAST_ZOOM * pyreal_primitives::num::math::powf(range, t);
+                view.zoom_about(area, zoom, anchor);
             }
             None => {}
         }
-        view.bar.push(("Zoom", lay.zoom));
-        // Each end of the zoom control names what it does.
+        view.bar.push((ZOOM, lay.zoom));
+        // Each end of the zoom control names what it does, and the track what a right click does.
+        if ctx.over(&lay.zoom) {
+            view.waypoint_tip = Some((ZOOM.to_owned(), vec![ZOOM_TIP.to_owned()]));
+        }
         let (minus, plus) = kit::step_box_rects(lay.zoom);
         for (r, name) in [(minus, ZOOM_OUT), (plus, ZOOM_IN)] {
             if ctx.input.hover(&r) {
@@ -2012,36 +2183,6 @@ impl Windows {
         }
         if let Some(r) = lay.teleport {
             self.map_teleport(p, ctx, state, (r, area), out);
-        }
-        // The player's own place, a link like any other.
-        if let (Some(r), Some((n, e))) = (lay.coords, state.coords) {
-            chip(p, r);
-            let style = coords_style(ctx);
-            let label = coords_text(n, e);
-            let at = (
-                r.x + CHIP_PAD * k,
-                r.y + (r.h - p.line_height(&style)) / 2.0,
-            );
-            let (_, hit) = link_text(p, ctx, &style, at, &label);
-            self.map_view.bar.push(("Coordinates", r));
-            if hit {
-                let here = (f64::from(n), f64::from(e));
-                self.show_place_on_map(here, None, ctx.time);
-            }
-        }
-        // The game's date and time of day, worded as the game's own map window words them.
-        if let Some((date, time)) = &state.game_time {
-            for (name, r, text) in [
-                ("Date", lay.date, format!("{DATE_PREFIX}{date}")),
-                ("Time", lay.time, format!("{TIME_PREFIX}{time}")),
-            ] {
-                if let Some(r) = r {
-                    chip(p, r);
-                    let inside = Rect::new(r.x + CHIP_PAD * k, r.y, r.w - 2.0 * CHIP_PAD * k, r.h);
-                    p.text_in(&small, inside, Align::Left, &text);
-                    self.map_view.bar.push((name, r));
-                }
-            }
         }
     }
 
@@ -2071,8 +2212,10 @@ impl Windows {
         let style = TextStyle::new(Family::Body, 11.0, GRID_TEXT).edge(0xFF00_0000);
         let lh = p.line_height(&style);
         let tick = |p: &mut Painter<'_>, r: Rect| p.fill(r, GRID_TEXT);
+        // The sea past the world's edges has no coordinates.
+        let off = |v: f64| v < WORLD.0 || v > WORLD.1;
         for (v, x) in &ew {
-            if *x < area.x + band * 1.5 || *x > area.right() - band * 1.5 {
+            if off(*v) || *x < area.x + band * 1.5 || *x > area.right() - band * 1.5 {
                 continue;
             }
             let text = grid_text(*v, "E", "W");
@@ -2086,7 +2229,7 @@ impl Windows {
             );
         }
         for (v, y) in &ns {
-            if *y < area.y + band * 1.5 || *y > area.bottom() - band * 1.5 {
+            if off(*v) || *y < area.y + band * 1.5 || *y > area.bottom() - band * 1.5 {
                 continue;
             }
             let text = grid_text(*v, "N", "S");
@@ -2395,8 +2538,16 @@ impl Windows {
         let style = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let words = format!("Drop the unsaved changes to {}?", self.navigation.view.name);
         let (bw, bh, pad) = (96.0 * k, 26.0 * k, 10.0 * k);
-        let w = (p.measure(&style, &words) + 2.0 * pad).max(2.0 * bw + 3.0 * pad);
-        let h = 22.0 * k + bh + 3.0 * pad;
+        // In as many lines as the map is wide enough for.
+        let least = 2.0 * bw + 3.0 * pad;
+        let words = p.wrap(&style, &words, (area.w - 2.0 * pad).max(least - 2.0 * pad));
+        let wide = words
+            .iter()
+            .map(|line| p.measure(&style, line))
+            .fold(0.0, f32::max);
+        let w = (wide + 2.0 * pad).max(least);
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: a few lines.
+        let h = 22.0 * k * words.len() as f32 + bh + 3.0 * pad;
         let x = at.0.min(area.right() - w).max(area.x);
         let y = at.1.min(area.bottom() - h).max(area.y);
         let r = Rect::new(x, y, w, h);
@@ -2404,7 +2555,11 @@ impl Windows {
         let pal = *p.art.palette();
         p.fill(r, pal.list_ground);
         kit::plain_ground(p, r);
-        p.text(&style, r.x + pad, r.y + pad, &words);
+        let mut y = r.y + pad;
+        for line in &words {
+            p.text(&style, r.x + pad, y, line);
+            y += 22.0 * k;
+        }
         let row = r.bottom() - pad - bh;
         let yes = Rect::new(r.right() - 2.0 * bw - 2.0 * pad, row, bw, bh);
         let no = Rect::new(r.right() - bw - pad, row, bw, bh);
@@ -2472,8 +2627,12 @@ impl Windows {
         self.dungeon.controls.clear();
         self.dungeon.steps.clear();
         self.dungeon.corpse_stones.clear();
-        let side = (body.w - 24.0 * k).min(body.h - 78.0 * k);
-        let area = Rect::new(body.x + (body.w - side) / 2.0, body.y + 8.0 * k, side, side);
+        let area = Rect::new(
+            body.x + 12.0 * k,
+            body.y + 8.0 * k,
+            body.w - 24.0 * k,
+            body.h - 78.0 * k,
+        );
         kit::well(p, area.inset(-4.0 * k));
         p.fill(area, 0xFF16_1410);
         let text = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
@@ -2492,6 +2651,7 @@ impl Windows {
         let player = self.dungeon.level_of_player(state.cell, z);
         let level = self.dungeon.sight.level_shown(&floors, player);
         let shows = self.dungeon.shows;
+        let bar = dungeon_bar(p, area, (floors.levels.len(), level), self.rynthsuite);
         let turn = Rect::new(
             area.right() - 34.0 * k,
             area.y + 6.0 * k,
@@ -2500,7 +2660,9 @@ impl Windows {
         );
         self.dungeon.controls.push(("rotate", turn));
         let mouse = ctx.input.mouse;
-        let free = ctx.over(&area) && !turn.contains(mouse.0, mouse.1);
+        let free = ctx.over(&area)
+            && !turn.contains(mouse.0, mouse.1)
+            && !bar.over_map().any(|r| r.contains(mouse.0, mouse.1));
         // The view: the wheel zooms, a drag pans, and the player is followed until then.
         if free {
             self.dungeon.sight.wheel(ctx.input.wheel);
@@ -2609,7 +2771,7 @@ impl Windows {
             };
             self.tip = Some(("Rotate".to_owned(), vec![tip.to_owned()]));
         }
-        self.map_dungeon_bar(p, ctx, (area, floors.levels.len()), level);
+        self.map_dungeon_bar(p, ctx, &bar, (floors.levels.len(), level));
         if let Some((mouse, pressed, wheel)) = covered {
             let input = &mut *ctx.input;
             (input.mouse, input.pressed, input.wheel) = (mouse, pressed, wheel);
@@ -2695,22 +2857,18 @@ impl Windows {
     }
 
     /// The Dungeon tab's two rows under the map: the levels, Here and Show All Levels; the zoom,
-    /// what shows and the Markers button.
+    /// what shows and the Markers button. `bar` says where each stands.
     fn map_dungeon_bar(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
-        (area, n): (Rect, usize),
-        level: usize,
+        bar: &DungeonBar,
+        (n, level): (usize, usize),
     ) {
         let k = p.scale;
         let text = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
         let small = TextStyle::new(Family::Body, 12.0, ctx.colours.text()).edge(ctx.colours.edge());
-        let row = area.bottom() + 10.0 * k;
-        let (up, down) = (
-            Rect::new(area.x, row, 64.0 * k, 26.0 * k),
-            Rect::new(area.x + 70.0 * k, row, 64.0 * k, 26.0 * k),
-        );
+        let (up, down) = (bar.up, bar.down);
         self.dungeon.controls.push(("up", up));
         self.dungeon.controls.push(("down", down));
         let (can_up, can_down) = (level + 1 < n, level > 0);
@@ -2727,44 +2885,27 @@ impl Windows {
                 self.tip = Some((tip.to_owned(), Vec::new()));
             }
         }
-        p.text(
-            &text,
-            area.x + 146.0 * k,
-            row + 4.0 * k,
-            &format!("Level {} of {n}", n - level),
-        );
-        const ALL: &str = "Show All Levels";
-        let all_w = p.measure(&small, ALL) + 28.0 * k;
-        let here = Rect::new(area.right() - all_w - 88.0 * k, row, 80.0 * k, 26.0 * k);
-        self.dungeon.controls.push(("here", here));
-        if kit::button_lit(p, ctx, here, "Here", true, self.dungeon.sight.is_here()) {
+        self.dungeon.controls.push(("level", bar.level));
+        let words = level_words(n, level);
+        if bar.level_over_map {
+            chip(p, bar.level);
+            p.text_in(&text, bar.level, Align::Centre, &words);
+        } else {
+            p.text(&text, bar.level.x, bar.level.y, &words);
+        }
+        self.dungeon.controls.push(("here", bar.here));
+        if kit::button_lit(p, ctx, bar.here, "Here", true, self.dungeon.sight.is_here()) {
             self.dungeon.sight.here();
         }
-        let r = Rect::new(area.right() - all_w, row + 2.0 * k, all_w, 22.0 * k);
+        let r = bar.all_levels;
         self.dungeon.controls.push(("all levels", r));
+        let fitted = p.fit(&small, ALL_LEVELS, r.w - 28.0 * k);
         let shows = &mut self.dungeon.shows;
-        if let Some(now) = kit::check_row(p, ctx, r, shows.all_levels, &small, ALL) {
+        if let Some(now) = kit::check_row(p, ctx, r, shows.all_levels, &small, &fitted) {
             shows.all_levels = now;
         }
-        let second = row + 34.0 * k;
-        // Ticked shows which rooms you have walked; unticked lights every room.
-        let mut switches = vec![(
-            "Explored",
-            "Lights the rooms you have walked through. Off, every room is lit.",
-        )];
-        if self.rynthsuite {
-            switches.push(("Route", "Shows the route open in the Navigation window."));
-        }
-        // The World tab's zoom control, as wide as the switches and Markers leave room for:
-        // minus and plus a wheel notch, the track evenly.
-        let taken: f32 = switches
-            .iter()
-            .map(|(caption, _)| p.measure(&small, caption) + 44.0 * k)
-            .sum::<f32>()
-            + kit::button_label_width(p, MARKERS)
-            + 34.0 * k;
-        let w = (area.w - taken).clamp(DUNGEON_ZOOM_W.0 * k, DUNGEON_ZOOM_W.1 * k);
-        let slider = Rect::new(area.x, second - 2.0 * k, w, CONTROL_H * k);
+        self.tip_when_cut(ctx, r, ALL_LEVELS, fitted != ALL_LEVELS);
+        let slider = bar.zoom;
         self.dungeon.controls.push(("zoom", slider));
         let sight = &mut self.dungeon.sight;
         let (least, most) = crate::ui::dungeon_view::ZOOM;
@@ -2785,14 +2926,7 @@ impl Windows {
                 vec!["From the whole dungeon up to eight times nearer.".to_owned()],
             ));
         }
-        let mut left = slider.right() + 16.0 * k;
-        for (caption, tip) in switches {
-            let r = Rect::new(
-                left,
-                second,
-                p.measure(&small, caption) + 28.0 * k,
-                22.0 * k,
-            );
+        for &(caption, tip, r) in &bar.switches {
             self.dungeon.controls.push((caption, r));
             let shows = &mut self.dungeon.shows;
             let on = if caption == "Route" {
@@ -2806,11 +2940,8 @@ impl Windows {
             if ctx.input.hover(&r) {
                 self.tip = Some((caption.to_owned(), vec![tip.to_owned()]));
             }
-            left = r.right() + 16.0 * k;
         }
-        const MARKERS: &str = "Markers";
-        let w = kit::button_label_width(p, MARKERS) + 18.0 * k;
-        let r = Rect::new(area.right() - w, second - 2.0 * k, w, 26.0 * k);
+        let r = bar.markers;
         self.dungeon.controls.push(("markers", r));
         if kit::button(p, ctx, r, MARKERS, true) {
             self.open_marker_options(ctx.time);
@@ -3311,7 +3442,8 @@ impl Windows {
             }
             taken.push(r);
             let (w, h) = (p.measure(&town, &place.name), p.line_height(&town));
-            let name = Rect::new(at.0 - w / 2.0, r.bottom(), w, h);
+            let left = self.map_view.town_name_x(area, at.0, w);
+            let name = Rect::new(left, r.bottom(), w, h);
             if !taken.iter().any(|t| t.intersect(&name).is_some()) {
                 p.text(&town, name.x, name.y, &place.name);
                 taken.push(name);
@@ -3362,7 +3494,12 @@ impl Windows {
                 }
                 if place.kind.named_at(view.zoom) {
                     let (w, h) = (p.measure(&small, &place.name), p.line_height(&small));
-                    let r = Rect::new(at.0 + mark_side, at.1 - h / 2.0, w, h);
+                    let r = Rect::new(
+                        view.name_x(area, at.0, (mark_side, w)),
+                        at.1 - h / 2.0,
+                        w,
+                        h,
+                    );
                     if !taken.iter().any(|t| t.intersect(&r).is_some()) {
                         p.text(&small, r.x, r.y, &place.name);
                         taken.push(r);
@@ -3481,6 +3618,24 @@ mod tests {
         );
     }
 
+    /// However a line of the grid falls on the pixels it darkens them as much in all.
+    #[test]
+    fn a_grid_line_is_as_strong_wherever_it_falls() {
+        for thick in [0.05, 0.3, 1.0, 2.6] {
+            for at in [10.0, 10.25, 10.5, 10.9] {
+                let parts: Vec<_> = line_pixels(at, thick).collect();
+                let ink: f32 = parts
+                    .iter()
+                    .map(|(_, n, a)| n * f32::from(*a) / 255.0)
+                    .sum();
+                assert!((ink - thick).abs() < 0.01, "{at} {thick}: {parts:?}");
+                assert!(parts
+                    .iter()
+                    .all(|(x, n, _)| x.fract() == 0.0 && n.fract() == 0.0));
+            }
+        }
+    }
+
     #[test]
     fn a_zoom_keeps_its_anchor_where_it_is_and_the_view_stays_on_the_picture() {
         let area = Rect::new(100.0, 50.0, 500.0, 500.0);
@@ -3493,12 +3648,11 @@ mod tests {
             (was.0 - now.0).abs() < 0.1 && (was.1 - now.1).abs() < 0.1,
             "{was:?} {now:?}"
         );
-        // At a corner the picture's edge holds the view rather than the anchor.
-        view.zoom_about(area, 1.0, anchor);
-        view.zoom_about(area, 4.0, (0.0, 0.0));
+        // At a corner the sea's edge holds the view rather than the anchor.
+        view.zoom_about(area, LEAST_ZOOM, anchor);
+        view.zoom_about(area, 4.0, (-SEA, -SEA));
         let shown = view.shown();
-        assert!(shown.x >= 0.0 && shown.y >= 0.0);
-        assert!(shown.right() <= MAP_SIZE && shown.bottom() <= MAP_SIZE);
+        assert!((shown.x + SEA).abs() < 1.0 && (shown.y + SEA).abs() < 1.0);
         view.zoom_about(area, 1e6, (0.0, 0.0));
         assert!(
             (view.zoom - most_zoom(area)).abs() < 1e-3,
@@ -3506,8 +3660,9 @@ mod tests {
         );
     }
 
-    /// A view wider than tall shows the whole picture down its height at the fit, with sea to
-    /// either side, and keeps the picture in its middle; zoomed in, it is held on the picture.
+    /// A view wider than tall shows the whole picture down its height at the fit, and all the sea
+    /// round it zoomed out as far as it goes, the picture then in its middle; zoomed in, it is held
+    /// on the map.
     #[test]
     fn a_wide_view_shows_the_whole_picture_down_its_height_and_stays_on_it() {
         let area = Rect::new(0.0, 0.0, 800.0, 500.0);
@@ -3516,8 +3671,10 @@ mod tests {
             ..MapView::default()
         };
         view.settle(area);
+        assert!((view.shown().h - MAP_SIZE).abs() < 0.01);
+        view.zoom_about(area, 0.1, (0.0, 0.0));
         let shown = view.shown();
-        assert!((shown.h - MAP_SIZE).abs() < 0.01, "{shown:?}");
+        assert!((shown.h - WHOLE).abs() < 0.01, "{shown:?}");
         assert!(
             (shown.w / shown.h - 800.0 / 500.0).abs() < 1e-4,
             "shaped as the view"
@@ -3529,8 +3686,8 @@ mod tests {
         );
         view.zoom_about(area, 4.0, (0.0, 0.0));
         let shown = view.shown();
-        assert!(shown.x >= 0.0 && shown.y >= 0.0, "{shown:?}");
-        assert!(shown.right() <= MAP_SIZE && shown.bottom() <= MAP_SIZE);
+        assert!(shown.x >= -SEA - 1.0 && shown.y >= -SEA - 1.0, "{shown:?}");
+        assert!(shown.right() <= MAP_SIZE + SEA && shown.bottom() <= MAP_SIZE + SEA);
         let k = area.w / shown.w;
         assert!((area.h / shown.h - k).abs() < 1e-4, "one scale both ways");
     }
@@ -3561,19 +3718,29 @@ mod tests {
         assert_eq!(grid_text(2.5, "E", "W"), "2.5E");
     }
 
-    /// The tiles under the view cover it exactly, and a view of the whole is every tile.
+    /// The tiles under the view cover it exactly, as far past the picture's edges as they are
+    /// drawn, and a view of the whole is every tile.
     #[test]
     fn the_tiles_under_a_view_cover_it() {
         let mut view = MapView::default();
-        assert_eq!(view.tiles_shown(1).len(), 144);
+        assert_eq!(view.tiles_shown(1).len(), 12 * 12);
+        view.zoom = LEAST_ZOOM;
+        assert_eq!(
+            view.tiles_shown(1).len(),
+            14 * 14,
+            "and the sea by the coasts"
+        );
         for (times, zoom) in [(1, 14.0), (FINE, 42.0)] {
             view.zoom = zoom;
-            view.centre = (1024.0, 1024.0);
-            let parts = view.tiles_shown(times);
-            assert_eq!(parts.len(), 4, "the view stands on a corner of four tiles");
-            let area: f32 = parts.iter().map(|(_, r)| r.w * r.h).sum();
-            let shown = view.shown();
-            assert!((area - shown.w * shown.h).abs() < 1.0);
+            for centre in [(1024.0, 1024.0), (0.0, 1024.0)] {
+                view.centre = centre;
+                let parts = view.tiles_shown(times);
+                assert_eq!(parts.len(), 4, "the view stands on a corner of four tiles");
+                let area: f32 = parts.iter().map(|(_, r)| r.w * r.h).sum();
+                let shown = view.shown();
+                let drawn = past_edges(PAST).intersect(&shown).expect("in view");
+                assert!((area - drawn.w * drawn.h).abs() < 1.0);
+            }
         }
     }
 

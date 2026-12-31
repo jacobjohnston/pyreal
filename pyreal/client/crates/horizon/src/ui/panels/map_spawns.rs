@@ -29,20 +29,36 @@ const HEAD_H: f32 = 22.0;
 const ROW_H: f32 = 24.0;
 const LIST_PAD: f32 = 6.0;
 
-/// Where the list of the regions shown stands over the map's picture `area`, with `rows` on it.
+/// Where the list of the regions shown stands over the map's picture `area`, clear of the
+/// coordinates along its edges, and how many of its `rows` are named: on a map too low for all of
+/// them the last line counts the rest.
 #[must_use]
-pub fn list_rect(area: Rect, k: f32, rows: usize) -> Option<Rect> {
+pub fn list_rect(area: Rect, k: f32, rows: usize) -> Option<(Rect, usize)> {
     if rows == 0 {
         return None;
     }
-    #[allow(clippy::cast_precision_loss)] // LINT-OK: five rows at most.
-    let body = rows as f32 * ROW_H + if rows >= 2 { ROW_H + 2.0 } else { 0.0 };
     // At the top left, in from the grid's numbers.
-    Some(Rect::new(
-        area.x + super::map::OVER_X * k,
-        area.y + super::map::OVER_Y * k,
-        LIST_W * k,
-        (HEAD_H + body + 2.0 * LIST_PAD) * k,
+    let y = area.y + super::map::OVER_Y * k;
+    let room = (area.bottom() - y) / k - super::map::OVER_Y;
+    #[allow(clippy::cast_precision_loss)] // LINT-OK: five rows at most.
+    let tall = |lines: usize| {
+        let all = if rows >= 2 { ROW_H + 2.0 } else { 0.0 };
+        HEAD_H + lines as f32 * ROW_H + all + 2.0 * LIST_PAD
+    };
+    let named = if tall(rows) <= room {
+        rows
+    } else {
+        (0..rows).rev().find(|n| tall(n + 1) <= room).unwrap_or(0)
+    };
+    let lines = if named < rows { named + 1 } else { rows };
+    Some((
+        Rect::new(
+            area.x + super::map::OVER_X * k,
+            y,
+            LIST_W * k,
+            tall(lines) * k,
+        ),
+        named,
     ))
 }
 
@@ -229,7 +245,7 @@ impl Windows {
         let small = TextStyle::new(Family::Body, 11.0, ctx.colours.text()).edge(ctx.colours.edge());
         let mouse = ctx.input.mouse;
         let rows = self.monsters.picks.list.len();
-        let on_list = list_rect(area, k, rows).is_some_and(|r| r.contains(mouse.0, mouse.1));
+        let on_list = list_rect(area, k, rows).is_some_and(|(r, _)| r.contains(mouse.0, mouse.1));
         let pointed = ctx.input.hover(&area) && !on_list;
         let mut under: Vec<(&Region, u32, u64)> = Vec::new();
         p.list.push_clip(area);
@@ -300,7 +316,7 @@ impl Windows {
         }
         let k = p.scale;
         let picks = &self.monsters.picks.list;
-        let Some(list) = list_rect(area, k, picks.len()) else {
+        let Some((list, named)) = list_rect(area, k, picks.len()) else {
             return;
         };
         p.fill(list, 0xE01A_1610);
@@ -317,7 +333,7 @@ impl Windows {
         let clear_w = kit::button_label_width(p, CLEAR) + 16.0 * k;
         let mut cleared = None;
         let mut y = list.y + (LIST_PAD + HEAD_H) * k;
-        for (i, pick) in picks.iter().enumerate() {
+        for (i, pick) in picks.iter().take(named).enumerate() {
             let row = Rect::new(x, y, w, ROW_H * k);
             let swatch = 10.0 * k;
             p.fill(
@@ -331,16 +347,25 @@ impl Windows {
                 row.h - 4.0 * k,
             );
             let tx = row.x + swatch + 6.0 * k;
-            let named = Rect::new(tx, row.y, button.x - tx - 6.0 * k, row.h);
+            let name = Rect::new(tx, row.y, button.x - tx - 6.0 * k, row.h);
             p.text_in(
                 &style,
-                named,
+                name,
                 Align::Left,
-                &p.fit(&style, &pick.name, named.w),
+                &p.fit(&style, &pick.name, name.w),
             );
             self.map_view.bar.push((CLEAR, button));
             if kit::button(p, ctx, button, CLEAR, true) {
                 cleared = Some(i);
+            }
+            y += ROW_H * k;
+        }
+        if named < picks.len() {
+            let r = Rect::new(x, y, w, ROW_H * k);
+            let rest: Vec<String> = picks[named..].iter().map(|t| t.name.clone()).collect();
+            p.text_in(&style, r, Align::Left, &format!("{} more", rest.len()));
+            if ctx.input.hover(&r) {
+                self.map_view.waypoint_tip = Some((CAPTION.to_owned(), rest));
             }
             y += ROW_H * k;
         }
@@ -364,6 +389,28 @@ impl Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_ends_above_the_map_s_foot_and_counts_the_regions_it_has_no_room_for() {
+        let area = Rect::new(16.0, 32.0, 305.0, 289.0);
+        for k in [1.0, 1.5] {
+            for tall in [140.0, 160.0, 200.0, 240.0, 400.0] {
+                let area = Rect::new(area.x, area.y, area.w * k, tall * k);
+                let foot = area.bottom() - crate::ui::panels::map::OVER_Y * k;
+                for rows in 1..=5 {
+                    let (list, named) = list_rect(area, k, rows).expect("a list");
+                    assert!(named <= rows);
+                    assert!(
+                        list.bottom() <= foot,
+                        "{rows} rows on {tall} at {k}: {list:?}"
+                    );
+                }
+            }
+            let high = Rect::new(0.0, 0.0, 300.0 * k, 400.0 * k);
+            assert_eq!(list_rect(high, k, 5).expect("a list").1, 5);
+        }
+        assert!(list_rect(area, 1.0, 0).is_none());
+    }
 
     #[test]
     fn a_single_sighting_is_drawn_as_a_round_and_a_row_through_it_crosses_it() {

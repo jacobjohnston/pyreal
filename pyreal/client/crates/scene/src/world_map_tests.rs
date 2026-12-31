@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use pyreal_primitives::num::math::{cosf, sinf};
+
 use super::rows::Rows as _;
 use super::*;
 
@@ -205,9 +207,47 @@ fn the_open_sea_is_clear_and_the_land_and_its_shore_are_not() {
     }
     assert!(clear > SIDE * SIDE / 2);
     let overview = map.overview();
-    let alpha = |x: usize, y: usize| overview.bgra[(y * OVERVIEW + x) * 4 + 3];
+    let alpha = |x: usize, y: usize| overview.bgra[(y * OVERVIEW_WIDE + x) * 4 + 3];
     assert_eq!((alpha(1500, 1500), alpha(0, 0)), (0, 0), "the sea");
-    assert_eq!(alpha(500, 340), 255, "the island");
+    assert_eq!(alpha(565, 405), 255, "the island");
+}
+
+/// The shallows and the rings about a coast by the world's edge go on past it with no step at the
+/// edge, and have faded into the open sea by the last of what is drawn there.
+#[test]
+fn the_sea_by_a_coast_goes_on_past_the_worlds_edges() {
+    let mut grid = world(&NAMES);
+    let hilly = |x: usize, y: usize| (GRASS, u8::try_from((x + y) % 7).unwrap_or(0));
+    // Twelve landcells from the west edge, and in the north-east corner: the edge is between rings.
+    land(&mut grid, 12..60, 1000..1060, hilly);
+    land(&mut grid, LAST - 60..LAST - 11, LAST - 60..LAST - 11, hilly);
+    let map = grid.prepare();
+    let (side, past, open) = (signed(SIDE), signed(PAST), sea_colour());
+    let at = |x: i64, y: i64| {
+        let mut p = [0; 4];
+        map.sheet(SIDE).draw_from(y, x, &mut p);
+        [p[2], p[1], p[0]]
+    };
+    let row = signed((LAST - 1030) * CELL_PX);
+    let ways: [&dyn Fn(i64) -> [u8; 3]; 3] = [
+        &|out| at(-out, row),
+        &|out| at(side - 1 + out, 90),
+        &|out| at(side - 90, -out),
+    ];
+    for (n, way) in ways.into_iter().enumerate() {
+        assert_ne!(way(3), open, "{n}: shallows past the edge");
+        // Across the world's edge, and where the last of the sea is drawn.
+        for out in (-3..3).chain(past - 12..past + 3) {
+            let step = (0..3).map(|c| way(out)[c].abs_diff(way(out + 1)[c])).max();
+            assert!(step <= Some(6), "{n}: a step at {out}: {step:?}");
+        }
+        assert_eq!(way(past), open, "{n}: open sea by the last of it");
+        // A ring stands past the edge: the water grows lighter again on the way out.
+        assert!(
+            (3..past).any(|out| way(out + 1)[1] > way(out)[1] + 1),
+            "{n}"
+        );
+    }
 }
 
 /// A coast that climbs one vertex in three is drawn as the slope it stands for, not as steps: its
@@ -310,6 +350,36 @@ fn placeholder_land_is_left_out_and_real_land_kept() {
     }
 }
 
+/// Road marks left on the sea's floor are not drawn; a road over water from bank to bank is.
+#[test]
+fn a_road_that_never_touches_land_is_not_drawn_and_a_causeway_is() {
+    let map = |road: Option<usize>| {
+        let mut grid = world(&NAMES);
+        for x in [300..340, 360..400] {
+            land(&mut grid, x, 1000..1040, |x, _| {
+                (GRASS, u8::from(x % 9 == 0))
+            });
+        }
+        if let Some(y) = road {
+            grid.road[y * VERTS + 330..y * VERTS + 370].fill(true);
+        }
+        grid.prepare()
+    };
+    let drawn = |map: &WorldMap, y: usize| {
+        map.window((CELL_PX * 345, CELL_PX * (LAST - y - 2)), (30, 15))
+            .bgra
+    };
+    let bare = map(None);
+    assert!(
+        drawn(&map(Some(1200)), 1200) == drawn(&bare, 1200),
+        "a mark on the sea's floor is drawn"
+    );
+    assert!(
+        drawn(&map(Some(1020)), 1020) != drawn(&bare, 1020),
+        "a causeway is not drawn"
+    );
+}
+
 /// A map with something on it, as the tests below compare its pictures.
 fn island() -> WorldMap {
     let mut grid = world(&NAMES);
@@ -330,10 +400,11 @@ fn island() -> WorldMap {
 }
 
 #[test]
-fn the_tiles_are_the_picture_cut_up_at_either_size_and_the_last_are_short() {
+fn the_tiles_are_the_picture_cut_up_at_either_size_and_go_on_past_its_edges() {
     let map = island();
     for (times, col, row) in [(1, 2, 1), (FINE, 6, 4)] {
-        let tile = map.tile(times, (col, row));
+        let place = |n: usize| i32::try_from(n).expect("a tile");
+        let tile = map.tile(times, (place(col), place(row)));
         assert_eq!((tile.width, tile.height), (512, 512));
         let across = map.window_at(times, (col * 512 + 256, row * 512), (512, 4));
         for r in 0..4 {
@@ -341,9 +412,10 @@ fn the_tiles_are_the_picture_cut_up_at_either_size_and_the_last_are_short() {
             assert_eq!(row, &across.bgra[r * 2048..r * 2048 + 1024], "row {r}");
         }
         let last = SIDE * times / TILE;
-        let corner = map.tile(times, (last, last));
-        let rest = u32::try_from(SIDE * times - last * TILE).unwrap_or(0);
-        assert_eq!((corner.width, corner.height), (rest, rest));
+        for corner in [(-1, -1), (place(last), place(last))] {
+            let corner = map.tile(times, corner);
+            assert_eq!((corner.width, corner.height), (512, 512));
+        }
     }
 }
 
@@ -377,16 +449,38 @@ fn a_place_stands_on_the_same_spot_at_every_size() {
 }
 
 /// Built a slice of a frame at a time the overview is what it is drawn whole.
+/// A square of the map about a place has that place in its middle and the map's own colours, and
+/// is the open sea past the world's edges.
+#[test]
+fn a_square_about_a_place_is_the_map_there_and_sea_past_its_edges() {
+    let map = island();
+    let place = at;
+    // As fine as the map's own picture, three pixels a landcell, the place in the middle pixel.
+    let size = 91;
+    let own = map.window((3 * 500 + 1 - 45, 3 * (LAST - 1700) + 1 - 45), (size, size));
+    let about = map.about((place(1700), place(500)), 8.0 * 91.0, size);
+    assert!(about == own, "not the map's own pixels");
+
+    let [r, g, b] = sea_colour();
+    for corner in [(place(0), place(0)), (place(LAST), place(LAST))] {
+        let edge = map.about(corner, 3450.0, 128);
+        assert_eq!((edge.width, edge.height), (128, 128));
+        let all_sea = (edge.bgra.as_chunks::<4>().0.iter()).all(|p| *p == [b, g, r, 255]);
+        assert!(all_sea, "{corner:?}");
+    }
+}
+
 #[test]
 fn the_overview_is_drawn_alike_in_bands_or_whole() {
     let map = island();
     let overview = map.overview();
-    assert_eq!((overview.width, overview.height), (2048, 2048));
-    let sheet = map.sheet(OVERVIEW);
+    assert_eq!((overview.width, overview.height), (2178, 2178));
+    let part = map.overview_part();
     for row in [300, 301, 450] {
-        let mut alone = vec![0; OVERVIEW * 4];
-        sheet.draw_row(row, 0, &mut alone);
-        assert_eq!(alone, overview.bgra[row * OVERVIEW * 4..][..OVERVIEW * 4]);
+        let mut alone = vec![0; OVERVIEW_WIDE * 4];
+        part.draw_row(row, 0, &mut alone);
+        let whole = &overview.bgra[row * OVERVIEW_WIDE * 4..];
+        assert_eq!(alone, whole[..OVERVIEW_WIDE * 4]);
     }
 }
 
@@ -410,7 +504,7 @@ fn a_building_covers_its_model_s_ground_and_a_bridge_is_one_from_bank_to_bank() 
         .insert(piece, Covers([-12.0, -12.0], [12.0, 12.0]));
     let turned = |degrees: f32| {
         let half = -degrees.to_radians() / 2.0;
-        pyreal_primitives::Quat::new(half.cos(), 0.0, 0.0, half.sin())
+        pyreal_primitives::Quat::new(cosf(half), 0.0, 0.0, sinf(half))
     };
     // Landblock (102, 102) starts at landcell 816.
     grid.stand_building((102, 102), house, (96.0, 96.0), turned(0.0));
@@ -476,7 +570,7 @@ fn the_retail_data_draws_dereth_s_pictures_to_the_byte() {
         0x0ef3_3bcd_23ce_9a95
     );
     let whole = gridded(OVERVIEW, (0, 0), (OVERVIEW, OVERVIEW));
-    assert_eq!(whole, 0xbf83_67ba_600b_006a);
+    assert_eq!(whole, 0x7d0f_6c70_a823_b7a4);
 }
 
 /// How long the map takes to build from each data set there is, and what it leaves out; with
@@ -549,7 +643,11 @@ fn instrument_world_map_timings() {
         if let Some(dir) = std::env::var_os("PYREAL_WORLD_MAP_OUT") {
             let path = std::path::Path::new(&dir).join(format!("world-map-{label}.png"));
             let file = std::fs::File::create(&path).expect("the PNG");
-            let mut png = png::Encoder::new(std::io::BufWriter::new(file), 2048, 2048);
+            let mut png = png::Encoder::new(
+                std::io::BufWriter::new(file),
+                overview.width,
+                overview.height,
+            );
             png.set_color(png::ColorType::Rgb);
             let rgb: Vec<u8> = overview
                 .bgra
@@ -563,5 +661,24 @@ fn instrument_world_map_timings() {
                 .expect("written");
             eprintln!("  wrote {}", path.display());
         }
+    }
+}
+
+/// The grid an even step to both sides of the picture as well as in it: the lines a map carries
+/// over the ocean past its edges go on from the picture's own.
+#[test]
+fn the_grid_s_lines_go_on_past_the_picture_at_the_same_step() {
+    #[allow(clippy::cast_precision_loss)] // LINT-OK: the picture's side.
+    let side = SIDE as f32;
+    for (rows, origin) in [(false, 3060.0), (true, 3063.0)] {
+        let lines = grid_lines(rows, -2.0 * side, 3.0 * side);
+        assert!(lines.windows(2).all(|w| (w[1] - w[0] - 150.0).abs() < 0.01));
+        assert!(lines.contains(&origin));
+        assert!(lines[0] < 150.0 - 2.0 * side && *lines.last().unwrap() >= 3.0 * side - 150.0);
+        let within = grid_lines(rows, 0.0, side);
+        assert_eq!(
+            within.len(),
+            lines.iter().filter(|l| **l >= 0.0 && **l < side).count()
+        );
     }
 }

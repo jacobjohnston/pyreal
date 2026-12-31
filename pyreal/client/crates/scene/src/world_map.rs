@@ -8,7 +8,7 @@
 //!
 //! A [`MapGrid`] holds the landblocks' vertices and buildings as read; [`MapGrid::prepare`] leaves
 //! out the placeholder land and works out the shore and the shading once, into a [`WorldMap`], which
-//! draws any window of the picture or the whole [`OVERVIEW`] a side. [`MapBuild`] does the reading,
+//! draws any window of the picture or the whole [`OVERVIEW`] a side, with the sea [`PAST`] its edges. [`MapBuild`] does the reading,
 //! the preparing and the overview off the frame, on a thread of its own.
 
 use std::collections::btree_map::{BTreeMap, Entry};
@@ -34,8 +34,14 @@ pub const SIDE: usize = VERTS * CELL_PX;
 pub const TILE: usize = 512;
 /// How many times as large the picture is drawn for the closest views.
 pub const FINE: usize = 3;
+/// How far past each edge of the picture the sea by the coasts is drawn, in its pixels: past that
+/// it is all open sea.
+pub const PAST: usize = draw::PAST * CELL_PX;
 /// The side of the whole picture shrunk.
 pub const OVERVIEW: usize = 2048;
+/// [`PAST`] in the shrunk picture's pixels, and that picture's side with it.
+pub const OVERVIEW_PAST: usize = (PAST * OVERVIEW).div_ceil(SIDE);
+pub const OVERVIEW_WIDE: usize = OVERVIEW + 2 * OVERVIEW_PAST;
 /// Landblocks to a side of the world.
 const BLOCKS: i32 = 255;
 /// A landcell's side, in metres.
@@ -45,7 +51,7 @@ const ORIGIN: (f64, f64) = (3060.0, 3063.0);
 /// The grid's spacing, in the picture's pixels: five units.
 const GRID_EVERY: f64 = 150.0;
 
-/// The sea's colour, for a map that is not drawn yet.
+/// The open sea's colour, for the sea drawn under the picture and past its edges.
 #[must_use]
 pub fn sea_colour() -> [u8; 3] {
     draw::open_sea()
@@ -315,6 +321,40 @@ impl MapGrid {
         all
     }
 
+    /// The road vertices to draw: those the data marks, but for a patch of road that never touches
+    /// land, left on the sea's floor.
+    fn roads_ashore(&self, water: &[bool]) -> Vec<bool> {
+        let mut road = self.road.clone();
+        let mut seen = vec![false; road.len()];
+        for start in 0..self.road.len() {
+            if !self.road[start] || seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            let mut patch = vec![start];
+            let mut next = 0;
+            while next < patch.len() {
+                let (x, y) = (patch[next] % VERTS, patch[next] / VERTS);
+                for ny in y.saturating_sub(1)..=(y + 1).min(LAST) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(LAST) {
+                        let n = ny * VERTS + nx;
+                        if self.road[n] && !seen[n] {
+                            seen[n] = true;
+                            patch.push(n);
+                        }
+                    }
+                }
+                next += 1;
+            }
+            if patch.iter().all(|&i| self.wet(water, i)) {
+                for i in patch {
+                    road[i] = false;
+                }
+            }
+        }
+        road
+    }
+
     fn finish_read(self) -> Result<Self, String> {
         if self.blocks == 0 {
             return Err("the cell file holds no landblock".to_owned());
@@ -416,15 +456,22 @@ impl MapGrid {
         dropped
     }
 
-    /// Each vertex's distance from the nearest land, in landcells: two chamfer passes.
+    /// The distance from the nearest land, in landcells, at each vertex and [`draw::PAST`] the
+    /// world's edges: two chamfer passes.
     fn shore_distance(&self, water: &[bool]) -> Vec<f32> {
-        let mut d: Vec<f32> = (0..VERTS * VERTS)
-            .map(|i| if self.wet(water, i) { f32::MAX } else { 0.0 })
-            .collect();
+        use draw::{PAST, WIDE};
+        let mut d = vec![f32::MAX; WIDE * WIDE];
+        for (y, row) in d.chunks_mut(WIDE).skip(PAST).take(VERTS).enumerate() {
+            for (x, d) in row[PAST..PAST + VERTS].iter_mut().enumerate() {
+                if !self.wet(water, y * VERTS + x) {
+                    *d = 0.0;
+                }
+            }
+        }
         let diagonal = std::f32::consts::SQRT_2;
-        let at = |x: usize, y: usize| y * VERTS + x;
-        for y in 0..VERTS {
-            for x in 0..VERTS {
+        let at = |x: usize, y: usize| y * WIDE + x;
+        for y in 0..WIDE {
+            for x in 0..WIDE {
                 let mut best = d[at(x, y)];
                 if x > 0 {
                     best = best.min(d[at(x - 1, y)] + 1.0);
@@ -434,22 +481,22 @@ impl MapGrid {
                     if x > 0 {
                         best = best.min(d[at(x - 1, y - 1)] + diagonal);
                     }
-                    if x < LAST {
+                    if x < WIDE - 1 {
                         best = best.min(d[at(x + 1, y - 1)] + diagonal);
                     }
                 }
                 d[at(x, y)] = best;
             }
         }
-        for y in (0..VERTS).rev() {
-            for x in (0..VERTS).rev() {
+        for y in (0..WIDE).rev() {
+            for x in (0..WIDE).rev() {
                 let mut best = d[at(x, y)];
-                if x < LAST {
+                if x < WIDE - 1 {
                     best = best.min(d[at(x + 1, y)] + 1.0);
                 }
-                if y < LAST {
+                if y < WIDE - 1 {
                     best = best.min(d[at(x, y + 1)] + 1.0);
-                    if x < LAST {
+                    if x < WIDE - 1 {
                         best = best.min(d[at(x + 1, y + 1)] + diagonal);
                     }
                     if x > 0 {
@@ -536,7 +583,7 @@ pub struct WorldMap {
 
 impl WorldMap {
     fn new(grid: MapGrid, water: Vec<bool>, distance: &[f32], light: &[f32]) -> Self {
-        let lines = lines::Lines::new(&grid.road, &grid.footprints(&water));
+        let lines = lines::Lines::new(&grid.roads_ashore(&water), &grid.footprints(&water));
         Self {
             land: draw::Land::new(&grid.names, water, grid.kind, distance, light, lines),
         }
@@ -565,23 +612,99 @@ impl WorldMap {
     }
 
     /// Tile `(col, row)` of the picture made `times` as large: its [`TILE`]-pixel square there,
-    /// short at the east and south.
+    /// which may lie past the picture's edges.
     #[must_use]
-    pub fn tile(&self, times: usize, (col, row): (usize, usize)) -> Pixels {
-        self.window_at(times, (col * TILE, row * TILE), (TILE, TILE))
+    pub fn tile(&self, times: usize, (col, row): (i32, i32)) -> Pixels {
+        let part = Part {
+            sheet: self.sheet(SIDE * times),
+            corner: [col, row].map(|n| i64::from(n) * signed(TILE)),
+            size: TILE,
+            opaque: false,
+        };
+        rows::window(&part, (0, 0), (TILE, TILE))
     }
 
-    /// The whole picture drawn [`OVERVIEW`] a side.
+    /// The map `across` meters across and `size` pixels a side about `(ns, ew)`, in the game's
+    /// units, with the sea drawn under it and past its edges.
+    #[must_use]
+    pub fn about(&self, (ns, ew): (f64, f64), across: f32, size: usize) -> Pixels {
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: a few hundred pixels.
+        let half = size as f64 / 2.0;
+        let step = f64::from(across / CELL_M) / (2.0 * half).max(1.0);
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: 2041.
+        let whole = VERTS as f64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // LINT-OK: held to a picture's sides.
+        let side = (whole / step).clamp(1.0, 1e6).round() as usize;
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: at most a million.
+        let step = whole / side as f64;
+        // Landcells from the picture's west and north edges.
+        let (west, north) = ((ew - at(0)) * 10.0 + 0.5, whole - 0.5 - (ns - at(0)) * 10.0);
+        #[allow(clippy::cast_possible_truncation)] // LINT-OK: within a few pictures.
+        let corner = [west, north].map(|v| (v / step - half).round() as i64);
+        let part = Part {
+            sheet: self.sheet(side),
+            corner,
+            size,
+            opaque: true,
+        };
+        rows::window(&part, (0, 0), (size, size))
+    }
+
+    /// The whole picture drawn [`OVERVIEW`] a side, with [`OVERVIEW_PAST`] more on each.
     #[must_use]
     pub fn overview(&self) -> Pixels {
-        rows::window(&self.sheet(OVERVIEW), (0, 0), (OVERVIEW, OVERVIEW))
+        rows::window(
+            &self.overview_part(),
+            (0, 0),
+            (OVERVIEW_WIDE, OVERVIEW_WIDE),
+        )
+    }
+
+    fn overview_part(&self) -> Part<'_> {
+        Part {
+            sheet: self.sheet(OVERVIEW),
+            corner: [-signed(OVERVIEW_PAST); 2],
+            size: OVERVIEW_WIDE,
+            opaque: false,
+        }
+    }
+}
+
+fn signed(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// A square of a sheet by its north-west pixel, which may lie past the sheet's edges.
+struct Part<'a> {
+    sheet: draw::Sheet<'a>,
+    corner: [i64; 2],
+    size: usize,
+    /// Whether the open sea is drawn, rather than left clear.
+    opaque: bool,
+}
+
+impl rows::Rows for Part<'_> {
+    fn size(&self) -> (usize, usize) {
+        (self.size, self.size)
+    }
+
+    fn draw_row(&self, row: usize, first: usize, out: &mut [u8]) {
+        let [x, y] = self.corner;
+        self.sheet
+            .draw_from(y + signed(row), x + signed(first), out);
+        if self.opaque {
+            for px in out.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+        }
     }
 }
 
 fn overview_pixels(bgra: Vec<u8>) -> Pixels {
     Pixels {
-        width: u32::try_from(OVERVIEW).unwrap_or(0),
-        height: u32::try_from(OVERVIEW).unwrap_or(0),
+        width: u32::try_from(OVERVIEW_WIDE).unwrap_or(0),
+        height: u32::try_from(OVERVIEW_WIDE).unwrap_or(0),
         bgra,
     }
 }
@@ -648,15 +771,15 @@ impl Steps {
                         overview: None,
                     }));
                 }
-                Stage::Overview(map, vec![0; OVERVIEW * OVERVIEW * 4], 0)
+                Stage::Overview(map, vec![0; OVERVIEW_WIDE * OVERVIEW_WIDE * 4], 0)
             }
-            Stage::Overview(map, mut bgra, row) if row < OVERVIEW => {
+            Stage::Overview(map, mut bgra, row) if row < OVERVIEW_WIDE => {
                 let band = 16;
-                let at = row * OVERVIEW * 4;
-                let end = ((row + band) * OVERVIEW * 4).min(bgra.len());
-                let sheet = map.sheet(OVERVIEW);
-                for (r, out) in bgra[at..end].chunks_mut(OVERVIEW * 4).enumerate() {
-                    rows::Rows::draw_row(&sheet, row + r, 0, out);
+                let at = row * OVERVIEW_WIDE * 4;
+                let end = ((row + band) * OVERVIEW_WIDE * 4).min(bgra.len());
+                let part = map.overview_part();
+                for (r, out) in bgra[at..end].chunks_mut(OVERVIEW_WIDE * 4).enumerate() {
+                    rows::Rows::draw_row(&part, row + r, 0, out);
                 }
                 Stage::Overview(map, bgra, row + band)
             }

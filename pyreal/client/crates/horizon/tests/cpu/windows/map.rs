@@ -9,9 +9,10 @@ use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::InputFrame;
 use pyreal_horizon::ui::panels::map::{
-    map_pixel, tile_key, PlaceKind, TownStyle, ADD_TO_JOURNAL, CREATE_ROUTE, FORGET_CORPSE,
-    MAP_SIZE, MARKERS, NAVIGATE, NAVIGATION, OVERVIEW_KEY, RESET_ZOOM, ROUTE_NEEDS_RYNTHSUITE,
-    SET_WAYPOINT, SHARE_LOCATION, TELEPORT_HERE, ZOOM_IN, ZOOM_OUT,
+    map_pixel, places_file, read_places, tile_key, PlaceKind, TownStyle, ADD_TO_JOURNAL,
+    CREATE_ROUTE, FORGET_CORPSE, HERE, LEAST_ZOOM, MAP_SIZE, MARKERS, NAVIGATE, NAVIGATION,
+    OVERVIEW_KEY, RESET_ZOOM, ROUTE_NEEDS_RYNTHSUITE, SET_WAYPOINT, SHARE_LOCATION, TELEPORT_HERE,
+    WHOLE, ZOOM_IN, ZOOM_OUT,
 };
 use pyreal_horizon::ui::panels::map_teleport::{outdoor_line, NO_GROUND, OPEN_SEA};
 use pyreal_horizon::ui::panels::WindowId;
@@ -56,7 +57,7 @@ fn built_in() -> Arc<Art> {
 }
 
 /// A world of one island about Holtburg, drawn once for every test.
-fn drawn() -> Built {
+pub(crate) fn drawn() -> Built {
     static DRAWN: OnceLock<(Arc<WorldMap>, Pixels)> = OnceLock::new();
     let (map, overview) = DRAWN.get_or_init(|| {
         let mut heights = [0.0; 256];
@@ -153,9 +154,11 @@ fn a_player_s_wheel_zooms_about_the_pointer_and_the_zoom_control_steps_and_slide
         "no further in"
     );
     drag(&mut h, control.x - 40.0);
-    assert_eq!(
-        h.ui.windows.map_view.zoom, 1.0,
-        "all the way out, the whole map"
+    let shown = h.ui.windows.map_view.shown();
+    let across = shown.w.min(shown.h);
+    assert!(
+        (across - WHOLE).abs() < 1.0,
+        "all the way out, the sea round the whole map: {across}"
     );
     // Each zoom button names what it does.
     for (name, at) in [(ZOOM_OUT, minus), (ZOOM_IN, plus)] {
@@ -174,7 +177,26 @@ fn a_player_s_wheel_zooms_about_the_pointer_and_the_zoom_control_steps_and_slide
     assert_eq!(title, RESET_ZOOM);
     assert!(lines[0].contains("whole map"), "{lines:?}");
     click(&mut h, &state, middle(lens));
-    assert_eq!(h.ui.windows.map_view.zoom, 1.0, "the whole map");
+    let first = (1.0, (MAP_SIZE / 2.0, MAP_SIZE / 2.0));
+    let view = |h: &Harness| (h.ui.windows.map_view.zoom, h.ui.windows.map_view.centre);
+    assert_eq!(view(&h), first, "the whole map");
+    // A right click anywhere on the zoom control does the same, from closer and from further out.
+    for (notches, x) in [(6.0, 0.5), (-6.0, 0.5), (6.0, 0.03), (6.0, 0.97)] {
+        wheel(&mut h, &state, (area.x + 40.0, area.y + 90.0), notches);
+        assert_ne!(view(&h), first);
+        h.move_to(control.x + control.w * x, y);
+        h.frame(&state);
+        h.input.pressed[1] = true;
+        h.frame(&state);
+        h.input.released[1] = true;
+        h.frame(&state);
+        assert_eq!(view(&h), first, "{notches} at {x}");
+        assert!(h.ui.windows.map_view.menu.is_none());
+    }
+    h.move_to(control.x + control.w * 0.5, y);
+    h.frame(&state);
+    let (_, lines) = h.ui.windows.tip().cloned().expect("its tooltip");
+    assert_eq!(lines, ["Right-click to reset the zoom."]);
 }
 
 /// The control named `name` over the map this frame.
@@ -203,6 +225,8 @@ fn a_drag_pans_a_zoomed_map_and_the_whole_picture_stays_put() {
         h.release();
         h.frame(&state);
     };
+    h.ui.windows.map_view.zoom = LEAST_ZOOM;
+    h.frame(&state);
     let whole = h.ui.windows.map_view.centre;
     drag(&mut h);
     assert_eq!(h.ui.windows.map_view.centre, whole, "nowhere to pan to");
@@ -310,7 +334,7 @@ fn the_map_is_the_sea_until_its_picture_is_drawn_and_then_the_whole() {
         .flatten()
         .and_then(|s| art.image(s.tex))
         .expect("its pixels");
-    assert_eq!((picture.width, picture.height), (2048, 2048));
+    assert_eq!((picture.width, picture.height), (2178, 2178));
 }
 
 #[test]
@@ -322,7 +346,7 @@ fn tiles_are_drawn_for_a_close_view_one_a_frame_and_let_go_when_the_map_closes()
     assert!(art.lookup(OVERVIEW_KEY).is_some(), "the whole, at the fit");
     let kept = |art: &Art| {
         let all = |times: u32| {
-            let side = 12 * times;
+            let side = 12 * i32::try_from(times).expect("1 or 3");
             (0..side).flat_map(move |c| (0..side).map(move |r| tile_key((times, c, r))))
         };
         all(1)
@@ -891,14 +915,7 @@ fn exploration_mode_sets_and_shows_no_waypoint_and_the_world_s_comes_back_after(
         "no waypoint from a double click"
     );
     // A link's arrow, clicked, offers no Create Waypoint.
-    let coords =
-        h.ui.windows
-            .map_view
-            .bar
-            .iter()
-            .find(|(n, _)| *n == "Coordinates");
-    let link = coords.expect("the camera's coordinates").1;
-    click(&mut h, &state, middle(link));
+    h.ui.windows.map_view.pin = Some(((42.1, 33.6), None));
     h.frame(&state);
     let arrow = h.ui.windows.map_view.pin_mark.expect("the link's arrow");
     click(&mut h, &state, middle(arrow));
@@ -929,8 +946,8 @@ fn exploration_mode_sets_and_shows_no_waypoint_and_the_world_s_comes_back_after(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Over the picture every control, the player's coordinates and the game's date and time stand
-/// inside the window and clear of each other, for a player and for an administrator with Places and
+/// Under the picture the controls, and nothing else, stand inside the window and clear of each
+/// other: the map has no date, time or coordinates of its own. This holds for a player and for an administrator with Places and
 /// Teleport, at the window's own size and at a larger interface scale.
 #[test]
 fn the_controls_under_the_map_never_overlap_for_a_player_or_an_administrator() {
@@ -972,16 +989,16 @@ fn the_controls_under_the_map_never_overlap_for_a_player_or_an_administrator() {
                     .expect("the map window");
             let bar = h.ui.windows.map_view.bar.clone();
             let names: Vec<&str> = bar.iter().map(|(n, _)| *n).collect();
-            let mut want = vec![RESET_ZOOM, "Zoom", "Coordinates", MARKERS, "Date", "Time"];
+            let mut want = vec![RESET_ZOOM, HERE, "Zoom", MARKERS];
             if admin {
                 want.push("Teleport");
             }
-            for w in &want {
-                assert!(
-                    names.contains(w),
-                    "{w} at {scale} (admin {admin}): {names:?}"
-                );
-            }
+            assert_eq!(names, want, "at {scale} (admin {admin})");
+            let picture = h.ui.windows.map_picture.expect("the map's picture");
+            assert!(
+                bar.iter().all(|(_, r)| r.y >= picture.bottom()),
+                "nothing over the picture: {bar:?}"
+            );
             for (i, (a, ra)) in bar.iter().enumerate() {
                 assert!(
                     ra.x >= window.x
@@ -1163,7 +1180,7 @@ fn a_drag_offers_nothing_and_a_press_elsewhere_closes_the_menu() {
 /// The player's own coordinates under the map are a link too, but its arrow offers no Create
 /// Waypoint: a waypoint where the player stands would be arrived at at once.
 #[test]
-fn the_player_s_own_coordinates_open_an_arrow_with_no_create_waypoint() {
+fn a_link_to_where_the_player_stands_opens_an_arrow_with_no_create_waypoint() {
     let state = GameState {
         coords: Some((40.4, 34.5)),
         here: Some((40.4, 34.5)),
@@ -1173,16 +1190,9 @@ fn the_player_s_own_coordinates_open_an_arrow_with_no_create_waypoint() {
     h.frame(&state);
     h.ui.windows.open(WindowId::Map, 0.0);
     h.frame(&state);
-    let coords =
-        h.ui.windows
-            .map_view
-            .bar
-            .iter()
-            .find(|(n, _)| *n == "Coordinates");
-    let link = coords.expect("the player's coordinates").1;
-    click(&mut h, &state, middle(link));
+    h.ui.windows.map_view.pin = Some(((40.4, 34.5), None));
     h.frame(&state);
-    assert!(h.ui.windows.map_view.pin.is_some(), "the arrow");
+    assert!(h.ui.windows.map_view.pin_mark.is_some(), "the arrow");
     assert!(h.ui.windows.map_view.offer.is_none());
     assert!(h.ui.windows.map_view.offer_button.is_none());
 }
@@ -2023,21 +2033,20 @@ fn the_map_fills_the_window_and_its_controls_keep_their_presses() {
             .map(|(_, r)| r)
             .expect("the window");
     assert!(area.w > window.w * 0.9, "{area:?} in {window:?}");
-    for name in [MARKERS, "Zoom"] {
+    for name in [MARKERS, "Zoom", HERE] {
         let r = bar_control(&h, name);
         assert!(
             r.y >= area.bottom() && r.bottom() <= window.bottom(),
             "{name} in the panel under the map"
         );
     }
-    let coords = bar_control(&h, "Coordinates");
-    assert!(
-        area.contains(coords.x, coords.y) && area.contains(coords.right(), coords.bottom()),
-        "the coordinates over the map"
-    );
+    let here = bar_control(&h, HERE);
     wheel(&mut h, &state, middle(area), 3.0);
+    // A press on Here brings the map to the player, and dragging on from it pans nothing.
+    click(&mut h, &state, middle(here));
+    h.frame(&state);
     let centre = h.ui.windows.map_view.centre;
-    let from = (coords.x + 4.0, coords.y + 4.0);
+    let from = (here.x + 4.0, here.y + 4.0);
     h.move_to(from.0, from.1);
     h.frame(&state);
     h.press();
@@ -2050,11 +2059,114 @@ fn the_map_fills_the_window_and_its_controls_keep_their_presses() {
         h.ui.windows.map_view.centre, centre,
         "a drag from a control pans nothing"
     );
-    assert!(right_click(&mut h, &state, middle(coords)).is_empty());
+    assert!(right_click(&mut h, &state, middle(here)).is_empty());
     assert!(
         h.ui.windows.map_view.menu.is_none(),
         "no menu from a control"
     );
+}
+
+/// Here brings a map panned away back to the player and close about them, leaves a closer zoom as
+/// it is, says what it does, and does nothing while the player has no place on the land.
+#[test]
+fn here_brings_the_map_to_the_player() {
+    let state = GameState {
+        coords: Some((42.1, 33.6)),
+        ..player()
+    };
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.frame(&state);
+    let here = bar_control(&h, HERE);
+    let at = map_pixel(42.1, 33.6);
+    for (zoom, want) in [(1.0, 2.5), (9.0, 9.0)] {
+        h.ui.windows.map_view.zoom = zoom;
+        h.ui.windows.map_view.centre = map_pixel(-60.0, -60.0);
+        h.frame(&state);
+        click(&mut h, &state, middle(here));
+        h.frame(&state);
+        let view = &h.ui.windows.map_view;
+        assert_eq!(view.zoom, want);
+        assert!((view.centre.0 - at.0).abs() < 1.0 && (view.centre.1 - at.1).abs() < 1.0);
+    }
+    let (title, lines) = h.ui.windows.tip().cloned().expect("its tooltip");
+    assert_eq!((title.as_str(), lines.len()), (HERE, 1));
+    let nowhere = player();
+    h.ui.windows.map_view.centre = map_pixel(-60.0, -60.0);
+    h.frame(&nowhere);
+    let was = h.ui.windows.map_view.centre;
+    click(&mut h, &nowhere, middle(here));
+    assert_eq!(h.ui.windows.map_view.centre, was);
+}
+
+/// At the window's own size, with the map as it opens, all the sea round it in view or its corners
+/// at any zoom, no town's or landmark's name runs past the map's edges in any era. A landmark's
+/// name too long for the room east of it stands left of it.
+#[test]
+fn no_town_s_or_landmark_s_name_is_cut_at_the_edge_of_the_whole_map() {
+    use pyreal_horizon::art::Family;
+    use pyreal_horizon::ui::paint::{Painter, TextStyle};
+    let art = built_in();
+    let (mut h, area) = opened(&art, &player());
+    let town = TextStyle::new(Family::Heading, 13.0, 0xFFFF_FFFF);
+    let small = TextStyle::new(Family::Body, 11.0, 0xFFFF_FFFF);
+    let pieces = pyreal_horizon::pieces::Pieces::built_in();
+    let (mut cut, mut turned) = (Vec::new(), 0);
+    let far = 2.0 * WHOLE;
+    for (zoom, corner) in [
+        (LEAST_ZOOM, (0.0, 0.0)),
+        (1.0, (MAP_SIZE / 2.0, MAP_SIZE / 2.0)),
+        (1.0, (far, far)),
+        (1.0, (-far, -far)),
+        (2.0, (far, far)),
+        (2.0, (-far, -far)),
+        (5.0, (far, far)),
+        (5.0, (far, -far)),
+    ] {
+        h.ui.windows.map_view.zoom = zoom;
+        h.ui.windows.map_view.centre = corner;
+        h.frame(&player());
+        let view = &h.ui.windows.map_view;
+        let shown = view.shown();
+        // The map's own edges, where the view stands at them.
+        let east = shown.right() > MAP_SIZE - 0.5;
+        let west = shown.x < 0.5;
+        let mut list = DrawList::default();
+        let p = Painter {
+            list: &mut list,
+            art: &art,
+            scale: 1.0,
+            screen: h.screen,
+            fade: 1.0,
+        };
+        for era in pyreal_primitives::EraId::ALL {
+            for place in read_places(pieces.get(places_file(era)).expect("built in")) {
+                let at = view.on_screen(area, map_pixel(place.ns, place.ew));
+                if !area.contains(at.0, at.1) {
+                    continue;
+                }
+                let (left, w) = match place.kind {
+                    PlaceKind::Town => {
+                        let w = p.measure(&town, &place.name);
+                        (view.town_name_x(area, at.0, w), w)
+                    }
+                    PlaceKind::Landmark => {
+                        let w = p.measure(&small, &place.name);
+                        let x = view.name_x(area, at.0, (5.0, w));
+                        turned += u32::from(x < at.0);
+                        (x, w)
+                    }
+                    _ => continue,
+                };
+                if (west && left < area.x) || (east && left + w > area.right()) {
+                    cut.push((zoom, era, place.name));
+                }
+            }
+        }
+    }
+    assert!(cut.is_empty(), "{cut:?}");
+    assert!(turned > 0, "the longest names stand left of their marks");
 }
 
 /// The game's coordinates run across the map as lines, at whole steps.
@@ -2241,7 +2353,6 @@ fn a_drag_over_the_controls_and_out_of_the_window_moves_the_map_by_the_pointer_s
     const ARWIC: (f64, f64) = (33.5, 56.8);
     let state = GameState {
         coords: Some((33.5, 56.8)),
-        game_time: Some(("Thistledown 30, 10 P.Y.".into(), "Dawnsong-and-Half".into())),
         ..player()
     };
     for scale in [1.0_f32, 1.25, 2.0] {
@@ -2258,19 +2369,19 @@ fn a_drag_over_the_controls_and_out_of_the_window_moves_the_map_by_the_pointer_s
             h.frame(&state);
             let zoom = h.ui.windows.map_view.zoom;
             let slider = bar_control(&h, "Zoom");
-            let coords = bar_control(&h, "Coordinates");
-            let date = bar_control(&h, "Date");
+            let here = bar_control(&h, HERE);
+            let markers = bar_control(&h, MARKERS);
             let x = slider.right() + 6.0 * scale;
-            // Down to the map's foot and into the panel, along it into the zoom control, over the
-            // coordinates and the date, out of the window, hidden, and back onto the map.
+            // Down to the map's foot and into the panel, along it into the zoom control, over Here
+            // and Markers, out of the window, hidden, and back onto the map.
             let stops = [
                 (x, area.y + area.h * 0.4),
                 (x, area.bottom() - 1.0),
                 (x, middle(slider).1),
                 middle(slider),
                 (slider.x + 4.0, middle(slider).1),
-                middle(coords),
-                middle(date),
+                middle(here),
+                middle(markers),
                 (x, h.screen.1 + 300.0),
                 (-1.0e6, -1.0e6),
                 (x, area.bottom() - 40.0 * scale),
@@ -2313,7 +2424,7 @@ fn a_drag_over_the_controls_and_out_of_the_window_moves_the_map_by_the_pointer_s
                     for (got, want, span) in
                         [(moved.0, want.0, shown.w), (moved.1, want.1, shown.h)]
                     {
-                        let free = span < MAP_SIZE
+                        let free = span < WHOLE
                             && view.centre.0 > shown.w / 2.0 + 0.5
                             && view.centre.0 < MAP_SIZE - shown.w / 2.0 - 0.5
                             && view.centre.1 > shown.h / 2.0 + 0.5

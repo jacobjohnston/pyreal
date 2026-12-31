@@ -77,6 +77,14 @@ pub fn open_sea() -> [u8; 3] {
     DEEP.map(byte)
 }
 
+/// How many landcells past each edge of the world the shore's distances are kept, so the shallows
+/// and the rings about a coast by the edge go on until they fade into the open sea.
+pub const PAST: usize = 64;
+#[allow(clippy::cast_precision_loss)] // LINT-OK: 64.
+const PAST_F: f32 = PAST as f32;
+/// Points to a side of the world and what is kept past its edges.
+pub const WIDE: usize = VERTS + 2 * PAST;
+
 /// Landcells to a full step of the kept shore distances.
 const SHORE_STEPS: f32 = 4.0;
 /// Past this many landcells from the shore the sea is drawn alike.
@@ -100,7 +108,7 @@ pub struct Land {
     /// Whether the sixteen vertices about a landcell are all of one kind, and all land or all
     /// water, a bit each.
     plain: Vec<u64>,
-    /// Distance from the shore by vertex, in quarters of a landcell.
+    /// Distance from the shore, in quarters of a landcell, by vertex and [`PAST`] the edges.
     shore: Vec<u8>,
     light: Vec<u8>,
     /// How far from the shore the water gets near each square of [`OPEN_CELLS`] landcells.
@@ -120,15 +128,16 @@ impl std::fmt::Debug for Land {
     }
 }
 
-/// Landcells to a side of the squares [`Land::open`] is kept by, and squares to a side of the world.
+/// Landcells to a side of the squares [`Land::open`] is kept by, and squares to a side of the world
+/// and what is kept past its edges.
 const OPEN_CELLS: f32 = 8.0;
-const OPEN_SIDE: usize = VERTS.div_ceil(8);
+const OPEN_SIDE: usize = WIDE.div_ceil(8);
 
 /// The most of `distance` within some thirty landcells, by square.
 fn open(distance: &[f32]) -> Vec<f32> {
     let mut most = vec![0.0f32; OPEN_SIDE * OPEN_SIDE];
     for (i, d) in distance.iter().enumerate() {
-        let square = &mut most[i / VERTS / 8 * OPEN_SIDE + i % VERTS / 8];
+        let square = &mut most[i / WIDE / 8 * OPEN_SIDE + i % WIDE / 8];
         *square = square.max(*d);
     }
     for _ in 0..3 {
@@ -153,7 +162,7 @@ fn wetness(kind: &[u8], water: &[bool]) -> Vec<u8> {
         .iter()
         .map(|k| u8::from(water.get(usize::from(*k)).copied().unwrap_or(true)) * 255)
         .collect();
-    let mut out = blurred(&raw);
+    let mut out = blurred(&raw, VERTS);
     for (out, raw) in out.iter_mut().zip(&raw) {
         *out = if *raw > 0 {
             (*out).max(215)
@@ -164,19 +173,20 @@ fn wetness(kind: &[u8], water: &[bool]) -> Vec<u8> {
     out
 }
 
-/// `of`, by vertex, each blurred with the eight about it.
-fn blurred(of: &[u8]) -> Vec<u8> {
+/// `of`, `side` to a side, each blurred with the eight about it.
+fn blurred(of: &[u8], side: usize) -> Vec<u8> {
+    let last = side - 1;
     let mut out = vec![0u8; of.len()];
-    in_bands(&mut out, VERTS, 64, &|first, band| {
-        for (r, out) in band.chunks_mut(VERTS).enumerate() {
+    in_bands(&mut out, side, 64, &|first, band| {
+        for (r, out) in band.chunks_mut(side).enumerate() {
             let y = first + r;
-            let row = |y: usize| &of[y * VERTS..][..VERTS];
-            let (south, here, north) = (row(y.saturating_sub(1)), row(y), row((y + 1).min(LAST)));
+            let row = |y: usize| &of[y * side..][..side];
+            let (south, here, north) = (row(y.saturating_sub(1)), row(y), row((y + 1).min(last)));
             let column =
                 |x: usize| u16::from(south[x]) + 2 * u16::from(here[x]) + u16::from(north[x]);
             let (mut west, mut at) = (column(0), column(0));
             for (x, out) in out.iter_mut().enumerate() {
-                let east = column((x + 1).min(LAST));
+                let east = column((x + 1).min(last));
                 // LINT-OK: a mean of bytes.
                 #[allow(clippy::cast_possible_truncation)]
                 let mean = ((west + 2 * at + east + 8) / 16) as u8;
@@ -191,7 +201,7 @@ fn blurred(of: &[u8]) -> Vec<u8> {
 /// The shore distances as they are kept, their corners rounded.
 fn smooth_shore(distance: &[f32]) -> Vec<u8> {
     let kept: Vec<u8> = distance.iter().map(|d| kept(*d, SHORE_STEPS)).collect();
-    (0..3).fold(kept, |of, _| blurred(&of))
+    (0..3).fold(kept, |of, _| blurred(&of, WIDE))
 }
 
 /// Whether the sixteen vertices about each landcell are of one kind and all land or all water.
@@ -235,7 +245,7 @@ fn kept(v: f32, steps: f32) -> u8 {
 
 impl Land {
     /// The land whose vertices have the terrains `kind`, of `names`, `water` saying which are
-    /// water; the shore `distance` away and lit by `light`.
+    /// water; the shore `distance` away, [`WIDE`] to a side, and lit by `light`.
     #[must_use]
     pub fn new(
         names: &[String],
@@ -356,7 +366,7 @@ impl Land {
         if step < 0.5 {
             around.each(|i, w| light += w * f32::from(self.light[i]));
         } else {
-            light = between(&self.light, u, v);
+            light = between(&self.light, VERTS, whole(u, LAST - 1), whole(v, LAST - 1));
         }
         light /= LIGHT_STEPS;
         // Broad patches at every size, and a grain where there is room for one.
@@ -382,10 +392,11 @@ impl Land {
     }
 
     fn sea_color(&self, (u, v): (f32, f32), step: f32) -> [f32; 3] {
-        let mut far = between(&self.shore, u, v) / SHORE_STEPS;
+        let (x, y) = (past(u), past(v));
+        let mut far = between(&self.shore, WIDE, x, y) / SHORE_STEPS;
         if step < 0.5 && far < FAR_FROM_SHORE - 1.0 {
             far = 0.0;
-            Around::at(u, v).each(|i, w| far += w * f32::from(self.shore[i]));
+            Around::of(WIDE, x, y).each(|i, w| far += w * f32::from(self.shore[i]));
             far /= SHORE_STEPS;
         }
         if far >= FAR_FROM_SHORE - 1.0 {
@@ -409,8 +420,8 @@ impl Land {
 
     /// How open the water about `(u, v)` is, from 0 for a river or a lake to 1 for the sea.
     fn open(&self, u: f32, v: f32) -> f32 {
-        let (x, fx) = whole(u / OPEN_CELLS - 0.5, OPEN_SIDE - 2);
-        let (y, fy) = whole(v / OPEN_CELLS - 0.5, OPEN_SIDE - 2);
+        let square = |v: f32| whole((v + PAST_F) / OPEN_CELLS - 0.5, OPEN_SIDE - 2);
+        let ((x, fx), (y, fy)) = (square(u), square(v));
         let i = y * OPEN_SIDE + x;
         let row = |i: usize| self.open[i] * (1.0 - fx) + self.open[i + 1] * fx;
         smoothstep(26.0, 34.0, row(i) * (1.0 - fy) + row(i + OPEN_SIDE) * fy)
@@ -489,13 +500,29 @@ impl Land {
     }
 }
 
-/// `of`, by vertex, at `(u, v)` between the four vertices about it.
-fn between(of: &[u8], u: f32, v: f32) -> f32 {
-    let (x, fx) = whole(u, LAST - 1);
-    let (y, fy) = whole(v, LAST - 1);
-    let i = y * VERTS + x;
+/// `of`, `side` to a side, between the four about the place `x` across and `y` up, each a whole
+/// number and the rest.
+fn between(of: &[u8], side: usize, (x, fx): (usize, f32), (y, fy): (usize, f32)) -> f32 {
+    let i = y * side + x;
     let row = |i: usize| f32::from(of[i]) * (1.0 - fx) + f32::from(of[i + 1]) * fx;
-    row(i) * (1.0 - fy) + row(i + VERTS) * fy
+    row(i) * (1.0 - fy) + row(i + side) * fy
+}
+
+/// Whether `(u, v)` lies past the world's edges, where there is only sea.
+fn outside(u: f32, v: f32) -> bool {
+    #[allow(clippy::cast_precision_loss)] // LINT-OK: 2041.
+    let world = -0.5..=VERTS as f32 - 0.5;
+    !world.contains(&u) || !world.contains(&v)
+}
+
+/// `v` as a whole number and the rest, counted from [`PAST`] before the world's edge.
+fn past(v: f32) -> (usize, f32) {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // LINT-OK: held to what is kept.
+    let n = ((v.max(-PAST_F) + PAST_F) as usize).min(WIDE - 2);
+    #[allow(clippy::cast_precision_loss)] // LINT-OK: within the grid.
+    let rest = (v - (n as f32 - PAST_F)).clamp(0.0, 1.0);
+    (n, rest)
 }
 
 /// `v` as a whole number up to `most` and the rest.
@@ -520,13 +547,16 @@ struct Around {
 
 impl Around {
     fn at(u: f32, v: f32) -> Self {
-        let (x, fx) = whole(u, LAST - 1);
-        let (y, fy) = whole(v, LAST - 1);
-        let four = |n: usize| [n.saturating_sub(1), n, n + 1, (n + 2).min(LAST)];
+        Self::of(VERTS, whole(u, LAST - 1), whole(v, LAST - 1))
+    }
+
+    /// Those of a grid `side` to a side, about the place `x` across and `y` up.
+    fn of(side: usize, (x, fx): (usize, f32), (y, fy): (usize, f32)) -> Self {
+        let four = |n: usize| [n.saturating_sub(1), n, n + 1, (n + 2).min(side - 1)];
         Self {
-            corner: y * VERTS + x,
+            corner: y * side + x,
             columns: four(x),
-            rows: four(y).map(|y| y * VERTS),
+            rows: four(y).map(|y| y * side),
             across: curve(fx),
             up: curve(fy),
         }
@@ -616,14 +646,9 @@ impl Sheet<'_> {
     fn step(self) -> f32 {
         VERTS as f32 / self.side as f32
     }
-}
 
-impl Rows for Sheet<'_> {
-    fn size(&self) -> (usize, usize) {
-        (self.side, self.side)
-    }
-
-    fn draw_row(&self, j: usize, i0: usize, out: &mut [u8]) {
+    /// Row `j` from pixel `i0` on into `out`, either of them past the sheet's edges or on it.
+    pub fn draw_from(&self, j: i64, i0: i64, out: &mut [u8]) {
         let step = self.step();
         #[allow(clippy::cast_precision_loss)] // LINT-OK: a pixel within the picture.
         let v = VERTS as f32 - (j as f32 + 0.5) * step - 0.5;
@@ -646,12 +671,16 @@ impl Rows for Sheet<'_> {
             (1.0 - off.min(GRID_CELLS - off) / step).clamp(0.0, 1.0)
         };
         let across = line(v, zero_north());
-        for (n, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        for (i, px) in (i0..).zip(out.as_chunks_mut::<4>().0) {
             #[allow(clippy::cast_precision_loss)] // LINT-OK: as above.
-            let u = ((i0 + n) as f32 + 0.5) * step - 0.5;
-            let mut rgb = self.land.color((u, v), step);
-            let cell = (whole(u, LAST).0, whole(v, LAST).0);
-            rgb = self.land.over(rgb, cell, (u, v), step);
+            let u = (i as f32 + 0.5) * step - 0.5;
+            let mut rgb = if outside(u, v) {
+                self.land.sea_color((u, v), step)
+            } else {
+                let rgb = self.land.color((u, v), step);
+                let cell = (whole(u, LAST).0, whole(v, LAST).0);
+                self.land.over(rgb, cell, (u, v), step)
+            };
             // The open sea is clear, for whoever shows the picture to draw one sea under all of it.
             let clear = rgb.map(byte) == open_sea();
             let on = across.max(line(u, zero_east()));
@@ -661,6 +690,17 @@ impl Rows for Sheet<'_> {
             let alpha = if clear { 0 } else { 255 };
             *px = [byte(rgb[2]), byte(rgb[1]), byte(rgb[0]), alpha];
         }
+    }
+}
+
+impl Rows for Sheet<'_> {
+    fn size(&self) -> (usize, usize) {
+        (self.side, self.side)
+    }
+
+    fn draw_row(&self, j: usize, i0: usize, out: &mut [u8]) {
+        let signed = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        self.draw_from(signed(j), signed(i0), out);
     }
 }
 
