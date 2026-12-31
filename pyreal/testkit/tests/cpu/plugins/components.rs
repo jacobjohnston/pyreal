@@ -180,6 +180,67 @@ fn a_server_that_says_nothing_of_components_needs_them() {
     assert!(casts(&run, 2087) > 0, "not needed");
 }
 
+/// Rebuff pressed with no component in the pack: the chat names what is missing, with every Chat
+/// Messages switch off.
+#[test]
+fn a_force_rebuff_without_components_names_them_in_the_chat() {
+    let mut run = a_caster(None);
+    buff_for(&mut run, 5.0);
+    let before = run.printed().len();
+    run.host()
+        .set_automation_option(BotFeature::SelfBuff, "rebuff", "force");
+    run.advance(5.0);
+    let lines = run.printed()[before..].to_vec();
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("Starting a force rebuff."),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("You have run out of Lead Scarabs.")),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("The force rebuff is finished."),
+        "{lines:?}"
+    );
+}
+
+/// RynthAi's Out of components window: up with the first buff skipped, closed by OK, and gone with
+/// Show No Components Warning off.
+#[test]
+fn a_buff_skipped_for_components_puts_up_the_warning_until_ok() {
+    let up = |run: &mut PluginRun| run.host().automation().expect("engine").cast_warning_view();
+    let mut run = a_caster(None);
+    buff_for(&mut run, 5.0);
+    let (spell, instead) = up(&mut run).expect("a warning");
+    assert!(!spell.is_empty());
+    assert_eq!(instead, "Auto-Buff skips it until you carry more.");
+    run.host().close_cast_warning();
+    run.advance(5.0);
+    assert_eq!(up(&mut run), None);
+
+    let mut run = a_caster(None);
+    run.host()
+        .set_automation_knob("chat.components_warning", "no");
+    buff_for(&mut run, 5.0);
+    assert_eq!(up(&mut run), None);
+    // Turned on later, it tells of nothing old.
+    run.host()
+        .set_automation_knob("chat.components_warning", "yes");
+    run.advance(5.0);
+    assert_eq!(up(&mut run), None);
+
+    let mut run = a_caster(None);
+    buff_for(&mut run, 5.0);
+    assert!(up(&mut run).is_some());
+    run.advance(31.0);
+    assert_eq!(up(&mut run), None, "it closes by itself");
+}
+
 /// Auto-Combat throws the bolt it carries the components of, with no try at the one it lacks.
 #[test]
 fn auto_combat_tries_no_bolt_whose_components_are_not_carried() {

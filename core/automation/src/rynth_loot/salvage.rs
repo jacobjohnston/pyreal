@@ -487,6 +487,11 @@ impl Salvager {
                 || now.saturating_sub(self.last_queued) >= GATHER)
     }
 
+    /// Whether an item is on its way, queued or being salvaged.
+    pub(crate) fn at_work(&self) -> bool {
+        self.checking.is_some() || !self.queue.is_empty() || self.tracked.values().any(|t| !t.seen)
+    }
+
     /// Part-full bags of one group to combine, when it is time to look: after salvaging, and
     /// every half minute.
     pub(crate) fn bags(&self, inv: &Inventory, now: Duration) -> Option<Vec<u32>> {

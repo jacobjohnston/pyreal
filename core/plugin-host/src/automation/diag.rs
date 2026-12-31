@@ -7,13 +7,26 @@ use pyreal_plugin_api::{LogCat, TraceLevel, TraceLevels};
 /// The character file's table.
 pub const SECTION: &str = "diagnostics";
 
-/// The Diagnostics settings, all off until the player says otherwise.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The Diagnostics settings, all off until the player says otherwise but the components warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiagSettings {
     /// Traced lines go to the chat too.
     pub debug_to_chat: bool,
     pub trace: TraceLevels,
     pub chat: ChatMessages,
+    /// Show No Components Warning: the Out of components window.
+    pub components_warning: bool,
+}
+
+impl Default for DiagSettings {
+    fn default() -> Self {
+        Self {
+            debug_to_chat: false,
+            trace: TraceLevels::default(),
+            chat: ChatMessages::default(),
+            components_warning: true,
+        }
+    }
 }
 
 /// RynthAi's General > Chat Messages: which routine lines show in the chat. All off in Pyreal,
@@ -39,9 +52,13 @@ impl ChatMessages {
             R::LootDetail => self.loot_details,
             R::Casting => self.casting,
             R::Progress => self.progress,
+            R::Always => true,
         }
     }
 }
+
+/// The table's key of Show No Components Warning, written while it is off.
+const WARNING_KEY: &str = "show_components_warning";
 
 /// The table's keys of the five switches.
 const CHAT_KEYS: [&str; 5] = [
@@ -71,6 +88,10 @@ impl DiagSettings {
                     progress: on(CHAT_KEYS[4]),
                 }
             },
+            components_warning: t
+                .get(WARNING_KEY)
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(true),
         }
     }
 
@@ -82,6 +103,9 @@ impl DiagSettings {
         }
         if self.trace.any() {
             t.insert("trace".into(), self.trace.to_words().into());
+        }
+        if !self.components_warning {
+            t.insert(WARNING_KEY.into(), false.into());
         }
         let c = self.chat;
         for (k, on) in CHAT_KEYS.iter().zip([
@@ -126,6 +150,7 @@ mod tests {
                 casting: true,
                 ..super::ChatMessages::default()
             },
+            components_warning: false,
         };
         assert_eq!(DiagSettings::from_table(&s.to_table()), s);
         assert!(DiagSettings::default().to_table().is_empty());

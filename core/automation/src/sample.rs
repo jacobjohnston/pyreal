@@ -370,6 +370,7 @@ pub fn caster(cat: Catalogue, skill: u32) -> Character {
         busy: false,
         animating: false,
         items_ready: true,
+        reads_tell_casts: true,
         ..Character::default()
     }
 }

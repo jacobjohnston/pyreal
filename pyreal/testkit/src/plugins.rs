@@ -2091,6 +2091,8 @@ pub struct PluginRun {
     /// Whether a cast that ends well takes effect: a self buff's enchantment shows on the
     /// character, an item buff's on the item's appraisal.
     casts_land: bool,
+    /// Whether the scripted server answers as GDLE does ([`PluginRun::answers_as_gdle`]).
+    as_gdle: bool,
     /// How many of the next casts the scripted server never finishes.
     sticking_casts: u32,
     /// It is stuck on one: a cast is answered "too busy" until a jump or a change of stance.
@@ -2716,6 +2718,7 @@ impl PluginRun {
             swing_seconds: SCRIPTED_SWING,
             cast_failures: VecDeque::new(),
             casts_land: false,
+            as_gdle: false,
             sticking_casts: 0,
             stuck_on_cast: false,
             jumps_break_casts: true,
@@ -3257,6 +3260,13 @@ impl PluginRun {
     /// appraised spells (its id with the high bit set, as the server lists an enchantment).
     pub fn casts_land(&mut self, land: bool) {
         self.casts_land = land;
+    }
+
+    /// The scripted server answers as GDLE does from now on: a cast it refuses ends with the reason
+    /// and then a use acknowledgement of 0, and an item buff that lands is said in chat and left
+    /// out of the item's appraisal.
+    pub fn answers_as_gdle(&mut self) {
+        self.as_gdle = true;
     }
 
     /// A place of the world the client has learned, as it learns them: a lifestone, a portal, a
@@ -5256,6 +5266,18 @@ impl PluginRun {
                 _ => None,
             })
             .collect();
+        if self.as_gdle {
+            // The frame's clock, and the interface asking again about the items that changed.
+            let w = &mut self.objects.world;
+            w.appraisal.kept.wall =
+                1_796_040_000 + std::time::Duration::from_secs_f64(self.now).as_secs();
+            let changed = w.items_to_ask_again();
+            self.player_requests.extend(
+                changed
+                    .into_iter()
+                    .map(pyreal_client_contract::UiRequest::Appraise),
+            );
+        }
         // As the client's frame does: the plugins' requests, then what the player asked for in
         // the UI step, carried out together.
         let player = std::mem::take(&mut self.player_requests);
@@ -5527,14 +5549,27 @@ impl PluginRun {
                                 ));
                                 failed = true;
                             } else if let Some(code) = self.cast_failures.pop_front() {
+                                if self.as_gdle {
+                                    answers.push((
+                                        SCRIPTED_LATENCY,
+                                        ui_event(
+                                            &pyreal_protocol::comms::CommunicationWeenieError {
+                                                error_type: code,
+                                            },
+                                        ),
+                                    ));
+                                }
                                 answers.push((
                                     SCRIPTED_LATENCY,
                                     ui_event(&pyreal_protocol::objects::ItemUseDone {
-                                        failure_type: code,
+                                        failure_type: if self.as_gdle { 0 } else { code },
                                     }),
                                 ));
                                 failed = true;
-                            } else if self.casts_land && target == s.player {
+                            } else if self.casts_land
+                                && target == s.player
+                                && !self.armor_spells.contains(&spell)
+                            {
                                 let category = self
                                     .hud
                                     .spell_table
@@ -5560,7 +5595,28 @@ impl PluginRun {
                                     )),
                                 ));
                             } else if self.casts_land {
-                                on_items.push((target, spell));
+                                // An armor spell cast on oneself lands on each piece worn.
+                                let armor = pyreal_rules::weenie::item_type::ARMOR;
+                                let landed = s.objects.iter().filter(|o| {
+                                    o.id == target
+                                        || target == s.player && o.worn && o.obj_type & armor != 0
+                                });
+                                for o in landed {
+                                    if self.as_gdle {
+                                        let cast = spell_row.as_ref().map_or("", |b| &b.name);
+                                        answers.push((
+                                            SCRIPTED_LATENCY,
+                                            ui_event(
+                                                &pyreal_protocol::comms::CommunicationTextboxString {
+                                                    text: format!("You cast {cast} on {}", o.name),
+                                                    text_type:
+                                                        pyreal_client_model::chat::text_type::MAGIC,
+                                                },
+                                            ),
+                                        ));
+                                    }
+                                    on_items.push((o.id, spell));
+                                }
                             }
                             SCRIPTED_LATENCY
                         }
@@ -5697,7 +5753,7 @@ impl PluginRun {
                 self.deal(d);
             }
             if let Some(s) = &mut self.scripted {
-                for (item, spell) in on_items {
+                for (item, spell) in on_items.into_iter().filter(|_| !self.as_gdle) {
                     if let Some(o) = s.objects.iter_mut().find(|o| o.id == item) {
                         o.spells.push(spell | 0x8000_0000);
                     }

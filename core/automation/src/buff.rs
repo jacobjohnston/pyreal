@@ -214,6 +214,13 @@ impl Default for BuffSettings {
     }
 }
 
+/// What the Out of components window says is done about a buff.
+const LOWER: &str = "Auto-Buff casts a lower level of it instead.";
+const LEFT_OUT: &str = "Auto-Buff skips it until you carry more.";
+
+/// How the line for a component none is left of begins.
+const RAN_OUT: &str = "You have run out of";
+
 /// Why no buff is cast with nothing to cast from.
 const NO_CASTER: &str =
     "Auto-Buff needs a wand, staff or orb to cast, and none is held or in the pack.";
@@ -1432,10 +1439,12 @@ fn item_standing(
             by: None,
         };
     }
-    // This engine's own cast, unless an appraisal since shows it gone or weaker.
+    // This engine's own cast, unless an appraisal since shows it gone or weaker, on a server
+    // whose appraisals tell the spells cast on an item.
     let read_at = read.map(|r| now.saturating_sub(r.ago));
     let own = cast.filter(|ic| {
-        !(read_at.is_some_and(|t| t > ic.at + Duration::from_secs(5))
+        !(c.reads_tell_casts
+            && read_at.is_some_and(|t| t > ic.at + Duration::from_secs(5))
             && seen.is_none_or(|d| d < ic.difficulty))
     });
     let fresh = read.filter(|r| r.ago < ITEM_READ_EVERY);
@@ -1877,6 +1886,8 @@ pub struct AutoBuff {
     notes: Vec<String>,
     /// The Chat Messages lines since the controller last asked.
     routine: Vec<(crate::activity::Routine, String)>,
+    /// The spells passed over for a component, for the Out of components window.
+    short_spells: components::PassedSpells,
     /// What was last said of each skip and shortage, so each is said once.
     said: BTreeSet<String>,
     report: Report,
@@ -2024,6 +2035,7 @@ impl AutoBuff {
             reads_from: None,
             notes: Vec::new(),
             routine: Vec::new(),
+            short_spells: components::PassedSpells::default(),
             said: BTreeSet::new(),
             report: Report::default(),
             last_look: None,
@@ -2272,6 +2284,32 @@ impl AutoBuff {
         }
     }
 
+    /// Say `line` in the log and in the chat, as RynthAi does.
+    fn tell(&mut self, line: String) {
+        self.routine
+            .push((crate::activity::Routine::Always, line.clone()));
+        self.notes.push(line);
+    }
+
+    /// The best spell of `family` was passed over for a component, if it was.
+    fn note_short(
+        &mut self,
+        c: &Character,
+        family: FamilyKey,
+        instead: &'static str,
+        now: Duration,
+    ) {
+        let Ok(all) = castable(c, family, &self.settings) else {
+            return;
+        };
+        if let Some(sp) = all.first() {
+            if components::lacking(c, sp.id).is_some() {
+                self.short_spells
+                    .note(Some(c), (sp.id, &sp.name), instead, now);
+            }
+        }
+    }
+
     fn skip(&mut self, key: (FamilyKey, Option<u32>), until: Duration, why: Skip) {
         self.note_once(why.sentence());
         self.skipped.insert(key, (until, why));
@@ -2349,7 +2387,7 @@ impl AutoBuff {
         let mut entries = plan(c, &self.settings, now, idle, &self.items);
         self.watch_dispels(c, &entries, now);
         self.take_along(c, now, idle, &mut entries);
-        self.take_all(&mut entries);
+        let all_cast = self.take_all(&mut entries);
         let (_, missing) = wanted(c, &self.settings);
         let mut notes: Vec<String> = missing
             .iter()
@@ -2397,6 +2435,9 @@ impl AutoBuff {
                 },
                 Standing::Covered { why, .. } => notes.push(why.clone()),
                 Standing::Skipped(skip) => {
+                    if matches!(skip, Skip::NoComponent { .. }) {
+                        self.note_short(c, e.wanted.family, LEFT_OUT, now);
+                    }
                     notes.push(skip.sentence());
                     let line = skip.sentence();
                     self.note_once(line);
@@ -2440,10 +2481,16 @@ impl AutoBuff {
         }
         for name in ran_out(c, &entries) {
             let line = format!(
-                "You have run out of {name}. Buffs that need this component wait until you carry more."
+                "{RAN_OUT} {name}. Buffs that need this component wait until you carry more."
             );
             notes.push(line.clone());
-            self.note_once(line);
+            if self.said.insert(line.clone()) {
+                self.tell(line);
+            }
+        }
+        // After what is missing, so a rebuff that cast nothing has said why.
+        if all_cast {
+            self.tell("The force rebuff is finished.".to_owned());
         }
         if let Some((_, why)) = &self.hold_casting {
             notes.push(why.clone());
@@ -2675,9 +2722,10 @@ impl AutoBuff {
 
     /// A force rebuff: every buff the character can cast is due until it has been cast once
     /// more, however long it has left. What is covered by something stronger stays covered.
-    fn take_all(&mut self, entries: &mut [Entry]) {
+    /// Whether that ended it: none is left to cast.
+    fn take_all(&mut self, entries: &mut [Entry]) -> bool {
         let Some(cast) = &self.forced else {
-            return;
+            return false;
         };
         let mut left = false;
         for e in entries {
@@ -2690,8 +2738,8 @@ impl AutoBuff {
         }
         if !left {
             self.forced = None;
-            self.notes.push("The force rebuff is finished.".to_owned());
         }
+        !left
     }
 
     /// Cast every buff again now, or with `false` leave off doing that.
@@ -2703,9 +2751,11 @@ impl AutoBuff {
             self.tries.clear();
             self.item_refusals.clear();
             self.hold_casting = None;
-            self.notes.push("Starting a force rebuff.".to_owned());
-        } else if self.forced.take().is_some() {
-            self.notes.push("The force rebuff is cancelled.".to_owned());
+            self.said.retain(|l| !l.starts_with(RAN_OUT));
+            self.tell("Starting a force rebuff.".to_owned());
+        } else {
+            self.forced = None;
+            self.tell("The force rebuff is canceled.".to_owned());
         }
         self.job = None;
         self.last_look = None;
@@ -3773,6 +3823,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 let target = item.or_else(|| (!armor.is_empty() || shared).then_some(c.id));
                 self.last_cast = Some(now);
                 self.landed = false;
+                self.note_short(&c, family, LOWER, now);
                 self.routine.push((
                     crate::activity::Routine::Casting,
                     format!("Casting: {name}"),
@@ -3923,6 +3974,13 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                     .spells
                     .values()
                     .any(|s| s.family == family && s.level < level && c.book.knows(s.id));
+                if code == Some(0x0400) {
+                    if let Some(sp) = c.book.catalogue.spells.get(&spell) {
+                        let instead = if lower { LOWER } else { LEFT_OUT };
+                        self.short_spells
+                            .note(Some(&c), (spell, &sp.name), instead, now);
+                    }
+                }
                 if code == Some(0x0400) && lower {
                     self.no_components.insert(spell, now + LEVEL_REST);
                     return After::More;
@@ -4268,6 +4326,10 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
 
     fn take_details(&mut self) -> Vec<String> {
         std::mem::take(&mut self.details)
+    }
+
+    fn take_passed(&mut self) -> Vec<components::PassedOver> {
+        self.short_spells.take()
     }
 
     fn take_routine(&mut self) -> Vec<(crate::activity::Routine, String)> {

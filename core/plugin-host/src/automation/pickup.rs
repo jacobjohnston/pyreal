@@ -124,6 +124,7 @@ impl Native {
     fn may_pick_up(&self) -> bool {
         if !self.rynth_loot_choice().pickup_chests
             || self.engine.is_on(BotFeature::Loot)
+            || self.chest_seen().running
             || !self.engine.is_allowed()
             || matches!(self.engine.phase(), Phase::Paused { .. })
         {

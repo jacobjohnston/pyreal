@@ -427,6 +427,83 @@ fn an_item_buff_goes_on_the_worn_armour_through_the_clients_targeted_cast() {
         .contains(&"Auto-Buff: casting Impenetrability I on Chainmail Coat.".to_owned()));
 }
 
+/// A run on a server that answers as GDLE does, its character in two pieces of armor and knowing
+/// two armor spells that land on all of it.
+fn on_gdle() -> PluginRun {
+    let mut run =
+        PluginRun::new().with_armor_spells(&[(51, "Impenetrability I"), (1481, "Acid Bane I")]);
+    run.casts_land(true);
+    run.answers_as_gdle();
+    let piece = |id: u32, name: &str, at: u32| ScriptedObject {
+        id,
+        name: name.into(),
+        obj_type: item_type::ARMOR,
+        bitfield: pyreal_rules::weenie::bitfield::ATTACKABLE,
+        container: Some(SCRIPTED_PLAYER),
+        locations: Some(at),
+        worn: true,
+        value: 100,
+        ..ScriptedObject::default()
+    };
+    run.scripted_world(
+        "Alba",
+        vec![
+            wand(),
+            piece(0x5000_0103, "Chainmail Coat", 0x0000_0200),
+            piece(0x5000_0104, "Chainmail Leggings", 0x0000_2000),
+        ],
+    );
+    run.set_skill("Creature Enchantment", 400);
+    run.set_skill("Item Enchantment", 400);
+    run
+}
+
+fn armor_casts(run: &PluginRun) -> Vec<String> {
+    let me = format!("{SCRIPTED_PLAYER:#x}");
+    casts(run)
+        .into_iter()
+        .filter(|c| *c == format!("cast 51 {me}") || *c == format!("cast 1481 {me}"))
+        .collect()
+}
+
+#[test]
+fn banes_are_cast_once_on_a_server_whose_appraisals_leave_out_what_is_cast_on_an_item() {
+    let mut run = on_gdle();
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(120.0);
+    assert!(
+        run.sent().iter().any(|s| s == "appraise 0x50000103"),
+        "the coat is read again after the cast"
+    );
+    let me = format!("{SCRIPTED_PLAYER:#x}");
+    assert_eq!(
+        armor_casts(&run),
+        [format!("cast 51 {me}"), format!("cast 1481 {me}")]
+    );
+}
+
+#[test]
+fn a_bane_refused_with_an_acknowledgement_of_0_is_cast_again() {
+    let mut run = on_gdle();
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    while armor_casts(&run).is_empty() {
+        run.advance(0.05);
+    }
+    // The first bane landed; the next is refused as too busy.
+    run.advance(0.05);
+    run.fail_casts([0x001D]);
+    run.advance(60.0);
+    let me = format!("{SCRIPTED_PLAYER:#x}");
+    let sent = armor_casts(&run);
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(
+        sent[1..],
+        [format!("cast 1481 {me}"), format!("cast 1481 {me}")]
+    );
+}
+
 /// Low-Power Mode follows the running engine as the shell does each frame: with RynthSuite's
 /// Low-Power Background Mode on and the window in the background it is on with nothing running, at
 /// once a second, and at a buff bot's rate once Auto-Buff runs; it goes off when the player leaves

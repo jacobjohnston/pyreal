@@ -358,9 +358,8 @@ Keep for later
 
 VTank and RynthAi use no type from 7000 up. A reader that skips an unknown type by its length, as
 Pyreal's does, reads past them. VTank and RynthAi don't match them, so a profile using them is
-meant for Pyreal. The level VIII recipes come from the community wiki's "VIII ... Scrolls" tables
-(`core/plugin-host/src/loot/viii.rs`); 7002 counts no carried items, so a rule wanting a cap uses
-Keep #.
+meant for Pyreal. The level VIII recipes are the Research tab's (`core/automation/src/scribe/`);
+7002 counts no carried items, so a rule wanting a cap uses Keep #.
 
 Two more read DreamWeave's item mods, which that server sends only as text in an item's Use
 string (`core/presentation/src/item_mods.rs`). Each has two lines: a pattern the mod's name must
@@ -680,10 +679,13 @@ automation answers the common ones. A plugin that claims one of these verbs answ
 | `/vt nav load <name>` | with a meta on, the route file `Nav/<name>.nav` becomes the meta's route; otherwise it becomes Where to Hunt's route, as the window chooses it |
 | `/ra dunnav <north> <east>` | walks to map coordinates in the dungeon the character is in, on the floor it stands on; south and west take a minus |
 | `/vt loot load <name>` (`lootprofile`, `looting`) | Auto-Loot loots by `Loot/<name>.utl` |
-| `/vt forcebuff`, `/vt cancelforcebuff`, `/vt cancelbuff` | Auto-Buff casts every buff again (once it is on), or leaves off doing that |
+| `/vt forcebuff`, `/vt cancelforcebuff`, `/vt cancelbuff` | Auto-Buff casts every buff again (once it is on), or leaves off doing that; the chat says when it starts, ends or is canceled, and names components that have run out |
 | `/vt setattackbar <0 to 1>` | Auto-Combat's power, set (not automatic) |
 | `/ra tradeshop` (`on`, `off`, `status`, `list`, `add <price> [name]`, `remove <#>`, `price <#> <pyreals>`, `accept`, `decline`, `mode1`, `mode2`, `confirm on\|off`, `keys <pyreals>`, `rates`, `advertise on\|off\|now\|channel <name>\|every <minutes>\|prefix <text>`, `show`, `hide`) | RynthAi's Trade Shop and its window. Its settings and listings are the character file's `[trade_shop]`; the shop's switch is never kept. A meta or a route can't turn the shop on, accept a sale or turn Confirm Each Sale off |
 | `/ub autotrade`, `/ra autotrade` (`on`, `off`, `stop`, `status`, `<file>.utl`, `autoaccept add\|addg\|adds\|remove\|removeg\|removes <name>`, `autoaccept list`), `/ub opt set AutoTrade.<Enabled\|TestMode\|Think\|OnlyFromMainPack\|AutoAccept> true\|false` | RynthAi's AutoTrade: fills the open trade window by a loot profile in `AutoTrade/`. A meta or a route can't turn auto accept on or add an auto-accept name |
+| `/rsort` (alone, `on`, `off`, `now`, `tidy`, `clean`, `unpack [pack]`, `back`, `add <pack>`, `status`), `/ub packsort` | RynthSort and its window; `on quiet` and `off quiet` say nothing. Its rules and settings are RynthSort's own file, `RynthSort/characters/<server>_<character>.json` in the RynthSuite folder, so the same file serves RynthSuite and Pyreal |
+| `/ro` (alone, `quests`, `guide`, `killtasks`, `contracts`, `character`, `skills`, `attributes`, `progress`, `fellowship`, `timers`, `void`, `trackers`, `legendary`, `markers`, `wiki on\|off`, `about`, `status`, `help`) | RynthOracle and its windows. Its settings, each character's tracked quests and rewards, and the saved quest guide are RynthOracle's own files in the RynthSuite folder, so the same files serve RynthSuite and Pyreal |
+| `/rv` (`show`, `radar`, `slopes`, `water`, `traps`, `light …`, `mark …`, `gains …`, `help`) | RynthVision and its window. Its settings are in Pyreal's settings file, and its markers in `RynthVision/rynthvision-markers.txt` in the suite's folder |
 
 A value is read as VTank writes it: `true`, `on`, `yes` or a number not 0 is on; a distance up to 1
 is in map units (240 metres each), more is metres; a percent under 1 is a share of 100; seconds are

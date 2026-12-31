@@ -193,8 +193,6 @@ pub struct Looting {
     pub took: std::time::Duration,
     /// Builds since the session began.
     pub builds: u64,
-    /// The level VIII spells by id with their recipes, once the spell table answers.
-    viii: Option<Vec<(u32, &'static crate::loot::viii::Recipe)>>,
 }
 
 impl Looting {
@@ -275,6 +273,41 @@ impl Looting {
     #[must_use]
     pub fn profile_name(&self) -> Option<&str> {
         self.profile.as_ref().map(|(n, _)| n.as_str())
+    }
+
+    /// Why the loot profile did not read.
+    pub(super) fn profile_trouble(&self) -> Option<&str> {
+        self.profile_error.as_deref()
+    }
+
+    /// Which of `items` the loot profile's first matching rule gives `action`.
+    ///
+    /// # Errors
+    /// There is no profile to say, and why.
+    pub(super) fn marked(
+        &mut self,
+        frame: &HookFrame<'_>,
+        items: &[u32],
+        action: LootAction,
+    ) -> Result<BTreeSet<u32>, String> {
+        let matcher = self.matcher(frame);
+        let Some((_, profile)) = &self.profile else {
+            return Err(match &self.profile_error {
+                Some(why) => format!("The loot profile {}", why.trim_end_matches('.')),
+                None => "No loot profile is picked".to_owned(),
+            });
+        };
+        Ok(items
+            .iter()
+            .filter(|id| {
+                let item = ObjectId(**id);
+                let ch = matcher.of(frame, item);
+                profile
+                    .classify(frame.world, &ch, item)
+                    .is_some_and(|r| r.action == action)
+            })
+            .copied()
+            .collect())
     }
 
     /// No loot profile: only the Keep marks are looted.
@@ -358,7 +391,7 @@ impl Looting {
         }
         let by_kind = self.kind_marks(world, self.like_kept);
         let ch = self.matcher_character(frame);
-        let viii = self.viii_needs(frame);
+        let viii = Self::viii_needs(frame);
         let known = world
             .player_qualities()
             .and_then(|q| q.spell_book.as_ref())
@@ -674,6 +707,7 @@ impl Looting {
                     killer,
                     rare: desc.contains(RARE_CORPSE),
                     locked: false,
+                    locked_now: false,
                     place: Some(place_of(&at)),
                     use_radius: w.pwd.use_radius,
                     resist: None,
@@ -701,6 +735,8 @@ impl Looting {
                     killer: None,
                     rare: false,
                     locked: crate::reads::boolean(world, id, LOCKED) == Some(true),
+                    // An unlock and a re-lock reach the flag at once, and never the appraisal.
+                    locked_now: bits & bitfield::OPENABLE == 0,
                     place: Some(place_of(&at)),
                     use_radius: w.pwd.use_radius,
                     resist: crate::reads::int(world, id, RESIST_LOCKPICK)
@@ -849,7 +885,7 @@ impl Looting {
     pub(super) fn matcher(&mut self, frame: &HookFrame<'_>) -> Matcher {
         Matcher {
             character: self.matcher_character(frame),
-            viii: self.viii_needs(frame),
+            viii: Self::viii_needs(frame),
         }
     }
 
@@ -890,7 +926,7 @@ impl Looting {
             return (Vec::new(), None);
         };
         let ch = self.matcher_character(frame);
-        let viii = self.viii_needs(frame);
+        let viii = Self::viii_needs(frame);
         // The item's own facts and spell names, as Auto-Loot judges it.
         let char_for = |id: ObjectId| {
             let mut c = ch.clone();
@@ -1061,7 +1097,7 @@ impl Looting {
             return lines;
         }
         let ch = self.matcher_character(frame);
-        let viii = self.viii_needs(frame);
+        let viii = Self::viii_needs(frame);
         let Some((file, profile)) = &self.profile else {
             lines.push("No loot profile is loaded, so only rares and marks are taken.".to_owned());
             return lines;
@@ -1437,35 +1473,29 @@ impl Looting {
     /// How many of each level VIII component the spells the character doesn't know, in schools
     /// it has trained, need: one of its quill, ink and glyph each. Empty in a world from before
     /// Ancient Powers (no aetheria either), and before the spell table answers.
-    fn viii_needs(&mut self, frame: &HookFrame<'_>) -> BTreeMap<&'static str, u32> {
+    fn viii_needs(frame: &HookFrame<'_>) -> BTreeMap<&'static str, u32> {
+        use pyreal_automation::scribe;
         use pyreal_client_runtime::scroll_learning::school_skill;
         let mut need = BTreeMap::new();
         let world = frame.world;
-        let view = frame.view;
         if !world.era_features.aetheria {
             return need;
         }
-        if self.viii.is_none() {
-            // The spell table answers for Strength Other I once it is read.
-            if view.spell(1).is_none() {
-                return need;
+        let skills = frame.view.skills();
+        for r in scribe::recipes() {
+            // A book not yet read counts as known.
+            if scribe::known(r, &|s| world.knows_spell(s) != Some(false)) {
+                continue;
             }
-            self.viii = Some(
-                crate::loot::viii::RECIPES
-                    .iter()
-                    .filter_map(|r| Some((*view.spells_named(r.spell).first()?, r)))
-                    .collect(),
-            );
-        }
-        let skills = view.skills();
-        for (id, r) in self.viii.iter().flatten() {
-            let trained = view
-                .spell(*id)
+            let trained = r
+                .spells
+                .first()
+                .and_then(|s| frame.view.spell(*s))
                 .and_then(|s| school_skill(s.school))
                 .is_some_and(|k| skills.iter().any(|s| s.id == k && s.sac >= 2));
-            if trained && world.knows_spell(*id) == Some(false) {
-                for c in [r.quill, r.ink, r.glyph] {
-                    *need.entry(c).or_insert(0) += 1;
+            if trained {
+                for class in [r.base, r.ink, r.glyph] {
+                    *need.entry(scribe::name_of(class)).or_insert(0) += 1;
                 }
             }
         }
@@ -1620,6 +1650,61 @@ mod tests {
         assert_eq!((gained, lost), (five_free, four_free));
     }
 
+    /// The server's unlock and re-lock of a chest reach the looter with the chest never appraised.
+    #[test]
+    fn a_chest_reads_locked_again_without_an_appraisal() {
+        use super::{HookFrame, Looting};
+        use pyreal_client_model::{cmd::CommandInterp, NullSink, StatType, StatValue, World};
+        use pyreal_client_runtime::frame_hook::Places;
+        use pyreal_primitives::Position;
+
+        const CHEST: ObjectId = ObjectId(0x7000_0001);
+
+        #[derive(Debug)]
+        struct Me;
+        impl pyreal_client_contract::GameView for Me {
+            fn player(&self) -> Option<ObjectId> {
+                Some(ObjectId(1))
+            }
+        }
+        #[derive(Debug)]
+        struct Here(Position);
+        impl Places for Here {
+            fn player(&self) -> Option<Position> {
+                Some(self.0)
+            }
+            fn object(&self, _id: ObjectId) -> Option<Position> {
+                Some(self.0)
+            }
+            fn autorun(&self) -> bool {
+                false
+            }
+        }
+
+        let mut world = World::new();
+        world.player = Some(ObjectId(1));
+        let mut chest = Weenie::new(CHEST);
+        chest.pwd.name = "Legendary Chest".into();
+        chest.pwd.obj_type = item_type::CONTAINER;
+        chest.pwd.bitfield = bitfield::STUCK;
+        chest.valid = true;
+        world.tables.weenies.insert(CHEST, chest);
+        let table = CommandInterp::new();
+        let here = Here(crate::calls::list_tests::at(3, 31));
+        let locked = |world: &World| {
+            let frame = HookFrame::new(&Me, world, &table, 1.0, 1.0, &[], &[]).with_places(&here);
+            let inv = Looting::new().build(&frame);
+            assert!(!inv.containers[0].described);
+            inv.containers[0].locked_now
+        };
+        assert!(locked(&world));
+        let key = pyreal_client_model::StatKey::new(StatType::Bool, super::LOCKED);
+        for (sequence, now) in [(1, false), (2, true)] {
+            world.apply_stat_update(CHEST, key, StatValue::Bool(now), sequence, &mut NullSink);
+            assert_eq!(locked(&world), now);
+        }
+    }
+
     /// A corpse the server refused to open stays the client's ground object, and is not open.
     #[test]
     fn a_container_asked_for_is_open_once_the_server_lists_what_it_holds() {
@@ -1771,6 +1856,7 @@ mod tests {
                 killer: None,
                 rare: false,
                 locked: false,
+                locked_now: false,
                 place: None,
                 use_radius: None,
                 resist: None,
@@ -2124,5 +2210,84 @@ mod tests {
             Verdict::Read,
             "Pyreal's own"
         );
+    }
+
+    /// A level VIII component is needed while a scroll made with it teaches an unknown spell.
+    #[test]
+    fn a_level_viii_component_is_needed_until_every_spell_made_with_it_is_known() {
+        use super::{HookFrame, Looting};
+        use pyreal_client_contract::{SkillEntry, SpellEntry};
+        use pyreal_client_model::{cmd::CommandInterp, Qualities, World};
+        use pyreal_protocol::types::qualities::SpellBookPage;
+
+        const SPELLS: [(u32, &str, u32); 7] = [
+            (1, "Strength Other I", 4),
+            (4395, "Aura of Incantation of Blood Drinker Self", 3),
+            (4491, "Incantation of Mana Depletion Other", 2),
+            (4494, "Incantation of Mana Renewal Self", 2),
+            (5032, "Incantation of Two Handed Combat Mastery Self", 4),
+            (5082, "Incantation of Two Handed Combat Ineptitude Other", 4),
+            (5183, "Aura of Incantation of Blood Drinker Self", 3),
+        ];
+
+        #[derive(Debug)]
+        struct View(Vec<SkillEntry>);
+        impl pyreal_client_contract::GameView for View {
+            fn skills(&self) -> &[SkillEntry] {
+                &self.0
+            }
+            fn spell(&self, id: u32) -> Option<SpellEntry> {
+                let (id, name, school) = SPELLS.into_iter().find(|s| s.0 == id)?;
+                Some(SpellEntry {
+                    id,
+                    name: name.into(),
+                    icon: None,
+                    school,
+                    level: 8,
+                    icon_power: 0,
+                    display_order: 0,
+                    bitfield: 0,
+                    category: 0,
+                })
+            }
+        }
+        // Creature Enchantment, Item Enchantment and Life Magic, trained.
+        let skill = |id| SkillEntry {
+            id,
+            name: String::new(),
+            icon: None,
+            min_level: 0,
+            sac: 2,
+            level: 0,
+            effective: 0,
+            vitae: 0,
+            formula: pyreal_client_contract::view::SkillBaseFormula::default(),
+        };
+        let view = View(vec![skill(31), skill(32), skill(33)]);
+        let table = CommandInterp::new();
+        let needs = |known: &[u32], component: &str| {
+            let mut world = World::new();
+            let book = known.iter().map(|s| (*s, SpellBookPage::default()));
+            world.player = Some(ObjectId(1));
+            let mut me = Weenie::new(ObjectId(1));
+            me.valid = true;
+            world.tables.weenies.insert(ObjectId(1), me);
+            world.set_player_desc(Qualities {
+                spell_book: Some(book.collect()),
+                ..Default::default()
+            });
+            let frame = HookFrame::new(&view, &world, &table, 1.0, 1.0, &[], &[]);
+            let need = Looting::viii_needs(&frame);
+            need.get(component).copied().unwrap_or(0)
+        };
+        let mana = "Glyph of Mana Regeneration";
+        assert_eq!(needs(&[], mana), 2);
+        assert_eq!(needs(&[4494], mana), 1);
+        assert_eq!(needs(&[4491, 4494], mana), 0);
+        // The scroll of Blood Drinker Self teaches the later of the two spells of its name.
+        assert_eq!(needs(&[], "Glyph of Strength"), 1);
+        assert_eq!(needs(&[5183], "Glyph of Strength"), 0);
+        assert_eq!(needs(&[], "Glyph of Two Handed Combat"), 2);
+        assert_eq!(needs(&[5032, 5082], "Glyph of Two Handed Combat"), 0);
     }
 }

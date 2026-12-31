@@ -479,3 +479,19 @@ fn armor_spells_land_on_all_armor_from_oneself_in_2005_and_at_the_end_of_retail_
             .all(|id| !cat.spells[id].on_all_armor));
     }
 }
+
+/// Every spell a level VIII scroll teaches is in End of Retail's spell table, so a profile's
+/// "components your unknown spells need" counts it.
+#[test]
+fn every_level_viii_scrolls_spell_is_in_the_spell_table() {
+    let table: SpellTable = read(&store(Era::Retail), 0x0E00_000E);
+    let recipes = pyreal_automation::scribe::recipes();
+    assert!(recipes.len() > 200, "{}", recipes.len());
+    for r in recipes {
+        assert!(!r.spells.is_empty(), "{r:?}");
+        for id in r.spells {
+            let spell = table.spells.get(id).unwrap_or_else(|| panic!("{r:?}"));
+            assert!(spell.name.contains("Incantation"), "{r:?}: {}", spell.name);
+        }
+    }
+}

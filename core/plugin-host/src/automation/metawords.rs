@@ -351,10 +351,11 @@ pub fn sent_on_by_the_runner(line: &str) -> String {
 pub fn asker(word: &Word) -> Asker {
     Asker::Feature(match word {
         Word::MetaLine(_) | Word::Boost { .. } => return Asker::Runner,
+        Word::Window(line) if crate::botwords::window_word_acts(line) => return Asker::Runner,
+        Word::Window(_) => return Asker::Anyone,
         Word::Get(_)
         | Word::GetSetting(_)
         | Word::Noted(_)
-        | Word::Window(_)
         | Word::Help
         | Word::RouteWay
         | Word::VendorOption(_, None)
@@ -382,6 +383,8 @@ pub fn asker(word: &Word) -> Asker {
         // The lists read; the rest change the player's commands or send one.
         Word::Timed(args) if super::timed::word_only_reads(args) => return Asker::Anyone,
         Word::Timed(_) => return Asker::Runner,
+        Word::Gear(args) if super::active_gear::word_only_reads(args) => return Asker::Anyone,
+        Word::Gear(_) => return Asker::Runner,
         // The status and lists read; the rest run the player's shop.
         Word::TradeShop(args) if super::trade_shop::only_reads(args) => return Asker::Anyone,
         Word::TradeShop(_) => return Asker::Runner,
@@ -395,6 +398,18 @@ pub fn asker(word: &Word) -> Asker {
         Word::AutoConfirm(_) => return Asker::Runner,
         Word::HealOthers(Some(crate::botwords::HealOthersWord::Status)) => return Asker::Anyone,
         Word::HealOthers(_) => BotFeature::Vitals,
+        Word::Switch(_, super::ra_words::SwitchTo::Read) | Word::Power(None) | Word::MetaList => {
+            return Asker::Anyone
+        }
+        Word::Switch(s, _) => s.feature,
+        Word::MeleeHeight(_) | Word::Power(_) => BotFeature::Combat,
+        Word::BuffProfile(name) if name.is_empty() || name.eq_ignore_ascii_case("list") => {
+            return Asker::Anyone
+        }
+        Word::BuffProfile(_) => BotFeature::SelfBuff,
+        Word::Profile(args) if super::ra_words::profile_only_reads(args) => return Asker::Anyone,
+        // A profile holds every feature's settings: the player and the meta runner.
+        Word::Profile(_) => return Asker::Runner,
         Word::Set(f, _) => *f,
         Word::Follow(super::following::FollowAsk::Status) => return Asker::Anyone,
         Word::Follow(_) => BotFeature::Follow,
@@ -441,7 +456,9 @@ pub fn asker(word: &Word) -> Asker {
             return Asker::Anyone
         }
         Word::Nav { .. } => BotFeature::CombatRoute,
-        Word::LootLoad(_) | Word::Loot(_) => BotFeature::Loot,
+        Word::RynthSort(words) if super::rynth_sort::only_reads(words) => return Asker::Anyone,
+        Word::RynthOracle(_) | Word::RynthVision(_) => return Asker::Anyone,
+        Word::LootLoad(_) | Word::Loot(_) | Word::RynthSort(_) => BotFeature::Loot,
         Word::ForceBuff(_) => BotFeature::SelfBuff,
         Word::NoRecharge { .. } | Word::Vitals { .. } => BotFeature::Vitals,
         Word::Scribe(_) => BotFeature::Macros,
@@ -575,6 +592,19 @@ impl Native {
                 }
                 Ok(String::new())
             }
+            Word::RynthSort(words) => self.sort_word(&words),
+            Word::RynthOracle(words) => {
+                if self.oracle_words.len() < 8 {
+                    self.oracle_words.push(words);
+                }
+                Ok(String::new())
+            }
+            Word::RynthVision(words) => {
+                if self.vision_words.len() < 8 {
+                    self.vision_words.push(words);
+                }
+                Ok(String::new())
+            }
             Word::Help => Ok(crate::botwords::help().to_owned()),
             Word::ReverseRoute(want) => self.reverse_route(want),
             Word::RouteWay => Ok(if self.hunt.reversed() {
@@ -668,11 +698,18 @@ impl Native {
             Word::Ammo(args) => self.ammo_word(&args),
             Word::MetaMgr(args) => self.meta_manager_word(&args),
             Word::Timed(args) => self.timed_word(&args),
+            Word::Gear(args) => self.gear_word(&args),
             Word::TradeShop(args) => self.trade_shop_word(&args, !by_meta),
             Word::Kits(args) => self.kits_word(&args),
             Word::Tinker(args) => self.tinker_word(&args),
             Word::AutoConfirm(args) => self.autoconfirm_word(&args),
             Word::HealOthers(how) => self.heal_others_word(how),
+            Word::Switch(s, to) => self.switch_word(s, to),
+            Word::MeleeHeight(h) => self.melee_height_word(h),
+            Word::Power(to) => self.power_word(to),
+            Word::BuffProfile(name) => self.buff_profile_word(&name),
+            Word::Profile(args) => self.profile_word(&args),
+            Word::MetaList => Ok(self.meta_list_word()),
             // The window opens or closes, which says it.
             Word::PetsWindow(how) => {
                 self.pets_window = Some(how);
@@ -990,16 +1027,24 @@ impl Native {
                 ))
             }
             LootWord::ChestRun(start) => {
+                if !start && !self.chest_seen().running {
+                    return Err("The chest looter is not running.".to_owned());
+                }
+                if start && !self.engine.is_allowed() {
+                    return Err("The chest looter needs RynthSuite turned on.".to_owned());
+                }
                 let run = if start { "start" } else { "stop" };
                 self.engine
                     .set_option(BotFeature::Loot, "rynth_chest_run", run)?;
-                Ok(match (start, self.engine.is_on(BotFeature::Loot)) {
-                    (true, true) => "The chest looter starts.".to_owned(),
-                    (true, false) => {
-                        "The chest looter is ready. Switch Auto-Loot on for it to run.".to_owned()
+                // It says itself that it stopped.
+                Ok(match (start, self.engine.hard_stop()) {
+                    (true, None) => "The chest looter starts.",
+                    (true, Some(_)) => {
+                        "The chest looter is ready. Automation stopped itself, so it starts once you start the macro."
                     }
-                    (false, _) => "The chest looter stops.".to_owned(),
-                })
+                    (false, _) => "",
+                }
+                .to_owned())
             }
             LootWord::Now(key) => {
                 self.engine.set_option(BotFeature::Loot, key, "now")?;
@@ -1457,13 +1502,11 @@ impl Native {
             "rebuff",
             if on { "force" } else { "cancel" },
         )?;
-        Ok(match (on, self.engine.is_on(BotFeature::SelfBuff)) {
-            (true, true) => "Auto-Buff casts every buff again.".to_owned(),
-            (true, false) => {
-                "Auto-Buff casts every buff again once it is switched on (it is off now)."
-                    .to_owned()
-            }
-            (false, _) => "The force rebuff is cancelled.".to_owned(),
+        // Auto-Buff itself says in the chat that it starts or is canceled.
+        Ok(if on && !self.engine.is_on(BotFeature::SelfBuff) {
+            "Auto-Buff casts every buff again once it is switched on (it is off now).".to_owned()
+        } else {
+            String::new()
         })
     }
 

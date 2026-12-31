@@ -706,6 +706,7 @@ fn kills_corpse() -> Arc<Inventory> {
             killer: None,
             rare: false,
             locked: false,
+            locked_now: false,
             place: None,
             use_radius: None,
             resist: None,

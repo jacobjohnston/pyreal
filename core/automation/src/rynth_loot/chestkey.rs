@@ -10,9 +10,10 @@ use std::time::Duration;
 use pyreal_plugin_api::AutoDomain;
 
 use super::claim::RESERVE;
-use super::{Extra, Job, RynthLoot};
-use crate::action::ActionKind;
-use crate::activity::View;
+use super::salvage::Batch;
+use super::{Extra, Job, RynthLoot, KEY_TIMEOUT};
+use crate::action::{Action, ActionKind};
+use crate::activity::{Step, View};
 use crate::command::Command;
 use crate::inventory::{Container, Inventory, Thing};
 use crate::loot::code_of;
@@ -25,6 +26,14 @@ const LINE_SETTLE: Duration = Duration::from_millis(250);
 const UNLOCK_SETTLE: Duration = Duration::from_millis(400);
 const OPEN_SETTLE: Duration = Duration::from_millis(1500);
 const CLOSE_SETTLE: Duration = Duration::from_millis(300);
+/// A chest that refills as it shuts is shut twice by the server, half its closing motion apart:
+/// it is opened no sooner than this after it was seen shut.
+const SHUT_TWICE: Duration = Duration::from_millis(1200);
+/// A chest shut this soon after its open, still unlocked and not by the looter, is opened again.
+const SHUT_EARLY: Duration = Duration::from_secs(3);
+const REOPENS: u32 = 2;
+/// A wait this long is told in the chat, once.
+const TELL_WAIT: Duration = Duration::from_secs(3);
 const AFTER_LOOT_MAX: Duration = Duration::from_secs(2);
 /// A chest read locked, never read unlocked this time round, is tried this soon after its open.
 const MIN_RELOCK: Duration = Duration::from_secs(15);
@@ -128,6 +137,9 @@ pub(super) struct ChestKeys {
     wait_until: Duration,
     /// The wait is the re-lock wait, which a change of the setting moves.
     relock_wait: bool,
+    reopens: u32,
+    /// The wait under way was told in the chat.
+    told: bool,
 }
 
 /// What the run reads each tick.
@@ -331,6 +343,9 @@ impl ChestKeys {
         let open_next = |s: &mut Self| {
             s.phase = Phase::OpenPending;
             s.next_try = (at + UNLOCK_SETTLE).max(now);
+            if let Some(shut) = s.closed_at {
+                s.next_try = s.next_try.max(shut + SHUT_TWICE);
+            }
         };
         // Too busy may be the stopped use still going on.
         let interrupted = self.interrupted;
@@ -422,10 +437,7 @@ impl ChestKeys {
             return;
         };
         self.gone_since = None;
-        if !matches!(self.phase, Phase::KeyPending | Phase::KeyOut)
-            && chest.described
-            && !chest.locked
-        {
+        if !matches!(self.phase, Phase::KeyPending | Phase::KeyOut) && !chest.locked_now {
             self.saw_unlocked = true;
         }
         match self.phase {
@@ -490,14 +502,25 @@ impl ChestKeys {
     /// Whether something holds the next send; the run stops after a while of it.
     fn held(&mut self, facts: &Facts, now: Duration, notes: &mut Vec<String>) -> bool {
         let Some(why) = facts.hold else {
-            self.hold_since = None;
+            if self.hold_since.take().is_some() {
+                self.told = false;
+            }
             return false;
         };
         let since = *self.hold_since.get_or_insert(now);
         if now.saturating_sub(since) >= HOLD_MAX {
             self.finish(why, notes);
+        } else if now.saturating_sub(since) >= TELL_WAIT {
+            self.tell(|| format!("The chest looter waits because {why}."), notes);
         }
         true
+    }
+
+    fn tell(&mut self, line: impl FnOnce() -> String, notes: &mut Vec<String>) {
+        if !self.told {
+            self.told = true;
+            notes.push(line());
+        }
     }
 
     fn key_pending(
@@ -526,6 +549,11 @@ impl ChestKeys {
             self.finish("the chest is too far away", notes);
             return;
         }
+        // Open before the run, or by the player: no key goes on it until it is looted and shut.
+        if chest.open {
+            self.on_open(now);
+            return;
+        }
         if self.held(facts, now, notes) {
             return;
         }
@@ -533,10 +561,22 @@ impl ChestKeys {
         if self.key_uses == 0 && inv.free_slots() <= RESERVE {
             let since = *self.no_room_since.get_or_insert(now);
             if now.saturating_sub(since) >= NO_ROOM_MAX {
-                self.finish("your packs are full", notes);
+                self.finish(
+                    &format!("your packs are full but for the {RESERVE} slots looting keeps free"),
+                    notes,
+                );
+            } else if now.saturating_sub(since) >= TELL_WAIT {
+                self.tell(
+                    || {
+                        format!(
+                            "The chest looter waits for room in your packs. Looting keeps {RESERVE} slots free."
+                        )
+                    },
+                    notes,
+                );
             }
-        } else {
-            self.no_room_since = None;
+        } else if self.no_room_since.take().is_some() {
+            self.told = false;
         }
     }
 
@@ -564,6 +604,15 @@ impl ChestKeys {
         if self.loot_done.is_none() {
             if self.tally.is_some() {
                 self.loot_done = Some(now);
+            } else if !chest.open
+                && !chest.locked_now
+                && self.reopens < REOPENS
+                && now.saturating_sub(self.opened_at) < SHUT_EARLY
+            {
+                self.reopens += 1;
+                self.phase = Phase::OpenPending;
+                self.next_try = now + RETRY;
+                return;
             } else if facts.looting {
                 self.loot_seen = true;
                 if now.saturating_sub(self.loot_started) >= LOOT_MAX {
@@ -648,6 +697,8 @@ impl ChestKeys {
         self.unlocked_line = false;
         self.key_uses = 0;
         self.open_fails = 0;
+        self.reopens = 0;
+        self.told = false;
         self.loot_done = Some(now);
         self.closed_at = (!chest.open).then_some(now);
         self.wait_until = Duration::MAX;
@@ -678,14 +729,25 @@ impl ChestKeys {
             self.wait_until = closed.max(self.opened_at + facts.relock);
         }
         let again = now >= self.wait_until
-            || (chest.described
-                && chest.locked
+            || (chest.locked_now
                 // Read unlocked and now locked: it has reset.
                 && ((self.saw_unlocked && now >= closed)
                     || (self.probes == 0 && now >= self.opened_at + MIN_RELOCK)));
         if again {
             self.saw_unlocked = false;
+            self.told = false;
             self.phase = Phase::KeyPending;
+        } else if self.relock_wait && now >= closed + TELL_WAIT {
+            let secs = self.wait_until.saturating_sub(now).as_secs() + 1;
+            let name = chest.name.clone();
+            self.tell(
+                || {
+                    format!(
+                        "The {name} has not locked again yet. The next key goes in when it does, or in {secs} seconds."
+                    )
+                },
+                notes,
+            );
         }
     }
 }
@@ -695,7 +757,7 @@ impl RynthLoot {
     fn chest_hold(inv: &Inventory, view: &View<'_>) -> Option<&'static str> {
         if view.world.portal_space {
             Some("you are in portal space")
-        } else if view.world.threat.engaged() {
+        } else if view.world.run_going && view.world.threat.engaged() {
             Some("a fight is on")
         } else if !inv.ready || inv.busy {
             Some("the client is busy")
@@ -717,7 +779,68 @@ impl RynthLoot {
         for line in &view.world.loot_lines {
             self.chest_keys.line(line);
         }
-        self.chest_keys.tick(inv, &facts, view.now, &mut self.notes);
+        let running = self.chest_keys.running();
+        self.chest_keys
+            .tick(inv, &facts, view.now, &mut self.chest_notes);
+        if running {
+            self.show_chest();
+        }
+    }
+
+    /// The chest looter's next step with the run paused or Auto-Loot off, as RynthAi's goes with
+    /// the macro and Looting off: the key, the open, the chest's loot and its salvage.
+    pub(super) fn chest_while_off<C: From<Command>>(
+        &mut self,
+        inv: &Inventory,
+        view: &View<'_>,
+    ) -> Option<Action<C>> {
+        let now = view.now;
+        self.off_salvage |= self.chest_keys.running();
+        if !self.off_salvage {
+            return None;
+        }
+        if let Some(sent) = self.sent.take() {
+            // The run's own action, unless a pause dropped it before it went.
+            if self.sent_off || now.saturating_sub(self.sent_at) < KEY_TIMEOUT {
+                self.sent = Some(sent);
+                return None;
+            }
+            self.put_back(&sent, now);
+        }
+        let mut step = Step::Working;
+        if self.chest_keys.running() {
+            // A corpse in hand at a pause is claimed again once the run goes on.
+            let chest = self.chest_keys.chest_id();
+            self.claim.take_if(|c| Some(c.id) != chest);
+            self.check_claim(inv, now);
+            self.claim_run_chest(inv);
+            self.tick_claim(now);
+            if self.claim.is_some() {
+                step = self.claim_step(inv, view);
+            } else if let Some(job) = self.chest_job(inv, view).filter(|_| !inv.busy) {
+                step = self.send_job(job, now);
+            }
+        }
+        if self.claim.is_none() && self.sent.is_none() && !view.world.threat.fight_is_on() {
+            if self.salvage_due(inv, now) {
+                step = self.salvage_step(inv, now).unwrap_or(Step::Working);
+            } else if let Some(bags) = self.bags_due(inv, now) {
+                if inv.ready && !inv.busy {
+                    step = self.salvage(Batch::Bags(bags), now);
+                }
+            } else if !self.chest_keys.running()
+                && (inv.salvage_tool.is_none() || !self.salvager.at_work())
+            {
+                self.off_salvage = false;
+            }
+        }
+        match step {
+            Step::Act(action) => {
+                self.sent_off = true;
+                Some(action)
+            }
+            _ => None,
+        }
     }
 
     /// The chest looter's next send, when it has one due.
@@ -794,5 +917,27 @@ mod interrupted {
         run.step_sent(KeyStep::Key, now);
         run.key_answer(Some(ALREADY_UNLOCKED), now, &facts, now, &mut Vec::new());
         assert!(run.phase == Phase::OpenPending);
+    }
+
+    #[test]
+    fn why_the_run_stopped_goes_to_the_chat_and_is_no_loot_detail() {
+        use crate::activity::Activity;
+        let mut loot = RynthLoot::new(crate::RynthSettings::default());
+        let shown = loot.chest_shown();
+        for (key, value) in [
+            ("rynth_chest", "7 Chest"),
+            ("rynth_key", "8 Key"),
+            ("rynth_chest_run", "start"),
+            ("rynth_chest_run", "stop"),
+        ] {
+            Activity::<Command>::set_option(&mut loot, key, value).expect("taken");
+        }
+        let noted = Activity::<Command>::take_notes(&mut loot);
+        assert_eq!(
+            noted,
+            ["The chest looter stopped: you stopped it (0 looted)."]
+        );
+        assert_eq!(shown.lock().expect("shown").said, noted);
+        assert!(Activity::<Command>::take_routine(&mut loot).is_empty());
     }
 }

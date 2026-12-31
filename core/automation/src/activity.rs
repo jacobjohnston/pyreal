@@ -17,6 +17,8 @@ pub enum Routine {
     Casting,
     /// A rebuff done and the like (Show Progress Notes).
     Progress,
+    /// What answers the player or needs them, shown whatever the switches say.
+    Always,
 }
 
 use crate::action::Action;
@@ -576,6 +578,9 @@ pub trait Activity<C> {
     /// Its feature was switched off, by the player, a stop or the world: whatever it was asked
     /// to do by hand is over. A pause is not this.
     fn switched_off(&mut self) {}
+    /// The player's Stop All or the panic key, or the client's own stop, with the run on or not:
+    /// what goes on with its feature off is over too.
+    fn run_ended(&mut self) {}
     /// The category of its log lines.
     fn log_cat(&self) -> LogCat {
         LogCat::General
@@ -592,6 +597,10 @@ pub trait Activity<C> {
     /// The lines of RynthAi's Chat Messages kinds since it was last asked: each shown in the chat
     /// while its switch is on, and heard by the metas either way. Not added to the Log here.
     fn take_routine(&mut self) -> Vec<(Routine, String)> {
+        Vec::new()
+    }
+    /// The spells passed over for a missing component since it was last asked.
+    fn take_passed(&mut self) -> Vec<crate::components::PassedOver> {
         Vec::new()
     }
     /// What its row says.

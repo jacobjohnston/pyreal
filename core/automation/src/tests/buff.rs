@@ -2167,6 +2167,23 @@ fn an_item_buff_this_engine_cast_that_a_read_no_longer_shows_is_cast_again() {
     assert_eq!(commands(&r)[1], cast(57, Some(SWORD)));
 }
 
+#[test]
+fn an_item_buff_keeps_its_time_where_appraisals_never_tell_what_is_cast_on_an_item() {
+    let mut c = caster(catalogue(1800), 400);
+    c.reads_tell_casts = false;
+    let mut r = rig(&c, settings(&["Blood Drinker"]));
+    assert_eq!(serve(&mut r, &mut c, 1), [cast(57, Some(SWORD))]);
+    // Read again and again, the sword never says it is on: its 30 minutes run all the same.
+    sword_read(&mut c, &[], 0);
+    set(&mut r, &c);
+    r.run(60.0, 1.0);
+    assert_eq!(commands(&r).len(), 1, "{:?}", commands(&r));
+    // Into the last five minutes it is cast again.
+    r.clock.advance(Duration::from_secs(1500));
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r)[1..], [cast(57, Some(SWORD))]);
+}
+
 /// The character dies after its bane on the sword was read: that read, from before the death,
 /// still shows the bane. The clock runs on until something is sent after the hold.
 fn died(r: &mut Rig, c: &mut Character) {
@@ -3277,6 +3294,75 @@ fn a_metas_rebuff_and_idle_minutes_set_auto_buffs_lines() {
     );
 }
 
+/// The lines shown in the chat whatever its switches say, since the last look.
+fn shown(r: &mut Rig) -> Vec<String> {
+    r.auto
+        .take_routine()
+        .into_iter()
+        .filter(|(kind, _)| *kind == crate::activity::Routine::Always)
+        .map(|(_, line)| line)
+        .collect()
+}
+
+#[test]
+fn a_force_rebuff_that_can_cast_nothing_says_why_in_the_chat_each_time() {
+    let mut c = caster(catalogue(1800), 400);
+    c.components.clear();
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(3.0, 0.5);
+    let ran_out = shown(&mut r);
+    assert!(!ran_out.is_empty(), "said once when switched on");
+    assert!(
+        ran_out.iter().all(|l| l.starts_with("You have run out of")),
+        "{ran_out:?}"
+    );
+    r.run(10.0, 0.5);
+    assert!(shown(&mut r).is_empty(), "and not again by itself");
+    for _ in 0..2 {
+        ask_rebuff(&mut r, "force");
+        r.run(3.0, 0.5);
+        let mut want = vec!["Starting a force rebuff.".to_owned()];
+        want.extend(ran_out.clone());
+        want.push("The force rebuff is finished.".to_owned());
+        assert_eq!(shown(&mut r), want);
+    }
+    assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
+}
+
+/// The spells passed over for a component since the last look, by name, and what is done instead.
+fn passed(r: &mut Rig) -> Vec<(String, &'static str)> {
+    let all = r.auto.take_passed().into_iter();
+    all.map(|p| (p.spell, p.instead)).collect()
+}
+
+#[test]
+fn a_buff_passed_over_for_its_components_is_told_once_until_more_are_carried() {
+    let mut c = caster(catalogue(1800), 400);
+    let best = c.book.catalogue.spells[&7].name.clone();
+    c.components.clear();
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(60.0, 0.5);
+    let skipped = [(best.clone(), "Auto-Buff skips it until you carry more.")];
+    assert_eq!(passed(&mut r), skipped);
+    // Some that make no spell castable, bought: it is worth telling again.
+    c.components.insert(0xFFFF, 1);
+    set(&mut r, &c);
+    r.run(5.0, 0.5);
+    assert_eq!(passed(&mut r), skipped);
+    // Nothing is missing.
+    let mut r = rig(&caster(catalogue(1800), 400), settings(&["Strength Self"]));
+    r.run(3.0, 0.5);
+    assert_eq!(commands(&r), [cast(7, None)]);
+    assert!(passed(&mut r).is_empty());
+    // The server says one is.
+    r.world.answer_last(Err("failed (0x0400)"));
+    r.run(3.0, 0.5);
+    assert_eq!(
+        passed(&mut r),
+        [(best, "Auto-Buff casts a lower level of it instead.")]
+    );
+}
+
 #[test]
 fn a_force_rebuff_can_be_cancelled() {
     let mut c = caster(catalogue(1800), 400);
@@ -3293,6 +3379,10 @@ fn a_force_rebuff_can_be_cancelled() {
     r.world.answer_last(Ok(()));
     r.run(30.0, 0.5);
     assert_eq!(r.world.sent.len(), 1, "{:?}", commands(&r));
+    assert_eq!(
+        shown(&mut r),
+        ["Starting a force rebuff.", "The force rebuff is canceled."]
+    );
 }
 
 #[test]

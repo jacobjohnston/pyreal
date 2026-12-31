@@ -279,6 +279,8 @@ pub struct Container {
     pub rare: bool,
     /// A chest its appraisal says is locked.
     pub locked: bool,
+    /// A chest locked as the server last said, appraised or not.
+    pub locked_now: bool,
     /// Where it lies, for the walk to it.
     pub place: Option<Place>,
     /// The server's use radius for it, metres, when it says one.

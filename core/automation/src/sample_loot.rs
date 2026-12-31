@@ -144,6 +144,7 @@ pub fn corpse(id: u32, name: &str, metres: f32) -> Container {
         killer: None,
         rare: false,
         locked: false,
+        locked_now: false,
         place: None,
         use_radius: None,
         resist: None,
@@ -444,7 +445,14 @@ impl Errands {
                     return Some(Err("The key doesn't fit this lock (0x04B2)".into()));
                 }
                 if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *target) {
+                    if c.open {
+                        return Some(Err("You can't lock or unlock what is open (0x04B1)".into()));
+                    }
+                    if c.locked_now {
+                        self.said.push(format!("The {} has been unlocked.", c.name));
+                    }
                     c.locked = false;
+                    c.locked_now = false;
                 }
             }
             // An Aetheria Mana Stone shows the sigil, which renames the piece.

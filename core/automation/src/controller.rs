@@ -312,6 +312,8 @@ pub struct Automation<W: World> {
     log: Log,
     /// The activities' Chat Messages lines, until the client takes them.
     routine: Vec<(crate::activity::Routine, String)>,
+    /// The spells the activities passed over for a component, until the client takes them.
+    passed: Vec<crate::components::PassedOver>,
     max_session_hours: u32,
     /// Whether the character was a player killer at the last tick.
     player_killer: bool,
@@ -419,6 +421,7 @@ impl<W: World> Automation<W> {
             signals: BTreeSet::new(),
             log,
             routine: Vec::new(),
+            passed: Vec::new(),
             max_session_hours: 0,
             player_killer: false,
             sent: 0,
@@ -890,6 +893,7 @@ impl<W: World> Automation<W> {
             self.end(world, Ending::Disabled);
         }
         if !allowed {
+            self.end_off_duty();
             self.paused = None;
         }
     }
@@ -943,6 +947,7 @@ impl<W: World> Automation<W> {
                 },
             );
         }
+        self.end_off_duty();
         // A pause set with every switch off goes too.
         self.paused = None;
     }
@@ -952,6 +957,7 @@ impl<W: World> Automation<W> {
         if !self.on.is_empty() || !self.leases.is_empty() || self.meta.is_some() {
             self.end(world, Ending::Because(why.to_owned()));
         }
+        self.end_off_duty();
         self.paused = None;
     }
 
@@ -1056,6 +1062,11 @@ impl<W: World> Automation<W> {
         std::mem::take(&mut self.routine)
     }
 
+    /// The spells passed over for a missing component since the last call.
+    pub fn take_passed(&mut self) -> Vec<crate::components::PassedOver> {
+        std::mem::take(&mut self.passed)
+    }
+
     fn drain_notes(&mut self) {
         let mut lines = Vec::new();
         let mut details = Vec::new();
@@ -1072,6 +1083,9 @@ impl<W: World> Automation<W> {
             // Kept for a client that takes them; a run that never does holds only the last few.
             let over = self.routine.len().saturating_sub(200);
             self.routine.drain(..over);
+            self.passed.extend(s.activity.take_passed());
+            let over = self.passed.len().saturating_sub(200);
+            self.passed.drain(..over);
         }
         for (cat, l) in lines {
             self.line_in(cat, LineKind::Note, &l);
@@ -2152,6 +2166,13 @@ impl<W: World> Automation<W> {
             .off_duty_answered(&answer, &view);
     }
 
+    /// A stop ends what goes on with the run paused or off.
+    fn end_off_duty(&mut self) {
+        for s in &mut self.slots {
+            s.activity.run_ended();
+        }
+    }
+
     /// Whether the run lets an activity work while its feature is off: RynthSuite on, not paused,
     /// not after the watchdog's stop, not while dead, a Travel trip lands or AutoVendor works.
     fn may_work_off_duty(&self) -> bool {
@@ -2894,6 +2915,7 @@ impl<W: World> Automation<W> {
             paused_line,
             meta: self.meta_kept(),
         });
+        self.end_off_duty();
         for s in &mut self.slots {
             s.activity.reset();
             s.activity.switched_off();

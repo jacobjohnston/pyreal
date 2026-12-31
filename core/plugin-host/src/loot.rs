@@ -1348,7 +1348,6 @@ fn matches(q: &Req, world: &World, ch: &Character, item: ObjectId) -> bool {
 mod buy;
 mod rynth;
 pub use rynth::Why;
-pub mod viii;
 
 #[cfg(test)]
 mod tests;

@@ -1384,6 +1384,7 @@ fn locked_chest() -> crate::Container {
     let mut c = corpse(CHEST, "Chest", 2.0);
     c.source = Source::Chest;
     c.locked = true;
+    c.locked_now = true;
     c.described = true;
     c
 }
@@ -1438,7 +1439,7 @@ fn a_chest_is_unlocked_opened_looted_shut_and_keyed_again_after_the_wait() {
     assert_eq!(taken(&e), [SWORD]);
     assert!(!e.inv.containers[0].open, "{:?}", e.commands());
     // Read unlocked and now locked: it has reset, and is keyed at once.
-    e.inv.containers[0].locked = true;
+    e.inv.containers[0].locked_now = true;
     e.run(40);
     assert_eq!(keyings(&e), 2, "{:?}", notes(&e));
     // With nothing read, the next key waits the re-lock wait out.
@@ -1446,6 +1447,32 @@ fn a_chest_is_unlocked_opened_looted_shut_and_keyed_again_after_the_wait() {
     assert_eq!(keyings(&e), 2, "{:?}", notes(&e));
     e.run(150);
     assert_eq!(keyings(&e), 3, "{:?}", notes(&e));
+}
+
+#[test]
+fn a_chest_never_appraised_is_keyed_again_as_soon_as_it_locks() {
+    let mut e = keyed(125);
+    e.inv.containers[0].described = false;
+    e.inv.containers[0].locked = false;
+    e.fits.push((KEY, CHEST));
+    option(&mut e, "rynth_chest_run", "start");
+    e.run(100);
+    assert_eq!(keyings(&e), 1, "{:?}", e.commands());
+    // It locks again as it closes, long before the re-lock wait is out.
+    e.inv.containers[0].locked_now = true;
+    e.run(40);
+    assert_eq!(keyings(&e), 2, "{:?}", notes(&e));
+}
+
+#[test]
+fn an_appraisal_taken_before_the_unlock_does_not_count_as_the_chest_locking_again() {
+    let mut e = keyed(60);
+    e.fits.push((KEY, CHEST));
+    option(&mut e, "rynth_chest_run", "start");
+    e.run(100);
+    e.inv.containers[0].locked = true;
+    e.run(200);
+    assert_eq!(keyings(&e), 1, "{:?}", notes(&e));
 }
 
 #[test]
@@ -2360,18 +2387,292 @@ fn cramming_puts_an_item_in_the_side_pack_with_the_most_room() {
 
 // What a review of the port found.
 
+/// How the run stands when the chest looter goes: on, paused, Auto-Loot off with nothing on, or
+/// Auto-Loot off beside another feature.
+fn set_run(e: &mut Errands, how: &str) {
+    match how {
+        "paused" => e.engine.pause(&mut e.world),
+        // Auto-Heal, which came on with it, stays on.
+        "beside" => e.switch(BotFeature::Loot, false).expect("off"),
+        "off" => {
+            e.switch(BotFeature::Loot, false).expect("off");
+            e.switch(BotFeature::Vitals, false).expect("off");
+            assert!(!e.engine.any_on());
+        }
+        _ => {}
+    }
+}
+
 #[test]
-fn switching_auto_loot_off_ends_a_chest_run() {
-    let mut e = keyed(20);
+fn the_chest_looter_runs_with_the_macro_stopped_and_auto_loot_off() {
+    for how in ["on", "paused", "off", "beside"] {
+        let mut e = keyed(20);
+        e.fits.push((KEY, CHEST));
+        set_run(&mut e, how);
+        option(&mut e, "rynth_chest_run", "start");
+        e.run(100);
+        assert_eq!(keyings(&e), 1, "{how}: {:?}", e.commands());
+        assert_eq!(taken(&e), [SWORD], "{how}");
+        assert!(!e.inv.containers[0].open, "{how}: {:?}", e.commands());
+        e.inv.containers[0].locked_now = true;
+        e.run(40);
+        assert_eq!(keyings(&e), 2, "{how}: {:?}", notes(&e));
+    }
+}
+
+/// Several keys of `uses` uses each, on a chest that locks and fills again `ticks` after it shuts:
+/// how many times it was looted, and every use of a key on it.
+fn all_keys(how: &str, keys: u32, uses: u32, ticks: u32) -> (Errands, Vec<u32>) {
+    let mut e = keyed(125);
+    for k in 0..keys {
+        if k > 0 {
+            put(&mut e.inv, thing(KEY + k, "Legendary Key", ME));
+        }
+        e.fits.push((KEY + k, CHEST));
+    }
+    set_run(&mut e, how);
+    option(&mut e, "rynth_chest_run", "start");
+    let mut left = vec![uses; keys as usize];
+    let (mut filled, mut shut, mut opened) = (0, 0, false);
+    for _ in 0..(keys * uses * (ticks + 120)) {
+        let locked = e.inv.containers[0].locked_now;
+        e.run(1);
+        if locked && !e.inv.containers[0].locked_now {
+            let used = *keys_used(&e).last().expect("a key");
+            let n = &mut left[(used - KEY) as usize];
+            *n -= 1;
+            let line = if *n == 0 {
+                crate::sample_loot::take_out(&mut e.inv, used);
+                "Your key is used up.".to_owned()
+            } else {
+                format!("Your key has {n} uses left.")
+            };
+            e.said.push(line);
+        }
+        opened |= e.inv.containers[0].open;
+        shut = if opened && !e.inv.containers[0].open {
+            shut + 1
+        } else {
+            0
+        };
+        if shut > ticks {
+            opened = false;
+            filled += 1;
+            e.inv.containers[0].locked = true;
+            e.inv.containers[0].locked_now = true;
+            // The packs are kept from filling up.
+            for id in taken(&e) {
+                crate::sample_loot::take_out(&mut e.inv, id);
+            }
+            put(&mut e.inv, keep(SWORD + 0x100 + filled, "Sword", CHEST));
+        }
+    }
+    let used = keys_used(&e);
+    (e, used)
+}
+
+fn keys_used(e: &Errands) -> Vec<u32> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::UseOn {
+                item,
+                target: CHEST,
+            } => Some(*item),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn one_start_loots_and_shuts_the_chest_until_the_last_use_of_the_last_key() {
+    for how in ["on", "paused", "off"] {
+        // It locks as it shuts, or on a timer.
+        for ticks in [0, 3, 600] {
+            let (e, used) = all_keys(how, 3, 4, ticks);
+            let each: Vec<u32> = (0..3).flat_map(|k| [KEY + k; 4]).collect();
+            assert_eq!(used, each, "{how} {ticks}: {:?}", notes(&e));
+            assert_eq!(taken(&e).len(), 12, "{how} {ticks}: {:?}", notes(&e));
+            assert!(!e.inv.containers[0].open, "{how} {ticks}");
+            assert!(
+                notes(&e)
+                    .iter()
+                    .any(|n| n.contains("out of keys (12 looted)")),
+                "{how} {ticks}: {:?}",
+                notes(&e)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_chest_the_server_shuts_a_second_time_is_still_looted_with_the_same_key() {
+    // From the first shut to the second, in tenths of a second.
+    for gap in 0..30 {
+        let mut e = keyed(125);
+        e.fits.push((KEY, CHEST));
+        option(&mut e, "rynth_chest_run", "start");
+        while !e.inv.containers[0].open {
+            e.run(1);
+        }
+        while e.inv.containers[0].open {
+            e.run(1);
+        }
+        e.inv.containers[0].locked = true;
+        e.inv.containers[0].locked_now = true;
+        put(&mut e.inv, keep(RING, "Ring", CHEST));
+        e.run(gap);
+        let c = &mut e.inv.containers[0];
+        c.open = false;
+        e.inv.open = None;
+        e.run(100);
+        assert_eq!(taken(&e), [SWORD, RING], "{gap}: {:?}", notes(&e));
+        assert_eq!(keyings(&e), 2, "{gap}: {:?}", notes(&e));
+        assert!(!e.inv.containers[0].open, "{gap}: {:?}", e.commands());
+    }
+}
+
+#[test]
+fn a_chest_already_open_at_start_is_looted_and_shut_before_its_first_key() {
+    for how in ["on", "paused", "off"] {
+        let mut e = keyed(125);
+        e.fits.push((KEY, CHEST));
+        set_run(&mut e, how);
+        let c = &mut e.inv.containers[0];
+        (c.open, c.locked, c.locked_now) = (true, false, false);
+        e.inv.open = Some(CHEST);
+        option(&mut e, "rynth_chest_run", "start");
+        e.run(60);
+        assert_eq!(taken(&e), [SWORD], "{how}: {:?}", notes(&e));
+        assert!(!e.inv.containers[0].open, "{how}");
+        assert_eq!(keyings(&e), 0, "{how}");
+        let c = &mut e.inv.containers[0];
+        (c.locked, c.locked_now) = (true, true);
+        put(&mut e.inv, keep(RING, "Ring", CHEST));
+        e.run(60);
+        assert_eq!(keyings(&e), 1, "{how}: {:?}", notes(&e));
+        assert_eq!(taken(&e), [SWORD, RING], "{how}: {:?}", notes(&e));
+    }
+}
+
+#[test]
+fn a_chest_that_refills_as_it_shuts_is_opened_after_its_second_shut() {
+    let mut e = keyed(125);
     e.fits.push((KEY, CHEST));
     option(&mut e, "rynth_chest_run", "start");
-    e.run(100);
-    assert_eq!(keyings(&e), 1);
-    e.switch(BotFeature::Loot, false).expect("allowed");
-    e.switch(BotFeature::Loot, true).expect("allowed");
+    while !e.inv.containers[0].open {
+        e.run(1);
+    }
+    while e.inv.containers[0].open {
+        e.run(1);
+    }
     e.inv.containers[0].locked = true;
-    e.run(400);
-    assert_eq!(keyings(&e), 1, "{:?}", notes(&e));
+    e.inv.containers[0].locked_now = true;
+    let mut ticks = 0;
+    while !e.inv.containers[0].open {
+        e.run(1);
+        ticks += 1;
+    }
+    assert!((11..=16).contains(&ticks), "{ticks}");
+}
+
+#[test]
+fn the_chest_looter_says_once_what_it_waits_for() {
+    let mut e = keyed(60);
+    e.fits.push((KEY, CHEST));
+    option(&mut e, "rynth_chest_run", "start");
+    e.run(200);
+    let told = |e: &Errands, what: &str| notes(e).iter().filter(|n| n.contains(what)).count();
+    assert_eq!(told(&e, "has not locked again yet"), 1, "{:?}", notes(&e));
+
+    let mut e = keyed(60);
+    e.fits.push((KEY, CHEST));
+    e.inv.packs[0].used = e.inv.packs[0].slots - 1;
+    option(&mut e, "rynth_chest_run", "start");
+    e.run(200);
+    assert_eq!(told(&e, "waits for room"), 1, "{:?}", notes(&e));
+    assert_eq!(keyings(&e), 0);
+}
+
+#[test]
+fn a_chest_run_goes_on_through_a_pause_a_switch_and_a_resume_at_any_moment() {
+    for how in ["paused", "off"] {
+        for at in 0..40 {
+            let mut e = keyed(600);
+            e.fits.push((KEY, CHEST));
+            option(&mut e, "rynth_chest_run", "start");
+            e.run(at);
+            set_run(&mut e, how);
+            e.run(at / 2);
+            if at % 2 == 0 {
+                e.engine.resume();
+                e.switch(BotFeature::Loot, true).expect("allowed");
+            }
+            e.run(300);
+            assert_eq!(taken(&e), [SWORD], "{how} at {at}: {:?}", e.commands());
+            assert!(
+                !e.inv.containers[0].open,
+                "{how} at {at}: {:?}",
+                e.commands()
+            );
+            assert!(keyings(&e) <= 2, "{how} at {at}: {:?}", e.commands());
+            assert!(
+                notes(&e).iter().all(|n| !n.contains("stopped:")),
+                "{how} at {at}: {:?}",
+                notes(&e)
+            );
+        }
+    }
+}
+
+#[test]
+fn with_auto_loot_off_only_the_chest_is_looted_and_its_salvage_is_salvaged() {
+    for how in ["paused", "off"] {
+        let mut inv = tooled();
+        put(&mut inv, thing(KEY, "Legendary Key", ME));
+        add_corpse(
+            &mut inv,
+            locked_chest(),
+            vec![salvage(SWORD, "Sword", CHEST)],
+        );
+        add_corpse(
+            &mut inv,
+            my_kill(CORPSE, "Corpse of a Drudge", 2.0),
+            vec![keep(RING, "Ring", CORPSE)],
+        );
+        let mut e = errands(inv);
+        e.fits.push((KEY, CHEST));
+        set_run(&mut e, how);
+        pick(&mut e);
+        option(&mut e, "rynth_chest_run", "start");
+        e.run(80);
+        // Its only key is gone, and what it took is still salvaged.
+        e.inv.items.remove(&KEY);
+        e.run(200);
+        assert_eq!(taken(&e), [SWORD], "{how}");
+        assert!(
+            !e.inv.items.contains_key(&SWORD),
+            "{how}: {:?}",
+            e.commands()
+        );
+        assert!(e.inv.items.contains_key(&UST), "{how}");
+        assert!(!e.engine.off_duty_wanted(), "{how}: {:?}", notes(&e));
+    }
+}
+
+#[test]
+fn stop_all_ends_a_chest_run_with_the_run_on_paused_or_off() {
+    for how in ["on", "paused", "off"] {
+        let mut e = keyed(20);
+        e.fits.push((KEY, CHEST));
+        set_run(&mut e, how);
+        option(&mut e, "rynth_chest_run", "start");
+        e.run(100);
+        e.engine.stop_all(&mut e.world);
+        e.inv.containers[0].locked_now = true;
+        e.run(400);
+        assert_eq!(keyings(&e), 1, "{how}: {:?}", notes(&e));
+    }
 }
 
 #[test]

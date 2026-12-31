@@ -409,6 +409,8 @@ pub struct RynthLoot {
     /// What the pack filling up left behind, while it is full.
     full: Option<String>,
     chest_keys: ChestKeys,
+    /// The chest looter's own lines, always in the chat (`IChestKeyEnv.Say`).
+    chest_notes: Vec<String>,
     /// Loot Nearby Chests.
     nearby: Nearby,
     /// Jump When Looting: what the jump goes by this tick, the item a jump was made for, and a
@@ -422,8 +424,16 @@ pub struct RynthLoot {
     mana: Mana,
     aetheria: Aetheria,
     packs: Packs,
+    /// RynthSort's Auto-sort has the packs, so Auto Cram leaves them to it.
+    cram_aside: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The work out with Auto-Loot off is a pack move of Auto Cram or Auto Stack.
     packs_off: bool,
+    /// The action out was sent with the run paused or Auto-Loot off.
+    sent_off: bool,
+    /// When the last action was asked for.
+    sent_at: Duration,
+    /// What the chest looter took with Auto-Loot off is still to be salvaged.
+    off_salvage: bool,
     /// The run was going at the last look with Auto-Loot off, so the packs are read for Auto Cram
     /// and Auto Stack.
     run_going: bool,
@@ -466,6 +476,12 @@ impl RynthLoot {
     #[must_use]
     pub fn per_day_shared(&self) -> per_day::PerDayShared {
         self.per_day.clone()
+    }
+
+    /// Set while RynthSort's Auto-sort has the packs.
+    #[must_use]
+    pub fn cram_aside(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.cram_aside.clone()
     }
 
     /// Salvaging's state, kept up to date.
@@ -567,9 +583,13 @@ impl RynthLoot {
             "rynth_chest" => picked().and_then(|(id, n)| self.chest_keys.pick_chest(id, n)),
             "rynth_key" => picked().and_then(|(id, n)| self.chest_keys.pick_key(id, n)),
             "rynth_chest_run" => match value {
-                "start" => self.chest_keys.start(),
+                "start" => {
+                    self.chest_done = None;
+                    self.chest_keys.start()
+                }
                 "stop" => {
-                    self.chest_keys.finish("you stopped it", &mut self.notes);
+                    self.chest_keys
+                        .finish("you stopped it", &mut self.chest_notes);
                     Ok(())
                 }
                 _ => Err(format!("{key} takes start or stop.")),
@@ -806,6 +826,7 @@ impl RynthLoot {
         what: String,
     ) -> Step<C> {
         self.sent = Some(sent);
+        self.sent_at = self.now;
         let timeout = match c {
             Command::Use(_) => USE_TIMEOUT,
             Command::Walk { .. } => WALK_TIMEOUT,
@@ -1159,7 +1180,8 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
 
     // With Auto-Loot off, the drains the looter took go on, and so do Auto Cram and Auto Stack
     // while the run goes, as RynthAi's heartbeat moves things whenever the macro runs. A pass the
-    // player asked for goes with the run paused or both off (`RunManual`).
+    // player asked for goes with the run paused or both off (`RunManual`), and so does the chest
+    // looter, which has the packs tidied as it goes (`KeepsPacksWithoutMacro`).
     fn off_duty(&mut self, view: &View<'_>) -> Option<Action<C>> {
         self.run_going = view.world.run_going;
         self.now = view.now;
@@ -1176,23 +1198,31 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
                 ));
             }
         }
-        let goes = view.world.run_going && (self.settings.auto_stack || self.settings.auto_cram);
-        if !goes && !asked {
+        let inv = Arc::clone(Self::inventory(view)?);
+        if let Some(step) = self.chest_while_off(&inv, view) {
+            return Some(step);
+        }
+        let goes = (view.world.run_going || self.chest_keys.running())
+            && (self.settings.auto_stack || self.settings.auto_cram);
+        if self.sent_off || (!goes && !asked) {
             return None;
         }
-        let inv = Arc::clone(Self::inventory(view)?);
         let action = self.packs_aside(&inv, view)?;
         self.packs_off = true;
         Some(action)
     }
 
     fn asked_pending(&self) -> bool {
-        self.packs.asked(self.now)
+        self.packs.asked(self.now) || self.chest_keys.running() || self.off_salvage
     }
 
     fn off_duty_answered(&mut self, answer: &Answer, view: &View<'_>) {
         // A pack move is looked for in the packs, not in its answer.
         if std::mem::take(&mut self.packs_off) {
+            return;
+        }
+        if std::mem::take(&mut self.sent_off) {
+            let _ = Activity::<C>::answered(self, answer, view);
             return;
         }
         self.drain_off_answered(answer, view.now);
@@ -1247,7 +1277,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
                 .map(|c| (c.stamina.0, c.health)),
         };
         // A pause in the middle of an action is not the corpse's time.
-        if !view.world.run_going {
+        if !view.world.run_going && !self.chest_keys.running() {
             if let Some(last) = self.claim.as_mut().and_then(|c| c.last_turn.as_mut()) {
                 *last = view.now;
             }
@@ -1345,6 +1375,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         let inv = Self::inventory(view).cloned();
         self.update_report(inv.as_deref());
         self.boosting = false;
+        self.off_salvage = false;
         let inv = inv?;
         let now = view.now;
         self.first = self.first_now(view);
@@ -1412,6 +1443,9 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
             return Step::Working;
         };
         let now = view.now;
+        if self.sent_off {
+            return Step::Working;
+        }
         // The engine asks for a step only with nothing of ours in flight or held, so an action
         // still unanswered was dropped (held when a pause came, say): it goes again.
         if let Some(sent) = self.sent.take() {
@@ -1555,7 +1589,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
             self.hold = Some(now + REFUSED_HOLD);
             if matches!(sent, Sent::Extra(_)) {
                 self.chest_keys
-                    .finish("the client refused", &mut self.notes);
+                    .finish("the client refused", &mut self.chest_notes);
                 self.ground.reset();
                 self.mana.stop();
                 self.aetheria.stop();
@@ -1663,8 +1697,6 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
     }
 
     fn switched_off(&mut self) {
-        self.chest_keys
-            .finish("looting was stopped", &mut self.notes);
         self.nearby
             .stand_down("looting was stopped", &mut self.notes);
         self.aetheria.cancel();
@@ -1676,14 +1708,27 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         self.show_salvage(None);
     }
 
+    fn run_ended(&mut self) {
+        self.chest_keys
+            .finish("automation was stopped", &mut self.chest_notes);
+        self.off_salvage = false;
+        self.show_chest();
+    }
+
     fn take_notes(&mut self) -> Vec<String> {
         // Why loot was or wasn't taken: Show Loot Details shows them in the chat as well.
-        let notes = std::mem::take(&mut self.notes);
+        let mut notes = std::mem::take(&mut self.notes);
         self.routine.extend(
             notes
                 .iter()
                 .map(|n| (crate::activity::Routine::LootDetail, n.clone())),
         );
+        if !self.chest_notes.is_empty() {
+            if let Ok(mut shown) = self.chest_shown.lock() {
+                shown.said.extend(self.chest_notes.iter().cloned());
+            }
+            notes.append(&mut self.chest_notes);
+        }
         notes
     }
 
