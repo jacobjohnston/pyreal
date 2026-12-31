@@ -8,7 +8,6 @@
 //! (`MOVING`): its list does not say when the figure in it changes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use pyreal_client_contract::overlay::{
@@ -164,14 +163,13 @@ impl Popouts {
     }
 
     /// Each window that is due drawn and presented. `overlay`'s frame list is used up, so this
-    /// runs once the game window's frame is done with it; `presenting` is held over each
-    /// surface's calls, as the game window's are.
+    /// runs once the game window's frame is done with it. The surfaces are used on this thread
+    /// alone, so the portal thread, holding the game window's, never holds these up.
     pub(crate) fn draw(
         &mut self,
         gpu: &Gpu,
         overlay: &mut Overlay,
         keys: &BTreeMap<OverlayTexture, u64>,
-        presenting: &Mutex<()>,
         preview: &mut Previewer<'_>,
     ) {
         for pane in self.panes.values_mut() {
@@ -183,9 +181,6 @@ impl Popouts {
             {
                 continue;
             }
-            let _held = presenting
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if pane.configured != Some(size) {
                 let caps = pane.surface.get_capabilities(&gpu.adapter);
                 let mut config = crate::gpu::surface_configuration(&caps, pane.format, size, false);

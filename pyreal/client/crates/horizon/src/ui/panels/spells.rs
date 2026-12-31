@@ -441,6 +441,9 @@ fn added_to_bar_text(state: &GameState, spell_id: u32, tab: usize) -> String {
 /// word that also begins a name ("i", "v") finds either. An empty needle matches every spell.
 #[must_use]
 pub fn search_matches(name: &str, level: u32, school: &str, needle: &str) -> bool {
+    if needle.trim().is_empty() {
+        return true;
+    }
     let words: Vec<String> = name
         .split(|c: char| !c.is_alphanumeric())
         .chain(school.split_whitespace())
@@ -478,8 +481,12 @@ impl Windows {
             }
             return;
         }
-        let ids: std::collections::BTreeSet<u32> = state.spells.iter().map(|s| s.id).collect();
+        let ids = state.spells.iter().map(|s| s.id);
         if let Some(known) = &self.known_spells {
+            if ids.clone().eq(known.iter().copied()) {
+                return;
+            }
+            let known: std::collections::BTreeSet<u32> = known.iter().copied().collect();
             let learned: Vec<&crate::ui::game::Spell> = state
                 .spells
                 .iter()
@@ -504,7 +511,7 @@ impl Windows {
                 }
             }
         }
-        self.known_spells = Some(ids);
+        self.known_spells = Some(ids.collect());
     }
 
     #[allow(clippy::too_many_lines)]

@@ -17,7 +17,7 @@ pub const DETAILED: &str = crate::options::names::PERFORMANCE_PANEL_DETAILED;
 
 /// The options' captions, literal text: no string table has one.
 pub const CAPTION: &str = "Performance Panel";
-pub const DETAILED_CAPTION: &str = "Detailed Performance Panel";
+pub const DETAILED_CAPTION: &str = "Show Detailed Info";
 
 /// Register both options in the option value store, off.
 pub fn register() -> usize {

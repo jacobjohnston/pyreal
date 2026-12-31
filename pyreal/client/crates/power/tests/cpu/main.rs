@@ -3,6 +3,47 @@
 
 use std::time::Instant;
 
+/// What a turn's calls leave autoreleased is gone at the end of the turn.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_gives_back_what_the_system_left_in_it() {
+    use objc2::rc::{Retained, Weak};
+    let left = pyreal_power::turn(|| {
+        let o = objc2_foundation::NSObject::new();
+        let weak = Weak::from_retained(&o);
+        let _ = Retained::autorelease_ptr(o);
+        assert!(weak.load().is_some(), "held to the end of the turn");
+        weak
+    });
+    assert!(left.load().is_none(), "given back");
+}
+
+/// The kinds of memory tell a heap block of the process's own, agree with its total, and are
+/// cheap to read.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_kinds_of_memory_follow_what_the_process_takes() {
+    const TAKEN: u64 = 64 << 20;
+    let read = || pyreal_power::memory_kinds().expect("the kinds");
+    let before = read();
+    let held = std::hint::black_box(vec![1_u8; usize::try_from(TAKEN).unwrap()]);
+    let after = read();
+    let total = pyreal_power::usage().expect("a reading").memory_bytes;
+    assert!(after.heap_used >= before.heap_used + TAKEN, "{after:?}");
+    assert!(after.total >= before.total + TAKEN / 2, "{after:?}");
+    assert!(
+        after.peak >= after.total && after.heap_blocks > 0,
+        "{after:?}"
+    );
+    assert!(after.total.abs_diff(total) < 16 << 20, "{total} {after:?}");
+    drop(held);
+    let t = Instant::now();
+    for _ in 0..100 {
+        std::hint::black_box(read());
+    }
+    assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
+}
+
 /// A process reads its own CPU time, memory and (on a Mac with Apple silicon) energy with no
 /// permission asked, each count grows with work, and a reading costs well under the monitor's
 /// budget of one a second.

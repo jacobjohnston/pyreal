@@ -444,6 +444,8 @@ pub struct SpellEntry {
     /// row the white texels are replaced from, and `FellowshipSpell (0x2000)` / `SelfTargeted
     /// (0x8)` pick the badge blitted last. Decoded by `pyreal_assets::SpellBase`.
     pub bitfield: u32,
+    /// The spell table's category for the spell, or 0.
+    pub category: u32,
 }
 
 /// One component row of the spell-examine formula list — a `SpellComponentBase` reduced to what
@@ -1628,7 +1630,8 @@ pub struct ShopView {
     pub buys_magic: bool,
     /// Whether the stock holds any spell scroll.
     pub sells_scrolls: bool,
-    /// Whether the stock holds any spell component.
+    /// Whether the stock holds anything the component fill buys: a spell component or a Mana
+    /// Stone.
     pub sells_components: bool,
     /// The scrolls in stock whose spell the character can learn now and neither knows nor carries
     /// an unread scroll of, less those on the buy list: one per spell, in stock order.
@@ -1828,6 +1831,15 @@ pub struct ComponentRow {
     /// Where the row stands in its category, lowest first: the spell-component table's order
     /// (`ComponentCatalogue::tier`), which Pyreal lists rows by; the retail panel sorted by name.
     pub tier: u32,
+}
+
+/// One kind of Mana Stone as the Components tab lists it under the components.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ManaStoneRow {
+    /// Its class, name and icon, how many are carried and how many the player wants kept.
+    pub row: ComponentRow,
+    /// How many of those carried hold mana; 0 for a Mana Charge, which always does.
+    pub filled: i64,
 }
 
 /// One of the seven spell-component category buckets, with its rows.

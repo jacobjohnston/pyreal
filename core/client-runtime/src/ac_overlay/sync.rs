@@ -17,8 +17,9 @@
 //!   those copies the containers into the next generation, changes them there, and only then
 //!   names it current. The old generation is left alone until nothing reads it.
 //! - After each batch the sync stops writing and says so ([`Event::Landed`]). The frame loop lays
-//!   the folder over the files again ([`lay`]) and answers ([`Syncing::laid`]); only then does the
-//!   sync write on. Nothing reads a container's directory while it is being written.
+//!   the folder over the files again ([`lay`]), or leaves that to a later batch, and answers
+//!   ([`Syncing::laid`]); only then does the sync write on. Nothing reads a container's directory
+//!   while it is being written.
 //!
 //! **One writer.** Clients on one world share its folder, and a session may begin while the last
 //! one's sync is still ending. A sync holds the folder's lock ([`LOCK_FILE`]) from its manifest's
@@ -70,6 +71,10 @@ const LOCK_FILE: &str = "lock";
 const STAMP_FILE: &str = "stamp";
 /// How often a sync waiting for the folder asks for it again.
 const LOCK_POLL: Duration = Duration::from_millis(200);
+/// How long a sync waits for the answer to its `hello` before it goes on.
+const HELLO_WAIT: Duration = Duration::from_secs(3);
+/// The most bytes read of that answer.
+const MOST_HELLO_BYTES: u64 = 256;
 /// How long a lay waits for a writer to let go before it lays nothing.
 const READ_WAIT: Duration = Duration::from_millis(50);
 
@@ -258,6 +263,9 @@ pub fn lay_noting(
 /// What a sync tells the frame loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
+    /// The manifest is one this client lays, and the server has been told so ([`Job::hello`]):
+    /// whether it answered in time.
+    Greeted { answered: bool },
     /// The manifest is read: how many records are to be fetched and their bytes, how many are
     /// kept already, and how many kept ones the world no longer publishes.
     Planned {
@@ -298,6 +306,9 @@ pub struct Job {
     /// The world's files, which the records are laid over. Any layers over them are not read.
     pub store: RetailDatStore,
     pub fetch: FetchBody,
+    /// Where the server is told that this address shows its records, if it is to be
+    /// ([`super::hello_for`]).
+    pub hello: Option<String>,
 }
 
 impl std::fmt::Debug for Job {
@@ -393,7 +404,8 @@ impl Syncing {
         }
     }
 
-    /// The folder has been laid again after an [`Event::Landed`]: the sync writes on.
+    /// The folder has been laid again after an [`Event::Landed`], or will be at a later one: the
+    /// sync writes on.
     pub fn laid(&mut self) {
         if std::mem::take(&mut self.owed) {
             let _ = self.ack.try_send(());
@@ -820,18 +832,27 @@ impl Run {
         let url = self.job.base.url();
         let text = (self.job.fetch)(&self.job.base.manifest_url(), MOST_MANIFEST_BYTES as u64)
             .map_err(|e| format!("its manifest was not had ({e})"))?;
+        let manifest =
+            Manifest::parse(&text).map_err(|e| format!("its manifest is refused: {e}"))?;
+        if manifest.record_bytes() > MOST_TOTAL_BYTES {
+            return Err(Stop::Failed(format!(
+                "it lists {} MiB of records, more than a world may publish",
+                manifest.record_bytes() >> 20
+            )));
+        }
+        self.greet()?;
         // Held to the end of the sync: every read and write of the folder below is this one's.
         let _held = self.hold_folder()?;
         let bases = bases(&self.job.store);
         let key = world_key(&self.job.base);
         let kept = self.kept_generation(&key);
-        match self.bring_up(&text, &bases, &key, kept) {
+        match self.bring_up(&text, &manifest, &bases, &key, kept) {
             Err(Stop::Damaged(why)) if kept > 0 => {
                 tracing::warn!(
                     "the published records kept for {url} cannot be used ({why}); they are \
                      fetched afresh"
                 );
-                self.bring_up(&text, &bases, &key, 0)
+                self.bring_up(&text, &manifest, &bases, &key, 0)
             }
             other => other,
         }
@@ -861,12 +882,43 @@ impl Run {
         }
     }
 
+    /// Tell the server this address shows its records, waiting [`HELLO_WAIT`] at most for the
+    /// answer: a game port that takes no web request may never give one.
+    fn greet(&self) -> Result<(), Stop> {
+        let Some(url) = self.job.hello.clone() else {
+            return Ok(());
+        };
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(Stop::Gone);
+        }
+        let (tx, rx) = sync_channel(1);
+        let fetch = Arc::clone(&self.job.fetch);
+        let asked = std::thread::Builder::new()
+            .name("published records hello".to_owned())
+            .spawn(move || {
+                let _ = tx.send(fetch(&url, MOST_HELLO_BYTES));
+            });
+        let answer = match asked {
+            Ok(_) => rx
+                .recv_timeout(HELLO_WAIT)
+                .unwrap_or_else(|_| Err("no answer in time".to_owned())),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(why) = &answer {
+            tracing::warn!("the server was not told that its records are shown here: {why}");
+        }
+        self.say(Event::Greeted {
+            answered: answer.is_ok(),
+        })
+    }
+
     /// Bring the folder up to the manifest `text`, building on generation `kept` (on nothing for
     /// 0: every record is then fetched into a generation of its own, and the one in use is left
     /// as it is until that one has records to lay).
     fn bring_up(
         &mut self,
         text: &[u8],
+        manifest: &Manifest,
         bases: &Bases,
         key: &str,
         kept: u32,
@@ -883,14 +935,6 @@ impl Run {
                 return Ok(Outcome::UpToDate);
             }
         }
-        let manifest =
-            Manifest::parse(text).map_err(|e| format!("its manifest is refused: {e}"))?;
-        if manifest.record_bytes() > MOST_TOTAL_BYTES {
-            return Err(Stop::Failed(format!(
-                "it lists {} MiB of records, more than a world may publish",
-                manifest.record_bytes() >> 20
-            )));
-        }
         if !manifest.reserved.is_empty() {
             tracing::warn!(
                 "the manifest at {url} lists {} records no world may publish; they are left out",
@@ -898,7 +942,7 @@ impl Run {
             );
         }
 
-        let mut plan = self.plan(&manifest, bases, kept)?;
+        let mut plan = self.plan(manifest, bases, kept)?;
         if plan.homeless > 0 {
             tracing::warn!(
                 "{} records of the manifest at {url} belong to no file this world reads; they \
@@ -1312,7 +1356,47 @@ mod tests {
             root: root.join("published").join(folder_name(&Server::base())),
             store: store.clone(),
             fetch: server.fetch(),
+            hello: None,
         }
+    }
+
+    #[test]
+    fn the_server_is_greeted_once_its_manifest_is_taken_and_before_any_record() {
+        let root = scratch("greeted");
+        let store = world_files(&root.join("base"), b"retail");
+        let server = Arc::new(Server::default());
+        server.publish(&[(A, b"a")]);
+        let hello = "http://play.example.org:9000/ac-overlay/hello".to_owned();
+        server.set(hello.clone(), b"OK\n".to_vec());
+        let job = Job {
+            hello: Some(hello.clone()),
+            ..job(&root, &store, &server)
+        };
+        let (events, _) = run(&job, |_| {});
+        assert_eq!(events.first(), Some(&Event::Greeted { answered: true }));
+        let asked = std::mem::take(&mut *server.asked.lock().unwrap());
+        assert_eq!(
+            asked,
+            [
+                Server::base().manifest_url(),
+                hello.clone(),
+                Server::base().record_url(A)
+            ]
+        );
+
+        // With every record kept it is told again, and one that does not answer stops nothing.
+        server.pages.lock().unwrap().remove(&hello);
+        let (events, outcome) = run(&job, |_| panic!("nothing lands"));
+        assert_eq!(events, [Event::Greeted { answered: false }]);
+        assert_eq!(outcome, Outcome::UpToDate);
+
+        // Nothing is claimed of a manifest that is refused.
+        server.asked.lock().unwrap().clear();
+        server.set(Server::base().manifest_url(), b"AC-OVERLAY 1\n".to_vec());
+        let (events, _) = run(&job, |_| panic!("nothing lands"));
+        assert!(events.is_empty());
+        assert!(!server.asked.lock().unwrap().contains(&hello));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -22,7 +22,9 @@
 //! - `gpu_starts`: when each of those passes began, after the first of them did;
 //! - `gpu_span`: from the first pass's start to the last one's end, the frame's GPU time, which
 //!   the passes' sum is not where the GPU overlaps them;
-//! - `render_scale`: the share of the picture's width the world was drawn at, percent.
+//! - `render_scale`: the share of the picture's width the world was drawn at, percent;
+//! - the interface's, the plugins' and RynthSuite's processor times, milliseconds each, which are
+//!   part of the frame loop's steps ([`PART_COLUMNS`](crate::perf_parts::PART_COLUMNS)).
 //!
 //! `tools/frame-cost/frame_cost.py` makes a table by feature of it.
 //!
@@ -33,6 +35,7 @@
 use std::fmt::Write as _;
 
 use crate::frame::{FrameStep, STEPS};
+use crate::perf_parts::{PARTS, PART_COLUMNS};
 use crate::report::PresentCosts;
 
 /// The columns of the frame loop's steps, in [`FrameStep::ORDER`].
@@ -65,6 +68,10 @@ pub fn header() -> String {
         ",walk,snapshot,drawn_ground,better_lighting,gpu_total,steps,prepare,encode,gpu_passes,\
          gpu_starts,gpu_span,render_scale",
     );
+    for c in PART_COLUMNS {
+        h.push(',');
+        h.push_str(c);
+    }
     h
 }
 
@@ -207,6 +214,14 @@ impl PerfCapture {
         now - started >= self.seconds - 1e-6
     }
 
+    /// The whole seconds it was asked for, unless it was asked for frames.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn seconds_asked(&self) -> Option<u32> {
+        // LINT-OK: made from a `u32`.
+        self.frames_wanted.is_none().then_some(self.seconds as u32)
+    }
+
     /// How many frames it has recorded.
     #[must_use]
     pub fn frames(&self) -> usize {
@@ -214,8 +229,14 @@ impl PerfCapture {
     }
 
     /// Record one frame: `interval` seconds since the frame before began, `steps` seconds in
-    /// each of its steps, and what the presentation's parts took.
-    pub fn record(&mut self, interval: f32, steps: &[f32; STEPS], costs: Option<&PresentCosts>) {
+    /// each of its steps and in the `parts` of them, and what the presentation's parts took.
+    pub fn record(
+        &mut self,
+        interval: f32,
+        steps: &[f32; STEPS],
+        parts: &[f32; PARTS],
+        costs: Option<&PresentCosts>,
+    ) {
         let ms = interval * 1000.0;
         let _ = write!(self.rows, "{},{ms:.3}", self.frame_ms.len());
         for step in FrameStep::ORDER {
@@ -241,6 +262,9 @@ impl PerfCapture {
                 );
             }
             None => self.rows.push_str(",,,,,,\"\",\"\",\"\",\"\",\"\",,"),
+        }
+        for part in parts {
+            let _ = write!(self.rows, ",{:.3}", part * 1000.0);
         }
         self.rows.push('\n');
         self.frame_ms.push(ms);
@@ -295,6 +319,45 @@ impl PerfCapture {
     }
 }
 
+/// The most seconds [`sample_code`] records.
+const CODE_SECONDS: u32 = 10;
+/// How often it looks, milliseconds: often enough for where the time goes, and seldom enough that
+/// the frames still wait for the display as they do when played.
+const CODE_EVERY_MS: u32 = 10;
+
+/// Records which of this process's code is busy for up to `seconds` with macOS's own `sample`,
+/// into `file`, on a thread of its own: the seconds it records, or `None` where there is no such
+/// tool. The process stops for a moment at each look, so it follows a capture and is never part of
+/// one.
+pub fn sample_code(file: &std::path::Path, seconds: u32) -> Option<u32> {
+    let seconds = seconds.clamp(1, CODE_SECONDS);
+    let mut child = std::process::Command::new(if cfg!(target_os = "macos") {
+        "/usr/bin/sample"
+    } else {
+        return None;
+    })
+    .args([std::process::id(), seconds, CODE_EVERY_MS].map(|n| n.to_string()))
+    .arg("-file")
+    .arg(file)
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .spawn()
+    .ok()?;
+    let file = file.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        // The file goes with bug reports: it says nothing of whose machine it is.
+        let home = std::env::var("HOME").unwrap_or_default();
+        if let Ok(text) = std::fs::read(&file) {
+            let text = String::from_utf8_lossy(&text);
+            if !home.is_empty() && text.contains(&home) {
+                let _ = std::fs::write(&file, text.replace(&home, "~"));
+            }
+        }
+    });
+    Some(seconds)
+}
+
 /// The file's name for a capture finished at `unix_secs` in a zone `utc_offset` seconds east:
 /// `perf-capture-YYYYMMDD-HHMMSS.csv`, local time.
 #[must_use]
@@ -328,7 +391,7 @@ mod tests {
         let mut c = PerfCapture::new(1, 1, "dereth report 1".into());
         let steps = [0.001; STEPS];
         for ms in [10.0_f32, 10.0, 11.0, 12.0, 40.0] {
-            c.record(ms / 1000.0, &steps, None);
+            c.record(ms / 1000.0, &steps, &[0.0; PARTS], None);
         }
         let s = c.summary();
         assert_eq!(s.frames, 5);
@@ -345,10 +408,11 @@ mod tests {
     fn every_row_has_a_value_or_an_empty_field_for_every_column() {
         let mut c = PerfCapture::new(1, 1, "dereth report 1".into());
         let steps = [0.002; STEPS];
-        c.record(0.016, &steps, None);
+        c.record(0.016, &steps, &[0.0; PARTS], None);
         c.record(
             0.017,
             &steps,
+            &[0.001; PARTS],
             Some(&PresentCosts {
                 walk: 1.0,
                 gpu: vec![("sky", 0.25), ("lighting", 1.5)],
@@ -379,7 +443,10 @@ mod tests {
             table[2]
         );
         assert!(
-            table[2].ends_with(",\"sky=0.000 lighting=0.200\",1.700,75"),
+            table[2].ends_with(&format!(
+                ",\"sky=0.000 lighting=0.200\",1.700,75{}",
+                ",1.000".repeat(PARTS)
+            )),
             "{}",
             table[2]
         );
@@ -392,9 +459,9 @@ mod tests {
             PerfCapture::of_frames(3, 0, String::new(), "perf-capture-frame000010.csv".into());
         let steps = [0.0; STEPS];
         assert!(!c.frame(1.0, |_| unreachable!("the first frame only starts it")));
-        assert!(!c.frame(1.5, |c| c.record(0.5, &steps, None)));
-        assert!(!c.frame(9.0, |c| c.record(7.5, &steps, None)));
-        assert!(c.frame(9.1, |c| c.record(0.1, &steps, None)));
+        assert!(!c.frame(1.5, |c| c.record(0.5, &steps, &[0.0; PARTS], None)));
+        assert!(!c.frame(9.0, |c| c.record(7.5, &steps, &[0.0; PARTS], None)));
+        assert!(c.frame(9.1, |c| c.record(0.1, &steps, &[0.0; PARTS], None)));
         assert_eq!(c.frames(), 3);
         assert!(c.file_text(&[]).contains("# frames asked for: 3\n"));
     }
@@ -413,7 +480,7 @@ mod tests {
         while !done {
             now += step;
             done = c.frame(now, |c| {
-                c.record(0.016, &[0.0; STEPS], None);
+                c.record(0.016, &[0.0; STEPS], &[0.0; PARTS], None);
                 frames += 1;
             });
         }
@@ -429,5 +496,21 @@ mod tests {
             "perf-capture-20261016-162233.csv"
         );
         assert_eq!(file_name(0, 0), "perf-capture-19700101-000000.csv");
+    }
+
+    /// The busy code is recorded into the file named, with the home folder's name left out.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_busy_code_is_recorded_beside_the_capture() {
+        let file = std::env::temp_dir().join(format!("code-{}.txt", std::process::id()));
+        assert_eq!(sample_code(&file, 1), Some(1));
+        let home = std::env::var("HOME").expect("a home folder");
+        let done = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::read_to_string(&file)
+                .is_ok_and(|t| t.contains("Binary Images") && !t.contains(&home))
+        });
+        let _ = std::fs::remove_file(&file);
+        assert!(done, "no recording of this process");
     }
 }

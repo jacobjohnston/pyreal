@@ -361,6 +361,44 @@ fn one_metalfx_scaler_serves_every_render_scale() {
     }
 }
 
+/// A window drawn at one large size after another holds one MetalFX scaler: the sizes it passes on
+/// the way make none, and the one it leaves is freed once its last scale completes.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_window_resized_frees_the_metalfx_scaler_it_leaves() {
+    use pyreal_engine::temporal::SETTLED_FRAMES;
+    let mut engine = engine();
+    door_and_drudge(&mut engine);
+    engine.renderer.anti_aliasing = true;
+    engine.renderer.upscaler = Upscaler::MetalFx;
+    engine.renderer.render_scale = 0.5;
+    let mut draw = |size: (u32, u32), frames: u32| {
+        for _ in 0..frames {
+            engine
+                .render_to_rgba(&camera(), &SkyLight::default(), size)
+                .expect("a frame");
+        }
+        engine.gpu.wait();
+        let t = &engine.renderer.temporal;
+        (t.metalfx_scalers_made(), t.used)
+    };
+    let (first, last) = ((2880, 1802), (2944, 1802));
+    assert_eq!(draw(first, 2), (1, Some(Upscaler::MetalFx)));
+    for passed in 0..4 {
+        let size = (first.0 + 8 + passed * 8, first.1);
+        assert_eq!(draw(size, 2), (1, Some(Upscaler::Temporal)), "{size:?}");
+    }
+    assert_eq!(
+        draw(last, SETTLED_FRAMES + 2),
+        (2, Some(Upscaler::MetalFx)),
+        "the size it settles on"
+    );
+    assert!(
+        !pyreal_engine::metalfx::kept(first),
+        "the scaler left is freed"
+    );
+}
+
 /// A step of the render scale keeps the temporal history: the picture after one moves far less than
 /// after a cut, which starts the history again.
 #[test]

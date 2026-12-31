@@ -10,9 +10,11 @@
 //! MetalFX's dynamic resolution and told each frame how large the picture was drawn. Rebuilding a
 //! scaler per scale stalled each step, and leaked about 150 MB a time at smaller outputs.
 //!
-//! MetalFX never frees a scaler: it holds references of its own from the moment one is made. So a
-//! scaler let go is kept with its pictures cleared, and the next engine drawing to the same output
-//! takes it again ([`TemporalScaler::new`]); a Low-Power rest and wake would leak one otherwise.
+//! At outputs up to about 2560 by 1440 MetalFX never frees a scaler: it holds one reference too many
+//! from the moment one is made. So a scaler let go is kept with its pictures cleared, and the next
+//! engine drawing to the same output takes it again ([`TemporalScaler::new`]). At larger outputs, about
+//! 400 MB each, nothing else holds it and it is freed once its last scale completes
+//! ([`release_unused`]).
 //!
 //! At large outputs MetalFX runs part of each scale on the Neural Engine, which waits for the GPU's
 //! share; once Metal stops running a process's command buffers after GPU errors, those requests
@@ -110,7 +112,18 @@ pub const COLOUR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 
 #[cfg(target_os = "macos")]
-pub use metal::TemporalScaler;
+pub use metal::{kept, kept_count, release_unused, TemporalScaler};
+
+/// Nothing is kept without MetalFX.
+#[cfg(not(target_os = "macos"))]
+pub fn release_unused() {}
+
+/// Nothing is kept without MetalFX.
+#[cfg(not(target_os = "macos"))]
+#[must_use]
+pub fn kept_count() -> usize {
+    0
+}
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
@@ -137,13 +150,40 @@ mod metal {
         output: (u32, u32),
         most: f32,
         reactive: bool,
+        /// Its own scales, unfinished ones among them.
+        scales: Arc<Watch>,
     }
 
     // SAFETY: a kept scaler is used by no one until it is taken out, by one engine at a time.
     unsafe impl Send for Kept {}
 
-    /// The scalers let go this run ([`TemporalScaler::new`]); one per output size and device.
+    /// The scalers let go this run and not freed ([`TemporalScaler::new`]); one per output size and
+    /// device.
     static KEPT: std::sync::Mutex<Vec<Kept>> = std::sync::Mutex::new(Vec::new());
+
+    /// Frees the scalers let go that MetalFX doesn't hold itself and no unfinished scale uses.
+    pub fn release_unused() {
+        KEPT.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|k| k.scaler.retainCount() > 1 || k.scales.pending() > 0);
+    }
+
+    /// The scalers let go and not freed.
+    #[must_use]
+    pub fn kept_count() -> usize {
+        KEPT.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    /// Whether a scaler let go to `output` is not freed, for a test.
+    #[must_use]
+    pub fn kept(output: (u32, u32)) -> bool {
+        KEPT.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|k| k.output == output)
+    }
 
     /// The device's Metal object's address, which tells its kept scalers from another's.
     fn device_key(device: &ProtocolObject<dyn objc2_metal::MTLDevice>) -> usize {
@@ -160,10 +200,12 @@ mod metal {
         reactive: bool,
         /// The device it was made on ([`device_key`]).
         device: usize,
+        /// Its own scales, apart from those of the scalers before and after it.
+        scales: Arc<Watch>,
     }
 
     impl Drop for TemporalScaler {
-        /// Kept for the next engine, without the last frame's pictures.
+        /// Kept for the next engine, without the last frame's pictures, until [`release_unused`].
         fn drop(&mut self) {
             let s = &self.scaler;
             // SAFETY: plain property writes; a command buffer already encoded holds its own
@@ -185,6 +227,7 @@ mod metal {
                     output: self.output,
                     most: self.most,
                     reactive: self.reactive,
+                    scales: Arc::clone(&self.scales),
                 });
         }
     }
@@ -206,23 +249,8 @@ mod metal {
             let hal = unsafe { device.as_hal::<Metal>() }?;
             let raw = hal.raw_device();
             let key = device_key(raw);
-            {
-                let mut kept = KEPT
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(i) = kept
-                    .iter()
-                    .position(|k| k.device == key && k.output == output)
-                {
-                    let k = kept.swap_remove(i);
-                    return Some(Self {
-                        scaler: k.scaler,
-                        output: k.output,
-                        most: k.most,
-                        reactive: k.reactive,
-                        device: key,
-                    });
-                }
+            if let Some(kept) = Self::take_kept(key, output) {
+                return Some(kept);
             }
             // SAFETY: plain property writes on an object made here, with values in the ranges
             // the header gives, and a device that is alive; the reactive mask's are asked of the
@@ -272,6 +300,26 @@ mod metal {
                 most,
                 reactive,
                 device: key,
+                scales: Arc::default(),
+            })
+        }
+
+        /// The scaler kept for `output` on the device `key`, if there is one.
+        fn take_kept(key: usize, output: (u32, u32)) -> Option<Self> {
+            let mut kept = KEPT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let i = kept
+                .iter()
+                .position(|k| k.device == key && k.output == output)?;
+            let k = kept.swap_remove(i);
+            Some(Self {
+                scaler: k.scaler,
+                output: k.output,
+                most: k.most,
+                reactive: k.reactive,
+                device: key,
+                scales: k.scales,
             })
         }
 
@@ -329,13 +377,15 @@ mod metal {
                     s.setMotionVectorScaleY(inputs.motion_scale[1]);
                     s.setReset(inputs.reset);
                     autoreleasepool(|_| s.encodeToCommandBuffer(buffer));
-                    watch.begin();
-                    let w = Arc::clone(watch);
+                    let watches = [Arc::clone(watch), Arc::clone(&self.scales)];
+                    watches.iter().for_each(|w| w.begin());
                     let done =
                         RcBlock::new(move |b: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                             // Metal hands the completed command buffer, alive for the call.
                             let status = b.as_ref().status();
-                            w.end(status != MTLCommandBufferStatus::Error);
+                            for w in &watches {
+                                w.end(status != MTLCommandBufferStatus::Error);
+                            }
                         });
                     // Metal copies the block; the buffer is not yet committed.
                     buffer.addCompletedHandler(RcBlock::as_ptr(&done));

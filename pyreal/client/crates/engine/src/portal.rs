@@ -12,6 +12,7 @@ use glam::{Vec2, Vec3};
 use pyreal_primitives::num::math::{cosf, expf, sinf, tanf};
 
 use crate::gpu::Gpu;
+use crate::turns::Turns;
 
 /// The shaders: the tunnel, then its bloom and last step.
 #[must_use]
@@ -1123,7 +1124,7 @@ impl PortalThread {
     pub fn spawn(
         gpu: Gpu,
         surface: Arc<wgpu::Surface<'static>>,
-        presenting: Arc<Mutex<()>>,
+        presenting: Arc<Turns>,
         space: Arc<Mutex<PortalSpace>>,
     ) -> std::io::Result<Self> {
         let shared: Arc<(Mutex<Shared>, Condvar)> = Arc::default();
@@ -1185,7 +1186,7 @@ impl Drop for PortalThread {
 fn run(
     gpu: &Gpu,
     surface: &wgpu::Surface<'static>,
-    presenting: &Mutex<()>,
+    presenting: &Turns,
     space: &Mutex<PortalSpace>,
     shared: &(Mutex<Shared>, Condvar),
 ) {
@@ -1206,7 +1207,7 @@ fn run(
                 s = wake.wait(s).unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let held = presenting.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = presenting.take();
         // Hidden while the surface was busy: the frame thread has the screen again.
         if state().show.is_none() {
             continue;

@@ -11,7 +11,8 @@
 //! plugin host follows (`pyreal-client-contract`), what it knows before it connects
 //! (`pyreal-launch`), the status ping that names a world's era (`pyreal-transport`), the
 //! automation log files a bug report reads (`pyreal-automation`), the icons it makes for scripts'
-//! windows (`pyreal-ui-logic`) and the screens before the world it fills (`pyreal-horizon`).
+//! windows (`pyreal-ui-logic`), RynthOracle's wiki and quest list reads (`pyreal-rynth-oracle`)
+//! and the screens before the world it fills (`pyreal-horizon`).
 //! **Used by** nothing but the client's test kit (`pyreal-testkit`).
 //!
 //! **Must never** do another crate's work: if something here starts decoding an asset, transforming
@@ -54,10 +55,14 @@ pub mod release_notes;
 pub mod bug_report;
 // The log's header, minute line and last events, for reading a crash afterwards.
 pub mod diagnostics;
+// What the memory goes to, for bug reports and AC Server Host.
+pub mod memory_report;
 // The Import and Export buttons' file pickers.
 pub mod import_export;
 // Chat Translate's requests, sent off the frame thread.
 pub mod translate;
+// RynthOracle's reads of the web, and its questions for the player's AI provider.
+pub mod rynth_oracle;
 // DreamWeave's market website, read off the frame thread for the DreamWeave window.
 pub mod dreamweave_market;
 // The Linux desktop's entry.

@@ -98,6 +98,7 @@ pub struct Diagnostics {
     beat_from: usize,
     watched_at: Option<Instant>,
     seen: Seen,
+    memory: crate::memory_report::MemoryWatch,
 }
 
 impl Default for Diagnostics {
@@ -110,6 +111,7 @@ impl Default for Diagnostics {
             beat_from: 0,
             watched_at: None,
             seen: Seen::default(),
+            memory: crate::memory_report::MemoryWatch::default(),
         }
     }
 }
@@ -125,6 +127,7 @@ impl Diagnostics {
             self.watched_at = Some(Instant::now());
             self.watch(app);
         }
+        self.memory.step(app);
         if self.beat_at.elapsed() >= BEAT {
             self.beat_at = Instant::now();
             self.beats += 1;

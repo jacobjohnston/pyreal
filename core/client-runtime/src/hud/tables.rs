@@ -539,6 +539,7 @@ impl Hud {
             // `Reversed (0x10)` for the wash and `FellowshipSpell (0x2000)` /
             // `SelfTargeted (0x8)` for the badge.
             bitfield: b.bitfield,
+            category: b.category,
         })
     }
 }

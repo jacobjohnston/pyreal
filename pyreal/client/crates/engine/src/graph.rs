@@ -160,7 +160,7 @@ pub struct FrameGraph {
     decl: GraphDecl,
     timer: Option<Timer>,
     timings: Vec<PassTiming>,
-    /// The timestamps last read back, a pair a pass.
+    /// The timestamps last read back, a pair a pass, a skipped or idle pass's old ones among them.
     ticks: Vec<[u64; 2]>,
     /// From the first pass's start to the last pass's end: the frame's GPU time, which the
     /// passes' own times overstate where the GPU overlaps them.
@@ -318,23 +318,21 @@ impl FrameGraph {
         let ms = |a: u64, b: u64| b.saturating_sub(a) as f64 * t.period_ns / 1e6;
         // A skipped pass wrote no timestamps: it took no time.
         let skipped = t.skipped.lock().map(|s| s.clone()).unwrap_or_default();
-        let pairs: Vec<[u64; 2]> = ticks
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(i, p)| if skipped.contains(&i) { [0, 0] } else { *p })
-            .collect();
-        let first = pairs.iter().map(|p| p[0]).filter(|&t| t > 0).min();
-        let last = pairs.iter().map(|p| p[1]).max();
+        let pairs = ticks.as_chunks::<2>().0.to_vec();
+        let mut ran = written(&pairs, &self.ticks);
+        self.ticks = pairs;
+        for i in skipped {
+            if let Some(p) = ran.get_mut(i) {
+                *p = [0, 0];
+            }
+        }
+        let first = ran.iter().map(|p| p[0]).filter(|&t| t > 0).min();
+        let last = ran.iter().map(|p| p[1]).max();
         self.timed += 1;
         self.span_ms = match (first, last) {
             (Some(a), Some(b)) => ms(a, b),
             _ => 0.0,
         };
-        let ran = written(&pairs, &self.ticks);
-        let first = ran.iter().map(|p| p[0]).filter(|&t| t > 0).min();
-        self.ticks = pairs;
         self.timings = self
             .decl
             .passes

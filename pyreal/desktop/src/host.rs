@@ -31,6 +31,10 @@ impl<P: Product> Host for Desktop<P> {
         crate::launch::open_platform::<P>(cfg, events)
     }
 
+    fn turn(f: &mut dyn FnMut() -> bool) -> bool {
+        pyreal_power::turn(f)
+    }
+
     fn start_up_stage(stage: &str) {
         crate::crashlog::append::<P>("STAGE", stage);
     }

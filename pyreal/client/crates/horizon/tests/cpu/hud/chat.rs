@@ -1780,11 +1780,16 @@ fn signing_in(address: &str) -> GameState {
 
 /// How many times `frames` frames of `state` sent `/myquests`.
 fn quest_asks(h: &mut Harness, state: &GameState, frames: usize) -> usize {
+    asks_with(h, state, frames, "/myquests")
+}
+
+/// How many times `frames` frames of `state` sent `command`.
+fn asks_with(h: &mut Harness, state: &GameState, frames: usize, command: &str) -> usize {
     (0..frames)
         .map(|_| {
             sent(&h.frame(state))
                 .iter()
-                .filter(|t| *t == "/myquests")
+                .filter(|t| *t == command)
                 .count()
         })
         .sum()
@@ -1864,6 +1869,48 @@ fn signing_in_reads_the_quest_timers_once_quietly_and_again_at_the_next_sign_in(
         }
         assert_eq!(quest_asks(&mut h, &state, 120), 0);
     }
+}
+
+#[test]
+fn hollowtide_is_asked_for_its_quest_log_and_its_marked_lines_stay_out_of_the_chat() {
+    let mut h = Harness::new(Default::default());
+    let mut state = signing_in("hollowtide.org:9000");
+    state.server_id = Some("hollowtide".into());
+    state.teleporting = false;
+    assert_eq!(asks_with(&mut h, &state, 90, "@questlog"), 1);
+    world_says(
+        &mut h,
+        &mut state,
+        &[
+            (0, "\u{7}QL|stipendtimer|4|1763990000|-1|604800|Stipend"),
+            (0, "\u{7}QL|END"),
+        ],
+    );
+    h.frame(&state);
+    assert_eq!(h.ui.windows.asked_quests.len(), 1);
+    assert_eq!(h.ui.windows.asked_quests[0].title, "Stipend");
+    assert!(copy_all(&mut h, &state).is_empty());
+    assert_eq!(quest_asks(&mut h, &state, 120), 0, "never /myquests");
+}
+
+#[test]
+fn a_server_that_was_not_ready_for_the_sign_in_s_ask_is_asked_again_out_of_the_chat() {
+    let early = "To prevent abuse, you can only issue this player command every 3 seconds.";
+    let mut h = Harness::new(Default::default());
+    let mut state = signing_in("play.jawntide.com:9000");
+    state.server_id = Some("jawntide".into());
+    state.teleporting = false;
+    assert_eq!(quest_asks(&mut h, &state, 90), 1);
+    world_says(&mut h, &mut state, &[(0, early)]);
+    assert!(copy_all(&mut h, &state).is_empty(), "kept out of the chat");
+    assert_eq!(quest_asks(&mut h, &state, 150), 0, "not before its wait");
+    assert_eq!(quest_asks(&mut h, &state, 180), 1, "and then once");
+    world_says(&mut h, &mut state, &[(0, STIPEND)]);
+    assert_eq!(quest_asks(&mut h, &state, 600), 0);
+    assert_eq!(h.ui.windows.asked_quests.len(), 1);
+    // The same words for a command of the player's own stay in the chat.
+    world_says(&mut h, &mut state, &[(0, early)]);
+    assert_eq!(copy_all(&mut h, &state), early);
 }
 
 #[test]
@@ -2229,5 +2276,93 @@ fn a_selected_name_too_long_for_the_destinations_menu_is_cut_and_shown_whole_on_
             past(&h) > without + 10,
             "{style:?}: the whole name is shown beside the pointer"
         );
+    }
+}
+
+/// `n` lines of the Main tab, numbered from `from`: names, an address and a word that mentions the
+/// player among them, long enough to wrap.
+fn full_log(from: usize, n: usize) -> Vec<pyreal_horizon::ui::game::ChatLine> {
+    (from..from + n)
+        .map(|i| pyreal_horizon::ui::game::ChatLine {
+            chat_type: [0, 2, 3, 27][i % 4],
+            text: match i % 4 {
+                0 => format!("The {i} salvaged gems lie at 33.5N 56.8E, a long walk from the town and its gates"),
+                1 => format!("Bex says, \"Tester, line {i} of a log that is long enough to wrap in its window\""),
+                2 => format!("Alba tells you, \"see https://example.com/{i}\""),
+                _ => format!("[General] Bex says, \"line {i}\""),
+            },
+            window: 0,
+        })
+        .collect()
+}
+
+/// The chat arriving in `parts`, a frame each and a still one after.
+fn told(h: &mut Harness, state: &mut GameState, parts: &[Vec<pyreal_horizon::ui::game::ChatLine>]) {
+    for part in parts {
+        state.new_chat.clone_from(part);
+        h.frame(state);
+        state.new_chat.clear();
+        h.frame(state);
+    }
+}
+
+/// Wrapping the whole log every frame once cost more the fuller it was.
+#[test]
+fn a_log_line_is_laid_out_once_and_not_every_frame() {
+    let mut state = in_world();
+    let mut h = Harness::with_built_in_art();
+    told(&mut h, &mut state, &[full_log(0, 200)]);
+    let laid = h.ui.hud.log.laid_out;
+    assert!(laid > 0);
+    for _ in 0..10 {
+        h.frame(&state);
+    }
+    assert_eq!(h.ui.hud.log.laid_out, laid, "nothing new came");
+    told(&mut h, &mut state, &[full_log(200, 1)]);
+    assert_eq!(h.ui.hud.log.laid_out, laid + 1, "only the new line");
+}
+
+#[test]
+fn a_log_kept_from_frame_to_frame_draws_as_one_laid_out_afresh() {
+    type Change = fn(&mut Harness);
+    let changes: [(&str, Change); 7] = [
+        ("more lines than are kept", |h| {
+            h.ui.options.chat_look.lines_kept = 400;
+        }),
+        ("text size", |h| h.ui.options.chat_look.text_size = 18.0),
+        ("mentions", |h| {
+            h.ui.options.chat_look.also_highlight = "log".into();
+        }),
+        ("mentions off", |h| {
+            h.ui.options.chat_look.highlight_name = false;
+        }),
+        ("a rule", |h| {
+            h.ui.options.chat_rules.add(salvage_rule(3));
+        }),
+        ("the window's size", |h| h.screen = (1100.0, 800.0)),
+        ("nothing", |_| ()),
+    ];
+    let mut h = Harness::with_built_in_art();
+    let mut state = in_world();
+    told(&mut h, &mut state, &[full_log(0, 390)]);
+    for (n, (what, change)) in changes.iter().enumerate() {
+        change(&mut h);
+        told(
+            &mut h,
+            &mut state,
+            &[full_log(390 + n * 20, 13), full_log(403 + n * 20, 7)],
+        );
+        h.frame(&state);
+        let kept = h.list.quads.clone();
+        // Another text size and back lays every line out again.
+        let laid = h.ui.hud.log.laid_out;
+        let size = h.ui.options.chat_look.text_size;
+        h.ui.options.chat_look.text_size = size + 3.0;
+        h.frame(&state);
+        h.ui.options.chat_look.text_size = size;
+        h.frame(&state);
+        h.frame(&state);
+        assert!(h.ui.hud.log.laid_out > laid + 500, "{what}");
+        assert!(kept == h.list.quads, "{what}");
     }
 }

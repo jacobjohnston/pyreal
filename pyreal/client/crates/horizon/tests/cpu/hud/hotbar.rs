@@ -941,7 +941,7 @@ fn a_world_with_one_bar_of_favorites_shows_no_tabs_over_the_spell_bar() {
 }
 
 #[test]
-fn the_spell_bar_s_whole_edge_dims_and_comes_back() {
+fn the_spell_bar_s_whole_edge_stays_at_full_brightness() {
     let state = caster_with_tabs(8);
     // The plate's edge lines, thicker than any tab's: the outer one is the strongest.
     let edge = |h: &Harness| -> Vec<u32> {
@@ -960,12 +960,11 @@ fn the_spell_bar_s_whole_edge_dims_and_comes_back() {
         a.into_iter().filter(|x| *x == most).collect()
     };
     let mut h = Harness::new(Default::default());
-    let mut seen = Vec::new();
     for _ in 0..240 {
         h.frame(&state);
         let a = edge(&h);
-        assert_eq!(a.len(), 4, "the four sides dim as one: {a:?}");
-        // The top and foot of the seven tabs not shown, a pixel thick, dim as the plate does.
+        assert_eq!(a, vec![0xE0; 4], "the four sides");
+        // The top and foot of the seven tabs not shown, a pixel thick, match the plate's.
         let tabs: Vec<u32> = h
             .list
             .quads
@@ -985,9 +984,5 @@ fn the_spell_bar_s_whole_edge_dims_and_comes_back() {
             .map(|q| q.colour >> 24)
             .collect();
         assert_eq!(corners, vec![a[0]; 14]);
-        seen.push(a[0]);
     }
-    let (low, high) = (seen.iter().min().unwrap(), seen.iter().max().unwrap());
-    assert!(*high <= 0xE0, "never brighter than the edge itself: {high}");
-    assert!(*low <= 0x74, "it dims to about half: {low}");
 }

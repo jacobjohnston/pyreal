@@ -98,6 +98,15 @@ pub enum Pixels {
 }
 
 impl Pixels {
+    /// The bytes its picture takes.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        match self {
+            Self::Colour(im) => im.bgra.len() as u64,
+            Self::White(m) => m.alpha.len() as u64,
+        }
+    }
+
     #[must_use]
     pub fn width(&self) -> u32 {
         match self {
@@ -474,6 +483,14 @@ impl Art {
                 inner.forgotten.push(id);
             }
         }
+    }
+
+    /// The bytes the pictures held take.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.inner.lock().map_or(0, |inner| {
+            inner.images.iter().flatten().map(Pixels::bytes).sum()
+        })
     }
 
     /// Let picture `id` go: it is never drawn again, and the overlay lets its upload go.

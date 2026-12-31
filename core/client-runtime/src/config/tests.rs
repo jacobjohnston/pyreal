@@ -199,6 +199,8 @@ fn the_world_profile_switch_takes_a_compiled_profile_and_refuses_any_other() {
     let i = parse(&["--world-profile", "classicace-infiltration"]).expect("parses");
     assert_eq!(i.world_rules.burden_strength_bonus, 0);
     assert!(!i.world_rules.recklessness_marker);
+    let d = parse(&["--world-profile", "dark-destiny"]).expect("parses");
+    assert_eq!(d.world_rules.creation_skills.map(<[u32]>::len), Some(41));
     let e = parse(&["--world-profile", "nowhere"]).unwrap_err().detail;
     assert!(
         e.contains("classicace-customdm"),
@@ -511,6 +513,10 @@ fn the_log_is_configured_by_switch_and_by_preference() {
         Some("info,pyreal_client_runtime::frame=trace")
     );
     assert!(c.log_file && c.log_spans);
+    assert_eq!(c.monitor, None);
+    let c = parse(&["--monitor", "/runs of mine"]).unwrap();
+    assert_eq!(c.monitor, Some("/runs of mine".into()));
+    assert!(parse(&["--monitor"]).is_err());
     // `--log` takes a value; with none it is a parse error like any other required value.
     assert!(parse(&["--log"]).is_err());
 

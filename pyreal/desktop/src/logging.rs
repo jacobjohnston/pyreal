@@ -15,6 +15,9 @@
 //!   Past [`FILE_CAP_BYTES`](crate::logging::FILE_CAP_BYTES) it is moved aside to
 //!   `<binary>.1.log`, over the last one moved there.
 //!
+//! * **`<folder>/<name>.log`** ([`monitor_name`](crate::logging::monitor_name)), with
+//!   `--monitor <folder>`: the same lines as the file above, for this run alone.
+//!
 //! * **the recent lines** in memory ([`pyreal_client_runtime::bug_report::ring::RECENT`]): the
 //!   same lines with a UTC timestamp, the last 2,000 or 512 KiB, for a bug report.
 //!
@@ -70,6 +73,18 @@ impl LogFile {
         }
         self.file.write_all(line)
     }
+}
+
+/// The name of this run's files in the folder `--monitor` gives: its process and its start.
+#[must_use]
+pub fn monitor_name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        format!("{at}-{}", std::process::id())
+    })
 }
 
 /// Where a finished line goes, or the run's end.
@@ -218,32 +233,29 @@ pub fn install<P: Product>(cfg: &Config) -> Guard {
         .preferences_file
         .parent()
         .map_or_else(|| file_name.clone().into(), |d| d.join(&file_name));
-    let (file, file_error) = if cfg.log_file {
+    let mut sinks = Vec::new();
+    let mut unopened = Vec::new();
+    let monitored = cfg.monitor.as_ref().map(|d| {
+        let _ = std::fs::create_dir_all(d);
+        d.join(format!("{}.log", monitor_name()))
+    });
+    for path in cfg.log_file.then_some(path).into_iter().chain(monitored) {
         match LogFile::open(path.clone(), FILE_CAP_BYTES) {
-            Ok(f) => (
-                Some((
-                    tracing_subscriber::fmt::layer()
-                        .compact()
-                        .with_span_events(spans)
-                        .with_writer(OffFrame {
-                            tx: tx.clone(),
-                            file: true,
-                        }),
-                    f,
-                )),
-                None,
-            ),
-            Err(e) => (None, Some(e)),
+            Ok(f) => sinks.push(f),
+            Err(e) => unopened.push((path, e)),
         }
-    } else {
-        (None, None)
-    };
-    let has_file = file.is_some();
-    let (file, mut sink) = match file {
-        Some((layer, f)) => (Some(layer), Some(f)),
-        None => (None, None),
-    };
-    let thread = writer(rx, sink.take());
+    }
+    let files: Vec<_> = sinks.iter().map(|f| f.path.clone()).collect();
+    let file = (!sinks.is_empty()).then(|| {
+        tracing_subscriber::fmt::layer()
+            .compact()
+            .with_span_events(spans)
+            .with_writer(OffFrame {
+                tx: tx.clone(),
+                file: true,
+            })
+    });
+    let thread = writer(rx, sinks);
     // `try_init` also installs the bridge that turns `log` records into events. It fails only
     // if a subscriber is already installed, which in this binary nothing else does.
     let _ = tracing_subscriber::registry()
@@ -258,10 +270,10 @@ pub fn install<P: Product>(cfg: &Config) -> Guard {
             cfg.log_filter.as_deref().unwrap_or_default()
         );
     }
-    if let Some(e) = file_error {
+    for (path, e) in unopened {
         tracing::warn!("the log file {} would not open: {e}", path.display());
     }
-    if has_file {
+    for path in files {
         tracing::info!(
             "log file {}, process {}",
             path.display(),
@@ -277,7 +289,7 @@ pub fn install<P: Product>(cfg: &Config) -> Guard {
 /// The writer thread: each line to stderr or the file, in the order sent, until the run's end.
 fn writer(
     rx: std::sync::mpsc::Receiver<Line>,
-    mut sink: Option<LogFile>,
+    mut sinks: Vec<LogFile>,
 ) -> Option<std::thread::JoinHandle<()>> {
     use std::io::Write as _;
     std::thread::Builder::new()
@@ -290,7 +302,7 @@ fn writer(
                         let _ = err.write_all(&b);
                     }
                     Line::File(b) => {
-                        if let Some(f) = sink.as_mut() {
+                        for f in &mut sinks {
                             let _ = f.write(&b);
                         }
                     }
@@ -361,9 +373,11 @@ mod tests {
     #[test]
     fn the_runs_end_ends_the_log_writer_while_the_subscriber_still_holds_a_way_to_it() {
         let path = std::env::temp_dir().join(format!("pyreal-log-end-{}.log", std::process::id()));
-        let file = LogFile::open(path.clone(), super::FILE_CAP_BYTES).expect("a scratch file");
+        let own = path.with_extension("own.log");
+        let files = [&path, &own]
+            .map(|p| LogFile::open(p.clone(), super::FILE_CAP_BYTES).expect("a scratch file"));
         let (tx, rx) = std::sync::mpsc::channel();
-        let thread = writer(rx, Some(file));
+        let thread = writer(rx, files.into());
         let subscriber = tx.clone();
         tx.send(Line::File(b"the last line\n".to_vec()))
             .expect("the writer is there");
@@ -379,16 +393,19 @@ mod tests {
         let returned = ended
             .recv_timeout(std::time::Duration::from_secs(10))
             .is_ok();
-        let written = std::fs::read_to_string(&path).unwrap_or_default();
-        let _ = std::fs::remove_file(&path);
+        let written = [path, own].map(|p| {
+            let text = std::fs::read_to_string(&p).unwrap_or_default();
+            let _ = std::fs::remove_file(&p);
+            text
+        });
         drop(subscriber);
         assert!(
             returned,
             "the guard's drop returned: the writer thread ended"
         );
         assert_eq!(
-            written, "the last line\n",
-            "the lines sent before the end are written"
+            written, ["the last line\n"; 2],
+            "the lines sent before the end are written, to a monitored run's own file too"
         );
     }
 }

@@ -207,13 +207,16 @@ fn run_with(
             door.play_as(play);
         }
         // Play Several's clients share this one's settings folder.
-        let base = if cfg.preferences_named {
+        let mut base = if cfg.preferences_named {
             let prefs = std::path::absolute(&cfg.preferences_file)
                 .unwrap_or_else(|_| cfg.preferences_file.clone());
             vec!["--prefs".to_owned(), prefs.display().to_string()]
         } else {
             Vec::new()
         };
+        if let Some(folder) = &cfg.monitor {
+            base.extend(["--monitor".to_owned(), folder.display().to_string()]);
+        }
         match pyreal_client::several::ProcessSpawner::this_program(base) {
             Ok(s) => door.set_spawner(Box::new(s)),
             Err(e) => tracing::warn!("Play Several cannot start other windows: {e}"),
@@ -386,18 +389,21 @@ fn run_with(
             if !app.frame() {
                 break;
             }
-            if let Some(door) = door.as_mut() {
-                door.step(&mut app);
-            }
-            if let Some(shelf) = shelf.as_mut() {
-                shelf.step(&mut app, plugins.as_mut());
-            }
-            packs.step(&mut app);
-            diag.step(&app);
-            pyreal_client::import_export::step(&mut app);
-            pyreal_client::translate::step(&mut app);
-            pyreal_client::dreamweave_market::step(&mut app);
-            reports.step(&mut app, door.as_ref());
+            pyreal_desktop::power::turn(|| {
+                if let Some(door) = door.as_mut() {
+                    door.step(&mut app);
+                }
+                if let Some(shelf) = shelf.as_mut() {
+                    shelf.step(&mut app, plugins.as_mut());
+                }
+                packs.step(&mut app);
+                diag.step(&app);
+                pyreal_client::import_export::step(&mut app);
+                pyreal_client::translate::step(&mut app);
+                pyreal_client::rynth_oracle::step(&mut app);
+                pyreal_client::dreamweave_market::step(&mut app);
+                reports.step(&mut app, door.as_ref());
+            });
             frame += 1;
         }
         app.state = pyreal_client_runtime::app::AppState::ShuttingDown;
@@ -418,18 +424,21 @@ fn run_with(
             if !app.frame() {
                 break;
             }
-            if let Some(door) = door.as_mut() {
-                door.step(&mut app);
-            }
-            if let Some(shelf) = shelf.as_mut() {
-                shelf.step(&mut app, plugins.as_mut());
-            }
-            packs.step(&mut app);
-            diag.step(&app);
-            pyreal_client::import_export::step(&mut app);
-            pyreal_client::translate::step(&mut app);
-            pyreal_client::dreamweave_market::step(&mut app);
-            reports.step(&mut app, door.as_ref());
+            pyreal_desktop::power::turn(|| {
+                if let Some(door) = door.as_mut() {
+                    door.step(&mut app);
+                }
+                if let Some(shelf) = shelf.as_mut() {
+                    shelf.step(&mut app, plugins.as_mut());
+                }
+                packs.step(&mut app);
+                diag.step(&app);
+                pyreal_client::import_export::step(&mut app);
+                pyreal_client::translate::step(&mut app);
+                pyreal_client::rynth_oracle::step(&mut app);
+                pyreal_client::dreamweave_market::step(&mut app);
+                reports.step(&mut app, door.as_ref());
+            });
         }
         app.state = pyreal_client_runtime::app::AppState::ShuttingDown;
         app.frames_drawn()
@@ -439,49 +448,52 @@ fn run_with(
         let mut lays = app.published_lays();
         let mut sessions = app.sessions_begun();
         loop {
-            door.step(&mut app);
-            if let Some(shelf) = shelf.as_mut() {
-                shelf.step(&mut app, plugins.as_mut());
-            }
-            packs.step(&mut app);
-            diag.step(&app);
-            pyreal_client::import_export::step(&mut app);
-            pyreal_client::translate::step(&mut app);
-            pyreal_client::dreamweave_market::step(&mut app);
-            reports.step(&mut app, Some(&*door));
-            // The same files with more of the world's published records over them: the plugins
-            // read through them and go on as they were.
-            let reopened = app.store_generation().wrapping_sub(files);
-            let laid = app.published_lays().wrapping_sub(lays);
-            lays = app.published_lays();
-            if reopened != 0 && reopened == laid {
-                files = app.store_generation();
-                pyreal_client::plugins::reread_game_data(&mut app);
-            }
-            // A session on other data files gives the plugins those files and its world's policy.
-            if app.store_generation() != files {
-                files = app.store_generation();
-                if let Some(p) = plugins.as_mut() {
-                    pyreal_client::plugins::flush(&mut app);
-                    p.policy.clone_from(&app.config().plugin_policy);
-                    p.policy_source
-                        .clone_from(&app.config().plugin_policy_source);
-                    p.server_host = Some(app.config().host.clone()).filter(|h| !h.is_empty());
-                    p.weakness_table.clone_from(&app.config().weakness_table);
-                    p.install(&mut app);
+            pyreal_desktop::power::turn(|| {
+                door.step(&mut app);
+                if let Some(shelf) = shelf.as_mut() {
+                    shelf.step(&mut app, plugins.as_mut());
                 }
-                sessions = app.sessions_begun();
-            }
-            // A session on the same files keeps the plugins but takes its own world's policy.
-            if app.sessions_begun() != sessions {
-                sessions = app.sessions_begun();
-                if let Some(p) = plugins.as_mut() {
-                    let cfg = app.config().clone();
-                    if let Some(host) = pyreal_client::plugins::host_mut(&mut app) {
-                        p.session_began(&cfg, host);
+                packs.step(&mut app);
+                diag.step(&app);
+                pyreal_client::import_export::step(&mut app);
+                pyreal_client::translate::step(&mut app);
+                pyreal_client::rynth_oracle::step(&mut app);
+                pyreal_client::dreamweave_market::step(&mut app);
+                reports.step(&mut app, Some(&*door));
+                // The same files with more of the world's published records over them: the plugins
+                // read through them and go on as they were.
+                let reopened = app.store_generation().wrapping_sub(files);
+                let laid = app.published_lays().wrapping_sub(lays);
+                lays = app.published_lays();
+                if reopened != 0 && reopened == laid {
+                    files = app.store_generation();
+                    pyreal_client::plugins::reread_game_data(&mut app);
+                }
+                // A session on other data files gives the plugins those files and its world's policy.
+                if app.store_generation() != files {
+                    files = app.store_generation();
+                    if let Some(p) = plugins.as_mut() {
+                        pyreal_client::plugins::flush(&mut app);
+                        p.policy.clone_from(&app.config().plugin_policy);
+                        p.policy_source
+                            .clone_from(&app.config().plugin_policy_source);
+                        p.server_host = Some(app.config().host.clone()).filter(|h| !h.is_empty());
+                        p.weakness_table.clone_from(&app.config().weakness_table);
+                        p.install(&mut app);
+                    }
+                    sessions = app.sessions_begun();
+                }
+                // A session on the same files keeps the plugins but takes its own world's policy.
+                if app.sessions_begun() != sessions {
+                    sessions = app.sessions_begun();
+                    if let Some(p) = plugins.as_mut() {
+                        let cfg = app.config().clone();
+                        if let Some(host) = pyreal_client::plugins::host_mut(&mut app) {
+                            p.session_began(&cfg, host);
+                        }
                     }
                 }
-            }
+            });
             if !app.frame() {
                 break;
             }
@@ -515,6 +527,7 @@ fn run_with(
             diag.step(app);
             pyreal_client::import_export::step(app);
             pyreal_client::translate::step(app);
+            pyreal_client::rynth_oracle::step(app);
             pyreal_client::dreamweave_market::step(app);
             reports.step(app, None);
             frame += 1;

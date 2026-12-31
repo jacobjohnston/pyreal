@@ -4,6 +4,7 @@
 mod chargen_dressing;
 mod chargen_preview_space;
 mod chargen_wizard;
+mod creation_face;
 mod logout_departure;
 mod second_login;
 mod several_clients;

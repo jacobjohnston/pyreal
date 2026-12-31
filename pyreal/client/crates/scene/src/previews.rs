@@ -18,6 +18,10 @@ use pyreal_world_render::creature_mode::{CreatureMode, PreviewProjection};
 
 pub use crate::preview::{preview_body, step_preview_body};
 
+/// The longest a redressed object is shown in its last look while the new one's face is made
+/// ready.
+const LOOK_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// One object of a space.
 pub struct PreviewObject {
     pub setup: DataId,
@@ -27,6 +31,11 @@ pub struct PreviewObject {
     meshes: Vec<Option<(DataId, Dress, Option<MeshId>)>>,
     /// The engine generation the meshes were made in.
     made_in: u64,
+    /// Each part's mesh in the look it is drawn in: its last one until the new one's faces are
+    /// ready ([`Space::redress`]).
+    shown: Vec<Option<MeshId>>,
+    /// When it began to wait for them.
+    waits: Option<std::time::Instant>,
 }
 
 impl std::fmt::Debug for PreviewObject {
@@ -71,12 +80,13 @@ impl Space {
         }
     }
 
-    /// Adds setup `setup` dressed in `objdesc`; its index, `None` when it will not load.
-    pub fn add_object(
-        &mut self,
+    /// The body of setup `setup` dressed in `objdesc`, standing at `frame`.
+    fn dressed_body(
+        &self,
         setup: DataId,
         objdesc: Option<&pyreal_animation::parts::ObjDesc>,
-    ) -> Option<usize> {
+        frame: &Frame,
+    ) -> Option<pyreal_animation::MotionDriver> {
         let data = if setup.raw() >> 24 == 0x01 {
             Arc::new(pyreal_animation::data::SetupData {
                 parts: vec![setup],
@@ -88,21 +98,57 @@ impl Space {
         let assets: Arc<dyn AnimAssets> = Arc::clone(&self.assets) as _;
         let mut body = preview_body(assets, data)?;
         body.part_array.set_placement_frame(0, &mut body.sequence);
-        let frame = Frame::new(Vec3::ZERO, Quat::IDENTITY);
-        body.update_parts(&frame);
+        body.update_parts(frame);
         if let Some(od) = objdesc {
             let _ = body
                 .part_array
                 .do_obj_desc_changes_from_default_with(od, &*self.assets);
         }
+        Some(body)
+    }
+
+    /// Adds setup `setup` dressed in `objdesc`; its index, `None` when it will not load.
+    pub fn add_object(
+        &mut self,
+        setup: DataId,
+        objdesc: Option<&pyreal_animation::parts::ObjDesc>,
+    ) -> Option<usize> {
+        let frame = Frame::new(Vec3::ZERO, Quat::IDENTITY);
+        let body = self.dressed_body(setup, objdesc, &frame)?;
         self.objects.push(PreviewObject {
             setup,
             body,
             frame,
             meshes: Vec::new(),
             made_in: u64::MAX,
+            shown: Vec::new(),
+            waits: None,
         });
         Some(self.objects.len() - 1)
+    }
+
+    /// Dresses object `i` anew in `objdesc`, its animation going on where it was. It is drawn in
+    /// its last look until the new one's faces have their detail, [`LOOK_WAIT`] at most. Whether
+    /// it was dressed.
+    pub fn redress(&mut self, i: usize, objdesc: &pyreal_animation::parts::ObjDesc) -> bool {
+        let Some(mut body) = self
+            .objects
+            .get(i)
+            .and_then(|o| self.dressed_body(o.setup, Some(objdesc), &o.frame))
+        else {
+            return false;
+        };
+        let o = &mut self.objects[i];
+        std::mem::swap(&mut body.sequence, &mut o.body.sequence);
+        body.update_parts(&o.frame);
+        o.body = body;
+        true
+    }
+
+    /// Whether object `i` is still drawn in the look before its last.
+    #[must_use]
+    pub fn waits(&self, i: usize) -> bool {
+        self.objects.get(i).is_some_and(|o| o.waits.is_some())
     }
 
     pub fn remove_all_objects(&mut self) {
@@ -283,8 +329,11 @@ impl Previews {
             .values()
             .flat_map(|s| &s.objects)
             .filter(|o| o.made_in == generation)
-            .flat_map(|o| o.meshes.iter().flatten())
-            .filter_map(|(_, _, m)| m.map(|m| m.0))
+            .flat_map(|o| {
+                let made = o.meshes.iter().flatten().filter_map(|(_, _, m)| *m);
+                made.chain(o.shown.iter().flatten().copied())
+            })
+            .map(|m| m.0)
             .collect()
     }
 
@@ -331,9 +380,12 @@ impl Previews {
         for o in &mut space.objects {
             if o.made_in != generation {
                 o.meshes.clear();
+                o.shown.clear();
                 o.made_in = generation;
             }
             o.meshes.resize(o.body.part_array.parts.len(), None);
+            let mut look = vec![None; o.meshes.len()];
+            let mut ready = true;
             for (k, p) in o.body.part_array.parts.iter().enumerate() {
                 if p.no_draw() || p.gfxobj_id.0 == 0 {
                     continue;
@@ -357,7 +409,23 @@ impl Previews {
                 }
                 if let Some((_, _, Some(mesh))) = &o.meshes[k] {
                     // A face shown here is given its detail as it comes.
-                    loader.want_faces(engine, store, *mesh);
+                    ready &= loader.want_faces(engine, store, *mesh);
+                    look[k] = Some(*mesh);
+                }
+            }
+            if ready
+                || o.shown.is_empty()
+                || o.shown == look
+                || o.waits
+                    .get_or_insert_with(std::time::Instant::now)
+                    .elapsed()
+                    >= LOOK_WAIT
+            {
+                o.waits = None;
+                o.shown = look;
+            }
+            for (mesh, p) in o.shown.iter().zip(&o.body.part_array.parts) {
+                if let Some(mesh) = mesh {
                     draws.push(PreviewDraw::part(
                         *mesh,
                         pyreal_engine::body::part_affine(&p.pos, p.gfxobj_scale),

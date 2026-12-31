@@ -20,6 +20,7 @@ use std::fmt::Write as _;
 
 use crate::frame::{FrameStep, STEPS};
 use crate::perf_capture::STEP_COLUMNS;
+use crate::perf_parts::{PARTS, PART_COLUMNS};
 use crate::report::PresentWork;
 
 /// Seconds of frames kept.
@@ -74,6 +75,8 @@ pub struct Frame {
     pub ms: f32,
     /// The frame loop's steps, milliseconds, in [`FrameStep::ORDER`].
     pub steps: [f32; STEPS],
+    /// The interface's, the plugins' and RynthSuite's parts of them, milliseconds.
+    pub parts: [f32; PARTS],
     pub work: Option<PresentWork>,
     pub view: Option<View>,
 }
@@ -289,13 +292,18 @@ impl HitchLog {
     }
 }
 
-/// The frame loop's steps of `f` worth naming, as `name ms`, longest first.
+/// The frame loop's steps of `f` worth naming.
 fn steps_text(f: &Frame) -> String {
-    let mut steps: Vec<(&str, f32)> = FrameStep::ORDER
-        .iter()
-        .map(|s| (STEP_COLUMNS[s.index()], f.steps[s.index()]))
-        .filter(|(_, ms)| *ms >= 0.5)
-        .collect();
+    worth_naming(
+        FrameStep::ORDER
+            .iter()
+            .map(|s| (STEP_COLUMNS[s.index()], f.steps[s.index()])),
+    )
+}
+
+/// The times of at least half a millisecond, as `name ms`, longest first.
+fn worth_naming(times: impl Iterator<Item = (&'static str, f32)>) -> String {
+    let mut steps: Vec<(&str, f32)> = times.filter(|(_, ms)| *ms >= 0.5).collect();
     steps.sort_by(|a, b| b.1.total_cmp(&a.1));
     let parts: Vec<String> = steps.iter().map(|(n, ms)| format!("{n} {ms:.1}")).collect();
     if parts.is_empty() {
@@ -310,6 +318,8 @@ fn describe(f: &Frame, prev: Option<&Frame>, start: f64) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Frame at {:+.3} s: {:.1} ms", f.at - start, f.ms);
     let _ = writeln!(out, "  frame loop steps, ms: {}", steps_text(f));
+    let parts = worth_naming(PART_COLUMNS.into_iter().zip(f.parts));
+    let _ = writeln!(out, "  interface and plugins in them, ms: {parts}");
     if let Some(w) = &f.work {
         let _ = writeln!(
             out,
@@ -632,6 +642,7 @@ mod tests {
             at,
             ms,
             steps: [0.0; STEPS],
+            parts: [0.0; PARTS],
             work: Some(PresentWork {
                 stream_ms: ms * 0.9,
                 load_ms: ms * 0.8,

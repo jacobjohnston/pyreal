@@ -337,6 +337,9 @@ pub fn composite_source() -> String {
     )
 }
 
+/// Frames an output size holds before a scaler of another size is made again for it.
+pub const SETTLED_FRAMES: u32 = 10;
+
 /// The output-sized targets: the two histories and the enlarged picture.
 #[derive(Debug)]
 struct OutputTargets {
@@ -366,6 +369,8 @@ pub struct Temporal {
     scaler: Option<crate::metalfx::TemporalScaler>,
     /// The output size a scaler could not be made for, so it is not asked again each frame.
     no_scaler: Option<(u32, u32)>,
+    /// The output size last asked of MetalFX, and the frames in a row it has been.
+    settling: ((u32, u32), u32),
     /// MetalFX scalers made, for a test.
     scalers_made: u32,
     /// How the scales are faring; MetalFX is used only while they are.
@@ -629,6 +634,7 @@ impl Temporal {
             out: None,
             scaler: None,
             no_scaler: None,
+            settling: ((0, 0), 0),
             scalers_made: 0,
             watch: std::sync::Arc::default(),
             dlss: None,
@@ -706,7 +712,14 @@ impl Temporal {
             self.scaler = None;
         } else if aa && first == Upscaler::MetalFx {
             let fits = self.scaler.as_ref().is_some_and(|s| s.output == output);
-            if !fits && self.no_scaler != Some(output) {
+            self.settling = if self.settling.0 == output {
+                (output, self.settling.1.saturating_add(1))
+            } else {
+                (output, 1)
+            };
+            // A window being dragged to a new size makes no scaler for the sizes it passes.
+            let settled = self.scaler.is_none() || self.settling.1 >= SETTLED_FRAMES;
+            if !fits && settled && self.no_scaler != Some(output) {
                 self.scaler = crate::metalfx::TemporalScaler::new(&gpu.device, output);
                 if self.scaler.is_some() {
                     self.scalers_made += 1;
@@ -715,6 +728,7 @@ impl Temporal {
                 }
                 self.valid = false;
             }
+            crate::metalfx::release_unused();
             metalfx = self.watch.ready()
                 && self
                     .scaler

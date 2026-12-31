@@ -1,9 +1,9 @@
 //! The client's own CPU time, memory and energy, and the hold on sleep while automation runs,
 //! kept in their own crate because they need system calls. The Client Monitor reads the first and
-//! Low-Power Mode takes the second.
+//! Low-Power Mode takes the second. [`turn`] is a turn of the host's frame loop.
 //!
 //! **Depends on** no other workspace crate (`objc2` on the Mac). **Used by** the desktop host
-//! (`pyreal-desktop`), which installs both in the client runtime.
+//! (`pyreal-desktop`), which installs both in the client runtime and runs its frames as turns.
 //!
 //! **Must never** read another process or keep the display awake. Unsafe calls are confined to one
 //! module per system: the Mac's `proc_pid_rusage`, IOKit power assertion and power source query;
@@ -38,6 +38,49 @@ pub struct Usage {
     /// Energy counted against the process, in joules, where the system counts it (a Mac with
     /// Apple silicon).
     pub energy_joules: Option<f64>,
+}
+
+/// Where the process's memory is, as far as the system tells its kinds apart, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MemoryKinds {
+    /// All of it, as [`Usage::memory_bytes`], and the most it has been.
+    pub total: u64,
+    pub peak: u64,
+    /// The heap's blocks in use, and how many there are.
+    pub heap_used: u64,
+    pub heap_blocks: u64,
+    /// What the heap holds beyond those: freed and not yet given back.
+    pub heap_free: u64,
+    /// The graphics memory the system counts as the process's: the device's figure, and what the
+    /// driver holds beyond it.
+    pub graphics: u64,
+}
+
+/// Where this process's memory is now; `None` where the system does not say (all but a Mac).
+#[must_use]
+pub fn memory_kinds() -> Option<MemoryKinds> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::memory_kinds()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Runs one turn of the host's loop and gives back what the system's own calls left for the end of
+/// it: the Mac's autoreleased objects, which a loop of our own would otherwise keep for good.
+/// Elsewhere it only runs `f`.
+pub fn turn<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_os = "macos")]
+    {
+        objc2::rc::autoreleasepool(|_| f())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        f()
+    }
 }
 
 /// This process's usage now; `None` where the system would not answer.

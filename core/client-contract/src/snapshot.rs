@@ -30,12 +30,13 @@
 //! Three more are closed sets that are not on the view — [`PlayerOption::ALL`], the six attribute
 //! ids, and the eighteen shortcut slots — and are captured over the constants below.
 //!
-//! **Five methods are not captured**, because their arguments are open sets: an owned snapshot
+//! **Eight methods are not captured**, because their arguments are open sets: an owned snapshot
 //! would have to guess. [`GameSnapshot`] leaves them at the trait's own default body, which is
 //! the same `None`/`0`/`false` an [`EmptyGameView`] gives, and a caller that needs one of them
 //! needs the live view:
 //!
-//! * [`GameView::int_stat`] and [`GameView::gameplay_option_float`] — an arbitrary property id.
+//! * [`GameView::int_stat`], [`GameView::own_int`], [`GameView::own_int64`],
+//!   [`GameView::own_string`] and [`GameView::gameplay_option_float`] — an arbitrary property id.
 //! * [`GameView::chat_window_filter`] — the window ids come from the player module's placement
 //!   array, which this crate cannot read.
 //! * [`GameView::cooldown_remaining`] — takes `now`, so it is a function of the clock and not a
@@ -176,6 +177,8 @@ pub struct GameSnapshot {
     pub player_heading: f32,
     /// [`GameView::game_date_time`].
     pub game_date_time: Option<(String, String)>,
+    /// [`GameView::day_clock`].
+    pub day_clock: Option<crate::view::DayClock>,
     /// [`GameView::utc_offset_secs`].
     pub utc_offset_secs: UtcOffsetSecs,
     /// [`GameView::skills`].
@@ -462,6 +465,7 @@ impl GameSnapshot {
             player_outside: view.player_outside(),
             player_heading: view.player_heading(),
             game_date_time: view.game_date_time(),
+            day_clock: view.day_clock(),
             utc_offset_secs: view.utc_offset_secs(),
             skills,
             spellbook,
@@ -635,6 +639,9 @@ impl GameView for GameSnapshot {
     }
     fn game_date_time(&self) -> Option<(String, String)> {
         self.game_date_time.clone()
+    }
+    fn day_clock(&self) -> Option<crate::view::DayClock> {
+        self.day_clock.clone()
     }
     fn player_outside(&self) -> bool {
         self.player_outside
@@ -910,6 +917,7 @@ mod tests {
             icon_power: 10,
             display_order: 0,
             bitfield: 0,
+            category: 0,
         }]));
         assert_eq!(snapshot.spells_named("endowed SPELL"), [99]);
         assert!(snapshot.spells_named("Endowed").is_empty());

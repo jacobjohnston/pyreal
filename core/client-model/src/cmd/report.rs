@@ -137,10 +137,19 @@ pub fn capture_started(seconds: u32) -> String {
     }
 }
 
-/// The answer once a capture is saved: where, and what it found.
+/// The answer once a capture is saved: where, what it found, and the seconds the busy code is
+/// recorded for next, if it is.
 #[must_use]
-pub fn capture_saved(path: &str, summary: &str) -> String {
-    format!("Performance capture saved: {path}\n{summary}")
+pub fn capture_saved(path: &str, summary: &str, code: Option<u32>) -> String {
+    let mut said = format!("Performance capture saved: {path}\n{summary}");
+    if let Some(n) = code {
+        let unit = if n == 1 { "second" } else { "seconds" };
+        said.push_str(&format!(
+            "\nRecording what the game is busy with for {n} more {unit}, in a second file beside \
+             it. Stay where you are. The game may run slower until it is done."
+        ));
+    }
+    said
 }
 
 /// The answer when a capture could not be saved.
@@ -182,6 +191,11 @@ mod tests {
             capture_started(10),
             "Recording a performance capture for 10 seconds."
         );
+        assert_eq!(
+            capture_saved("a.csv", "3 frames.", None),
+            "Performance capture saved: a.csv\n3 frames."
+        );
+        assert!(capture_saved("a.csv", "3 frames.", Some(1)).contains("for 1 more second,"));
     }
 
     #[test]

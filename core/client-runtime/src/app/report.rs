@@ -222,8 +222,8 @@ impl<S: Shell> App<S> {
                 set_here: ws.clock.is_adjusted(),
                 clock: self.timer.cur_time + ws.clock.time_zero_start_delta,
             });
-            // A day's own storm is this session's roll: the report names it, so it replays.
-            r.weather = if crate::weather::rolled_storm(ws) {
+            // The report names a day's own storm, so a picture of it replays.
+            r.weather = if crate::weather::rain_storms(ws) {
                 crate::weather::Weather::Storm.word().to_owned()
             } else {
                 ws.weather.word().to_owned()
@@ -347,10 +347,11 @@ impl<S: Shell> App<S> {
             return;
         };
         let steps = self.perf_steps;
+        let parts = self.perf_parts;
         let present = &self.present;
         let done = capture.frame(self.timer.elapsed_time(), |c| {
             if let Some(dt) = interval {
-                c.record(dt, &steps, present.frame_costs().as_ref());
+                c.record(dt, &steps, &parts, present.frame_costs().as_ref());
             }
         });
         if !done {
@@ -386,10 +387,17 @@ impl<S: Shell> App<S> {
             Ok(()) => {
                 let summary = capture.summary().sentence();
                 tracing::info!("performance capture saved: {} ({summary})", path.display());
+                let code = capture
+                    .seconds_asked()
+                    .filter(|_| !self.cfg.headless)
+                    .and_then(|s| {
+                        crate::perf_capture::sample_code(&path.with_extension("code.txt"), s)
+                    });
                 (
                     pyreal_client_model::cmd::report::capture_saved(
                         &path.display().to_string(),
                         &summary,
+                        code,
                     ),
                     pyreal_client_model::chat::text_type::DEFAULT,
                 )

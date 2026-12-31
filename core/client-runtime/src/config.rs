@@ -597,6 +597,9 @@ pub struct Config {
     /// a landblock build -- with how long it ran. Which of them are enabled is the filter's
     /// business: frames are `debug`, frame steps `trace`.
     pub log_spans: bool,
+    /// `--monitor <folder>`: write the run's memory by owner every few seconds, and its log, to
+    /// files of its own there. AC Server Host starts the client with it.
+    pub monitor: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -666,6 +669,7 @@ impl Default for Config {
             bulk_patch: true,
             log_filter: None,
             log_file: false,
+            monitor: None,
             log_spans: false,
             windowed: true,
             width: 800,
@@ -1198,6 +1202,11 @@ const REBUILD_SWITCHES: &[Switch] = &[
         long: "log-spans",
         short: None,
         arity: Arity::None,
+    },
+    Switch {
+        long: "monitor",
+        short: None,
+        arity: Arity::Required,
     },
 ];
 
@@ -1872,6 +1881,9 @@ impl Config {
             "log" => self.log_filter = Some(v.to_string()),
             "log-file" => self.log_file = true,
             "log-spans" => self.log_spans = true,
+            "monitor" => {
+                self.monitor = Some(PathBuf::from(v)).filter(|p| !p.as_os_str().is_empty())
+            }
             "dat-dir" => self.dat_dir = PathBuf::from(v),
             "classic-dat-dir" => self.classic_dat_dir = Some(PathBuf::from(v)),
             "overlay-dat-dir" => self.overlay_dat_dir = Some(PathBuf::from(v)),

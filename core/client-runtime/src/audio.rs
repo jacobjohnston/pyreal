@@ -621,6 +621,12 @@ impl DatAudioAssets {
         Ok(())
     }
 
+    /// The bytes the waves held take.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.waves.values().map(|(_, b)| b.len() as u64).sum()
+    }
+
     /// Whether a wave has already been read and decoded.
     #[must_use]
     pub fn wave_loaded(&self, id: DataId) -> bool {

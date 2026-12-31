@@ -409,7 +409,7 @@ fn is_command(text: &str) -> bool {
 
 /// What a log tab shows: the chat types its channels let through and, in the docked window's
 /// first tab, the lines the game addressed to one of its own windows.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct View {
     tab: u32,
     channels: u64,
@@ -687,6 +687,30 @@ struct Row {
     rule: bool,
 }
 
+/// What a tab's rows are made from, besides the lines.
+#[derive(Debug, Clone, PartialEq)]
+struct MadeFrom {
+    view: View,
+    w: f32,
+    /// The face's height, and a sample's width in it.
+    line_height: f32,
+    text_width: f32,
+    body: TextStyle,
+    reads: ChatSettings,
+    me: String,
+    left: std::collections::BTreeSet<crate::ui::channels::Channel>,
+    judged: u64,
+}
+
+/// A tab's lines wrapped into rows, kept from frame to frame.
+#[derive(Debug)]
+struct Laid {
+    made_from: MadeFrom,
+    rows: Vec<Row>,
+    /// The first line not laid out yet, counted from the first line the log ever kept.
+    to: usize,
+}
+
 /// A line as the log shows it: its time before it, its links, and its marks.
 struct Shown {
     text: String,
@@ -742,6 +766,8 @@ pub struct ChatLog {
     pub xp_asked: Option<String>,
     /// `/ra why` typed: what the automation does now is said.
     pub why_asked: bool,
+    /// The words that open or close a window (`/ra buttons`), typed.
+    pub windows_asked: Vec<(&'static str, String)>,
     lines: Vec<ChatLine>,
     /// The tab each window shows, by window number.
     shown: BTreeMap<u32, u32>,
@@ -769,6 +795,12 @@ pub struct ChatLog {
     /// The rules made ready, and the rules, tabs and switch they were made from.
     compiled: Compiled,
     judged_from: Option<(ChatRules, ChatTabs, bool)>,
+    /// How many times every line was judged again.
+    judged: u64,
+    /// Each tab's rows as last drawn, by its number.
+    laid: BTreeMap<u32, Laid>,
+    /// How many lines were wrapped into rows since the log began.
+    pub laid_out: usize,
     /// What the rules did with each line, beside the lines.
     verdicts: Vec<Verdict>,
     /// How many of the lines kept each rule was the first to act on, by its number.
@@ -881,6 +913,8 @@ pub struct ChatLog {
     /// The lines a rule is drawn under, counted from the first line the log ever kept: the
     /// player's target's death lines.
     fight_ends: std::collections::BTreeSet<usize>,
+    /// The custom server's own links in its lines, counted the same way.
+    server_links: std::collections::BTreeMap<usize, Vec<Link>>,
     /// The name of what the player had selected last frame.
     last_target: Option<String>,
 }
@@ -961,6 +995,8 @@ impl ChatLog {
             self.xp_asked = Some(level);
         } else if ra_word(text, "why").is_some() {
             self.why_asked = true;
+        } else if let Some(word) = crate::ui::panels::ra_windows::read(text) {
+            self.windows_asked.push(word);
         } else {
             return false;
         }
@@ -969,13 +1005,15 @@ impl ChatLog {
 
     /// Take this frame's lines, the game's `@clear`, and what the game did to the entry; and the
     /// alert they call for at `time`, in seconds ([`Self::alert`]). `retell` gives the words a
-    /// kept line shows in place of its own; the chat file keeps the line as it came.
+    /// kept line shows in place of its own; the chat file keeps the line as it came. `links` finds
+    /// the custom server's own links in a line's text: where each is, and the line it sends.
     pub fn take(
         &mut self,
         state: &GameState,
         time: f64,
         keep: impl Fn(&ChatLine) -> bool,
         retell: impl Fn(&ChatLine) -> Option<String>,
+        links: impl Fn(&str) -> Vec<(usize, usize, String)>,
     ) -> Option<UiRequest> {
         if state.chat_cleared {
             self.dropped += self.lines.len();
@@ -1005,6 +1043,16 @@ impl ChatLog {
             if self.ends_fight(&self.lines[i], state) {
                 self.fight_ends.insert(self.dropped + i);
             }
+            let (text, others) = line_links(&self.lines[i]);
+            let len = text.chars().count();
+            let mut own = links(&text);
+            own.retain(|(s, e, _)| {
+                s < e && *e <= len && !others.iter().any(|(a, b, _)| a < e && s < b)
+            });
+            if !own.is_empty() {
+                let own = own.into_iter().map(|(s, e, t)| (s, e, LinkTarget::Say(t)));
+                self.server_links.insert(self.dropped + i, own.collect());
+            }
             let v = self.judge(&self.lines[i]);
             if let Some(by) = v.by {
                 *self.rule_counts.entry(by).or_insert(0) += 1;
@@ -1026,6 +1074,7 @@ impl ChatLog {
         }
         let first = self.dropped;
         self.fight_ends.retain(|n| *n >= first);
+        self.server_links.retain(|n, _| *n >= first);
         self.last_target = state.target.as_ref().map(|t| t.name.clone());
         self.me.clone_from(&state.name);
         let alert = self.alert(self.lines.len().saturating_sub(added), time);
@@ -1166,6 +1215,10 @@ impl ChatLog {
     /// and the words of `words` that mention the player in `mention`'s colour.
     fn shown(&self, i: usize, line: &ChatLine, words: &[String], mention: Argb) -> Shown {
         let (mut text, mut links) = line_links(line);
+        if let Some(own) = self.server_links.get(&(self.dropped + i)) {
+            links.extend(own.iter().cloned());
+            links.sort_by_key(|(s, _, _)| *s);
+        }
         let mut marks: Vec<(usize, usize, Argb)> = Vec::new();
         if is_speech(line.chat_type)
             && !crate::ui::colours::is_own_line(line.chat_type, &line.text, &self.me)
@@ -1244,6 +1297,7 @@ impl ChatLog {
             Compiled::default()
         };
         self.judged_from = Some(from);
+        self.judged += 1;
         self.rule_counts.clear();
         let verdicts: Vec<Verdict> = self.lines.iter().map(|l| self.judge(l)).collect();
         for v in &verdicts {
@@ -2337,9 +2391,7 @@ impl ChatLog {
     /// the pointer or while it is held. The foot's corners always show theirs; the top's, over
     /// the tabs, show only lit. `shown` is the window as it shows.
     fn grip_mark(&self, p: &mut Painter<'_>, ctx: &Ctx<'_>, window: u32, shown: Rect) {
-        let k = p.scale;
-        let t = 2.0 * k;
-        for (c, grip) in &corners(shown, k) {
+        for (c, grip) in &corners(shown, p.scale) {
             let lit = ctx.input.hover(grip)
                 || self
                     .resizing
@@ -2347,19 +2399,7 @@ impl ChatLog {
             if c.top() && !lit && !(crate::scale::touch() && !c.left()) {
                 continue;
             }
-            let colour = if lit { 0xFFE8_D29A } else { 0xA0C8_B27A };
-            let (hx, vx) = if c.left() {
-                (grip.x + k, grip.x + k)
-            } else {
-                (grip.x + 3.0 * k, grip.right() - t - k)
-            };
-            let (hy, vy) = if c.top() {
-                (grip.y + k, grip.y + k)
-            } else {
-                (grip.bottom() - t - k, grip.y + 3.0 * k)
-            };
-            p.fill(Rect::new(hx, hy, grip.w - 4.0 * k, t), colour);
-            p.fill(Rect::new(vx, vy, t, grip.h - 4.0 * k), colour);
+            pyreal_ui_kit::resize::corner_mark(p, *grip, (c.left(), c.top()), lit);
         }
     }
 
@@ -2699,6 +2739,123 @@ impl ChatLog {
         out.join("\n")
     }
 
+    /// The rows of the lines `view` shows, wrapped to `w`: those kept from the last frame, with the
+    /// lines that came since laid out. All are laid out again when anything they are made from
+    /// changed.
+    fn laid_rows(
+        &mut self,
+        p: &Painter<'_>,
+        view: View,
+        w: f32,
+        line_height: f32,
+        body: &TextStyle,
+    ) -> Laid {
+        let made_from = MadeFrom {
+            view,
+            w,
+            line_height,
+            text_width: p.measure(body, "The quick brown fox jumps over the lazy dog"),
+            body: *body,
+            reads: self.reads.clone(),
+            me: self.me.clone(),
+            left: self.left.clone(),
+            judged: self.judged,
+        };
+        let mut laid = self
+            .laid
+            .remove(&view.tab)
+            .filter(|l| l.made_from == made_from)
+            .unwrap_or_else(|| Laid {
+                made_from,
+                rows: Vec::new(),
+                to: 0,
+            });
+        let gone = laid.rows.partition_point(|r| r.at < self.dropped);
+        laid.rows.drain(..gone);
+        let words = self.reads.mention_words(&self.me);
+        for i in laid.to.saturating_sub(self.dropped)..self.lines.len() {
+            if self.shows(view, i, &self.lines[i]) {
+                self.lay_line(p, i, &words, w, body, &mut laid.rows);
+                self.laid_out += 1;
+            }
+        }
+        laid.to = self.dropped + self.lines.len();
+        laid
+    }
+
+    /// Line `i` wrapped to `w`, its rows added to `rows`.
+    fn lay_line(
+        &self,
+        p: &Painter<'_>,
+        i: usize,
+        words: &[String],
+        w: f32,
+        body: &TextStyle,
+        rows: &mut Vec<Row>,
+    ) {
+        let line = &self.lines[i];
+        let at = self.dropped + i;
+        let Shown {
+            text,
+            links,
+            marks,
+            colour,
+            band,
+        } = self.shown(i, line, words, self.reads.highlight.argb());
+        let colour =
+            colour.unwrap_or_else(|| line_colour(line.chat_type, &line_links(line).0, &self.me));
+        // Wrapped a paragraph at a time, so a blank line keeps its place.
+        let mut paragraph_at = 0;
+        for paragraph in text.split('\n') {
+            let chars: Vec<char> = paragraph.chars().collect();
+            let mut from = 0;
+            for wrapped in p.wrap(body, paragraph, w) {
+                // Where this piece starts in the paragraph: the wrap drops only the spaces
+                // between pieces.
+                let piece: Vec<char> = wrapped.chars().collect();
+                while from < chars.len() && !chars[from..].starts_with(&piece) {
+                    from += 1;
+                }
+                let start = paragraph_at + from;
+                let len = piece.len();
+                let here: Vec<Link> = links
+                    .iter()
+                    .filter(|(s, e, _)| *s < start + len && *e > start)
+                    .map(|(s, e, n)| (s.saturating_sub(start), (*e - start).min(len), n.clone()))
+                    .collect();
+                let marked: Vec<(usize, usize, Argb)> = marks
+                    .iter()
+                    .filter(|(s, e, _)| *s < start + len && *e > start)
+                    .map(|(s, e, c)| (s.saturating_sub(start), (*e - start).min(len), *c))
+                    .collect();
+                rows.push(Row {
+                    colour,
+                    text: wrapped,
+                    links: here,
+                    at,
+                    from: start,
+                    marks: marked,
+                    band,
+                    rule: false,
+                });
+                from += len;
+            }
+            paragraph_at += chars.len() + 1;
+        }
+        if self.reads.target_death_line && self.fight_ends.contains(&at) {
+            rows.push(Row {
+                colour: 0,
+                text: String::new(),
+                links: Vec::new(),
+                at,
+                from: paragraph_at.saturating_sub(1),
+                marks: Vec::new(),
+                band: None,
+                rule: true,
+            });
+        }
+    }
+
     /// The lines `window` shows, wrapped into `area`, newest at the bottom; the wheel scrolls
     /// them; a name in a line is a link that begins a tell to it, and a web address one that asks
     /// to be opened in the browser.
@@ -2720,84 +2877,13 @@ impl ChatLog {
             Some(w) => Rect::new(area.x, area.y, area.w - (w + 4.0) * k, area.h),
             None => area,
         };
-        let mut lines: Vec<Row> = Vec::new();
-        let words = self.reads.mention_words(&self.me);
-        let mention = self.reads.highlight.argb();
-        for (i, line) in self
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(i, l)| self.shows(view, *i, l))
-        {
-            let at = self.dropped + i;
-            let Shown {
-                text,
-                links,
-                marks,
-                colour,
-                band,
-            } = self.shown(i, line, &words, mention);
-            let colour = colour
-                .unwrap_or_else(|| line_colour(line.chat_type, &line_links(line).0, &self.me));
-            // Wrapped a paragraph at a time, so a blank line keeps its place.
-            let mut paragraph_at = 0;
-            for paragraph in text.split('\n') {
-                let chars: Vec<char> = paragraph.chars().collect();
-                let mut from = 0;
-                for wrapped in p.wrap(body, paragraph, area.w) {
-                    // Where this piece starts in the paragraph: the wrap drops only the spaces
-                    // between pieces.
-                    let piece: Vec<char> = wrapped.chars().collect();
-                    while from < chars.len() && !chars[from..].starts_with(&piece) {
-                        from += 1;
-                    }
-                    let start = paragraph_at + from;
-                    let len = piece.len();
-                    let here: Vec<Link> = links
-                        .iter()
-                        .filter(|(s, e, _)| *s < start + len && *e > start)
-                        .map(|(s, e, n)| {
-                            (s.saturating_sub(start), (*e - start).min(len), n.clone())
-                        })
-                        .collect();
-                    let marked: Vec<(usize, usize, Argb)> = marks
-                        .iter()
-                        .filter(|(s, e, _)| *s < start + len && *e > start)
-                        .map(|(s, e, c)| (s.saturating_sub(start), (*e - start).min(len), *c))
-                        .collect();
-                    lines.push(Row {
-                        colour,
-                        text: wrapped,
-                        links: here,
-                        at,
-                        from: start,
-                        marks: marked,
-                        band,
-                        rule: false,
-                    });
-                    from += len;
-                }
-                paragraph_at += chars.len() + 1;
-            }
-            if self.reads.target_death_line && self.fight_ends.contains(&at) {
-                lines.push(Row {
-                    colour: ctx.colours.dim(),
-                    text: String::new(),
-                    links: Vec::new(),
-                    at,
-                    from: paragraph_at.saturating_sub(1),
-                    marks: Vec::new(),
-                    band: None,
-                    rule: true,
-                });
-            }
-        }
+        let lines = self.laid_rows(p, view, area.w, lh, body);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let visible = (area.h / lh).floor().max(1.0) as usize;
         self.fit_slots();
         let scroll = self.scroll.entry(tab).or_insert(0);
         if ctx.over_quiet(&area) && ctx.input.wheel != 0.0 {
-            let max = lines.len().saturating_sub(visible);
+            let max = lines.rows.len().saturating_sub(visible);
             if ctx.input.wheel > 0.0 {
                 *scroll = (*scroll + 3).min(max);
             } else {
@@ -2807,7 +2893,7 @@ impl ChatLog {
         }
         // The scrollbar: where the lines shown are among all of them; a press or a drag on it
         // moves there.
-        let max = lines.len().saturating_sub(visible);
+        let max = lines.rows.len().saturating_sub(visible);
         // The log is one stop for the pad, scrolled while it is entered.
         if !self.flows {
             let input = &mut *ctx.input;
@@ -2823,7 +2909,7 @@ impl ChatLog {
             let bar = Rect::new(area.right() + 4.0 * k, area.y, w, area.h);
             #[allow(clippy::cast_precision_loss)]
             let (shown, at) = (
-                visible as f32 / lines.len() as f32,
+                visible as f32 / lines.rows.len() as f32,
                 (max - (*scroll).min(max)) as f32 / max as f32,
             );
             match kit::own_scrollbar(p, ctx, bar, shown, at).flatten() {
@@ -2857,7 +2943,7 @@ impl ChatLog {
             p.fill(track, 0x6000_0000);
             #[allow(clippy::cast_precision_loss)]
             let (thumb_h, at) = (
-                (track.h * visible as f32 / lines.len() as f32).max(12.0 * k),
+                (track.h * visible as f32 / lines.rows.len() as f32).max(12.0 * k),
                 (max - (*scroll).min(max)) as f32 / max as f32,
             );
             p.fill(
@@ -2870,7 +2956,7 @@ impl ChatLog {
                 0xC0C8_B27A,
             );
         }
-        let end = lines.len().saturating_sub(*scroll);
+        let end = lines.rows.len().saturating_sub(*scroll);
         let start = end.saturating_sub(visible);
         p.list.push_clip(area);
         #[allow(clippy::cast_precision_loss)]
@@ -2890,13 +2976,13 @@ impl ChatLog {
                 1.0
             }
         };
-        let lefts: Vec<f32> = lines[start..end].iter().map(|l| left(l.at)).collect();
+        let lefts: Vec<f32> = lines.rows[start..end].iter().map(|l| left(l.at)).collect();
         let whole = p.fade;
         let selected = self
             .selection
             .filter(|s| s.tab == tab && s.anchor != s.end)
             .map(|s| s.ends());
-        for (row, left) in lines[start..end].iter().zip(lefts) {
+        for (row, left) in lines.rows[start..end].iter().zip(lefts) {
             let Row {
                 colour,
                 text,
@@ -2917,7 +3003,7 @@ impl ChatLog {
                     area.w - 2.0 * inset,
                     k.max(1.0),
                 );
-                p.fill(r, (*colour & 0x00FF_FFFF) | 0x8000_0000);
+                p.fill(r, (ctx.colours.dim() & 0x00FF_FFFF) | 0x8000_0000);
                 self.controls.push((TARGET_DEATH_RULE.to_owned(), r));
                 ly += lh;
                 continue;
@@ -2972,6 +3058,10 @@ impl ChatLog {
                         self.controls
                             .push((crate::ui::hud::TRACK_LINK.to_owned(), r));
                     }
+                    if let LinkTarget::Say(line) = target {
+                        p.fill(Rect::new(x, ly + lh - 2.0 * k, w, k.max(1.0)), lit);
+                        self.controls.push((format!("Say: {line}"), r));
+                    }
                     // A right click on a name opens what can be done with it.
                     if let LinkTarget::Name(name) = target {
                         self.controls.push((format!("Name: {name}"), r));
@@ -3001,6 +3091,10 @@ impl ChatLog {
                                     seconds: *seconds,
                                 },
                             )),
+                            LinkTarget::Say(line) => {
+                                out.chat.push(line.clone());
+                                None
+                            }
                             // A place sets the waypoint there.
                             LinkTarget::Place(place) => {
                                 out.waypoint_to =
@@ -3033,7 +3127,8 @@ impl ChatLog {
         }
         p.fade = whole;
         p.list.pop_clip();
-        self.select(p, ctx, tab, &lines, start..end, area, body);
+        self.select(p, ctx, tab, &lines.rows, start..end, area, body);
+        self.laid.insert(tab, lines);
     }
 
     /// The pointer selecting in a window's lines: a press on them (not on a name) starts a
@@ -4079,7 +4174,7 @@ impl ChatLog {
                     }
                 }
                 if let Some(tip) = tip {
-                    kit::tooltip(p, ctx, &tip, &[]);
+                    ctx.tip(tip, Vec::new());
                 }
                 area
             }

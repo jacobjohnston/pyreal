@@ -58,6 +58,7 @@ impl<S: Shell> App<S> {
             at,
             ms: dt * 1000.0,
             steps: self.perf_steps.map(|s| s * 1000.0),
+            parts: self.perf_parts.map(|s| s * 1000.0),
             work: self.present.frame_costs().and_then(|c| c.work),
             view,
         };

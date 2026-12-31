@@ -3,6 +3,7 @@
 
 use glam::Vec3;
 use pyreal_engine::renderer::{Calibration, Exposure};
+use pyreal_engine::scene::Instance;
 use pyreal_engine::world::{ground_height, load_area, Area, AssetLoader};
 use pyreal_engine::{Camera, Engine, SkyLight};
 
@@ -416,10 +417,33 @@ fn casters_that_cannot_shade_the_view_are_left_out_unseen() {
     assert!(differ * 1000 < pixels, "{differ} of {pixels} pixels differ");
 }
 
-/// The cascades' draws left out as empty are empty: along a turning walk through Holtburg, the
-/// cull pass fills none of them, and the picture is the one with every draw recorded.
-#[test]
-fn draws_left_out_of_the_cascades_hold_nothing() {
+/// At `camera`, the cull pass fills none of the cascades' draws left out as empty, and the picture
+/// is the one with every draw recorded. The draws left out.
+fn left_out_unseen(engine: &mut Engine, camera: &Camera, light: &SkyLight, what: &str) -> usize {
+    let size = (320, 180);
+    // The far cascades take turns: enough frames for each to be drawn and to settle.
+    engine.renderer.skip_empty = true;
+    let (mut skipped, mut fewest) = (Vec::new(), usize::MAX);
+    for _ in 0..4 {
+        skipped = engine.render_to_rgba(camera, light, size).expect("a frame");
+        let (out, filled) = engine
+            .scene
+            .left_out(&engine.gpu, &engine.renderer.caster_marks);
+        assert_eq!(filled, 0, "{what}: of {out} draws left out");
+        fewest = fewest.min(out);
+    }
+    engine.renderer.skip_empty = false;
+    let mut all = Vec::new();
+    for _ in 0..4 {
+        all = engine.render_to_rgba(camera, light, size).expect("a frame");
+    }
+    let most = all.iter().zip(&skipped).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(most.unwrap_or(0) <= 4, "{what}: a channel is {most:?} off");
+    fewest
+}
+
+/// Holtburg and what a draw left out of the cascades is tried on, drawn the same every time.
+fn shadowed_holtburg() -> (Engine, pyreal_assets::Region, Camera) {
     let store = pyreal_dat::testing::open_store_or_fail();
     let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
     let mut engine = loaded(
@@ -434,41 +458,86 @@ fn draws_left_out_of_the_cascades_hold_nothing() {
     engine.renderer.exposure = Exposure::Manual(0.3);
     engine.renderer.frame_seconds = Some(0.0);
     let start = holtburg_eye(&store, &region);
-    let light = SkyLight::at(&region, 0, 0.4);
-    let size = (320, 180);
-    for k in 0..12u8 {
-        let k = f32::from(k);
-        let camera = Camera {
-            position: start.position + Vec3::new(0.8 * k, 1.6 * k, 0.0),
-            yaw: start.yaw + 0.5 * k,
-            ..start
-        };
-        // The far cascades take turns: enough frames for each to be drawn and to settle.
-        engine.renderer.skip_empty = true;
-        let mut skipped = Vec::new();
-        for _ in 0..4 {
-            skipped = engine
-                .render_to_rgba(&camera, &light, size)
-                .expect("a frame");
-            let (out, filled) = engine
-                .scene
-                .left_out(&engine.gpu, &engine.renderer.caster_marks);
-            assert!(out > 0, "view {k}: nothing is left out");
-            assert_eq!(filled, 0, "view {k}: of {out} draws left out");
+    (engine, region, start)
+}
+
+/// The cascades' draws left out as empty are empty along a turning walk through Holtburg, under a
+/// high and a low sun and with Object Detail up and down.
+#[test]
+fn draws_left_out_of_the_cascades_hold_nothing() {
+    let (mut engine, region, start) = shadowed_holtburg();
+    for (time, bias) in [(0.4, 1.0), (0.27, 1.0), (0.73, 2.0), (0.5, 4.0), (0.4, 0.5)] {
+        engine.renderer.lod_bias = bias;
+        let light = SkyLight::at(&region, 0, time);
+        for k in 0..12u8 {
+            let k = f32::from(k);
+            let camera = Camera {
+                position: start.position + Vec3::new(0.8 * k, 1.6 * k, 0.0),
+                yaw: start.yaw + 0.5 * k,
+                ..start
+            };
+            let what = format!("time {time}, detail {bias}, view {k}");
+            let out = left_out_unseen(&mut engine, &camera, &light, &what);
+            assert!(out > 0, "{what}: nothing is left out");
         }
-        engine.renderer.skip_empty = false;
-        let mut all = Vec::new();
-        for _ in 0..4 {
-            all = engine
-                .render_to_rgba(&camera, &light, size)
-                .expect("a frame");
-        }
-        let most = all.iter().zip(&skipped).map(|(a, b)| a.abs_diff(*b)).max();
-        assert!(
-            most.unwrap_or(0) <= 4,
-            "view {k}: a channel is {most:?} off"
-        );
     }
+}
+
+/// So are they once casters are moved, taken away, put back in freed slots and joined by bodies,
+/// and after a jump across the land and back.
+#[test]
+fn draws_left_out_follow_what_moves() {
+    let (mut engine, region, start) = shadowed_holtburg();
+    let light = SkyLight::at(&region, 0, 0.35);
+    left_out_unseen(&mut engine, &start, &light, "before");
+    let near: Vec<(u32, Instance)> = engine
+        .scene
+        .instances()
+        .filter(|(_, i)| i.cell & 0x00FF_FFFF == 0)
+        .map(|(id, i)| (id, *i))
+        .filter(|(_, i)| Vec3::from(i.transform.translation).distance(start.position) < 120.0)
+        .collect();
+    assert!(near.len() > 30, "{} casters near", near.len());
+    let toward = |i: &Instance, by: f32| {
+        let mut t = i.transform;
+        let way = start.position - Vec3::from(t.translation);
+        t.translation += glam::Vec3A::from(way.with_z(0.0) * by);
+        t
+    };
+    for (id, i) in near.iter().step_by(3) {
+        engine.scene.set_transform(*id, toward(i, 0.6));
+    }
+    left_out_unseen(&mut engine, &start, &light, "moved");
+    for (id, _) in near.iter().skip(1).step_by(3) {
+        engine.scene.remove_instance(*id);
+    }
+    left_out_unseen(&mut engine, &start, &light, "taken away");
+    // From far to near, so each takes a slot another left.
+    for (_, i) in near.iter().skip(1).step_by(3).rev() {
+        engine.scene.add_instance(*i).expect("room");
+    }
+    let bodies: Vec<u32> = near
+        .iter()
+        .step_by(9)
+        .map(|(_, i)| {
+            let mut body = *i;
+            body.transform = toward(i, 0.9);
+            body.previous = body.transform;
+            engine.scene.add_dynamic(body).expect("room")
+        })
+        .collect();
+    left_out_unseen(&mut engine, &start, &light, "put back, with bodies");
+    for (id, (_, i)) in bodies.iter().zip(near.iter().step_by(9)) {
+        engine.scene.set_transform(*id, toward(i, 0.3));
+    }
+    left_out_unseen(&mut engine, &start, &light, "bodies moved");
+    let far = Camera {
+        position: start.position + Vec3::new(260.0, -180.0, 25.0),
+        yaw: start.yaw + 2.0,
+        ..start
+    };
+    left_out_unseen(&mut engine, &far, &light, "after a jump");
+    left_out_unseen(&mut engine, &start, &light, "back again");
 }
 
 /// Blended particles lit at four points of their card look as those lit at every pixel: an

@@ -79,8 +79,9 @@ cache (`Overlay::compose_aside`, which does not count as a frame of its own).
 
 It is drawn after the game window's frame is presented, with the engine's overlay pass into a
 target kept for that window (`Overlay::swap_target`): the game window's interface picture, which
-its compositor and the portal's presenting thread read, is not touched. Each surface call holds
-the same `presenting` lock the game window's does.
+its compositor and the portal's presenting thread read, is not touched. Its surface calls do not
+take the `presenting` lock: that is for the game window's surface, and the portal thread holds it
+nearly all the time portal space is up.
 
 A popped-out window is drawn when its picture changes and once a second besides (ten times a second
 while it shows the paper doll), never more than once in 15 ms, and presented without waiting for

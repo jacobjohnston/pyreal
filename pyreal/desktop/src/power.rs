@@ -4,6 +4,8 @@
 use pyreal_client_runtime::monitor::Reading;
 use pyreal_client_runtime::platform::keep_awake::KeepAwake;
 
+pub use pyreal_power::{memory_kinds, turn, MemoryKinds};
+
 /// Install the process reading and the hold.
 pub fn install() {
     pyreal_client_runtime::monitor::install_reader(read);

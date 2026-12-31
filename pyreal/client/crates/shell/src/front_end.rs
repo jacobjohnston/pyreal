@@ -6,6 +6,7 @@
 //! reaches. The application it plugs into is assembled in [`crate::app`].
 
 use pyreal_client_runtime::app::StartupError;
+use pyreal_client_runtime::perf_parts::{time, Part};
 use pyreal_client_runtime::shell::{Shell, UiNotices};
 
 use crate::platform::host::Host;
@@ -25,6 +26,7 @@ mod plugin_immediate;
 mod plugins;
 mod scripted_run;
 mod scripts;
+mod vision;
 
 /// The executable's front end: the Horizon interface, once it is up, and the host services it
 /// draws on.
@@ -40,6 +42,7 @@ pub struct ClientShell<H: Host> {
     pub(crate) scripts: scripts::ScriptSurface,
     /// The navigation marks' route, last read.
     pub(crate) nav_marks: nav_marks::NavMarksSurface,
+    pub(crate) vision: vision::VisionSurface,
     /// Whether the interface was asked for at start-up: it comes up once its art is in.
     ui_started: bool,
 }
@@ -122,6 +125,7 @@ impl<H: Host> ClientShell<H> {
             automation: automation::AutomationSurface::default(),
             scripts: scripts::ScriptSurface::default(),
             nav_marks: nav_marks::NavMarksSurface::default(),
+            vision: vision::VisionSurface::default(),
             ui_started: false,
         }
     }
@@ -261,9 +265,7 @@ impl<H: Host> ClientShell<H> {
         };
         tracing::info!("device input started on the newly opened data files");
         if let Some(ui) = self.horizon.ui.as_mut() {
-            input.set_horizon_layout(ui.ui.options.key_layout_in_effect());
-            input.set_inverted_camera_keys(ui.ui.options.inverted_camera_keys);
-            input.activate_horizon(true);
+            lay_horizon_keys(input, ui);
             self.horizon.keys.invalidate();
             ui.reread_option_rows(cx);
         }
@@ -284,11 +286,10 @@ impl<H: Host> ClientShell<H> {
     /// The interface's own keys and camera, now that it is up.
     fn enter_horizon(&mut self, cx: &mut Cx<'_, H>) {
         if let Some(input) = self.shared.input.as_mut() {
-            if let Some(ui) = self.horizon.ui.as_ref() {
-                input.set_horizon_layout(ui.ui.options.key_layout_in_effect());
-                input.set_inverted_camera_keys(ui.ui.options.inverted_camera_keys);
+            match self.horizon.ui.as_mut() {
+                Some(ui) => lay_horizon_keys(input, ui),
+                None => input.activate_horizon(true),
             }
-            input.activate_horizon(true);
         }
         if let Some(ui) = self.horizon.ui.as_ref() {
             cx.set_orbit_camera(Some(ui.ui.options.orbit));
@@ -395,6 +396,20 @@ impl<H: Host> ClientShell<H> {
     }
 }
 
+/// The interface's own keys put in use, as its settings have them. A Classic player who had
+/// Inverted Camera Keys on for the original game's directions has them now with it off.
+fn lay_horizon_keys(
+    input: &mut crate::input::InputShell,
+    ui: &mut pyreal_horizon::runtime::HorizonFrontEnd,
+) {
+    input.set_horizon_layout(ui.ui.options.key_layout_in_effect());
+    input.set_inverted_camera_keys(ui.ui.options.inverted_camera_keys);
+    input.activate_horizon(true);
+    if ui.keep_classic_camera_directions() {
+        input.set_inverted_camera_keys(ui.ui.options.inverted_camera_keys);
+    }
+}
+
 /// The text box's input maps and the text mode while the interface's text box has the keyboard,
 /// and neither while none does.
 fn follow_text_focus(input: &mut crate::input::InputShell, text_focus: bool) {
@@ -465,6 +480,7 @@ impl<H: Host> Shell for ClientShell<H> {
             follow_text_focus(input, ui.ui.text_focus);
         }
         // Fingers become what they do, among the pointer's events.
+        #[cfg(feature = "tablet")]
         let events = match self.horizon.ui.as_mut() {
             Some(ui) => ui.touch_input(cx, events),
             None => events,
@@ -675,7 +691,7 @@ impl<H: Host> Shell for ClientShell<H> {
         self.bring_up(cx);
         self.reread_files_when_patched(cx);
         self.start_input_on_new_files(cx);
-        self.follow_plugins(cx);
+        time(Part::PluginWindows, || self.follow_plugins(cx));
         self.horizon_input(cx, now);
         let changed = self
             .horizon
@@ -730,6 +746,10 @@ impl<H: Host> Shell for ClientShell<H> {
             .ui
             .as_mut()
             .map(|ui| ui.waypoint_command(command))
+    }
+
+    fn sense_command(&mut self, name: &str) -> Option<String> {
+        self.horizon.ui.as_mut().map(|ui| ui.sense_command(name))
     }
 
     fn open_vendor_buying(&mut self, _hud: &mut crate::hud::Hud) {
@@ -808,6 +828,7 @@ impl<H: Host> Shell for ClientShell<H> {
             let strips = ui.compose_script_strips(cx);
             self.plugins.immediate.lay_strips(strips);
         }
+        self.vision_marks(cx);
         self.plugin_world_marks(cx);
         self.follow_nav_marks(cx);
     }

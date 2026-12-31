@@ -33,6 +33,7 @@ struct MeshInfo {
 
 // Whether a caster's sphere, swept the length of the cascade along its shadow, misses the
 // cascade's slice of the view: wholly past one of the view's sides, or before or past the slice.
+// scene.rs `CasterTest` and `mark_levels` repeat this and the degrade walk: change them together.
 fn shades_nothing(c: vec3<f32>, r: f32) -> bool {
     let e = c + params.fall.xyz;
     for (var p = 0u; p < 4u; p++) {

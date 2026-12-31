@@ -71,6 +71,70 @@ fn timebase() -> (f64, f64) {
     }
 }
 
+const TASK_VM_INFO: u32 = 22;
+
+/// `struct task_vm_info` to the end of its third revision (`mach/task_info.h`).
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+struct VmInfo {
+    virtual_size: u64,
+    region_count: i32,
+    page_size: i32,
+    /// `resident_size` to `compressed_lifetime`.
+    sizes: [u64; 16],
+    phys_footprint: u64,
+    addresses: [u64; 2],
+    footprint_peak: i64,
+    /// `ledger_purgeable_nonvolatile` to `ledger_tag_media_nofootprint_compressed`.
+    ledgers: [i64; 12],
+    /// `ledger_tag_graphics_footprint` and its compressed part.
+    graphics: [i64; 2],
+    /// `ledger_tag_graphics_nofootprint` to `ledger_tag_neural_nofootprint_compressed`.
+    rest: [i64; 6],
+}
+
+const VM_INFO_WORDS: usize = std::mem::size_of::<VmInfo>() / 4;
+
+/// `malloc_statistics_t`.
+#[repr(C)]
+#[derive(Default)]
+struct MallocStatistics {
+    blocks_in_use: u32,
+    size_in_use: usize,
+    max_size_in_use: usize,
+    size_allocated: usize,
+}
+
+extern "C" {
+    static mach_task_self_: u32;
+    fn task_info(task: u32, flavor: u32, info: *mut VmInfo, count: *mut u32) -> i32;
+    fn malloc_zone_statistics(zone: *mut c_void, stats: *mut MallocStatistics);
+}
+
+pub fn memory_kinds() -> Option<MemoryKinds> {
+    // SAFETY: a structure of integers, for which all zeroes is a value.
+    let mut info: VmInfo = unsafe { std::mem::zeroed() };
+    let mut count = u32::try_from(VM_INFO_WORDS).ok()?;
+    // SAFETY: the task is this process's own, and `info` is `count` words, written in place.
+    let ok = unsafe { task_info(mach_task_self_, TASK_VM_INFO, &mut info, &mut count) } == 0;
+    if !ok || (count as usize) < VM_INFO_WORDS {
+        return None;
+    }
+    let mut heap = MallocStatistics::default();
+    // SAFETY: no zone asks for all of them together; `heap` is written in place.
+    unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut heap) };
+    let bytes = |n: i64| u64::try_from(n).unwrap_or(0);
+    let graphics = info.graphics;
+    Some(MemoryKinds {
+        total: info.phys_footprint,
+        peak: bytes(info.footprint_peak).max(info.phys_footprint),
+        heap_used: heap.size_in_use as u64,
+        heap_blocks: u64::from(heap.blocks_in_use),
+        heap_free: heap.size_allocated.saturating_sub(heap.size_in_use) as u64,
+        graphics: bytes(graphics[0]) + bytes(graphics[1]),
+    })
+}
+
 pub fn usage() -> Option<Usage> {
     let mut info = RusageInfo {
         uuid: [0; 16],
@@ -102,7 +166,7 @@ pub fn usage() -> Option<Usage> {
     })
 }
 
-use crate::{Holding, Usage};
+use crate::{Holding, MemoryKinds, Usage};
 
 pub fn on_mains_power() -> Option<bool> {
     // SAFETY: the snapshot is a Core Foundation object this call owns ("Copy"), released below;

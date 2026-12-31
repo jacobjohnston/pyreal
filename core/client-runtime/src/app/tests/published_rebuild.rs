@@ -27,7 +27,7 @@ fn retail_store() -> Arc<RetailDatStore> {
     }))
 }
 
-fn in_the_world(overlay: &std::path::Path) -> App<NullShell> {
+fn before_a_world(overlay: &std::path::Path) -> App<NullShell> {
     let cfg = Config {
         headless: true,
         connect: false,
@@ -35,13 +35,17 @@ fn in_the_world(overlay: &std::path::Path) -> App<NullShell> {
         overlay_dat_dir: Some(overlay.to_path_buf()),
         ..Config::default()
     };
-    let mut app = App::<NullShell>::bring_up_with_store(
+    App::<NullShell>::bring_up_with_store(
         cfg,
         Some(retail_store()),
         |_| Ok(Platform::headless(64, 64)),
         |_, _, _, _| Ok(Box::new(crate::sim_present::SimPresentation::new(64, 64))),
     )
-    .expect("bring-up");
+    .expect("bring-up")
+}
+
+fn in_the_world(overlay: &std::path::Path) -> App<NullShell> {
+    let mut app = before_a_world(overlay);
     app.defer_static_scene(crate::scene::SceneConfig {
         landblock: BLOCK,
         character: true,
@@ -225,6 +229,7 @@ fn records_another_client_is_writing_are_laid_once_it_has_let_go_of_the_folder()
             root: root.clone(),
             store: (*app.store).clone(),
             fetch: slow,
+            hello: None,
         },
         std::time::Duration::ZERO,
     )
@@ -302,4 +307,214 @@ fn explore_after_a_session_reads_the_files_without_its_published_records() {
     assert_eq!(app.store.cell().read(LAND).expect("the land"), retail);
     // And files opened again while exploring carry none either.
     assert!(!app.reopen_store_noting().0.has_published());
+}
+
+/// The land record of [`BLOCK`] and its neighbours to the north, each with its last byte changed.
+fn changed_land(app: &App<NullShell>, n: u32) -> Vec<(DataId, Vec<u8>)> {
+    (0..n)
+        .map(|k| {
+            let id = DataId(LAND.raw() + (k << 16));
+            let mut land = app.store.cell().read(id).expect("the land record");
+            *land.last_mut().expect("bytes") ^= 1;
+            (id, land)
+        })
+        .collect()
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn records_that_come_while_a_character_is_made_are_laid_once_it_is_done_with() {
+    let scratch = pyreal_dat::testing::ScratchDir::new("published-creation").expect("a folder");
+    let mut app = before_a_world(&scratch.path().join("overlay"));
+    let records = changed_land(&app, 1);
+    let base = Base::parse("https://files.example.org/overlay").expect("a base");
+    app.fetch_body = Some(publishing(&base, &records));
+    app.published = Some(PublishedRecords::kept_in(
+        base,
+        scratch.path().join("published"),
+    ));
+    let store = Arc::clone(&app.store);
+
+    app.duties.creating_character = true;
+    assert!(matches!(
+        sync_to_the_end(&mut app),
+        Outcome::Synced { fetched: 1, .. }
+    ));
+    for _ in 0..3 {
+        app.drive_published_records();
+    }
+    assert_eq!(app.published_lays(), 0, "nothing is laid over the files");
+    assert!(
+        Arc::ptr_eq(&store, &app.store),
+        "the engine keeps its files"
+    );
+    assert!(app.published.as_ref().expect("records").held());
+
+    app.duties.creating_character = false;
+    for _ in 0..3 {
+        app.drive_published_records();
+    }
+    assert_eq!(app.published_lays(), 1, "what was held is laid once");
+    assert!(!app.published.as_ref().expect("records").held());
+    assert_eq!(
+        app.store.cell().read(records[0].0).expect("the land"),
+        records[0].1
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn leaving_character_creation_in_the_middle_of_a_sync_lays_what_was_held_with_the_next_record() {
+    use crate::app::published_records::BEFORE_WORLD_PACE;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let scratch = pyreal_dat::testing::ScratchDir::new("published-leaving").expect("a folder");
+    let mut app = before_a_world(&scratch.path().join("overlay"));
+    let records = changed_land(&app, 3);
+    let base = Base::parse("https://files.example.org/overlay").expect("a base");
+    // The first record comes once a batch is due, the others when they are let go.
+    let gates: [Arc<AtomicBool>; 2] = Default::default();
+    let inner = publishing(&base, &records);
+    let urls: Vec<String> = records
+        .iter()
+        .map(|(id, _)| base.record_url(id.raw()))
+        .collect();
+    let waits = gates.clone();
+    app.fetch_body = Some(Arc::new(move |url: &str, most: u64| {
+        match urls.iter().position(|u| u == url) {
+            Some(0) => std::thread::sleep(BEFORE_WORLD_PACE + std::time::Duration::from_millis(50)),
+            Some(n) => {
+                while !waits[n - 1].load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            None => {}
+        }
+        inner(url, most)
+    }));
+    app.published = Some(PublishedRecords::kept_in(
+        base,
+        scratch.path().join("published"),
+    ));
+    let drive_until = |app: &mut App<NullShell>, done: &dyn Fn(&App<NullShell>) -> bool| {
+        let began = std::time::Instant::now();
+        while !done(app) {
+            assert!(began.elapsed().as_secs() < 60, "the sync hung");
+            app.drive_published_records();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+
+    app.duties.creating_character = true;
+    app.start_published_sync();
+    drive_until(&mut app, &|a| {
+        a.published.as_ref().is_some_and(PublishedRecords::held)
+    });
+    assert_eq!(app.published_lays(), 0);
+
+    app.duties.creating_character = false;
+    app.drive_published_records();
+    gates[0].store(true, Ordering::Relaxed);
+    drive_until(&mut app, &|a| a.published_lays() > 0);
+    assert!(app.published.as_ref().expect("records").syncing());
+    for (id, land) in &records[..2] {
+        assert_eq!(&app.store.cell().read(*id).expect("the land"), land);
+    }
+
+    gates[1].store(true, Ordering::Relaxed);
+    drive_until(&mut app, &|a| {
+        a.published.as_ref().is_some_and(|p| p.outcome.is_some())
+    });
+    assert_eq!(
+        app.store.cell().read(records[2].0).expect("the land"),
+        records[2].1
+    );
+}
+
+/// A server on the signed list hears that its records are shown before it hears of a log-on, and
+/// one whose web address does not answer is logged on to all the same.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn the_log_on_waits_until_the_server_knows_its_records_are_shown() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    let scratch = pyreal_dat::testing::ScratchDir::new("published-hello").expect("a folder");
+    world_refusal::keep_cache_in(&scratch.path().join("cache"));
+    let mut app = in_the_world(&scratch.path().join("overlay"));
+    app.world = None;
+    let mut shell = NullShell;
+    let start = SessionStart {
+        host: "144.217.84.148".into(),
+        port: 9020,
+        account: "builder".into(),
+        password: "password".into(),
+        dat_dir: pyreal_dat::testing::dat_dir(),
+        classic_dat_dir: None,
+        world: Vec::new(),
+        plugin_policy: None,
+        plugin_policy_source: None,
+    };
+    // Socket-free: what the link would send stays in it.
+    let net = || {
+        crate::net::ClientNetwork::new("144.217.84.148", 9020, "builder", "password", 1)
+            .expect("an endpoint")
+    };
+    let sent = |app: &mut App<NullShell>| {
+        let link = app.link.as_mut().expect("a link");
+        !link.net.take_outgoing().is_empty()
+    };
+    let base = Base::parse("https://aelrynth.com/overlay").expect("a base");
+    let pages = publishing(&base, &[(LAND, vec![1; 8])]);
+    let (open, hellos) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicU32::new(0)),
+    );
+    let (gate, count) = (Arc::clone(&open), Arc::clone(&hellos));
+    app.fetch_body = Some(Arc::new(move |url: &str, most: u64| {
+        if url != "http://144.217.84.148:9020/ac-overlay/hello" {
+            return pages(url, most);
+        }
+        count.fetch_add(1, Ordering::Relaxed);
+        while !gate.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Ok(b"OK".to_vec())
+    }));
+
+    app.begin_session_on(&mut shell, &start, net())
+        .expect("the session");
+    let began = std::time::Instant::now();
+    while hellos.load(Ordering::Relaxed) == 0 {
+        assert!(began.elapsed().as_secs() < 30, "no hello");
+        app.frame(&mut shell);
+        assert!(!sent(&mut app), "a log-on before the hello");
+    }
+    app.frame(&mut shell);
+    assert!(!sent(&mut app), "a log-on before the server answered");
+    open.store(true, Ordering::Relaxed);
+    while !sent(&mut app) {
+        assert!(began.elapsed().as_secs() < 30, "no log-on");
+        app.frame(&mut shell);
+    }
+    assert_eq!(hellos.load(Ordering::Relaxed), 1);
+
+    // Its web address is down: nothing is said of its records, and the log-on goes.
+    app.end_session(&mut shell);
+    app.fetch_body = Some(Arc::new(|_: &str, _: u64| Err("down".to_owned())));
+    app.begin_session_on(&mut shell, &start, net())
+        .expect("the next session");
+    let began = std::time::Instant::now();
+    while !sent(&mut app) {
+        assert!(began.elapsed().as_secs() < 5, "no log-on");
+        app.frame(&mut shell);
+    }
 }

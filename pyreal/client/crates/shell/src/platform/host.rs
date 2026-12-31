@@ -71,6 +71,12 @@ pub trait Host: 'static {
     /// desktop's crash log). Nothing by default.
     fn start_up_stage(_stage: &str) {}
 
+    /// Run `f`, one turn of the frame loop, and give back what the system left for the end of it.
+    /// Only runs it by default.
+    fn turn(f: &mut dyn FnMut() -> bool) -> bool {
+        f()
+    }
+
     /// The host's pad, for one front end's life, asked for only when the front end has a window;
     /// a host with none reads nothing.
     fn gamepad() -> Box<dyn crate::gamepad::HostGamepad> {

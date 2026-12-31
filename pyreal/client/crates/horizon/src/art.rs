@@ -18,6 +18,27 @@ pub use pyreal_ui_kit::art::{
 struct AcSource {
     store: Arc<pyreal_dat::RetailDatStore>,
     composites: Mutex<HashMap<pyreal_ui_logic::icon::IconRecipe, Option<TexRef>>>,
+    /// The pictures the files' tables name, by group and value.
+    enums: Mutex<HashMap<(u32, u32), Option<pyreal_primitives::DataId>>>,
+}
+
+impl AcSource {
+    fn new(store: Arc<pyreal_dat::RetailDatStore>) -> Self {
+        Self {
+            store,
+            composites: Mutex::default(),
+            enums: Mutex::default(),
+        }
+    }
+
+    /// The picture the files' tables name for `value` of `group`, read once.
+    fn enum_did(&self, group: u32, value: u32) -> Option<pyreal_primitives::DataId> {
+        let read = || pyreal_client_runtime::assets::enum_did(&*self.store, group, value);
+        match self.enums.lock() {
+            Ok(mut known) => *known.entry((group, value)).or_insert_with(read),
+            Err(_) => read(),
+        }
+    }
 }
 
 impl ArtSource for AcSource {
@@ -38,10 +59,7 @@ impl ArtSource for AcSource {
     }
 
     fn fresh(&self) -> Arc<dyn ArtSource> {
-        Arc::new(Self {
-            store: Arc::clone(&self.store),
-            composites: Mutex::new(HashMap::new()),
-        })
+        Arc::new(Self::new(Arc::clone(&self.store)))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -91,10 +109,7 @@ pub trait AcArt {
 
 impl AcArt for Art {
     fn set_ac_store(&self, store: Arc<pyreal_dat::RetailDatStore>) {
-        self.set_source(Arc::new(AcSource {
-            store,
-            composites: Mutex::new(HashMap::new()),
-        }));
+        self.set_source(Arc::new(AcSource::new(store)));
     }
 
     fn ac_data(&self) -> Option<Arc<pyreal_dat::RetailDatStore>> {
@@ -136,16 +151,16 @@ impl AcArt for Art {
         if icon == 0 {
             return None;
         }
-        let store = ac_store(self)?;
-        let lookup =
-            |group: u32, value: u32| pyreal_client_runtime::assets::enum_did(&*store, group, value);
+        let source = ac_source(self)?;
+        let ac = source.as_any().downcast_ref::<AcSource>()?;
+        let lookup = |group: u32, value: u32| ac.enum_did(group, value);
         let recipe = pyreal_ui_logic::items::spell_recipe_by(
             &lookup,
             power,
             Some(pyreal_primitives::DataId(icon)),
             bitfield,
         );
-        composite(self, &store, recipe)
+        composite(self, &ac.store, recipe)
     }
 
     fn ac_spell_background(&self, power: u32) -> Option<Sprite> {
@@ -277,7 +292,8 @@ fn item_recipe(
     Arc<pyreal_dat::RetailDatStore>,
     pyreal_ui_logic::icon::IconRecipe,
 )> {
-    let store = ac_store(art)?;
+    let source = ac_source(art)?;
+    let ac = source.as_any().downcast_ref::<AcSource>()?;
     let decoration = item
         .decoration
         .unwrap_or(pyreal_client_contract::view::SlotDecoration {
@@ -286,10 +302,9 @@ fn item_recipe(
             icon_overlay_id: item.overlay.map(pyreal_primitives::DataId),
             ..pyreal_client_contract::view::SlotDecoration::default()
         });
-    let lookup =
-        |group: u32, value: u32| pyreal_client_runtime::assets::enum_did(&*store, group, value);
+    let lookup = |group: u32, value: u32| ac.enum_did(group, value);
     let recipe = pyreal_ui_logic::items::object_recipe_by(&lookup, &decoration);
-    Some((store, recipe))
+    Some((Arc::clone(&ac.store), recipe))
 }
 
 /// A recipe's icon composed, as pixels.
@@ -404,6 +419,47 @@ mod tests {
         );
         // The same item again is the same picture, made once.
         assert_eq!(art.ac_item(&item).map(|s| s.tex), Some(sprite.tex));
+    }
+
+    /// A spell's icon reads the tables that name its layers once, however often it is drawn.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_spell_s_icon_looks_its_layers_up_once() {
+        let store = Arc::new(pyreal_dat::testing::open_store().expect("the retail dats"));
+        let spell = |id: u32| {
+            use pyreal_assets::Decode as _;
+            use pyreal_primitives::AssetSource as _;
+            let table = pyreal_client_runtime::hud::SPELL_TABLE;
+            let bytes = store.read(table).expect("the spell table");
+            pyreal_assets::tables::SpellTable::decode_payload(table, &bytes)
+                .expect("spells")
+                .spells[&id]
+                .clone()
+        };
+        let (icon, bitfield) = (spell(1).icon, spell(1).bitfield);
+        let art = Art::empty();
+        art.set_ac_store(Arc::clone(&store));
+        let first = art.ac_spell(icon, 1, bitfield).expect("the icon");
+        let known = |art: &Art| {
+            let source = ac_source(art).expect("the source");
+            let ac = source.as_any().downcast_ref::<AcSource>().expect("ours");
+            let known = ac.enums.lock().expect("the lookups").clone();
+            for ((group, value), did) in &known {
+                let read = pyreal_client_runtime::assets::enum_did(&*store, *group, *value);
+                assert_eq!(*did, read, "group {group:08x} value {value}");
+            }
+            known.len()
+        };
+        let lookups = known(&art);
+        assert!(lookups > 0);
+        assert_eq!(
+            art.ac_spell(icon, 1, bitfield).map(|s| s.tex),
+            Some(first.tex)
+        );
+        assert_eq!(known(&art), lookups);
     }
 
     /// A component's icon is drawn with its white outline black, and a dragged item's picture is

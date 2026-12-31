@@ -170,14 +170,17 @@ impl<H: Host> App<H> {
 
     /// Run the main loop: frame after frame until one asks to stop. Returns the number of frames drawn.
     pub fn run(&mut self) -> u64 {
-        self.core.run(&mut self.shell)
+        self.run_each(|_| {})
     }
 
     /// The main loop as [`Self::run`] runs it, calling `each` after every frame.
     pub fn run_each(&mut self, mut each: impl FnMut(&mut Self)) -> u64 {
         self.core.state = pyreal_client_runtime::app::AppState::Running;
-        while self.core.frame(&mut self.shell) {
-            each(self);
+        while self.frame() {
+            H::turn(&mut || {
+                each(self);
+                true
+            });
         }
         self.core.finish_run()
     }
@@ -193,8 +196,11 @@ impl<H: Host> App<H> {
     ) -> u64 {
         self.core.state = pyreal_client_runtime::app::AppState::Running;
         let mut done = false;
-        while self.core.frame(&mut self.shell) {
-            each(self);
+        while self.frame() {
+            H::turn(&mut || {
+                each(self);
+                true
+            });
             let in_world = self
                 .core
                 .playable_at
@@ -211,12 +217,12 @@ impl<H: Host> App<H> {
     /// One iteration of the frame, in the documented order. Returns false when the loop should
     /// end.
     pub fn frame(&mut self) -> bool {
-        self.core.frame(&mut self.shell)
+        H::turn(&mut || self.core.frame(&mut self.shell))
     }
 
     /// Advance a hosted session while another view may own the display.
     pub fn frame_with_drawing(&mut self, draw: bool) -> bool {
-        self.core.frame_with_drawing(&mut self.shell, draw)
+        H::turn(&mut || self.core.frame_with_drawing(&mut self.shell, draw))
     }
 
     /// Start input, sound, and the UI shell in the client's order.

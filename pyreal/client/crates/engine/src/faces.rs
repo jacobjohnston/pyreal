@@ -84,6 +84,12 @@ impl FaceWork {
         }
     }
 
+    /// How many pictures' maps are asked for and not yet handed back.
+    #[must_use]
+    pub fn maps_waiting(&self) -> usize {
+        self.maps_asked.len()
+    }
+
     /// Asks for head model `id`, worn as head key `key` keeping skin `keep`, shaped in full, once
     /// until it is handed back.
     pub fn ask_head(&mut self, store: &RetailDatStore, id: DataId, key: u64, keep: &[DataId]) {

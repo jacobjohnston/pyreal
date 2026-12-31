@@ -68,6 +68,7 @@ impl<S: Shell> App<S> {
         let interval = self
             .perf
             .frame_started(std::time::Instant::now(), self.perf_steps);
+        self.perf_parts = crate::perf_parts::take();
         // `@perfcapture`, while it records: the frame just finished.
         self.perf_capture_use_time(interval);
         self.frame_cost_use_time(shell);
@@ -118,7 +119,8 @@ impl<S: Shell> App<S> {
         // performs the stamp: first on the login-connected edge, then on each two-second
         // connection heartbeat.
         let heartbeat_time = self.timer.cur_time;
-        let time_sync = if let Some(link) = self.link.as_mut() {
+        let log_on_held = self.log_on_held();
+        let time_sync = if let Some(link) = self.link.as_mut().filter(|_| !log_on_held) {
             // The time-sync speed-check tail reads the
             // global, not `local_time`, and reads it before receive handling below. Publishing
             // the pre-sync value here matches retail's order: it occurs at the top of the network
@@ -204,7 +206,7 @@ impl<S: Shell> App<S> {
         self.process_logon_event_queue(shell, Vec::new());
         spans.step(FrameStep::PacketStep);
         self.events.push(FrameEvent::Step(FrameStep::PacketStep));
-        if let Some(link) = self.link.as_mut() {
+        if let Some(link) = self.link.as_mut().filter(|_| !log_on_held) {
             link.packet_controller_use_time(net_time);
         }
         spans.step(FrameStep::AssetCacheStep);
@@ -356,6 +358,7 @@ impl<S: Shell> App<S> {
             );
         }
         self.explore_before_update();
+        let screen = self.present.size();
         if let Some(mut world) = self
             .present
             .scene_mut(self.world.as_mut())
@@ -395,7 +398,7 @@ impl<S: Shell> App<S> {
             // error once per crossing, bought with a 0.97 m worst-case lag. A faithful move is a
             // split -- sweep above, projection below -- and the measurement does not pay for it.
             // See `WorldScene::viewpoint` for the table and the rest of the reasoning.
-            crate::camera::update_viewer(&mut *world, input, now, f64::from(dt));
+            crate::camera::update_viewer(&mut *world, screen, input, now, f64::from(dt));
         }
         self.explore_after_update();
         // Camera rotation turns the *body*
@@ -489,7 +492,9 @@ impl<S: Shell> App<S> {
             }
         }
         if !low || card {
-            shell.compose_ui(&mut UiContext::new(self));
+            crate::perf_parts::time(crate::perf_parts::Part::UiCompose, || {
+                shell.compose_ui(&mut UiContext::new(self));
+            });
         }
 
         // The performance panel's font goes up outside the frame bracket, once.
@@ -550,7 +555,10 @@ impl<S: Shell> App<S> {
             // own -- the documented frame order has fourteen calls and this is one of them.
             spans.step(FrameStep::PresentFrame);
             self.events.push(FrameEvent::Step(FrameStep::PresentFrame));
-            if let Err(e) = shell.draw_ui(&mut self.present) {
+            let drawn = crate::perf_parts::time(crate::perf_parts::Part::UiDraw, || {
+                shell.draw_ui(&mut self.present)
+            });
+            if let Err(e) = drawn {
                 tracing::warn!("the UI overlay failed: {e}");
             }
             // The performance panel, over whatever the interface drew.
