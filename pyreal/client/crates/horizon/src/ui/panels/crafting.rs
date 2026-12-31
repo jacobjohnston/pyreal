@@ -67,7 +67,7 @@ impl Windows {
     /// The window's body, in RynthSuite's look at the RynthAi panel's size.
     pub(super) fn crafting_window(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, panel: Rect) {
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
-        let size = self.rynthai.state.prefs.size;
+        let size = self.drawn_size();
         let pressed = ctx.input.pressed[0] || ctx.input.pressed[1];
         let mut ui = Ui::with_theme(p, &mut ctx.kit, size, theme);
         self.crafting_body(&mut ui, panel);

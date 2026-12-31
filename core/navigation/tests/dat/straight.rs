@@ -29,6 +29,40 @@ pub fn walked(d: &mut Dungeon, a: &Position, b: &Position) -> Option<bool> {
     w.place(a).then(|| w.walk(b).reached)
 }
 
+/// Dungeon 5B48's pit, six metres down with no way back up on foot: a straight run to a monster in
+/// it goes off its ledge. A run along the floor beside it does not.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_run_off_a_pits_edge_is_told_from_one_beside_it() {
+    use pyreal_primitives::{CellId, Frame, Quat, Vec3};
+    let at = |cell: u32, x: f32, y: f32, z: f32| {
+        Position::new(CellId(cell), Frame::new(Vec3::new(x, y, z), Quat::IDENTITY))
+    };
+    let (ledge, pit) = (
+        at(0x5B48_01B3, 125.75, -85.0, -11.995),
+        at(0x5B48_011B, 125.5, -80.4, -17.995),
+    );
+    let (a, b) = (
+        at(0x5B48_01B1, 131.0, -68.5, -11.995),
+        at(0x5B48_01B1, 129.0, -66.0, -11.995),
+    );
+    let mut d = dungeon_of(Era::EndOfRetail, 0x5B48);
+    let handle = d
+        .world
+        .create(ObjectId(0x5000_0004), Arc::clone(&d.player), true);
+    let sight = Sight::new(&mut d.world, handle);
+    let off = sight.straight(&ledge, &pit);
+    assert_eq!(sight.ledge(&ledge, &pit), Some(true), "{off:?}");
+    // Short of the monster, at the height the run begins, as a fight asks it.
+    let level = at(0x5B48_01B3, 125.5, -80.4, -11.995);
+    let off = sight.straight(&ledge, &level);
+    assert_eq!(sight.ledge(&ledge, &level), Some(true), "{off:?}");
+    assert_eq!(sight.ledge(&a, &b), Some(false));
+}
+
 /// Straight lines from clear places of `region` to clear places 3 to 12 metres off on about
 /// the same floor, two of eight directions from each, up to `n`, in a fixed order.
 pub fn lines(region: &Region, n: usize) -> Vec<(Position, Position)> {

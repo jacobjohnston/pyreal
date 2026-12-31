@@ -605,6 +605,15 @@ pub trait Places {
     ) -> Option<bool> {
         None
     }
+    /// Whether a body running straight from `from` to `to` goes off a ledge on the way (see
+    /// [`crate::sight::Sight::ledge`]); `None` where it cannot tell.
+    fn ledge(
+        &self,
+        _from: &pyreal_primitives::Position,
+        _to: &pyreal_primitives::Position,
+    ) -> Option<bool> {
+        None
+    }
     /// Whether `cell` is an interior with no view of the sky, as a dungeon's are and a
     /// building's are not; `None` where it cannot tell.
     fn sealed(&self, _cell: pyreal_primitives::CellId) -> Option<bool> {
@@ -846,6 +855,14 @@ impl Places for StreamPlaces<'_> {
         to: &pyreal_primitives::Position,
     ) -> Option<bool> {
         self.sight?.walkable(from, to)
+    }
+
+    fn ledge(
+        &self,
+        from: &pyreal_primitives::Position,
+        to: &pyreal_primitives::Position,
+    ) -> Option<bool> {
+        self.sight?.ledge(from, to)
     }
 
     fn sealed(&self, cell: pyreal_primitives::CellId) -> Option<bool> {

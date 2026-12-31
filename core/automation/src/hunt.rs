@@ -45,6 +45,7 @@ pub(crate) mod following;
 mod points;
 pub mod target_pick;
 pub mod use_passing;
+mod wands;
 
 pub use points::{
     classify_area, name_matches, recall_retry, AreaCheck, Landblock, AREA_CELL_REACH,
@@ -1329,6 +1330,8 @@ struct State {
     /// The chat point whose line was sent: a line that pauses or stops automation is not sent
     /// again once it goes on.
     line_sent: Option<usize>,
+    /// Which caster in the pack a recall point holds.
+    wands: wands::WandChoice,
     /// The route changed with a walk to one of its points under way, and where that walk goes when
     /// it is a leg's: it stops, unless the new route's next point is there too.
     left_walk: Option<Option<Place>>,
@@ -1558,7 +1561,8 @@ impl HuntHandle {
     /// points and of where the character stands, not read yet.
     #[must_use]
     pub fn blocks_wanted(&self) -> Vec<u16> {
-        let s = self.s.borrow();
+        let mut s = self.s.borrow_mut();
+        s.pts.blocks_asked = true;
         s.pts.blocks_wanted(s.route.as_deref())
     }
 
@@ -1901,7 +1905,11 @@ fn walk<C: From<Command>>(to: Place, within: f32, metres: f32, what: &str) -> St
         Action::command(
             ActionKind::Move,
             Some(AutoDomain::Nav),
-            C::from(Command::Walk { to, within }),
+            C::from(Command::Walk {
+                to,
+                within,
+                drops: true,
+            }),
             what,
         )
         .with_timeout(Duration::from_secs_f32(secs)),
@@ -2930,7 +2938,12 @@ impl State {
     /// casts; `None` once in it. With no caster to take up the route waits at the point, saying
     /// why once, until the recall's time runs out (RynthAi's `EnsureMagicReady`, tried every
     /// tick).
-    fn ready_to_cast<C: From<Command>>(&mut self, w: &Observation, i: usize) -> Option<Step<C>> {
+    fn ready_to_cast<C: From<Command>>(
+        &mut self,
+        w: &Observation,
+        i: usize,
+        now: Duration,
+    ) -> Option<Step<C>> {
         let Some(c) = w.character.as_ref() else {
             return Some(Step::Working);
         };
@@ -2948,21 +2961,30 @@ impl State {
                 what,
             ))
         };
-        let next = match (c.caster, c.pack_casters.first()) {
-            (Some(_), _) => step(
+        let next = if c.caster.is_some() {
+            self.wands.reset();
+            step(
                 "switching to magic mode to recall",
                 Command::Fight(true),
                 ActionKind::Mode,
-            ),
-            (None, Some(&caster)) => step(
+            )
+        } else if let Some(caster) = self.wands.pick(&c.pack_casters, now) {
+            self.wands.ask(caster);
+            step(
                 "holding a caster to recall",
                 Command::Wield(caster),
                 ActionKind::Use,
-            ),
-            (None, None) => {
-                self.cannot_cast_yet(i, "you need a wand, staff or orb to cast it");
-                return Some(Step::Working);
-            }
+            )
+        } else {
+            self.cannot_cast_yet(
+                i,
+                if c.pack_casters.is_empty() {
+                    "you need a wand, staff or orb to cast it"
+                } else {
+                    "you can't hold any wand, staff or orb you carry"
+                },
+            );
+            return Some(Step::Working);
         };
         self.sent = Some(Sent::Ready);
         Some(next)
@@ -2975,6 +2997,7 @@ impl State {
         self.line_sent = None;
         self.door = None;
         self.at_jump = false;
+        self.wands.reset();
         let Some(route) = self.route.clone() else {
             return false;
         };
@@ -3765,7 +3788,11 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 s.visit_answered(a, view.now);
                 After::More
             }
-            (Some(Sent::Ready | Sent::Grace | Sent::Settle), _) => After::More,
+            (Some(Sent::Ready), a) => {
+                s.wands.answered(a, view.now);
+                After::More
+            }
+            (Some(Sent::Grace | Sent::Settle), _) => After::More,
             (Some(sent @ (Sent::Lever | Sent::Plate | Sent::Key | Sent::Pick | Sent::Door)), a) => {
                 s.door_answered(&sent, a, view.now);
                 After::More

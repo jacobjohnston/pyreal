@@ -129,9 +129,11 @@ impl Navigating {
                 spells: true,
                 items: true,
                 commands: true,
+                drops: true,
                 fall_share: 0.0,
                 ends_when_stuck: false,
                 cross_traps: true,
+                remembers_creatures: true,
             },
         };
         Ok(Self {

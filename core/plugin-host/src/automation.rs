@@ -3028,7 +3028,8 @@ impl Native {
     /// Carry out a bot's command line, as though the player typed it: what came of it.
     /// The landblocks Hunting a route's area check asks about, read from the game's data.
     pub fn read_landblocks(&mut self, data: &dyn crate::gamedata::PluginGameData) {
-        for block in self.hunt.blocks_wanted() {
+        // A few a frame: a dungeon's is hundreds of cells.
+        for block in self.hunt.blocks_wanted().into_iter().take(8) {
             self.hunt.learn_block(block, areas::landblock(data, block));
         }
     }
@@ -4579,10 +4580,11 @@ impl Native {
             // A hunt's walk: straight where the body walks the line, else a journey on foot, which
             // walks the route round walls and portals and opens the doors on the way.
             let walked = match &cmd {
-                Command::Walk { to, within } => Some((*to, *within, None)),
+                Command::Walk { to, within, .. } => Some((*to, *within, None)),
                 Command::Leg(leg) => Some((leg.to, leg.within, Some(**leg))),
                 _ => None,
             };
+            let drops = !matches!(&cmd, Command::Walk { drops: false, .. });
             if let Some((to, within, leg)) = walked {
                 if nav.trip_under_way() {
                     self.world.obs.answers.push((id, Err("travelling".into())));
@@ -4677,6 +4679,9 @@ impl Native {
                     } else {
                         nav.steer_as_walk(self.where_to_hunt.steering);
                     }
+                    if !drops {
+                        nav.keep_off_drops();
+                    }
                     if here.is_some_and(|h| crate::nav::walks_up_to_trap(&traps, &h, &target)) {
                         nav.walk_up();
                     }
@@ -4701,7 +4706,10 @@ impl Native {
                     }
                 } else {
                     let goal = pyreal_client_runtime::travel::TravelTarget::Place(target);
-                    let on_foot = crate::nav::on_foot();
+                    let on_foot = pyreal_client_runtime::travel::TravelAllow {
+                        drops,
+                        ..crate::nav::on_foot()
+                    };
                     for s in nav.start_journey(NATIVE, host_id, goal, on_foot, false) {
                         actions.settle_later(s);
                     }
@@ -4877,6 +4885,28 @@ impl Native {
                 }
                 continue;
             }
+            // A fight's run is straight at its place, with no route to keep it off a ledge.
+            if let Command::MoveTo {
+                place,
+                range,
+                drops: false,
+                ..
+            } = &cmd
+            {
+                let to = inventory::position_of(place);
+                let off = frame.places.player().and_then(|here| {
+                    frame
+                        .places
+                        .ledge(&here, &crate::nav::short_by(&here, &to, *range))
+                });
+                if off == Some(true) {
+                    self.world
+                        .obs
+                        .answers
+                        .push((id, Err("a ledge is in the way".into())));
+                    continue;
+                }
+            }
             // A walk is the host's own movement; the player's own trip from Travel comes first,
             // as it does for plugins. A follow is nav.follow's: it steers and keeps pace.
             let walk = match &cmd {
@@ -4887,6 +4917,7 @@ impl Native {
                     object,
                     place,
                     range,
+                    ..
                 } => Some((
                     match object {
                         Some(o) => crate::overlay::Anchor::Object(ObjectId(*o)),
@@ -4927,9 +4958,11 @@ impl Native {
                 };
                 if let Some(to) = over_trap {
                     let target = pyreal_client_runtime::travel::TravelTarget::Place(to);
-                    for s in
-                        nav.start_journey(NATIVE, host_id, target, crate::nav::on_foot(), false)
-                    {
+                    let on_foot = pyreal_client_runtime::travel::TravelAllow {
+                        drops: !matches!(&cmd, Command::MoveTo { drops: false, .. }),
+                        ..crate::nav::on_foot()
+                    };
+                    for s in nav.start_journey(NATIVE, host_id, target, on_foot, false) {
                         actions.settle_later(s);
                     }
                     continue;

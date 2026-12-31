@@ -36,6 +36,8 @@ use crate::ui::Outcome;
 
 /// The side of a log window's corner it is sized by, in layout units.
 const GRIP: f32 = 12.0;
+/// How much of a right-hand corner a finger takes hold of.
+const TOUCH_GRIP: f32 = 30.0;
 
 /// The side of a log window's top corner it is sized by, in layout units: smaller, as the tabs
 /// are held by their corners too.
@@ -543,6 +545,8 @@ pub const LISTENING: [pyreal_client_contract::view::PlayerOption; 8] = {
 /// How long a listening option asked back on waits before it is asked again, in seconds: the
 /// game's answer to the first ask takes a moment.
 const LISTEN_AGAIN: f64 = 5.0;
+/// How long a line in the upper half of a log that flows stays, seconds.
+const RESTS: f64 = 30.0;
 
 /// The listening options that are off and that the world's era has, each to be turned on.
 #[must_use]
@@ -808,6 +812,16 @@ pub struct ChatLog {
     pub tabs: ChatTabs,
     /// The world lets the tabs stand in windows of their own; without it every tab is docked.
     windows_on: bool,
+    /// On a touch screen, with no line being typed: the lines flow over the game with nothing
+    /// about them to touch, and a finger on them is the game's.
+    flows: bool,
+    /// The half moon is out beside it there, and it keeps under it.
+    pub under_moon: bool,
+    /// When each line kept came, and when the chat was last touched or typed in.
+    came: BTreeMap<usize, f64>,
+    woke: f64,
+    /// The lines were tapped this frame while they flow.
+    tapped: bool,
     /// Where each window other than the docked one stands while this session moved it, in layout
     /// units; the docked window's (0) is how far it stands from its own place.
     placed: BTreeMap<u32, (f32, f32)>,
@@ -1748,7 +1762,20 @@ impl ChatLog {
         let (sw, sh) = p.screen;
         self.controls.clear();
         self.last_bars = std::mem::take(&mut self.bars);
-        self.windows_on = state.allows_feature("chat_windows");
+        // Beside a thumbstick a tab is dragged off by accident far more than on purpose, and hard
+        // to put back: under a finger they all stay in the one window.
+        self.windows_on = state.allows_feature("chat_windows") && !crate::scale::touch();
+        // There it is one log, bare and in its place, whose filter alone can be changed.
+        let bare = crate::scale::touch();
+        self.flows = bare && self.typing.is_none();
+        if bare {
+            if let Some(first) = self.tabs_in(0).first().copied() {
+                self.shown.insert(0, first);
+                if self.flows {
+                    self.scroll.insert(first, 0);
+                }
+            }
+        }
         self.rules_on = state.allows_feature("chat_rules");
         self.rejudge();
         self.reads = if state.allows_feature("chat_settings") {
@@ -1782,10 +1809,39 @@ impl ChatLog {
             home_x,
             sh - home_h - 24.0 * k,
             (480.0 * k)
-                .min(foot_left - home_x - 12.0 * k)
+                .min(
+                    foot_left - home_x - 12.0 * k
+                        + if crate::scale::touch() {
+                            crate::ui::layout::TOUCH_FOOT * k
+                        } else {
+                            0.0
+                        },
+                )
                 .max(Self::smallest(0, k).0),
             home_h,
         );
+        if bare {
+            // Up to the experience bar, and as high as the half moon lets it be.
+            let high = if self.under_moon { 230.0 } else { 335.0 } * k;
+            self.home = Rect::new(home_x, sh - high - 24.0 * k, 428.0 * k, high);
+            // The bar at its foot is pressed for itself.
+            let mut words = self.home;
+            words.h -= (INPUT_H + 8.0) * k;
+            // A tap on the lines is theirs, for a name, a place or a link in them.
+            self.tapped = self.flows && ctx.input.pressed[0] && ctx.input.hover(&words);
+            if !self.flows {
+                self.woke = ctx.time;
+            }
+            let end = self.dropped + self.lines.len();
+            let next = self
+                .came
+                .last_key_value()
+                .map_or(self.dropped, |(at, _)| at + 1);
+            for at in next.max(self.dropped)..end {
+                self.came.insert(at, ctx.time);
+            }
+            self.came = self.came.split_off(&self.dropped);
+        }
         // Where it starts, unless a top or left corner moved it, held on the screen.
         let least = Self::smallest(0, k);
         let (dx, dy) = self
@@ -1793,10 +1849,15 @@ impl ChatLog {
             .get(&0)
             .copied()
             .or(self.kept_place(0))
+            .filter(|_| !bare)
             .map_or((0.0, 0.0), |(dx, dy)| (dx * k, dy * k));
         let x = (self.home.x + dx).clamp(0.0, (sw - least.0).max(0.0));
         let y = (self.home.y + dy).clamp(0.0, (sh - least.1).max(0.0));
-        let (w, h) = self.window_size(0, k);
+        let (w, h) = if bare {
+            (self.home.w, self.home.h)
+        } else {
+            self.window_size(0, k)
+        };
         let (w, h) = (w.min(sw - x).max(least.0), h.min(sh - y).max(least.1));
         let r = Rect::new(x, y + 24.0 * k, w, h - 24.0 * k);
         // The docked log is a panel of its own for the pad's focus, which the Back button
@@ -1812,16 +1873,26 @@ impl ChatLog {
         }
         self.fit_slots();
         let tab_bar = Rect::new(x, y, w, 24.0 * k);
-        self.resize_grip(p, ctx, 0, showing, out);
+        if !bare {
+            self.resize_grip(p, ctx, 0, showing, out);
+        }
         // Active while the pointer is over it or its line is being typed.
         let active = self.typing.is_some() || ctx.input.hover(&showing);
-        let opacity = self.tabs.place(0).opacity(active);
+        let opacity = match (bare, self.flows) {
+            (true, true) => 0.0,
+            (true, false) => 0.7,
+            _ => self.tabs.place(0).opacity(active),
+        };
         if opacity > 0.05 {
             p.backdrop(r);
         }
-        let g = ground(p.art.scheme(), opacity);
-        p.fill_as_is(r, g);
-        self.tab_row(p, ctx, state, 0, tab_bar, true, out);
+        if !self.flows {
+            let g = ground(p.art.scheme(), opacity);
+            p.fill_as_is(r, g);
+        }
+        if !bare {
+            self.tab_row(p, ctx, state, 0, tab_bar, true, out);
+        }
         let body = self.body();
         let line_style = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF).edge(0xFF00_0000);
         // The lines end above the corner the window is sized by.
@@ -1833,7 +1904,20 @@ impl ChatLog {
         );
         let tab = self.shown_in(0);
         if let Some(view) = self.view(state, tab) {
+            // The pointer is not on lines that flow.
+            let mouse = ctx.input.mouse;
+            if self.flows && !self.tapped {
+                ctx.input.mouse = (-1.0e6, -1.0e6);
+            }
             self.draw_lines(p, ctx, view, tab, text_area, &body, out);
+            ctx.input.mouse = mouse;
+            if self.tapped {
+                // Shown again from now, whatever the tap was on; and it goes no further.
+                self.woke = ctx.time;
+                self.selection = None;
+                ctx.input.pressed[0] = false;
+                ctx.input.captured = true;
+            }
         }
         // What each window shows now is seen.
         let end = self.dropped + self.lines.len();
@@ -1841,7 +1925,27 @@ impl ChatLog {
             let tab = self.shown_in(w);
             self.seen.insert(tab, end);
         }
-        self.input_line(p, ctx, state, r, &line_style, out);
+        let mut line_in = r;
+        if bare {
+            let key_w = 76.0 * k;
+            line_in.w -= key_w;
+            let key = Rect::new(
+                r.right() - key_w,
+                r.bottom() - (INPUT_H + 4.0) * k,
+                key_w - 4.0 * k,
+                INPUT_H * k,
+            );
+            self.controls.push(("Filter".to_owned(), key));
+            if kit::button(p, ctx, key, "Filter", true) {
+                self.open_menu(Menu::Tab {
+                    tab,
+                    at: key,
+                    docked: true,
+                    windows: false,
+                });
+            }
+        }
+        self.input_line(p, ctx, state, line_in, &line_style, out);
         // The pad's focus rests on the input line, where CONFIRM opens it.
         {
             let bar = (INPUT_H + 2.0) * k;
@@ -1852,10 +1956,13 @@ impl ChatLog {
                 .note(line, crate::ui::nav::Kind::Text, &input.occluders);
             input.nav.home(line);
         }
-        if ctx.over_quiet(&showing) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
+        if !self.flows && ctx.over_quiet(&showing) && (ctx.input.pressed[0] || ctx.input.pressed[1])
+        {
             ctx.input.captured = true;
         }
-        self.grip_mark(p, ctx, 0, showing);
+        if !bare {
+            self.grip_mark(p, ctx, 0, showing);
+        }
         ctx.input.nav.end_layer();
         self.dock = r;
         self.dock_drawn = r;
@@ -1863,7 +1970,9 @@ impl ChatLog {
 
     /// The style the lines are drawn in, at the text size the log reads at.
     fn body(&self) -> TextStyle {
-        TextStyle::new(Family::Body, self.reads.text_size, 0xFFFF_FFFF).edge(0xFF00_0000)
+        // Held in the hands, a screen wants it larger.
+        let more = if crate::scale::touch() { 2.0 } else { 0.0 };
+        TextStyle::new(Family::Body, self.reads.text_size + more, 0xFFFF_FFFF).edge(0xFF00_0000)
     }
 
     /// A rect the docked window drew, where the HUD layout placed it on the screen.
@@ -1986,7 +2095,8 @@ impl ChatLog {
             }
             // A press takes hold of the tab, a drag once it moves: the only tab of a window of
             // its own moves its window.
-            if ctx.input.pressed[0] && ctx.over_quiet(tr) && !self.editing {
+            let held = ctx.input.pressed[0] && !crate::scale::touch();
+            if held && ctx.over_quiet(tr) && !self.editing {
                 let press = if docked {
                     self.docked_point(ctx.input.mouse)
                 } else {
@@ -2234,7 +2344,7 @@ impl ChatLog {
                 || self
                     .resizing
                     .is_some_and(|(s, held, _)| s == window && held == *c);
-            if c.top() && !lit {
+            if c.top() && !lit && !(crate::scale::touch() && !c.left()) {
                 continue;
             }
             let colour = if lit { 0xFFE8_D29A } else { 0xA0C8_B27A };
@@ -2699,12 +2809,13 @@ impl ChatLog {
         // moves there.
         let max = lines.len().saturating_sub(visible);
         // The log is one stop for the pad, scrolled while it is entered.
-        {
+        if !self.flows {
             let input = &mut *ctx.input;
             input
                 .nav
                 .list_whole(area, *scroll < max, *scroll > 0, &input.occluders);
         }
+        let max = if self.flows { 0 } else { max };
         let own = max > 0 && kit::scrollbar_width(p).is_some();
         if own {
             let k = p.scale;
@@ -2764,11 +2875,28 @@ impl ChatLog {
         p.list.push_clip(area);
         #[allow(clippy::cast_precision_loss)]
         let mut ly = area.bottom() - lh * (end - start) as f32;
+        // Where they flow, those in the upper half of what shows go, each a while after it came,
+        // until the log is touched or typed in.
+        #[allow(clippy::cast_precision_loss)] // a screen's lines
+        let middle = area.bottom() - lh * (end - start) as f32 / 2.0;
+        let (flows, now, woke) = (self.flows, ctx.time, self.woke);
+        let left = |at: usize| {
+            let since = self.came.get(&at).copied().unwrap_or(now).max(woke);
+            #[allow(clippy::cast_possible_truncation)] // a second
+            let gone = ((now - since - RESTS) / 1.5).clamp(0.0, 1.0) as f32;
+            if flows {
+                1.0 - gone
+            } else {
+                1.0
+            }
+        };
+        let lefts: Vec<f32> = lines[start..end].iter().map(|l| left(l.at)).collect();
+        let whole = p.fade;
         let selected = self
             .selection
             .filter(|s| s.tab == tab && s.anchor != s.end)
             .map(|s| s.ends());
-        for row in &lines[start..end] {
+        for (row, left) in lines[start..end].iter().zip(lefts) {
             let Row {
                 colour,
                 text,
@@ -2779,6 +2907,8 @@ impl ChatLog {
                 band,
                 rule,
             } = row;
+            let high = ly + lh / 2.0 < middle;
+            p.fade = if high { whole * left } else { whole };
             if *rule {
                 let inset = 6.0 * k;
                 let r = Rect::new(
@@ -2824,7 +2954,9 @@ impl ChatLog {
                         .collect();
                     let w = p.measure(body, &shown);
                     let r = Rect::new(x, ly, w, lh);
-                    let over = ctx.over(&r);
+                    // One that has gone from sight is only brought back.
+                    let seen = !high || left > 0.5;
+                    let over = seen && ctx.over(&r);
                     let lit = if over { 0xFFFF_F0B0 } else { 0xFFB0_D8FF };
                     p.text(&body.colour(lit), x, ly, &shown);
                     if let LinkTarget::Web(url) = target {
@@ -2899,6 +3031,7 @@ impl ChatLog {
             }
             ly += lh;
         }
+        p.fade = whole;
         p.list.pop_clip();
         self.select(p, ctx, tab, &lines, start..end, area, body);
     }
@@ -3337,7 +3470,7 @@ impl ChatLog {
         body: &TextStyle,
     ) {
         let k = p.scale;
-        p.fill(input, 0xE020_1C14);
+        p.fill(input, if self.flows { 0x7020_1C14 } else { 0xE020_1C14 });
         p.fill(Rect::new(input.x, input.y, input.w, k), 0x80C8_B27A);
         // In Modern a tell's draft shows as its message, its person in the chip.
         let draft = match split_tell(&state.chat_draft) {
@@ -3566,7 +3699,10 @@ impl ChatLog {
     ) -> (Rect, bool) {
         let k = p.scale;
         let (sw, sh) = p.screen;
-        let text = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+        // On a touch screen it is the one log's filter: what it shows, in rows a finger can hit.
+        let bare = crate::scale::touch();
+        let size = if bare { 16.0 } else { 12.0 };
+        let text = TextStyle::new(Family::Body, size, 0xFFFF_FFFF).edge(0xFF00_0000);
         let dim = text.colour(0xFF80_8080);
         let heading =
             TextStyle::new(Family::Heading, 18.4, ctx.colours.heading()).edge(ctx.colours.edge());
@@ -3577,7 +3713,7 @@ impl ChatLog {
         let groups = filter_groups(window::FLOATY_1, era.as_ref());
         let channels = tab.channels.unwrap_or(0);
         let (left, top, right, bottom) = kit::panel_inset(p);
-        let row = 24.0 * k;
+        let row = if bare { 36.0 } else { 24.0 } * k;
         let title_h = kit::TITLE_BAR * k;
         let button_w = 110.0 * k;
         let gap = 8.0 * k;
@@ -3591,7 +3727,8 @@ impl ChatLog {
         } else {
             Vec::new()
         };
-        let list_rows = if listing { windows.len() } else { 0 } + usize::from(self.rules_on);
+        let list_rows =
+            if listing { windows.len() } else { 0 } + usize::from(self.rules_on && !bare);
         // A column as wide as its longest caption beside its box, and a gap.
         let column = groups
             .iter()
@@ -3601,7 +3738,7 @@ impl ChatLog {
             + 16.0 * k;
         #[allow(clippy::cast_precision_loss)]
         let size = |columns: usize| {
-            let rows = groups.len().div_ceil(columns) + 1 + list_rows;
+            let rows = groups.len().div_ceil(columns) + usize::from(!bare) + list_rows;
             (
                 (left + right + 2.0 * gap + column * columns as f32).max(380.0 * k),
                 top + title_h + row * rows as f32 + gap + bottom,
@@ -3630,9 +3767,14 @@ impl ChatLog {
         let label_w = p.measure(&heading, "Tab") + 10.0 * k;
         p.text_in(
             &heading,
-            Rect::new(inner.x, inner.y, label_w, title_h),
+            Rect::new(
+                inner.x,
+                inner.y,
+                if bare { inner.w } else { label_w },
+                title_h,
+            ),
             Align::Left,
-            "Tab",
+            if bare { "Show in Chat" } else { "Tab" },
         );
         let field = Rect::new(
             inner.x + label_w,
@@ -3640,21 +3782,23 @@ impl ChatLog {
             (inner.w - label_w - button_w - gap).max(60.0 * k),
             title_h - 8.0 * k,
         );
-        self.controls.push(("Tab Name".to_owned(), field));
-        let before = tab.name.clone();
-        let mut name = before.clone();
-        let had = self.name_focus;
-        let entered = kit::text_box(p, ctx, field, &mut name, &mut self.name_focus, NAME_FIELD);
-        if self.name_focus == NAME_FIELD && had != NAME_FIELD {
-            // The keys are the box's: the input line closes and the game keeps its draft.
-            self.typing = None;
-        }
-        if entered {
-            self.name_focus = 0;
-        }
-        if name != before {
-            self.tabs.rename(id, &name);
-            self.save(out);
+        if !bare {
+            self.controls.push(("Tab Name".to_owned(), field));
+            let before = tab.name.clone();
+            let mut name = before.clone();
+            let had = self.name_focus;
+            let entered = kit::text_box(p, ctx, field, &mut name, &mut self.name_focus, NAME_FIELD);
+            if self.name_focus == NAME_FIELD && had != NAME_FIELD {
+                // The keys are the box's: the input line closes and the game keeps its draft.
+                self.typing = None;
+            }
+            if entered {
+                self.name_focus = 0;
+            }
+            if name != before {
+                self.tabs.rename(id, &name);
+                self.save(out);
+            }
         }
         let remove = Rect::new(
             inner.right() - button_w,
@@ -3662,12 +3806,17 @@ impl ChatLog {
             button_w,
             title_h - 4.0 * k,
         );
-        self.controls.push(("Remove Tab".to_owned(), remove));
-        if kit::button(p, ctx, remove, "Remove Tab", self.tabs.can_leave(id))
-            && self.tabs.remove(id)
-        {
-            self.save(out);
-            done = true;
+        if bare {
+            self.controls.push(("Done".to_owned(), remove));
+            done = kit::button(p, ctx, remove, "Done", true);
+        } else {
+            self.controls.push(("Remove Tab".to_owned(), remove));
+            if kit::button(p, ctx, remove, "Remove Tab", self.tabs.can_leave(id))
+                && self.tabs.remove(id)
+            {
+                self.save(out);
+                done = true;
+            }
         }
         // Down the first column, then the next.
         for (n, (caption, mask)) in groups.iter().enumerate() {
@@ -3694,14 +3843,16 @@ impl ChatLog {
         // Its unread count, and the window it is in.
         #[allow(clippy::cast_precision_loss)]
         let foot = inner.y + title_h + row * rows as f32;
-        let check = Rect::new(inner.x, foot, column, row);
-        self.controls.push((
-            "Unread Count".to_owned(),
-            Rect::new(check.x, check.y, 20.0 * k, row),
-        ));
-        if let Some(on) = kit::check_row(p, ctx, check, tab.unread, &text, "Unread Count") {
-            self.tabs.set_unread(id, on);
-            self.save(out);
+        if !bare {
+            let check = Rect::new(inner.x, foot, column, row);
+            self.controls.push((
+                "Unread Count".to_owned(),
+                Rect::new(check.x, check.y, 20.0 * k, row),
+            ));
+            if let Some(on) = kit::check_row(p, ctx, check, tab.unread, &text, "Unread Count") {
+                self.tabs.set_unread(id, on);
+                self.save(out);
+            }
         }
         if !windows.is_empty() {
             let shown = crate::chat_tabs::window_name(tab.window);
@@ -3754,7 +3905,7 @@ impl ChatLog {
             }
         }
         // The rules that send lines here, and Settings on the rules.
-        if self.rules_on {
+        if self.rules_on && !bare {
             let feeding = self.rules.feeding(id);
             let words = match feeding {
                 0 => "No rule moves lines here.".to_owned(),
@@ -4125,7 +4276,12 @@ fn menu_row(p: &Painter<'_>, area: Rect, y: f32, h: f32) -> Rect {
 /// Where each corner of a log window showing as `shown` is held to size it.
 fn corners(shown: Rect, k: f32) -> [(Corner, Rect); 4] {
     Corner::ALL.map(|c| {
-        let g = if c.top() { TOP_GRIP } else { GRIP } * k;
+        // A finger takes the right-hand corners by more than their marks.
+        let g = match c {
+            Corner::TopRight | Corner::BottomRight if crate::scale::touch() => TOUCH_GRIP,
+            _ if c.top() => TOP_GRIP,
+            _ => GRIP,
+        } * k;
         let x = if c.left() { shown.x } else { shown.right() - g };
         let y = if c.top() { shown.y } else { shown.bottom() - g };
         (c, Rect::new(x, y, g, g))

@@ -40,10 +40,15 @@ pub fn landblock(data: &dyn PluginGameData, block: u16) -> Option<Landblock> {
     });
     let (x, y) = (block >> 8, block & 0xFF);
     let corner = x < 0x08 && y > 0xF8;
+    let flat = land.height.iter().all(|&h| h == 0);
     let dungeon = !corner
         && info
             .as_ref()
             .is_some_and(|i| i.num_cells > 0 && i.buildings.is_empty())
-        && land.height.iter().all(|&h| h == 0);
-    Some(Landblock { dungeon, cells })
+        && flat;
+    Some(Landblock {
+        dungeon,
+        flat,
+        cells,
+    })
 }

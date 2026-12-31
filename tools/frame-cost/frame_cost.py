@@ -48,7 +48,7 @@ FEATURES = [
     (SURFACES, ("gbuffer", "prepass", "hiz", "cull")),
     ("Grass and flowers", ("cover",)),
     ("Sun shadows", ("shadow-cull", "shadows")),
-    ("Lamps", ("clusters", "lamp-shadows")),
+    ("Lamps", ("clusters", "lamp-shadows", "lamp light")),
     ("Ambient occlusion", ("gtao", "ao_")),
     ("Global illumination", ("probes",)),
     ("Reflections", ("mirror",)),

@@ -135,6 +135,7 @@ fn dungeon_walk(walled: bool) -> Vec<u32> {
         0xA9B4,
         Some(Landblock {
             dungeon: true,
+            flat: false,
             cells: vec![indoors(10.0, 10.0)],
         }),
     );

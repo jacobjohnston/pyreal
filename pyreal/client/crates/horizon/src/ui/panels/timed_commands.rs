@@ -46,7 +46,7 @@ impl Windows {
         panel: Rect,
     ) {
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
-        let size = self.rynthai.state.prefs.size;
+        let size = self.drawn_size();
         let pressed = ctx.input.pressed[0] || ctx.input.pressed[1];
         let mut ui = Ui::with_theme(p, &mut ctx.kit, size, theme);
         self.timed_body(&mut ui, panel);

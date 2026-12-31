@@ -390,6 +390,17 @@ impl<H: Host> ClientShell<H> {
 /// The text box's input maps and the text mode while the interface's text box has the keyboard,
 /// and neither while none does.
 fn follow_text_focus(input: &mut crate::input::InputShell, text_focus: bool) {
+    // Android: the on-screen keyboard up while a text box has the keyboard.
+    #[cfg(target_os = "android")]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static SHOWN: AtomicBool = AtomicBool::new(false);
+        if SHOWN.swap(text_focus, Ordering::Relaxed) != text_focus {
+            if let Some(show) = pyreal_input::SOFT_KEYBOARD.get() {
+                show(text_focus);
+            }
+        }
+    }
     input.set_focused_input_maps(if text_focus {
         &crate::input::FOCUSED_TEXT_MAP_REGISTRATIONS
     } else {
@@ -445,6 +456,11 @@ impl<H: Host> Shell for ClientShell<H> {
         if let (Some(input), Some(ui)) = (self.shared.input.as_mut(), self.horizon.ui.as_ref()) {
             follow_text_focus(input, ui.ui.text_focus);
         }
+        // Fingers become what they do, among the pointer's events.
+        let events = match self.horizon.ui.as_mut() {
+            Some(ui) => ui.touch_input(cx, events),
+            None => events,
+        };
         // A drag that ended after the last frame's events.
         self.follow_pointer_drag(cx, time_ms);
         for event in &events {

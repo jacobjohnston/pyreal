@@ -81,6 +81,10 @@ fn from_version_1(name: &str, p: Placement) -> Placement {
     }
 }
 
+/// How far right of the screen's middle the hotbars, and what stands with them, are on a touch
+/// screen, in layout units.
+pub const TOUCH_FOOT: f32 = 85.0;
+
 /// The smallest and largest an element may be made.
 pub const SCALE_RANGE: (f32, f32) = (0.6, 2.0);
 
@@ -397,7 +401,24 @@ impl HudLayout {
     }
 
     fn placement(&self, name: &str) -> Placement {
-        self.placements.get(name).copied().unwrap_or_default()
+        self.placements
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| Placement {
+                // The map is read at arm's length, and tapped, on a touch screen.
+                scale: if name == "minimap" && crate::scale::touch() {
+                    1.25
+                } else {
+                    1.0
+                },
+                // The foot's middle makes room for the log at its left ([`TOUCH_FOOT`]).
+                dx: if matches!(name, "hotbars" | "exp" | "stance") && crate::scale::touch() {
+                    TOUCH_FOOT
+                } else {
+                    0.0
+                },
+                ..Placement::default()
+            })
     }
 
     /// Whether element `name` stands somewhere other than its own place: the player or a plugin
@@ -629,7 +650,8 @@ impl HudLayout {
         if let (Some(name), Some((gx, gy))) = (self.selected.clone(), self.grab) {
             if ctx.input.down[0] {
                 if let Some((_, r)) = outlines.iter().find(|(n, _)| *n == name) {
-                    let pl = self.placements.entry(name).or_default();
+                    let from = self.placement(&name);
+                    let pl = self.placements.entry(name).or_insert(from);
                     pl.dx += (ctx.input.mouse.0 - gx - r.x) / k;
                     pl.dy += (ctx.input.mouse.1 - gy - r.y) / k;
                 }
@@ -655,7 +677,8 @@ impl HudLayout {
                 ctx.input.captured = true;
             }
             if selected && over && ctx.input.wheel != 0.0 {
-                let pl = self.placements.entry(name.clone()).or_default();
+                let from = self.placement(name);
+                let pl = self.placements.entry(name.clone()).or_insert(from);
                 let step = if ctx.input.wheel > 0.0 { 0.1 } else { -0.1 };
                 pl.scale = (pl.scale + step).clamp(SCALE_RANGE.0, SCALE_RANGE.1);
                 ctx.input.wheel = 0.0;

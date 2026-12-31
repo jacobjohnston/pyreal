@@ -332,6 +332,34 @@ impl Gpu {
         })
     }
 
+    /// Android: a surface on the app's window `window` (an `ANativeWindow`), not yet
+    /// configured. Android takes the window away while the app is out of sight and hands back a
+    /// new one, so the presentation makes its surface again ([`android_window`]).
+    ///
+    /// # Errors
+    /// No surface for the window.
+    #[cfg(target_os = "android")]
+    pub fn surface_for_android_window(
+        &self,
+        window: std::ptr::NonNull<std::ffi::c_void>,
+    ) -> Result<wgpu::Surface<'static>, EngineError> {
+        // SAFETY: the window is the app's live one: Android keeps it until this thread (the app's)
+        // has taken the news of its end, and the surface holds a reference of its own to it.
+        #[allow(unsafe_code)]
+        unsafe {
+            self.instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: Some(wgpu::rwh::RawDisplayHandle::Android(
+                        wgpu::rwh::AndroidDisplayHandle::new(),
+                    )),
+                    raw_window_handle: wgpu::rwh::RawWindowHandle::AndroidNdk(
+                        wgpu::rwh::AndroidNdkWindowHandle::new(window),
+                    ),
+                })
+        }
+        .map_err(|e| EngineError::Device(format!("no surface: {e}")))
+    }
+
     /// Another surface for this device, on `window` (a window popped out of the game's), not yet
     /// configured. The surface holds the window, so the window outlasts it.
     ///
@@ -449,3 +477,17 @@ impl Gpu {
         m
     }
 }
+
+/// Android: where the app's window is now (`None` while Android has taken it away),
+/// as the app's start-up told [`ANDROID_WINDOW`].
+#[cfg(target_os = "android")]
+#[must_use]
+pub fn android_window() -> Option<std::ptr::NonNull<std::ffi::c_void>> {
+    ANDROID_WINDOW.get().and_then(|f| f())
+}
+
+/// Android: the app's start-up sets how to find its window now.
+#[cfg(target_os = "android")]
+pub static ANDROID_WINDOW: std::sync::OnceLock<
+    Box<dyn Fn() -> Option<std::ptr::NonNull<std::ffi::c_void>> + Send + Sync>,
+> = std::sync::OnceLock::new();

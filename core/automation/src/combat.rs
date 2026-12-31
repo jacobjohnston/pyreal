@@ -7343,6 +7343,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                                     object: Some(m.id),
                                     place,
                                     range: within,
+                                    drops: false,
                                 },
                                 &format!("moving closer to {}", m.name),
                             )
@@ -7419,6 +7420,8 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 Command::Walk {
                     to: place,
                     within: BLOCKED_WITHIN,
+                    // Where the character goes down is its route's to say, not a fight's.
+                    drops: false,
                 },
                 &format!("approaching {}", m.name),
             ));

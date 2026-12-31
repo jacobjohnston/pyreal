@@ -41,6 +41,8 @@ pub struct EditState {
     seen: String,
     /// A press in the line is being dragged.
     dragging: bool,
+    /// The line shows as dots (a password).
+    pub masked: bool,
 }
 
 impl EditState {
@@ -54,6 +56,23 @@ impl EditState {
     #[must_use]
     pub const fn held(&self) -> bool {
         self.owner.is_some()
+    }
+
+    /// The line that has the keyboard as it shows, split at the caret: for a place it can be read
+    /// where its own box is covered (a touch screen's keyboard).
+    #[must_use]
+    pub fn shown(&self) -> Option<(String, String)> {
+        self.owner?;
+        let shown = |s: String| {
+            if self.masked {
+                "\u{2022}".repeat(s.chars().count())
+            } else {
+                s
+            }
+        };
+        let before = self.seen.chars().take(self.caret).collect();
+        let after = self.seen.chars().skip(self.caret).collect();
+        Some((shown(before), shown(after)))
     }
 
     /// No line has the keyboard.
@@ -181,6 +200,8 @@ fn keys_in(input: &mut InputFrame, text: &mut String, max: usize, lines: bool) -
     }
     let after: String = chars.into_iter().collect();
     input.edit.seen.clone_from(&after);
+    // A box that shows dots says so after.
+    input.edit.masked = false;
     *text = after;
     *text != before
 }

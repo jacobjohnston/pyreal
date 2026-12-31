@@ -97,6 +97,8 @@ pub enum Command {
         object: Option<u32>,
         place: Place,
         range: f32,
+        /// Off a ledge on the way there too.
+        drops: bool,
     },
     /// Follow an object in view, keeping within `range` metres of it, until stopped.
     Follow { object: u32, range: f32 },
@@ -129,8 +131,9 @@ pub enum Command {
     /// Go to a place by the cheapest journey: walking, portals and recalls.
     Journey(Place),
     /// Walk to within `within` metres of a place: straight where the line there is clear, else
-    /// by the walking route round walls and through doors.
-    Walk { to: Place, within: f32 },
+    /// by the walking route round walls and through doors. With `drops` that route may go down a
+    /// ledge where nothing else leads there, which may be no way back.
+    Walk { to: Place, within: f32, drops: bool },
     /// Walk a route's leg, steering as RynthAi does: straight where the line there is clear,
     /// else by the walking route, as [`Command::Walk`] goes.
     Leg(Box<Leg>),

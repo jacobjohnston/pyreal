@@ -152,6 +152,13 @@ fn a_walk_to_a_corpse_cut_short_goes_again_and_the_corpse_is_not_given_up() {
         .filter(|c| matches!(c, Command::Walk { .. }))
         .count();
     assert_eq!(walks, 2, "{:?}", e.commands());
+    assert!(
+        !e.commands()
+            .iter()
+            .any(|c| matches!(c, Command::Walk { drops: true, .. })),
+        "never down a ledge for a corpse: {:?}",
+        e.commands()
+    );
     assert_eq!(opened(&e), [CORPSE], "{:?}", e.commands());
     assert_eq!(taken(&e), [SWORD]);
     assert!(

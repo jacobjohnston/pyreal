@@ -289,13 +289,13 @@ impl Windows {
             nearby,
             facts,
         };
+        let size = self.drawn_size();
         let panel = &mut self.monster_rules;
         panel.controls.clear();
         panel.texts.clear();
         panel.drawn_at = ctx.time;
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
         // At the dashboard's size, as every RynthSuite view.
-        let size = self.rynthai.state.prefs.size;
         let mut pen = Pen {
             rules: data.combat.rules.clone(),
             ui: Ui::with_theme(p, ctx, size, theme),

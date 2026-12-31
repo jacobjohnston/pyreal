@@ -1514,9 +1514,15 @@ pub fn table_row(ui: &mut Ui<'_, '_, '_>, r: Rect, i: usize, mark: RowMark) {
 /// along its top.
 pub fn ground(ui: &mut Ui<'_, '_, '_>, r: Rect, opacity: f32) {
     let t = ui.t;
-    let bg = Theme::a(t.bg, opacity.clamp(0.1, 1.0));
+    let bg = Theme::a(t.bg, opacity.clamp(0.0, 1.0));
     fill(ui, r, RADIUS, bg);
-    edge(ui, r, RADIUS, t.line);
+    // One fainter than the player can choose has an edge as faint.
+    let line = if opacity < 0.1 {
+        Theme::a(t.line, 0.25)
+    } else {
+        t.line
+    };
+    edge(ui, r, RADIUS, line);
     let round = ui.px(RADIUS);
     let light = fill_colour(ui, Theme::a(WHITE, 0.05));
     ui.p.fill_as_is(

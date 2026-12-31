@@ -367,7 +367,11 @@ fn a_monster_hitting_you_that_no_bolt_reaches_is_walked_round_to_not_cast_at_for
     f.field.monsters[0].in_sight = Some(true);
     let to = f.field.monsters[0].place.expect("placed");
     first_bolt(&mut f);
-    let walk = Command::Walk { to, within: 1.0 };
+    let walk = Command::Walk {
+        to,
+        within: 1.0,
+        drops: false,
+    };
     let mut ticks = 0;
     while count(&f, &walk) == 0 && ticks < 200 {
         if ticks % 10 == 0 {
@@ -400,7 +404,11 @@ fn a_monster_hitting_you_that_no_swing_reaches_is_walked_up_to_not_swung_at_for_
     f.ghosts = vec![1];
     let to = f.field.monsters[0].place.expect("placed");
     on(&mut f);
-    let walk = Command::Walk { to, within: 1.0 };
+    let walk = Command::Walk {
+        to,
+        within: 1.0,
+        drops: false,
+    };
     let mut ticks = 0;
     while count(&f, &walk) == 0 && ticks < 200 {
         // It strikes at the character, which evades it each time.
@@ -2123,6 +2131,151 @@ fn a_bow_with_nothing_to_shoot_crafts_from_the_bundles_wields_them_and_shoots() 
 }
 
 #[test]
+fn an_elemental_bow_shoots_its_own_element_before_what_the_monster_is_weak_to() {
+    let fight = |bow: DamageType, elemental: bool, rule_wants: Option<DamageType>| {
+        let shares = Shares::default();
+        shares.set(&[(DamageType::Pierce, 1.0), (DamageType::Fire, 2.0)]);
+        if bow == DamageType::Fire {
+            shares.set(&[(DamageType::Pierce, 2.0), (DamageType::Fire, 1.0)]);
+        }
+        let mut named = rule("Drudge Skulker", 1);
+        named.damage = rule_wants;
+        let mut f = fire_archer(rules(vec![named]), &shares);
+        f.field.weapons[0].damage = bow.mask();
+        f.field.weapons[0].elemental_bow = elemental;
+        on(&mut f);
+        f.run(30);
+        count(&f, &Command::Wield(QUARRELS))
+    };
+    assert_eq!(fight(DamageType::Fire, true, None), 1, "a fire bow");
+    assert_eq!(
+        fight(DamageType::Fire, true, Some(DamageType::Pierce)),
+        0,
+        "the rule's damage type comes first"
+    );
+    assert_eq!(fight(DamageType::Pierce, false, None), 1, "a plain bow");
+    assert_eq!(fight(DamageType::Pierce, true, None), 0, "a pierce bow");
+}
+
+#[test]
+fn a_launcher_with_its_own_ammunition_carried_counts_as_its_own_element() {
+    let f = fire_archer(rules(vec![]), &Shares::default());
+    let shoots = |bow: DamageType, quiver: bool, ready: bool| {
+        let mut field = f.field.clone();
+        field.weapons[0].damage = bow.mask();
+        field.quiver = quiver;
+        field.ammo[0].held = ready;
+        field.load_launchers();
+        (field.weapons[0].shoots, field.weapons[0].shoots_by_rule)
+    };
+    let (pierce, fire) = (DamageType::Pierce.mask(), DamageType::Fire.mask());
+    assert_eq!(
+        shoots(DamageType::Fire, false, true),
+        (Some(fire), Some(pierce | fire))
+    );
+    assert_eq!(
+        shoots(DamageType::Pierce, false, true),
+        (Some(pierce), Some(pierce))
+    );
+    // The quiver's are prismatic, and what is ready is shot first.
+    assert_eq!(
+        shoots(DamageType::Cold, true, false),
+        (Some(DamageType::Cold.mask()), Some(DamageType::Cold.mask()))
+    );
+    assert_eq!(
+        shoots(DamageType::Cold, true, true),
+        (Some(pierce), Some(pierce))
+    );
+}
+
+#[test]
+fn a_stack_that_runs_out_is_followed_by_more_of_the_same_kind() {
+    const MORE: u32 = 0x5000_2008;
+    let mut f = fletcher(vec![monster(1, "Drudge Skulker", 12.0)], 0);
+    f.field.fletching.clear();
+    f.field.ammo = vec![
+        ammo(ARROWS, "Greater Arrow", ARROW, 3, true),
+        ammo(QUARRELS, "Deadly Arrow", ARROW, 500, false),
+        ammo(MORE, "greater arrow", ARROW, 200, false),
+    ];
+    f.tough(1, 1_000_000);
+    f.blow = 1;
+    on(&mut f);
+    f.run(200);
+    assert_eq!(count(&f, &Command::Wield(MORE)), 1, "{:?}", f.commands());
+    assert_eq!(
+        count(&f, &Command::Wield(QUARRELS)),
+        0,
+        "{:?}",
+        f.commands()
+    );
+}
+
+#[test]
+fn ammunition_that_ran_out_is_made_between_fights_and_put_back_on_at_the_next() {
+    let mut f = fletcher(vec![monster(1, "Drudge Skulker", 12.0)], 20);
+    f.field.ammo = vec![
+        ammo(ARROWS, "Arrow", ARROW, 3, true),
+        ammo(QUARRELS, "Greater Arrow", ARROW, 500, false),
+    ];
+    f.tough(1, 1_000_000);
+    f.blow = 1;
+    on(&mut f);
+    f.run(200);
+    assert_eq!(
+        count(&f, &Command::Wield(QUARRELS)),
+        1,
+        "the fight goes on with what is carried: {:?}",
+        f.commands()
+    );
+    assert_eq!(combines(&f), 0, "none is made in a fight");
+    // The fight over, two combines of the first kind, with Make ammo when low off.
+    f.field.monsters.clear();
+    f.run(400);
+    assert!(logged(&f, "(the Arrow ran out)"), "{:?}", f.commands());
+    assert_eq!(combines(&f), 2, "{:?}", f.commands());
+    let made = (f.field.ammo.iter().find(|a| a.name == "Arrow"))
+        .expect("made")
+        .id;
+    assert_eq!(count(&f, &Command::Wield(made)), 0);
+    f.field.monsters = vec![monster(2, "Drudge Skulker", 12.0)];
+    f.tough(2, 1_000_000);
+    f.run(100);
+    assert_eq!(count(&f, &Command::Wield(made)), 1, "{:?}", f.commands());
+}
+
+#[test]
+fn the_universal_quiver_shoots_from_an_empty_slot_and_nothing_goes_on() {
+    let fight = |carried: Vec<crate::Ammo>| {
+        let mut f = fletcher(vec![monster(1, "Drudge Skulker", 12.0)], 5);
+        f.field.quiver = true;
+        f.field.ammo = carried;
+        f.tough(1, 1_000_000);
+        f.blow = 1;
+        on(&mut f);
+        f.run(120);
+        let shots = f
+            .commands()
+            .iter()
+            .filter(|c| matches!(c, Command::Attack { target: 1, .. }))
+            .count();
+        assert!(shots > 0, "{:?}", f.commands());
+        assert_eq!(combines(&f), 0, "{:?}", f.commands());
+        assert!(
+            !f.commands().iter().any(|c| matches!(c, Command::Wield(_))),
+            "{:?}",
+            f.commands()
+        );
+        f
+    };
+    fight(Vec::new());
+    fight(vec![ammo(ARROWS, "Arrow", ARROW, 50, false)]);
+    // Quarrels in the slot would be tried in place of the quiver's.
+    let f = fight(vec![ammo(QUARRELS, "Quarrel", QUARREL, 50, true)]);
+    assert!(!f.field.ammo[0].held, "{:?}", f.commands());
+}
+
+#[test]
 fn the_line_for_a_bow_with_nothing_to_shoot_says_crafting_will_try() {
     let mut f = fletcher(vec![monster(1, "Drudge Skulker", 12.0)], 0);
     f.field.fletching.clear();
@@ -2239,6 +2392,7 @@ fn missiles_that_keep_hitting_the_environment_walk_closer_once_then_leave_the_mo
             Command::MoveTo {
                 object: Some(1),
                 range,
+                drops: false,
                 ..
             } => Some(*range),
             _ => None,

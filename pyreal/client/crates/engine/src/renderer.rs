@@ -52,6 +52,22 @@ const ADDED_BLEND: wgpu::BlendState = wgpu::BlendState {
 /// Where the small cards' corners start in the particles' buffer, bytes in.
 const CARDS_AT: u64 = crate::particles::PARTICLE_SIZE * crate::particles::MAX_PARTICLES as u64;
 
+/// The lamps' light found in their own pass, each part of it.
+const LAMPS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// Whether the lamps' light is found in a pass of its own rather than within the lighting: on a
+/// Qualcomm GPU, which takes far longer over the walk round the lamps in a large shader than the
+/// same walk in a small one (a torchlit room's 94 ms on an Adreno 750, against 5.4 in halves).
+/// `PYREAL_SPLIT_LAMPS` (0 or 1) says otherwise, to compare.
+fn splits_lamps(gpu: &Gpu) -> bool {
+    const QUALCOMM: u32 = 0x5143;
+    match std::env::var("PYREAL_SPLIT_LAMPS").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => gpu.adapter.get_info().vendor == QUALCOMM,
+    }
+}
+
 /// A target drawn into and read, `width` by `height`.
 fn plain_target(
     gpu: &Gpu,
@@ -132,11 +148,14 @@ pub mod source {
 
     #[must_use]
     pub fn gbuffer() -> String {
-        format!(
+        let src = format!(
             "enable wgpu_binding_array;\n{COMMON}\n{SCENE}\n{MATERIALS}\n{FACE}\n{}\n{}",
             crate::object_shaders::gates(),
             include_str!("shaders/gbuffer.wgsl")
-        )
+        );
+        #[cfg(target_os = "android")]
+        let src = crate::tablet::gbuffer(src);
+        src
     }
 
     #[must_use]
@@ -216,7 +235,7 @@ pub mod source {
 
     #[must_use]
     pub fn lighting() -> String {
-        format!(
+        let src = format!(
             "enable wgpu_binding_array;\n{COMMON}\n{FULLSCREEN}\n{MATERIALS}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("shaders/heavens.wgsl"),
             concat!(
@@ -231,13 +250,46 @@ pub mod source {
         ) + "\n"
             + include_str!("shaders/probe_types.wgsl")
             + "\n"
-            + include_str!("shaders/gi_light.wgsl")
+            + include_str!("shaders/gi_light.wgsl");
+        #[cfg(target_os = "android")]
+        let src = crate::tablet::lighting(src);
+        src
     }
 
     /// The lighting on a dry day, made without the rain's work.
     #[must_use]
     pub fn lighting_dry() -> String {
         lighting().replace("const RAINS: bool = true;", "const RAINS: bool = false;")
+    }
+
+    /// A lighting module ([`lighting`], [`lighting_dry`]) that reads the lamps' light from their
+    /// own pass ([`lamps`]).
+    #[must_use]
+    pub fn split(lighting: &str) -> String {
+        lighting.replace(
+            "const SPLIT_LAMPS: bool = false;",
+            "const SPLIT_LAMPS: bool = true;",
+        )
+    }
+
+    /// The lamps' own pass (`fs_lamps`) from a lighting module: it alone up to the lamps' light, for
+    /// the pixels in rooms or for those outdoors.
+    #[must_use]
+    pub fn lamps(lighting: &str, indoors: bool) -> String {
+        let (of, indoor) = if indoors { (1, "true") } else { (2, "false") };
+        lighting
+            .replace(
+                "const LAMPS_ONLY: bool = false;",
+                "const LAMPS_ONLY: bool = true;",
+            )
+            .replace(
+                "const LAMPS_OF: u32 = 0u;",
+                &format!("const LAMPS_OF: u32 = {of}u;"),
+            )
+            .replace(
+                "    let indoor = (bits & G_INDOOR) != 0u;\n    let foliage",
+                &format!("    let indoor = {indoor};\n    let foliage"),
+            )
     }
 
     #[must_use]
@@ -525,8 +577,27 @@ pub fn graph_decl() -> GraphDecl {
             PassDecl::new("clouds", PassKind::Compute)
                 .reads(&["depth", "sky-tables", "materials"])
                 .writes(&["clouds"]),
+            PassDecl::new("lamp light", PassKind::Render)
+                .reads(&[
+                    "albedo",
+                    "normal",
+                    "surface",
+                    "depth",
+                    "ids",
+                    "materials",
+                    "lamps",
+                    "clusters",
+                    "lamp-shadows",
+                    "land",
+                    "shelter",
+                    "roofs",
+                    "wet-ground",
+                    "trails",
+                ])
+                .writes(&["lamp-light"]),
             PassDecl::new("lighting", PassKind::Render)
                 .reads(&[
+                    "lamp-light",
                     "albedo",
                     "normal",
                     "surface",
@@ -549,6 +620,7 @@ pub fn graph_decl() -> GraphDecl {
                 .writes(&["hdr", "reactive"]),
             PassDecl::new("mirrors", PassKind::Render)
                 .reads(&[
+                    "lamp-light",
                     "hdr",
                     "albedo",
                     "normal",
@@ -1601,6 +1673,10 @@ struct Targets {
     views: [wgpu::TextureView; 8],
     /// The lighting's G-buffer, each reading the other's mirror history ([`Self::mirror_history`]).
     lighting_groups: [wgpu::BindGroup; 2],
+    /// The lamps' light, diffuse, specular and glow (`fs_lamps`), a pixel each where nothing
+    /// finds it apart, and that pass's group: the lighting's, with nothing in their places.
+    lamps_views: [wgpu::TextureView; 3],
+    lamps_group: wgpu::BindGroup,
     /// What the mirrors showed, written by turns: one this frame, the other last frame's.
     mirror_history: [wgpu::TextureView; 2],
     tonemap_group: wgpu::BindGroup,
@@ -1957,6 +2033,12 @@ pub struct Renderer {
     object_pipelines: [Vec<wgpu::RenderPipeline>; 2],
     /// Draws every object by this one shader, to compare with what each is sorted to.
     pub only_object_shader: Option<ObjectShader>,
+    /// The baked ground ([`crate::ground_bake`]), made by the engine once the pipeline is, and the
+    /// pipeline that bakes it.
+    #[cfg(target_os = "android")]
+    pub ground_bake: Option<crate::ground_bake::GroundBake>,
+    #[cfg(target_os = "android")]
+    pub ground_bake_pipeline: Option<wgpu::RenderPipeline>,
     /// Object draws go out in runs ([`crate::bulk`]).
     pub bulk_draws: bool,
     /// Each pass finishes on the GPU before the next begins, for timing them ([`FrameGraph::begin`]):
@@ -1968,6 +2050,9 @@ pub struct Renderer {
     pub object_draws: (usize, usize),
     lighting_layout: wgpu::BindGroupLayout,
     lighting_pipeline: wgpu::RenderPipeline,
+    /// The lamps' light in a pass of its own before the lighting, where the device needs it apart
+    /// ([`splits_lamps`]): outdoors wet, outdoors dry, and in rooms.
+    lamps_pipelines: Option<[wgpu::RenderPipeline; 3]>,
     /// The lighting while nothing outdoors is wet ([`source::lighting_dry`]).
     lighting_dry_pipeline: wgpu::RenderPipeline,
     /// What the mirrors mirror, over the lit picture (`lighting.wgsl` `fs_mirrors`).
@@ -2722,6 +2807,35 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &VERTEX_ATTRIBUTES,
         };
+        // The pipeline that bakes the ground ([`crate::ground_bake`]),
+        // the ground's own shader looking straight down.
+        #[cfg(target_os = "android")]
+        let ground_bake_pipeline = Some({
+            gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
+                label: Some("ground bake"),
+                layout: Some(&mesh_layout),
+                vertex: wgpu::VertexState {
+                    module: &gbuffer_module,
+                    entry_point: Some("vs_terrain_bake"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(vertex_layout.clone())],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &gbuffer_module,
+                    entry_point: Some("fs_terrain_bake"),
+                    compilation_options: Default::default(),
+                    targets: &[
+                        Some(crate::ground_bake::COLOUR.into()),
+                        Some(crate::ground_bake::SURFACE.into()),
+                    ],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
         let gbuffer_targets = [
             Some(ALBEDO.into()),
             Some(NORMAL.into()),
@@ -3899,6 +4013,14 @@ impl Renderer {
                 })
             )
         };
+        // An Adreno's driver fails to link the marched puffs (and loses the
+        // device), so their pipelines are made from the acid cloud's cards, the march's own stand-in.
+        #[cfg(target_os = "android")]
+        let puff = |label, sorted, only| {
+            let (vertex, fragment) = crate::acid_cards::STAGES;
+            puff_with(label, sorted, vertex, fragment, only)
+        };
+        #[cfg(not(target_os = "android"))]
         let puff = |label, sorted, only| puff_with(label, sorted, "vs_puff", "fs_puff", only);
         let puff_pipeline = puff("puffs", false, None);
         // Each kind by its own: a shader holding one kind's code is lighter, and the one holding
@@ -4200,6 +4322,10 @@ impl Renderer {
                 // What the mirrors showed last frame.
                 texture(7, wgpu::TextureSampleType::Float { filterable: true }),
                 texture(8, unfilterable),
+                // The lamps' light, where their own pass finds it.
+                texture(9, unfilterable),
+                texture(10, unfilterable),
+                texture(11, unfilterable),
             ],
         });
         let tonemap_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -4263,6 +4389,31 @@ impl Renderer {
                 })
             })
         };
+        // The lamps' light apart, where the device needs it so.
+        let split_lamps = splits_lamps(gpu);
+        let lamps_pipelines = split_lamps.then(|| {
+            [
+                ("lamp light", source::lighting(), false),
+                ("dry lamp light", source::lighting_dry(), false),
+                ("room lamp light", source::lighting_dry(), true),
+            ]
+            .map(|(label, src, indoors)| {
+                fullscreen(
+                    label,
+                    source::lamps(&src, indoors),
+                    "fs_lamps",
+                    &[&lighting_layout, &materials.layout, &light_layout],
+                    vec![Some(LAMPS.into()); 3],
+                )
+            })
+        });
+        let lit = |src: String| {
+            if split_lamps {
+                source::split(&src)
+            } else {
+                src
+            }
+        };
         // The lit picture, and the reactive mask it begins: the drops' rings on wet ground.
         let [lighting_pipeline, lighting_dry_pipeline] = [
             ("lighting", source::lighting()),
@@ -4271,7 +4422,7 @@ impl Renderer {
         .map(|(label, src)| {
             fullscreen(
                 label,
-                src,
+                lit(src),
                 "fs_lighting",
                 &[&lighting_layout, &materials.layout, &light_layout],
                 vec![
@@ -4288,7 +4439,7 @@ impl Renderer {
         // kept for the next frame.
         let mirrors_pipeline = fullscreen(
             "mirrors",
-            source::lighting(),
+            lit(source::lighting()),
             "fs_mirrors",
             &[&lighting_layout, &materials.layout, &light_layout],
             vec![
@@ -4974,6 +5125,10 @@ impl Renderer {
             pipelines,
             object_pipelines,
             only_object_shader: None,
+            #[cfg(target_os = "android")]
+            ground_bake: None,
+            #[cfg(target_os = "android")]
+            ground_bake_pipeline,
             passes_apart: false,
             scale_held: false,
             bulk_draws: crate::bulk::wanted(
@@ -4984,6 +5139,7 @@ impl Renderer {
             object_draws: (0, 0),
             lighting_layout,
             lighting_pipeline: lighting_pipeline.wait(),
+            lamps_pipelines: lamps_pipelines.map(|p| p.map(|p| p.wait())),
             lighting_dry_pipeline: lighting_dry_pipeline.wait(),
             mirrors_pipeline: mirrors_pipeline.wait(),
             tonemap_layout,
@@ -5292,7 +5448,18 @@ impl Renderer {
                     view(5, &wet_ground_view),
                 ],
             });
-            let lighting_groups = [1, 0].map(|before: usize| {
+            let lamps_target = |w, h| {
+                ["lamp diffuse", "lamp specular", "lamp glow"].map(|label| {
+                    plain_target(gpu, label, LAMPS, w, h).create_view(&Default::default())
+                })
+            };
+            let no_lamps = lamps_target(1, 1);
+            let lamps_views = if self.lamps_pipelines.is_some() {
+                lamps_target(width, height)
+            } else {
+                lamps_target(1, 1)
+            };
+            let lighting_group = |before: usize, lamps: &[wgpu::TextureView; 3]| {
                 gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("lighting"),
                     layout: &self.lighting_layout,
@@ -5306,9 +5473,14 @@ impl Renderer {
                         view(6, &views[T_IDS]),
                         view(7, &mirror_history[before]),
                         view(8, &wet_ground_view),
+                        view(9, &lamps[0]),
+                        view(10, &lamps[1]),
+                        view(11, &lamps[2]),
                     ],
                 })
-            });
+            };
+            let lighting_groups = [1, 0].map(|before| lighting_group(before, &lamps_views));
+            let lamps_group = lighting_group(0, &no_lamps);
             let added = plain_target(gpu, "added light", ADDED, width, height);
             let added_view = added.create_view(&Default::default());
             self.post.resize(
@@ -5708,6 +5880,8 @@ impl Renderer {
                 height,
                 views,
                 lighting_groups,
+                lamps_views,
+                lamps_group,
                 mirror_history,
                 tonemap_group,
                 hiz_size,
@@ -5804,13 +5978,15 @@ impl Renderer {
         let (width, height) = crate::temporal::scaled(output_size, scale);
         self.internal = (width, height);
         self.output_size = output_size;
-        let how = self.temporal.choose(
-            gpu,
-            self.upscaler,
-            self.anti_aliasing,
-            (width, height),
-            output_size,
-        );
+        // A tablet's: the temporal resolve is some 5 ms a frame more on an Adreno 750, for little that
+        // shows on its screen.
+        #[cfg(target_os = "android")]
+        let asked = crate::temporal::Upscaler::Plain;
+        #[cfg(not(target_os = "android"))]
+        let asked = self.upscaler;
+        let how =
+            self.temporal
+                .choose(gpu, asked, self.anti_aliasing, (width, height), output_size);
         let jitter = if how.temporal() {
             let phases = crate::temporal::jitter_phases(how, (width, height), output_size);
             crate::temporal::jitter_over(self.temporal.frame, phases, (width, height))
@@ -6464,10 +6640,18 @@ impl Renderer {
         for row in rooms {
             f32s(&mut frame, &row);
         }
-        // The pictures' mip bias.
+        // The pictures' mip bias, and on Android the baked ground's first slot,
+        // 0 for none ([`crate::ground_bake`]).
+        #[cfg(target_os = "android")]
+        let bake_word = match (&self.ground_bake, &self.ground_bake_pipeline) {
+            (Some(b), Some(_)) => f32::from_bits(b.first_slot),
+            _ => 0.0,
+        };
+        #[cfg(not(target_os = "android"))]
+        let bake_word = 0.0;
         f32s(
             &mut frame,
-            &[mip_bias, 0.0, self.prev_jitter.x, self.prev_jitter.y],
+            &[mip_bias, bake_word, self.prev_jitter.x, self.prev_jitter.y],
         );
         self.prev_jitter = jitter;
         // The navigation marks: how many, each one's middle and radius, then each one's colour,
@@ -6521,6 +6705,8 @@ impl Renderer {
         }
         frame.resize(usize::try_from(FRAME_SIZE).unwrap_or(0), 0);
         gpu.queue.write_buffer(&self.frame_buffer, 0, &frame);
+        #[cfg(target_os = "android")]
+        let bake_frame = frame.clone();
 
         let dt = self.frame_seconds.unwrap_or_else(|| {
             self.last_frame
@@ -6946,6 +7132,37 @@ impl Renderer {
                 label: Some("frame"),
             });
         enc.clear_buffer(&self.stats, 0, None);
+        // The ground baked where the camera moved and where ground was placed.
+        #[cfg(target_os = "android")]
+        if let (Some(mut bake), Some(pipeline)) =
+            (self.ground_bake.take(), self.ground_bake_pipeline.clone())
+        {
+            let make_group = |buffer: &wgpu::Buffer| {
+                frame_group(
+                    gpu,
+                    &self.frame_layout,
+                    buffer,
+                    &self.post,
+                    &self.atmosphere,
+                    &self.land_texture,
+                    &self.shore_texture,
+                    (&self.far_water.0, &self.far_water.1),
+                )
+            };
+            bake.update(
+                gpu,
+                &mut enc,
+                &pipeline,
+                &bake_frame,
+                &make_group,
+                &self.scene_group,
+                materials.bake_group().unwrap_or(&material_group),
+                scene,
+                camera.position,
+                self.world_origin,
+            );
+            self.ground_bake = Some(bake);
+        }
         if let Some(c) = self.cover.as_mut() {
             let detail = if self.lod_bias > 0.0 {
                 self.lod_bias
@@ -7653,6 +7870,24 @@ impl Renderer {
                 let side = crate::clouds::SHADOW_SIZE.div_ceil(8);
                 pass.dispatch_workgroups(side, side, 1);
             }
+        }
+        match &self.lamps_pipelines {
+            Some([wet, dry, rooms]) if features & flags::LAMPS != 0 => {
+                let mut pass = rec.render(
+                    "lamp light",
+                    &[0, 1, 2].map(|k| clear(&t.lamps_views[k], wgpu::Color::TRANSPARENT)),
+                    None,
+                );
+                pass.set_pipeline(rooms);
+                pass.set_bind_group(0, &self.frame_group, &[]);
+                pass.set_bind_group(1, &t.lamps_group, &[]);
+                pass.set_bind_group(2, &material_group, &[]);
+                pass.set_bind_group(3, &t.light_group, &[]);
+                pass.draw(0..3, 0..1);
+                pass.set_pipeline(if self.weather.wets() { wet } else { dry });
+                pass.draw(0..3, 0..1);
+            }
+            _ => rec.skip("lamp light", PassKind::Render),
         }
         {
             // The reactive mask begins here, the drops' rings on wet ground marking it first.

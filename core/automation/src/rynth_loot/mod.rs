@@ -942,6 +942,8 @@ impl RynthLoot {
                     Command::Walk {
                         to: leg.to,
                         within: leg.within,
+                        // Where the character goes down is its route's to say, not a corpse's.
+                        drops: false,
                     },
                     what,
                 );

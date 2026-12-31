@@ -2737,6 +2737,19 @@ impl super::Instance {
             zero_initialize_workgroup_memory: phd_features
                 .zero_initialize_workgroup_memory
                 .is_some_and(|ext| ext.shader_zero_initialize_workgroup_memory == vk::TRUE),
+            // Pyreal: a GPU whose driver misreads whole records from buffers (`records`).
+            // `PYREAL_SPLIT_RECORDS` (0 or 1) says otherwise, to compare.
+            split_records: match std::env::var("PYREAL_SPLIT_RECORDS").as_deref() {
+                Ok("0") => false,
+                Ok("1") => true,
+                _ => {
+                    phd_capabilities.is_driver(vk::DriverId::QUALCOMM_PROPRIETARY)
+                        && phd_capabilities
+                            .properties
+                            .device_name_as_c_str()
+                            .is_ok_and(|name| super::records::misread(&name.to_string_lossy()))
+                }
+            },
             demote_to_helper: phd_features
                 .demote_to_helper
                 .is_some_and(|ext| ext.shader_demote_to_helper_invocation == vk::TRUE),

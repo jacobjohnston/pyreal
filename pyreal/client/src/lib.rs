@@ -64,6 +64,17 @@ pub mod dreamweave_market;
 #[cfg(any(test, target_os = "linux"))]
 pub mod desktop_entry;
 
+// Android: the app is the `pyreal-android` cdylib, which calls the program's own
+// start-up (`main.rs`, which names this crate `pyreal_client`) through this module.
+#[cfg(target_os = "android")]
+extern crate self as pyreal_client;
+#[cfg(target_os = "android")]
+#[path = "main.rs"]
+#[allow(dead_code, unused_imports, unused_attributes)]
+pub mod android_entry;
+#[cfg(target_os = "android")]
+pub(crate) use android_entry::input_replay;
+
 /// The client, as a product on the desktop host: Pyreal.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Pyreal;

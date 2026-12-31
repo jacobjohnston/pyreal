@@ -8,6 +8,7 @@ and what the Asheron's Call client does, written down so the code can be checked
 | Page | What it covers |
 |---|---|
 | [BUILDING.md](BUILDING.md) | Building and running from source, the game data, platforms, art packs, the settings folder and the workspace's layout |
+| [ANDROID.md](ANDROID.md) | Building, installing and playing Pyreal on an Android tablet, and what differs on its GPU |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | The checks, the tests and their game data, and the base art pack |
 | [../RELEASING.md](../RELEASING.md) | Versions and cutting a release |
 | [ERAS.md](ERAS.md) | How the 1999 and 2005 worlds draw their own era's art with every enhancement |

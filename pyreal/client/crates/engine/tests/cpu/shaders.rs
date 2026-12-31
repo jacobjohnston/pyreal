@@ -35,6 +35,22 @@ fn every_module_validates() {
     }
     validate("lighting", &source::lighting());
     validate("dry lighting", &source::lighting_dry());
+    for rains in [true, false] {
+        validate(
+            &format!("split lighting, rains {rains}"),
+            &source::split(rains),
+        );
+        for indoors in [true, false] {
+            let lamps = source::lamps(rains, indoors);
+            assert!(lamps.contains(&format!("let indoor = {indoors};")));
+            assert!(lamps.contains("const LAMPS_ONLY: bool = true;"));
+            assert!(lamps.contains("const SPLIT_LAMPS: bool = false;"));
+            validate(
+                &format!("lamp light, rains {rains}, indoors {indoors}"),
+                &lamps,
+            );
+        }
+    }
     validate("roofs", &source::roofs());
     validate("wet ground", &source::wet_ground());
     validate("tonemap", &source::tonemap());
@@ -42,7 +58,20 @@ fn every_module_validates() {
     validate("bloom", &source::bloom());
     validate("air_tables", &source::air_tables());
     validate("shadow_cast", &source::shadow_cast());
+    #[cfg(feature = "natural-edges")]
+    for (entry, wgsl) in [
+        ("less_equal)\nfn fs_corner(", source::gbuffer()),
+        (
+            "greater_equal)\nfn fs_shadow_corner(",
+            source::shadow_cast(),
+        ),
+    ] {
+        let early = source::corners_early(&wgsl);
+        assert!(early.contains(&format!("@early_depth_test({entry}")));
+        validate("corners with early depth", &early);
+    }
     validate("clusters", &source::clusters());
+    validate("clusters by room", &source::clusters_by_room());
     validate("lamp_rays", &source::lamp_rays());
     validate("gtao", &source::gtao());
     validate("clouds", &source::clouds());
@@ -73,6 +102,82 @@ fn every_module_validates() {
     validate("precipitation", &source::precipitation());
     validate("sky bolts", &source::sky_bolts());
     validate("bulk check", pyreal_engine::bulk::check_source());
+}
+
+/// Nothing of the lamps' own pass is in the shaders of a GPU without one.
+#[test]
+fn only_a_split_gpus_shaders_hold_the_lamps_pass() {
+    const PARTS: [&str; 6] = [
+        "//@",
+        "fs_lamps",
+        "lamps_diffuse",
+        "SPLIT_LAMPS",
+        "LAMPS_ONLY",
+        "min(l.rooms_count",
+    ];
+    let clusters = source::clusters();
+    for wgsl in [
+        &source::lighting(),
+        &source::lighting_dry(),
+        &source::forward(),
+        &clusters,
+    ] {
+        for part in PARTS {
+            assert!(!wgsl.contains(part), "{part}");
+        }
+    }
+    assert!(!clusters.contains("lamp_enters") && !clusters.contains("world_lo"));
+    let split = source::split(true);
+    for part in &PARTS[1..] {
+        assert!(split.contains(part), "{part}");
+    }
+    assert!(!split.contains("//@") && !source::clusters_by_room().contains("//@"));
+}
+
+/// The lamps have their own pass on the one GPU measured to need it, under Qualcomm's own driver.
+#[test]
+fn the_lamps_pass_is_an_adreno_750s_alone() {
+    use pyreal_engine::renderer::slow_at_lamps;
+    use wgpu::Backend::{Dx12, Gl, Metal, Vulkan};
+    let own = "Qualcomm Technologies Inc. Adreno Vulkan Driver";
+    let gpu = |name: &str, vendor, driver: &str, backend| wgpu::AdapterInfo {
+        name: name.to_owned(),
+        vendor,
+        driver: driver.to_owned(),
+        ..wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, backend)
+    };
+    assert!(slow_at_lamps(&gpu("Adreno (TM) 750", 0x5143, own, Vulkan)));
+    for (name, vendor, driver, backend) in [
+        ("Adreno (TM) 740", 0x5143, own, Vulkan),
+        ("Adreno (TM) 830", 0x5143, own, Vulkan),
+        ("Qualcomm(R) Adreno(TM) X1-85 GPU", 0x5143, own, Vulkan),
+        (
+            "Turnip Adreno (TM) 750",
+            0x5143,
+            "turnip Mesa driver",
+            Vulkan,
+        ),
+        ("Adreno (TM) 750", 0x5143, own, Gl),
+        (
+            "Qualcomm(R) Adreno(TM) X1-85 GPU",
+            0x5143,
+            "31.0.170.0",
+            Dx12,
+        ),
+        ("NVIDIA GeForce GTX 750 Ti", 0x10DE, "NVIDIA", Vulkan),
+        (
+            "Intel(R) Arc(TM) 140V GPU",
+            0x8086,
+            "Intel Corporation",
+            Vulkan,
+        ),
+        ("Apple M4 Max", 0, "", Metal),
+    ] {
+        assert!(
+            !slow_at_lamps(&gpu(name, vendor, driver, backend)),
+            "{name}"
+        );
+    }
 }
 
 /// The particles' and translucency's entry points are in the forward module, and the frame
@@ -308,6 +413,11 @@ fn the_grass_carries_the_id_bit_the_navigation_marks_show_through() {
     for name in ["BLADE_ID", "FLOWER_ID", "STONE_ID"] {
         assert_ne!(id(name) & growth, 0, "{name} lacks the bit");
         assert_eq!(id(name) & moves, 0, "{name} is drawn as what moves");
+        assert_eq!(
+            id(name) & !(growth | moves | id("ID_MATERIAL")),
+            0,
+            "{name} is lit as a rounded corner"
+        );
     }
     assert!(source::gbuffer().contains("g.id |= select(0u, ID_MOVES, (bits & G_MOVES) != 0u);"));
     let resolve = pyreal_engine::temporal::resolve_source();

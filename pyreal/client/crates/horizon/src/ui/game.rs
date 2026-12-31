@@ -309,6 +309,8 @@ pub struct Item {
     pub worn: u32,
     /// Where it can be worn or wielded, as its description says; `0` for a thing that cannot be.
     pub equip_locations: u32,
+    /// How it is used, as its description says: a mask, `0x8` for what is used from the pack.
+    pub useability: u32,
     /// The ammunition it shoots or is, as its description says; `0` for a thrown weapon and the
     /// rest.
     pub ammo_type: u16,

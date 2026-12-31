@@ -38,6 +38,7 @@ pub mod low_power;
 pub mod monsters;
 pub mod nav;
 pub mod on_top;
+mod orb;
 pub mod paint;
 pub mod panels;
 pub mod paste_item;
@@ -55,9 +56,11 @@ pub mod session_rates;
 pub mod spawns;
 pub mod spell_places;
 pub mod surface;
+pub mod touch;
 pub mod travel;
 pub mod turn;
 pub mod waypoint;
+pub mod wheel;
 pub mod worlds;
 
 use crate::art::AcArt as _;
@@ -255,6 +258,8 @@ pub struct HorizonUi {
     pub panes: panels::popout::Panes,
     /// Low-Power Mode's card: the last tells.
     pub low_power: low_power::CardMemory,
+    /// The touch screen's controls.
+    pub touch: touch::Touch,
     /// Seconds since the interface came up.
     pub time: f64,
     /// A question of the game's or Pyreal's is on the screen: no script draws over it.
@@ -574,6 +579,7 @@ impl HorizonUi {
             popouts_offered: false,
             panes: panels::popout::Panes::default(),
             low_power: low_power::CardMemory::default(),
+            touch: touch::Touch::default(),
             time: 0.0,
             asks_player: false,
             wants_escape: false,
@@ -662,6 +668,7 @@ impl HorizonUi {
         };
 
         let scale = self.layout_scale(screen);
+        self.windows.canvas = crate::scale::touch().then_some((screen.0 / scale, screen.1 / scale));
         let art = Arc::clone(&self.art);
         let mut p = paint::Painter {
             list,
@@ -1143,6 +1150,18 @@ impl HorizonUi {
                     .pad_world(&mut ctx, state, &mut self.windows, &mut out);
                 self.hud
                     .game_keys(&mut ctx, state, &mut self.windows, &mut out);
+                self.touch
+                    .frame(&mut p, state, &mut self.windows, self.time, &mut out);
+                if self.touch.on {
+                    self.touch.wheels.load_for(
+                        self.hud.settings_dir.as_deref(),
+                        &state.address,
+                        &state.name,
+                    );
+                    self.hud.bars_away = !self.touch.wheels.hotbar;
+                    self.hud.route_card_away = true;
+                    self.hud.log.under_moon = !self.touch.wheels.bar_away;
+                }
                 self.hud
                     .frame(&mut p, &mut ctx, state, &mut self.windows, &mut out);
                 self.hud.alt_ring(&mut p, &ctx, state);
@@ -1640,7 +1659,24 @@ impl HorizonUi {
                 .as_ref()
                 .is_some_and(panels::popout::Ghost::over_popped_out)
             && ctx.drag.as_ref().is_some_and(Drag::lands_in_world);
+        if self.touch.on && self.screen == Screen::Game {
+            let finger = self.touch.finger.take();
+            self.touch.wheels.frame(
+                &mut p,
+                state,
+                &mut self.windows,
+                self.hud.settings_dir.as_deref(),
+                finger,
+                self.time,
+                &mut out,
+            );
+        }
         self.text_focus = ctx.input.text_focus;
+        if self.text_focus && crate::scale::touch() {
+            if let Some((before, after)) = ctx.input.edit.shown() {
+                touch::typing(&mut p, &before, &after);
+            }
+        }
         // Escape is the interface's while it has something to close or let go of; otherwise it is
         // the game's (cancel a use, let a power bar go).
         self.wants_escape = self.screen != Screen::Game

@@ -165,7 +165,11 @@ impl Hud {
         let at = card_rect(k, p.screen);
         let text = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        let route = self.nav_card.clone();
+        let walks = windows.navigating() || windows.automation.view.combat.hunt.patrol;
+        let route = self
+            .nav_card
+            .clone()
+            .filter(|_| !(self.route_card_away && walks));
         let waypoint = windows.waypoints.active.clone();
         if route.is_none() && waypoint.is_none() {
             if editing {

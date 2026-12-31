@@ -1177,7 +1177,7 @@ impl Windows {
         k: f32,
     ) -> (f32, f32) {
         #[allow(clippy::cast_precision_loss)] // LINT-OK: a percent.
-        let own = self.rynthai.state.prefs.size.clamp(50, 200) as f32 / 100.0;
+        let own = self.size_of(WindowId::Lua).clamp(50, 200) as f32 / 100.0;
         let px = k * own;
         let (x, y) = frame.pos.unwrap_or(default_pos);
         let corner = (x + size.0 * k, y + size.1 * k);
@@ -1205,7 +1205,7 @@ impl Windows {
     /// The Lua window's body, at the RynthAi panel's size.
     pub(super) fn lua_window(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, panel: Rect) {
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
-        let size = self.rynthai.state.prefs.size;
+        let size = self.drawn_size();
         let pressed = ctx.input.pressed[0] || ctx.input.pressed[1];
         let popped = self.is_popped(WindowId::Lua);
         let mut ui = Ui::with_theme(p, &mut ctx.kit, size, theme);

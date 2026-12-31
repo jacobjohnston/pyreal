@@ -167,7 +167,8 @@ impl Settings {
             _ => pyreal_engine::landmarks::Rule::Buildings,
         };
         let distance = i32::try_from(prefs.landscape_draw_distance).unwrap_or(0);
-        let radius = 4;
+        // On a tablet the land near is a block less each way, and the far end and the fog come in with it.
+        let radius = if cfg!(target_os = "android") { 3 } else { 4 };
         let far = if distance <= 0 {
             12
         } else {
@@ -227,8 +228,10 @@ impl Settings {
                 f.effective(F::LandscapeSmoothing),
             ),
             shadows: on(F::Shadows),
-            bounce: on(F::GlobalIllumination),
-            ambient_occlusion: on(F::AmbientOcclusion),
+            // Never on Android: the lighting is built without them (`pyreal_engine::tablet`), and an
+            // Adreno 750 loses the device in their own passes.
+            bounce: on(F::GlobalIllumination) && !cfg!(target_os = "android"),
+            ambient_occlusion: on(F::AmbientOcclusion) && !cfg!(target_os = "android"),
             anti_aliasing: !on(F::NoAntiAliasing),
             upscaler: upscaler(f.effective(F::Upscaler)),
             relief: u8::try_from(f.effective(F::DepthMapping).min(3)).unwrap_or(0),

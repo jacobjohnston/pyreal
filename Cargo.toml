@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     # core/: the shared crates (MIT), among them the client's: `client-net`, `client-model`,
     # `client-runtime`, `client-contract` and `audio`.
+    # pyreal/android: the Android (tablet) app library, NativeActivity's entry point.
+    "pyreal/android",
     "core/primitives",
     "core/dat",
     "core/assets",

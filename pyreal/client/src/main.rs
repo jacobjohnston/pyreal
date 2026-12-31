@@ -28,8 +28,8 @@ use pyreal_client_runtime::config::Config;
 use pyreal_client_runtime::corestrings;
 use pyreal_desktop::crashlog;
 
-mod input_live;
-mod input_replay;
+pub(crate) mod input_live;
+pub(crate) mod input_replay;
 
 fn main() -> std::process::ExitCode {
     // Before *everything*, including the crash log's own `START` record and the stderr line below:
@@ -74,8 +74,13 @@ fn main() -> std::process::ExitCode {
 
 /// `WinMain` steps 9 to 12: parse, initialize the client, run it, and clean up.
 fn run() -> Result<(), String> {
+    run_from(std::env::args().skip(1).collect())
+}
+
+/// [`run`] with the arguments given rather than the process's: Android has no command line, so
+/// `android_main` passes the folders it chose (the `pyreal-android` crate).
+pub fn run_from(mut argv: Vec<String>) -> Result<(), String> {
     // parse the command line, make the settings folder and install the log.
-    let mut argv: Vec<String> = std::env::args().skip(1).collect();
     // A link opened with the app while it runs (on the Mac, also the one it was launched with).
     pyreal_console::receive_open_urls();
     // A join link the system started the app with adds its world to the list.

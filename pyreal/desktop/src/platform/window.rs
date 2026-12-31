@@ -929,6 +929,10 @@ impl ClientUnits {
                 let (x, y) = self.pointer((x, y), scale);
                 HostEvent::CursorMoved { x, y }
             }
+            HostEvent::Touch { id, phase, x, y } => {
+                let (x, y) = self.pointer((x, y), scale);
+                HostEvent::Touch { id, phase, x, y }
+            }
             other => other,
         }
     }
@@ -1500,6 +1504,17 @@ pub fn open_window(
     });
 
     let mut builder = winit::event_loop::EventLoop::builder();
+    // Android: the event loop runs on the activity `android_main` was given.
+    #[cfg(target_os = "android")]
+    {
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        builder.with_android_app(
+            crate::ANDROID_APP
+                .get()
+                .cloned()
+                .ok_or_else(|| "no Android app handle".to_owned())?,
+        );
+    }
     // **A deliberate modernization** (client divergence CD-004). Display resolutions name
     // physical client pixels, not retail's DPI-virtualized logical pixels. winit's
     // Windows backend enables per-monitor awareness (V2 when available) before creating
@@ -2524,6 +2539,7 @@ mod command_key {
     }
 
     /// Whether a Command key is held.
+    #[cfg(not(target_os = "android"))]
     pub(super) fn held() -> bool {
         let (left, right) = HELD.get();
         left || right
@@ -2733,6 +2749,7 @@ mod held_keys {
 pub(super) fn host_event(event: &winit::event::WindowEvent) -> Option<HostEvent> {
     use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
     use winit::keyboard::{ModifiersState, PhysicalKey};
+    #[cfg(not(target_os = "android"))]
     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 
     Some(match event {
@@ -2748,6 +2765,17 @@ pub(super) fn host_event(event: &winit::event::WindowEvent) -> Option<HostEvent>
             alt: mods.state().contains(ModifiersState::ALT),
         },
         WindowEvent::KeyboardInput { event, .. } => {
+            // The tablet's Back closes what is open, as Escape does.
+            #[cfg(target_os = "android")]
+            if event.logical_key
+                == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack)
+            {
+                return Some(HostEvent::KeyboardInput {
+                    key: pyreal_input::keys::Key::ESCAPE,
+                    pressed: event.state == ElementState::Pressed,
+                    text: None,
+                });
+            }
             let PhysicalKey::Code(code) = event.physical_key else {
                 return None;
             };
@@ -2761,15 +2789,32 @@ pub(super) fn host_event(event: &winit::event::WindowEvent) -> Option<HostEvent>
                 // That is useful for shortcut lookup and wrong for `TranslateMessage`, so the
                 // supplement is what is carried; see `pyreal_input::pump::key_text_messages`.
                 // Command types nothing: its text is the bare letter, which a paste would keep.
+                // Android: winit has no modifier supplement there; the key's own text.
+                #[cfg(not(target_os = "android"))]
                 text: event
                     .text_with_all_modifiers()
                     .filter(|_| !command_key::held())
                     .map(str::to_owned),
+                #[cfg(target_os = "android")]
+                text: event.text.as_ref().map(|t| t.to_string()),
             }
         }
         WindowEvent::CursorMoved { position, .. } => HostEvent::CursorMoved {
             x: position.x,
             y: position.y,
+        },
+        // Only the tablet's: elsewhere a finger is the mouse as the system makes it one.
+        #[cfg(target_os = "android")]
+        WindowEvent::Touch(t) => HostEvent::Touch {
+            id: t.id,
+            phase: match t.phase {
+                winit::event::TouchPhase::Started => pyreal_input::host::TouchPhase::Started,
+                winit::event::TouchPhase::Moved => pyreal_input::host::TouchPhase::Moved,
+                winit::event::TouchPhase::Ended => pyreal_input::host::TouchPhase::Ended,
+                winit::event::TouchPhase::Cancelled => pyreal_input::host::TouchPhase::Cancelled,
+            },
+            x: t.location.x,
+            y: t.location.y,
         },
         WindowEvent::CursorLeft { .. } => HostEvent::CursorLeft,
         WindowEvent::MouseInput { state, button, .. } => HostEvent::MouseInput {

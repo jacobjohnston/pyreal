@@ -51,6 +51,14 @@ pub mod pump;
 
 pub use host::Desktop;
 
+/// Android: the app handle `android_main` received, which the event loop is built
+/// with ([`platform::window::open_window`]). Set once, before the client starts.
+#[cfg(target_os = "android")]
+pub use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
+#[cfg(target_os = "android")]
+pub static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> =
+    std::sync::OnceLock::new();
+
 /// A product on the desktop host: what makes it itself rather than another client on the same
 /// shell.
 pub trait Product: 'static {

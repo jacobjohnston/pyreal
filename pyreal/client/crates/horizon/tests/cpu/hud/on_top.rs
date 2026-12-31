@@ -1179,6 +1179,7 @@ fn an_item_dropped_on_a_part_on_top_misses_the_ammunition_and_shortcut_slots_und
         name: "Shortbow".into(),
         worn: loc::MISSILE_WEAPON,
         equip_locations: loc::MISSILE_WEAPON,
+        useability: 0,
         ammo_type: 1,
         ..Item::default()
     }];

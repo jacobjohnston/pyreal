@@ -197,6 +197,12 @@ pub struct MaterialTable {
     /// Held to the picture's edge across, repeated down; and the other way round.
     clamp_u: wgpu::Sampler,
     clamp_v: wgpu::Sampler,
+    /// Android: the baked ground's slots, and a group like [`Self::group`] with
+    /// those slots white, for the passes that draw into them ([`crate::ground_bake`]).
+    #[cfg(target_os = "android")]
+    bake_slots: Option<std::ops::Range<u32>>,
+    #[cfg(target_os = "android")]
+    bake_group: Option<wgpu::BindGroup>,
 }
 
 const REPEAT: wgpu::AddressMode = wgpu::AddressMode::Repeat;
@@ -309,6 +315,10 @@ impl MaterialTable {
             companions_dirty: true,
             companion_buffer,
             layout,
+            #[cfg(target_os = "android")]
+            bake_slots: None,
+            #[cfg(target_os = "android")]
+            bake_group: None,
             group: None,
             repeat: sampler("repeat", REPEAT, REPEAT),
             clamp: sampler("clamp", CLAMP, CLAMP),
@@ -485,6 +495,28 @@ impl MaterialTable {
         gpu.queue.submit([enc.finish()]);
     }
 
+    /// Android: a picture made and drawn into elsewhere (the baked ground's), in
+    /// `slot`, reserved by [`Self::reserve_texture`].
+    #[cfg(target_os = "android")]
+    pub fn place_own_texture(&mut self, slot: u32, texture: wgpu::Texture, bytes: u64) {
+        self.place_texture(slot, texture, bytes);
+    }
+
+    /// Android: the baked ground's slots, left white in [`Self::bake_group`].
+    #[cfg(target_os = "android")]
+    pub fn set_bake_slots(&mut self, slots: std::ops::Range<u32>) {
+        self.bake_slots = Some(slots);
+        self.group = None;
+    }
+
+    /// Android: the bind group with the baked ground's slots white, once
+    /// [`Self::upload`] has made it.
+    #[cfg(target_os = "android")]
+    #[must_use]
+    pub fn bake_group(&self) -> Option<&wgpu::BindGroup> {
+        self.bake_group.as_ref()
+    }
+
     fn place_texture(&mut self, slot: u32, texture: wgpu::Texture, bytes: u64) {
         self.texture_bytes += bytes;
         crate::frame_work::note(|w| {
@@ -628,42 +660,66 @@ impl MaterialTable {
         }
         if self.group.is_none() {
             crate::frame_work::note(|w| w.bind_groups += 1);
+            #[cfg(target_os = "android")]
+            {
+                self.bake_group = self.bake_slots.clone().map(|slots| {
+                    let white = &self.views[0];
+                    let views: Vec<&wgpu::TextureView> = self
+                        .views
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            if slots.contains(&(i as u32)) {
+                                white
+                            } else {
+                                v
+                            }
+                        })
+                        .collect();
+                    self.make_group(gpu, &views)
+                });
+            }
             let views: Vec<&wgpu::TextureView> = self.views.iter().collect();
-            self.group = Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("material table"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureViewArray(&views),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.repeat),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.clamp),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: self.buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: self.companion_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::Sampler(&self.clamp_u),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::Sampler(&self.clamp_v),
-                    },
-                ],
-            }));
+            self.group = Some(self.make_group(gpu, &views));
         }
+    }
+
+    /// The table's bind group over `views`.
+    fn make_group(&self, gpu: &Gpu, views: &[&wgpu::TextureView]) -> wgpu::BindGroup {
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("material table"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureViewArray(views),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.repeat),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.clamp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: self.companion_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&self.clamp_u),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Sampler(&self.clamp_v),
+                },
+            ],
+        })
     }
 
     /// The bind group, once [`Self::upload`] has made it.

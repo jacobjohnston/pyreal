@@ -554,7 +554,7 @@ The {name} is destroyed."
             }
             Command::WalkBack(p) => self.world.obs.position = Some(*p),
             // A walk to a place: the character stands there, and a container lying there is near.
-            Command::Walk { to, within } => {
+            Command::Walk { to, within, .. } => {
                 if self.walks_fail {
                     return Some(Err("stuck while moving".into()));
                 }

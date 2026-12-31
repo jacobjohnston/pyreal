@@ -43,6 +43,8 @@ const RETAIL_PAGES: &[(&str, crate::ui::panels::WindowId)] = &[
 ];
 
 mod pad_mode;
+mod touch_mode;
+pub use touch_mode::{REACH as THUMB_REACH, STICK_SIDE};
 mod popouts;
 pub use popouts::SCRIPT_PANES;
 
@@ -327,6 +329,8 @@ pub struct HorizonFrontEnd {
     focus_enabled: [bool; 14],
     /// Gamepad mode's state.
     pub pad_mode: pad_mode::PadMode,
+    /// The fingers on a touch screen.
+    touch_mode: touch_mode::TouchMode,
     /// The creation tables the shell last handed over, kept across a session's end.
     chargen: Option<std::rc::Rc<pyreal_ui_logic::chargen::CharGenTables>>,
 }
@@ -414,6 +418,7 @@ impl HorizonFrontEnd {
             chat_words: None,
             focus_enabled: [true; 14],
             pad_mode: pad_mode::PadMode::default(),
+            touch_mode: touch_mode::TouchMode::default(),
             chargen: None,
             carry_asked: None,
         }
@@ -1026,7 +1031,12 @@ impl HorizonFrontEnd {
     ) -> bool {
         // This interface's own camera, with the movement scheme and pointer directions chosen,
         // and its bodies drawn between keyframes and between ticks when those are chosen.
-        cx.set_orbit_camera(Some(self.ui.options.orbit_in_effect()));
+        let mut orbit = self.ui.options.orbit_in_effect();
+        // A thumbstick runs the way it points, as a pad's does.
+        if self.ui.touch.on {
+            orbit.movement = self.ui.options.pad.movement;
+        }
+        cx.set_orbit_camera(Some(orbit));
         self.follow_colour_scheme(cx);
         // A press of an attack key or height button is the whole attack here, repeating until it
         // is interrupted: no hold to charge, no advanced combat interface and no Repeat Attacks
@@ -1036,12 +1046,18 @@ impl HorizonFrontEnd {
         // A right-click on something in the world other than a creature opens what can be done
         // with it.
         cx.set_right_click_menu(true);
+        // Under a finger so does a creature or the bare ground, for their wheels.
+        cx.set_touch_menus(crate::scale::touch());
         // The shortcut slots holding command buttons are not empty to the runtime, while
         // RynthSuite is on.
         cx.set_held_shortcut_slots(self.ui.windows.bar_button_slots());
         cx.show_shortcut_slots(self.ui.hud.action_slots());
         if let Some(id) = cx.take_world_menu() {
-            self.ui.windows.ask_world_menu(id);
+            if id == ObjectId(0) {
+                self.ui.windows.wheel_asked = Some(crate::ui::wheel::Held::Ground);
+            } else {
+                self.ui.windows.ask_world_menu(id);
+            }
         }
         self.deliver_power_bar_notices(std::mem::take(&mut notices.power_bar));
         let dt = self

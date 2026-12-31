@@ -88,7 +88,7 @@ pub enum ItemAct {
 
 impl ItemAct {
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Use => "Use",
             Self::Move => "Move",
@@ -106,6 +106,7 @@ impl ItemAct {
             Self::Sell => "Sell",
             Self::Salvage => "Salvage",
             Self::Examine => "Examine",
+            Self::SetToHotbar if crate::scale::touch() => "Put on a Wheel",
             Self::SetToHotbar => "Set to Hotbar",
             Self::MarkKeep => "Mark as Keep",
             Self::MarkJunk => "Mark as Junk",
@@ -529,11 +530,23 @@ impl Windows {
     }
 
     /// The menu a right-click in the world asked for, once its thing is the selection.
-    fn follow_world_menu_ask(&mut self, ctx: &Ctx<'_>, state: &GameState) {
+    fn follow_world_menu_ask(&mut self, ctx: &Ctx<'_>, state: &GameState, out: &mut Outcome) {
+        use crate::ui::game::Relation;
         let Some((id, frames)) = self.world_menu_asked.take() else {
             return;
         };
         match state.target.as_ref().filter(|t| t.id == id) {
+            // Under a finger anything else is examined at once: a tap and Use do the rest.
+            Some(t) if crate::scale::touch() => {
+                use crate::ui::wheel::Held;
+                self.wheel_asked = match t.relation {
+                    Relation::Player => Some(Held::Player(t.id, t.name.clone())),
+                    _ => {
+                        out.requests.push(UiRequest::Examine(t.id));
+                        None
+                    }
+                };
+            }
             Some(t) => self.open_world_menu_on(t, Self::menu_anchor(ctx, Rect::default())),
             None if frames > 0 => self.world_menu_asked = Some((id, frames - 1)),
             None => {}
@@ -550,7 +563,7 @@ impl Windows {
         out: &mut Outcome,
     ) {
         self.pad_box = None;
-        self.follow_world_menu_ask(ctx, state);
+        self.follow_world_menu_ask(ctx, state, out);
         if let Some(waiting) = self.equip_waiting.take() {
             let (request, wait) = equip_step(state, &waiting, ctx.time);
             out.requests.extend(request);
@@ -700,6 +713,10 @@ impl Windows {
                 (ItemAct::TidyPack, self.tidy_request(state, index).is_some())
             });
         }
+        // Under a finger Examine is always the first row, but for what a chest offers.
+        if crate::scale::touch() {
+            list.sort_by_key(|(act, _)| *act != ItemAct::Examine);
+        }
         // What the open chest offers for it, a pack or the chest, comes first.
         if !menu.world {
             list.splice(0..0, self.chest_rows(state, menu.item.id));
@@ -707,11 +724,17 @@ impl Windows {
         // Drawn as a dropdown's open list hanging from the item: the same plain dark ground,
         // rows and highlight, under the item (over it where there is no room below); for the
         // selection in the world, a little right of the middle of the screen.
-        let row_h = ROW_H * k;
+        // A finger's size on a touch screen, which has no keys to name.
+        let touch = crate::scale::touch();
+        let (row_h, size) = if touch {
+            (38.0 * k, 17.0)
+        } else {
+            (ROW_H * k, 13.0)
+        };
         #[allow(clippy::cast_precision_loss)]
         let h = row_h * list.len() as f32 + 6.0 * k;
         let row_style =
-            TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
+            TextStyle::new(Family::Body, size, ctx.colours.text()).edge(ctx.colours.edge());
         let key_style =
             TextStyle::new(Family::Body, 11.0, ctx.colours.dim()).edge(ctx.colours.edge());
         // Each row's key, at its right; the marks' rows have their mark before the label, and
@@ -720,6 +743,7 @@ impl Windows {
             .iter()
             .map(|(act, _)| {
                 act.key_action()
+                    .filter(|_| !touch)
                     .and_then(|a| crate::ui::hud::bound_key(state.key_bindings.as_ref(), a))
             })
             .collect();
@@ -758,6 +782,12 @@ impl Windows {
                 below
             } else {
                 menu.at.y - h - 2.0 * k
+            };
+            // The taller rows of a touch screen still end on it, over the item if they must.
+            let y = if touch {
+                y.min(p.screen.1 - h - 6.0 * k).max(0.0)
+            } else {
+                y
             };
             (menu.at.x.min(p.screen.0 - w), y)
         };
@@ -956,6 +986,9 @@ impl Windows {
             | ItemAct::TidyChestPack
             | ItemAct::TidyWholeChest => out.requests.extend(self.chest_act(state, act, id)),
             // The main pack stands for the character: bound, it is what an armed use goes on.
+            ItemAct::SetToHotbar if crate::scale::touch() => {
+                self.wheel_asked = Some(crate::ui::wheel::Held::Put(id));
+            }
             ItemAct::SetToHotbar => {
                 use crate::ui::hud::cross::CrossBind;
                 let me = state.main_pack.as_ref().is_some_and(|m| m.id == id)

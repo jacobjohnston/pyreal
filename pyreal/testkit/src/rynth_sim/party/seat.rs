@@ -173,9 +173,11 @@ impl FrameHook for Eyes {
                     spells: false,
                     items: false,
                     commands: false,
+                    drops: true,
                     fall_share: 0.0,
                     ends_when_stuck: false,
                     cross_traps: true,
+                    remembers_creatures: true,
                 },
             });
         }

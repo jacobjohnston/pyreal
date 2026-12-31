@@ -34,3 +34,24 @@ fn the_shaders_hold_every_lamp_of_a_frame() {
         assert!(wgsl.contains(&held), "{held}");
     }
 }
+
+/// The lamps' and the clusters' shaders hold a lamp to the rooms it is given, and to the same reach
+/// past a room's walls: a cluster would otherwise leave out a lamp its pixels take.
+#[test]
+fn the_clusters_and_the_lamps_agree_on_a_lamps_rooms() {
+    use pyreal_engine::renderer::source;
+    let rooms = format!(
+        "j < min(l.rooms_count, {}u)",
+        pyreal_engine::lamps::ROOMS_PER_LAMP
+    );
+    let slack = |wgsl: &str, name: &str| {
+        let (_, rest) = wgsl.split_once(name).expect("the slack");
+        rest.split_once(';').expect("its end").0.to_owned()
+    };
+    let (clusters, lighting) = (source::clusters_by_room(), source::split(true));
+    assert!(clusters.contains(&rooms) && lighting.contains(&rooms));
+    assert_eq!(
+        slack(&clusters, "const CLUSTER_SLACK: f32 = "),
+        slack(&lighting, "const ROOM_SLACK: f32 = ")
+    );
+}

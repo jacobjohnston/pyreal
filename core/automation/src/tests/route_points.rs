@@ -318,6 +318,7 @@ fn blocks(b: &Beat, dungeon_here: bool) {
         0x0285,
         Some(Landblock {
             dungeon: true,
+            flat: true,
             cells: vec![dungeon(30.0), dungeon(60.0)],
         }),
     );
@@ -325,6 +326,7 @@ fn blocks(b: &Beat, dungeon_here: bool) {
         0xA9B4,
         Some(Landblock {
             dungeon: dungeon_here,
+            flat: false,
             cells: Vec::new(),
         }),
     );

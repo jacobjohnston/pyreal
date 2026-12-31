@@ -482,7 +482,7 @@ fn waits(a: &super::automation::AutomationView) -> bool {
 
 impl Windows {
     /// What the panel is shown this frame.
-    pub(super) fn rynthai_view(&mut self, state: &GameState, now: f64) -> View {
+    pub(crate) fn rynthai_view(&mut self, state: &GameState, now: f64) -> View {
         let started = *self.rynthai.started.get_or_insert(now);
         let a = &self.automation.view;
         let on = |f: BotFeature| a.features.get(&f).is_some_and(|v| v.on);
@@ -1305,7 +1305,7 @@ impl Windows {
         }
     }
 
-    pub(super) fn rynthai_request(
+    pub(crate) fn rynthai_request(
         &mut self,
         state: &GameState,
         now: f64,

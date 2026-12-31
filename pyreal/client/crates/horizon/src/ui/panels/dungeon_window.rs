@@ -62,13 +62,24 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            toolbar: true,
+            // On a touch screen the map opens small, over the game being played.
+            toolbar: !crate::scale::touch(),
             shows: Shows::default(),
         }
     }
 }
 
+/// The window's size on a touch screen while it is the map alone, in layout units.
+pub const SMALL: (f32, f32) = (320.0, 300.0);
+
 impl Settings {
+    /// The map alone, small, with none of the window's controls: on a touch screen, with the
+    /// switches hidden.
+    #[must_use]
+    pub fn small(&self) -> bool {
+        !self.toolbar && crate::scale::touch()
+    }
+
     /// The settings file's text.
     #[must_use]
     pub fn to_text(&self) -> String {
@@ -133,6 +144,8 @@ pub struct DungeonWindow {
     pub sight: Sight,
     /// The part of a dungeon the map was last drawn for.
     block: Option<(u16, u16)>,
+    /// The small map was just taken hold of, to be moved.
+    pub carried: bool,
     /// Edit Route.
     pub editing: bool,
     /// Where the map looked before Edit Route held it, to go back to.
@@ -375,7 +388,7 @@ impl Windows {
     ) {
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
         // At the dashboard's size, as every RynthSuite view.
-        let size = self.rynthai.state.prefs.size;
+        let size = self.drawn_size();
         let mut ui = Ui::with_theme(p, ctx, size, theme);
         let view = self.navigation.view.clone();
         let w = &mut self.dungeon_window;
@@ -420,13 +433,15 @@ impl Windows {
             body.h - ui.px(12.0),
         );
         let mut y = inner.y;
-        self.dungeon_route_bar(&mut ui, &view, inner, &mut y, &mut asks);
-        let status = Rect::new(
-            inner.x,
-            inner.bottom() - ui.px(CONTROL),
-            inner.w,
-            ui.px(CONTROL),
-        );
+        let small = self.dungeon_window.settings.small();
+        if small {
+            self.dungeon_window.set_editing(false, None);
+        } else {
+            self.dungeon_route_bar(&mut ui, &view, inner, &mut y, &mut asks);
+        }
+        // Under a small map there is no line.
+        let line = if small { 0.0 } else { ui.px(CONTROL) };
+        let status = Rect::new(inner.x, inner.bottom() - line, inner.w, line);
         let here_block = state.cell.map(|c| c >> 16);
         let floors = self
             .dungeon
@@ -475,9 +490,16 @@ impl Windows {
                 self.dungeon_window.set_editing(false, None);
                 let area = Rect::new(inner.x, y, inner.w, status.y - y - ui.px(GAP));
                 let t = ui.t;
-                flat::fill(&mut ui, area, flat::RADIUS, t.inset);
-                flat::edge(&mut ui, area, flat::RADIUS, t.line);
-                let why = why.unwrap_or_default();
+                if small {
+                    ui.p.fill(area, 0x6016_1410);
+                } else {
+                    flat::fill(&mut ui, area, flat::RADIUS, t.inset);
+                    flat::edge(&mut ui, area, flat::RADIUS, t.line);
+                }
+                let why = match why.unwrap_or_default() {
+                    _ if small && !state.in_dungeon => "No map outdoors.",
+                    why => why,
+                };
                 let style = ui.style(Face::Narrow11, t.dim, 0.0);
                 let tw = ui.measure(&style, why);
                 let at = area.y + (area.h - ui.px(CONTROL)) / 2.0;
@@ -485,7 +507,9 @@ impl Windows {
                 self.dungeon_window.texts.push(why.to_owned());
             }
         }
-        self.dungeon_status(&mut ui, state, &view, status);
+        if !small {
+            self.dungeon_status(&mut ui, state, &view, status);
+        }
         uncover(&mut ui, covered);
         ui.flush_text();
         self.dungeon_route_list(&mut ui, &view, body, &mut asks);
@@ -625,20 +649,28 @@ impl Windows {
         ) {
             self.dungeon_window.settings.shows.all_levels = on;
         }
-        let chip = Rect::new(
-            inner.right() - ui.px(flat::CHIP),
-            row + (h - ui.px(flat::CHIP)) / 2.0,
-            ui.px(flat::CHIP),
-            ui.px(flat::CHIP),
-        );
-        if flat::chip(
-            ui,
-            "hide settings",
-            chip,
-            Glyph::CaretUp,
-            "Hide these switches and give the map the room.",
-            false,
-        ) {
+        let hide = "Hide these switches and give the map the room.";
+        let folded = if crate::scale::touch() {
+            let r = Rect::new(inner.right() - ui.px(40.0), row, ui.px(40.0), h);
+            flat::icon_key(
+                ui,
+                "hide settings",
+                r,
+                Glyph::ArrowsIn,
+                Look::Plain,
+                None,
+                hide,
+            )
+        } else {
+            let chip = Rect::new(
+                inner.right() - ui.px(flat::CHIP),
+                row + (h - ui.px(flat::CHIP)) / 2.0,
+                ui.px(flat::CHIP),
+                ui.px(flat::CHIP),
+            );
+            flat::chip(ui, "hide settings", chip, Glyph::CaretUp, hide, false)
+        };
+        if folded {
             self.dungeon_window.settings.toolbar = false;
         }
         // The zoom, Follow, what shows, Edit Route and Markers.

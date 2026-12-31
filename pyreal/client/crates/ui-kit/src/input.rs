@@ -134,6 +134,10 @@ pub struct PadFrame {
     /// A list to scroll this frame, by its area, and by how many pixels (down positive): the
     /// list moves with the pad's focus.
     pub scroll_list: Option<(crate::draw::Rect, f32)>,
+    /// Fingers are what points: a list whose rows are not moved by the pixel takes them too, and
+    /// what is left of a swipe short of its next row.
+    pub fingers: bool,
+    pub swiped: f32,
     /// The on-screen keyboard, while it is up.
     pub osk: Option<crate::pad::Osk>,
     /// The tabs a shoulder button steps through this frame, and which way.

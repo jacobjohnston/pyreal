@@ -690,6 +690,9 @@ impl Interaction {
                 .push((self.iid_selected_object, LightingMode::Restore));
             self.flip_count = 0;
         }
+        if !found && self.touch_menus && self.reason == SearchReason::Examine {
+            self.world_menu = Some(ObjectId(0));
+        }
         if found {
             self.stats.objects_found += 1;
             // `SearchReason::Select` and every reason above it, *including*
@@ -738,7 +741,9 @@ impl Interaction {
                 // is in retail, whose object-found handler puts the entire block behind a non-zero id.
                 SearchReason::Examine
                     if self.right_click_menu
-                        && game.weenie(id).is_some_and(|w| !w.is_creature()) =>
+                        && game.weenie(id).is_some_and(|w| {
+                            !w.is_creature() || (self.touch_menus && game.player != Some(id))
+                        }) =>
                 {
                     self.world_menu = Some(id);
                 }

@@ -8,7 +8,7 @@
 //! holds the route until the area matches again, or carries it on from the first point ahead that
 //! is where the character is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,8 +83,16 @@ const AREA_GRACE_NEAR: f32 = 10.0;
 const AREA_GRACE_OVER: f32 = 4.0;
 /// A point this near one of a dungeon's cells, metres, is in that dungeon (`AreaCellReachYd`).
 pub const AREA_CELL_REACH: f32 = 60.0;
+/// How far a dungeon's cells go past its own landblock, landblocks east and south: their places run
+/// on from its corner that way. These are the farthest of the end of retail's dungeons (0x0019,
+/// 0x0033 and 0x02AC among them).
+const DUNGEON_EAST: u16 = 4;
+const DUNGEON_SOUTH: u16 = 9;
+/// How long a route waits for the landblocks its next point may be in to be read, before it walks on
+/// without them.
+const AREA_READ: Duration = Duration::from_secs(5);
 /// Landblocks the area check keeps at most before it reads them afresh.
-const BLOCKS_KEPT: usize = 512;
+const BLOCKS_KEPT: usize = 2048;
 
 /// RynthAi's off-track distance, metres (`NavOffTrackYards`, never below `OffTrackMinYards`): a
 /// route point farther than this is not one to walk on to after a portal that did not take.
@@ -135,6 +143,8 @@ pub struct Landblock {
     /// It has no land of its own (ACE's test, as RynthAi's `IsDungeonLandblock`): every height
     /// 0, at least one interior cell and no building, outside the far north-west corner.
     pub dungeon: bool,
+    /// Every height of its land is 0: the open sea, or the place of a dungeon.
+    pub flat: bool,
     /// Where its interior cells stand.
     pub cells: Vec<Place>,
 }
@@ -304,6 +314,8 @@ struct AreaHold {
     block: u32,
     indoors: bool,
     recheck_at: Option<Duration>,
+    /// The next point's landblocks were still to be read from then.
+    unread_since: Option<Duration>,
     held: bool,
     since: Duration,
     message: String,
@@ -328,6 +340,8 @@ pub(super) struct Points {
     area: AreaHold,
     /// What the game's data says of the landblocks asked about; `None` for one it can't read.
     blocks: BTreeMap<u16, Option<Arc<Landblock>>>,
+    /// The client asks which landblocks to read, so what is not read yet will be.
+    pub(super) blocks_asked: bool,
     /// Where the character was at the last tick.
     here: Option<Place>,
     /// The hold found nothing of the route here, in a dungeon: the Patrol key is the way on.
@@ -406,10 +420,19 @@ impl Points {
     /// The landblocks the area check wants read, of the route's points and where the character
     /// stands.
     pub(super) fn blocks_wanted(&self, route: Option<&Route>) -> Vec<u16> {
-        let mut want: Vec<u16> = route
+        let of_points: BTreeSet<u16> = route
             .into_iter()
             .flat_map(|r| r.points.iter())
             .filter_map(|p| p.place().map(|p| landblock(p.cell)))
+            .collect();
+        // Asked only of a character on the land.
+        let on_land = self.here.is_some_and(|h| !h.indoors());
+        let large = of_points.iter().copied();
+        let large = large.filter(|b| on_land && self.is_flat(*b));
+        let mut want: Vec<u16> = of_points
+            .iter()
+            .copied()
+            .chain(large.flat_map(reaching))
             .chain(self.here.map(|h| landblock(h.cell)))
             .filter(|b| !self.blocks.contains_key(b))
             .collect();
@@ -429,15 +452,52 @@ impl Points {
         self.area.held && self.offers_patrol
     }
 
+    /// Whether a landblock the check of `target` asks about is still to be read.
+    fn unread(&self, target: &Place) -> bool {
+        let own = landblock(target.cell);
+        let read = |b: u16| self.blocks.contains_key(&b);
+        !read(own) || (self.is_flat(own) && reaching(own).any(|b| !read(b)))
+    }
+
+    fn is_flat(&self, block: u16) -> bool {
+        matches!(self.blocks.get(&block), Some(Some(l)) if l.flat)
+    }
+
     fn check(&self, player_cell: u32, target: &Place) -> AreaCheck {
         let block = |b: u16| self.blocks.get(&b).and_then(Option::as_deref);
-        classify_area(
-            player_cell,
-            target,
-            |b| block(b).map(|l| l.dungeon),
-            |b, p| block(b).map(|l| l.cells.iter().any(|c| c.across(p) <= AREA_CELL_REACH)),
-        )
+        let near = |b: u16, p: &Place| {
+            block(b).map(|l| l.cells.iter().any(|c| c.across(p) <= AREA_CELL_REACH))
+        };
+        let check = classify_area(player_cell, target, |b| block(b).map(|l| l.dungeon), near);
+        // Pyreal's own: most of a large dungeon stands past its own landblock, over others with
+        // no land of theirs, where the check above finds no dungeon and walks across the world.
+        let own = landblock(target.cell);
+        let on_land = player_cell & 0xFFFF < 0x0100;
+        if check != AreaCheck::Match || !on_land || !self.is_flat(own) {
+            return check;
+        }
+        let whose = reaching(own)
+            .find(|&b| block(b).is_some_and(|l| l.dungeon) && near(b, target) == Some(true));
+        match whose {
+            Some(b) => AreaCheck::Mismatch {
+                route: format!("dungeon 0x{b:04X}"),
+                player: "on the landscape".to_owned(),
+            },
+            None if self.unread(target) => AreaCheck::Unknown,
+            None => check,
+        }
     }
+}
+
+/// The landblocks whose dungeon may reach over `block`: those up to [`DUNGEON_EAST`] west and
+/// [`DUNGEON_SOUTH`] north of it, itself left out.
+fn reaching(block: u16) -> impl Iterator<Item = u16> {
+    let (x, y) = (block >> 8, block & 0xFF);
+    (0..=DUNGEON_EAST)
+        .flat_map(move |w| (0..=DUNGEON_SOUTH).map(move |n| (w, n)))
+        .filter(move |(w, n)| *w <= x && y + n <= 0xFF)
+        .map(move |(w, n)| (x - w) << 8 | (y + n))
+        .filter(move |b| *b != block)
 }
 
 /// The points after `i` in the order they are walked, each with whether it is reached walking
@@ -844,6 +904,7 @@ impl State {
                 C::from(Command::Walk {
                     to,
                     within: STEP_BACK_NEAR,
+                    drops: true,
                 }),
                 format!("stepping back from {name}"),
             )
@@ -905,7 +966,7 @@ impl State {
         w: &Observation,
         now: Duration,
     ) -> Step<C> {
-        if let Some(step) = self.ready_to_cast(w, i) {
+        if let Some(step) = self.ready_to_cast(w, i, now) {
             return step;
         }
         let Some(t) = self.pts.teleport.as_mut() else {
@@ -1335,6 +1396,17 @@ impl State {
             return self.pts.area.held.then_some(Step::Working);
         };
         let (block, indoors) = (here.cell >> 16, here.indoors());
+        // On the land, nothing is walked to before the client has read whose ground it is: a walk
+        // once begun goes on to its end.
+        if !indoors && self.pts.blocks_asked && self.pts.unread(target) {
+            let since = *self.pts.area.unread_since.get_or_insert(now);
+            if now.saturating_sub(since) < AREA_READ {
+                self.say("Looking up where the route's next point is.", false);
+                return Some(Step::Working);
+            }
+        } else {
+            self.pts.area.unread_since = None;
+        }
         let a = &self.pts.area;
         let changed = !a.route.as_ref().is_some_and(|r| same(r, route))
             || a.idx != i

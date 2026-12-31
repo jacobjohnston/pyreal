@@ -1295,6 +1295,226 @@ mod tests {
             .collect()
     }
 
+    /// At the character's eyes a journey's or automation's own turn stands, and the view goes with
+    /// it: the view used to turn the character straight back every frame, so automation that had
+    /// to turn on the spot before it walked never set off.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn at_the_eyes_the_clients_own_steering_turns_the_character_and_the_view_with_it() {
+        use crate::orbit::MovementMode;
+        for movement in [MovementMode::Character, MovementMode::Camera] {
+            let (mut app, mut shell) = camera_turned_off(movement);
+            app.orbit.as_mut().expect("the camera").first_person = true;
+            assert!(app.frame(&mut shell));
+            let body = |app: &mut App<NullShell>| {
+                app.world
+                    .as_mut()
+                    .and_then(|w| w.character.as_mut())
+                    .map(|c| {
+                        c.camera.orbit.set_first_person(true);
+                        (
+                            pyreal_animation::frame::get_heading(&c.position().frame),
+                            c.camera.orbit.first_person,
+                        )
+                    })
+                    .expect("a body")
+            };
+            let (start, _) = body(&mut app);
+            for _ in 0..30 {
+                assert!(app.frame(&mut shell));
+            }
+            assert!(body(&mut app).1, "at the eyes");
+            let want = (start + 140.0).rem_euclid(360.0);
+            // A turn a few degrees a frame from where the character faces, as a journey's is.
+            for _ in 0..60 {
+                let (now, _) = body(&mut app);
+                let left = (want - now + 540.0).rem_euclid(360.0) - 180.0;
+                app.steer_heading(now + left.clamp(-6.0, 6.0));
+                assert!(app.frame(&mut shell));
+            }
+            // It stays so once the steering ends.
+            for _ in 0..60 {
+                assert!(app.frame(&mut shell));
+            }
+            let (now, _) = body(&mut app);
+            let off = (want - now + 540.0).rem_euclid(360.0) - 180.0;
+            assert!(
+                off.abs() < 1.0,
+                "{movement:?}: {off} degrees short of the turn"
+            );
+        }
+    }
+
+    /// The game's own turn on the spot, which a journey asks for before it walks, stands at the
+    /// character's eyes too: the view, swinging round after them, used to be short of the way when
+    /// the turn ended and turned them back to it, so the journey asked again and never set off.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn at_the_eyes_a_turn_the_game_makes_is_not_turned_back_once_it_ends() {
+        use crate::orbit::MovementMode;
+        for movement in [MovementMode::Character, MovementMode::Camera] {
+            for by in [20.0_f32, 90.0, -140.0] {
+                let (mut app, mut shell) = camera_turned_off(movement);
+                app.orbit.as_mut().expect("the camera").first_person = true;
+                assert!(app.frame(&mut shell));
+                app.world
+                    .as_mut()
+                    .and_then(|w| w.character.as_mut())
+                    .expect("a body")
+                    .camera
+                    .orbit
+                    .set_first_person(true);
+                for _ in 0..30 {
+                    assert!(app.frame(&mut shell));
+                }
+                let body = |app: &mut App<NullShell>| {
+                    let c = app.world.as_mut().and_then(|w| w.character.as_mut());
+                    c.map(|c| pyreal_animation::frame::get_heading(&c.position().frame))
+                        .expect("a body")
+                };
+                let want = (body(&mut app) + by).rem_euclid(360.0);
+                app.world
+                    .as_mut()
+                    .and_then(|w| w.character.as_mut())
+                    .expect("a body")
+                    .turn_to_heading(want);
+                for _ in 0..240 {
+                    assert!(app.frame(&mut shell));
+                }
+                let off = (want - body(&mut app) + 540.0).rem_euclid(360.0) - 180.0;
+                assert!(
+                    off.abs() < 1.0,
+                    "{movement:?}, by {by}: {off} degrees short of the turn"
+                );
+            }
+        }
+    }
+
+    /// The turning key a journey holds for a wide turn turns the character at their eyes as well,
+    /// the view with them: it is not the player's key, which carries the view round, and each
+    /// frame's turn used to be undone.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn at_the_eyes_the_turning_key_a_journey_holds_turns_the_character() {
+        use crate::orbit::MovementMode;
+        use pyreal_client_contract::actions::movement::{TURN_LEFT, TURN_RIGHT};
+        for movement in [MovementMode::Character, MovementMode::Camera] {
+            for (key, way) in [(TURN_RIGHT, 1.0_f32), (TURN_LEFT, -1.0)] {
+                let (mut app, mut shell) = camera_turned_off(movement);
+                app.orbit.as_mut().expect("the camera").first_person = true;
+                assert!(app.frame(&mut shell));
+                app.world
+                    .as_mut()
+                    .and_then(|w| w.character.as_mut())
+                    .expect("a body")
+                    .camera
+                    .orbit
+                    .set_first_person(true);
+                for _ in 0..30 {
+                    assert!(app.frame(&mut shell));
+                }
+                let body = |app: &mut App<NullShell>| {
+                    let c = app.world.as_mut().and_then(|w| w.character.as_mut());
+                    c.map(|c| {
+                        (
+                            pyreal_animation::frame::get_heading(&c.position().frame),
+                            c.camera.orbit.facing_degrees(),
+                        )
+                    })
+                    .expect("a body")
+                };
+                let (start, _) = body(&mut app);
+                app.actions.steer(Action::begin(key));
+                for _ in 0..40 {
+                    assert!(app.frame(&mut shell));
+                }
+                app.actions.steer(Action::end(key));
+                for _ in 0..60 {
+                    assert!(app.frame(&mut shell));
+                }
+                let (now, view) = body(&mut app);
+                let turned = ((now - start + 540.0).rem_euclid(360.0) - 180.0) * way;
+                assert!(turned > 30.0, "{movement:?}: turned {turned} degrees");
+                let off = (view - now + 540.0).rem_euclid(360.0) - 180.0;
+                assert!(
+                    off.abs() < 1.0,
+                    "{movement:?}: the view is {off} degrees off"
+                );
+            }
+        }
+    }
+
+    /// A slide goes to its side while backing up with the facing kept, goes the other way when
+    /// asked, and stops when let go: also begun or let go of within a cast, which changes how the
+    /// movement keys are read.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_slide_keeps_the_facing_and_stops_when_let_go_through_a_cast_too() {
+        use crate::orbit::{MovementMode, StepBack};
+        const LEFT: usize = 40;
+        const RIGHT: usize = 90;
+        const UP: usize = 160;
+        for movement in [MovementMode::Camera, MovementMode::Character] {
+            // No cast; one over before and one after the slide's end; one the slide begins before.
+            for cast in [None, Some((10, 120)), Some((10, 200)), Some((60, 200))] {
+                let (mut app, mut shell) = camera_turned_off(movement);
+                let mut at = Vec::new();
+                for frame in 0..320 {
+                    if let Some((begins, ends)) = cast {
+                        app.objects.world.magic.casting = (begins..ends).contains(&frame);
+                    }
+                    let step = match frame {
+                        LEFT..RIGHT => Some(StepBack::Left),
+                        RIGHT..UP => Some(StepBack::Right),
+                        _ => None,
+                    };
+                    let asks = app.orbit_keys.step_back(step);
+                    app.orbit_pending.extend(asks);
+                    assert!(app.frame(&mut shell));
+                    let c = app.world.as_ref().and_then(|w| w.character.as_ref());
+                    let frame = &c.expect("a body").position().frame;
+                    at.push((pyreal_animation::frame::get_heading(frame), frame.origin));
+                }
+                // How far right of the way it faces, and ahead, the body went between two frames.
+                let went = |a: usize, b: usize| {
+                    let (r, d) = (
+                        at[a].0.to_radians(),
+                        (at[b].1.x - at[a].1.x, at[b].1.y - at[a].1.y),
+                    );
+                    let (sin, cos) = (
+                        pyreal_primitives::num::math::sinf(r),
+                        pyreal_primitives::num::math::cosf(r),
+                    );
+                    (d.0 * cos - d.1 * sin, d.0 * sin + d.1 * cos)
+                };
+                let what = format!("{movement:?}, cast {cast:?}");
+                let (left, right) = (went(LEFT, RIGHT), went(RIGHT + 10, UP));
+                assert!(left.0 < -0.3 && left.1 < 0.0, "{what}: left {left:?}");
+                assert!(right.0 > 0.3 && right.1 < 0.0, "{what}: right {right:?}");
+                let after = went(250, 319);
+                assert!(
+                    after.0.abs() < 0.05 && after.1.abs() < 0.05,
+                    "{what}: went on {after:?}, {:?}",
+                    app.char_input
+                );
+                let turned = (at[319].0 - at[0].0 + 540.0).rem_euclid(360.0) - 180.0;
+                assert!(turned.abs() < 0.5, "{what}: turned {turned}");
+            }
+        }
+    }
+
     /// Whether, frame by frame at 60 a second, the camera came round within a degree of directly
     /// behind the body within a quarter of a second and stayed there, never passing it.
     fn came_round(off: &[f32]) -> bool {

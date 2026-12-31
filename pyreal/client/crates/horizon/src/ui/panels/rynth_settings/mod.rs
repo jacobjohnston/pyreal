@@ -481,7 +481,7 @@ impl Windows {
             pyreal_rynthai_panel::theme::Theme::pyreal(ctx.colours.text(), ctx.colours.dim());
         self.rynth_settings.scheme_colours = Some(pyreal.shown(p.art));
         let data = self.rynth_data(state);
-        let size = self.rynthai.state.prefs.size;
+        let size = self.drawn_size();
         let panel = &mut self.rynth_settings;
         let hk = &mut self.hotkeys;
         panel.controls.clear();

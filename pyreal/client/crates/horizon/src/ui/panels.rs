@@ -1137,6 +1137,11 @@ pub struct Windows {
     pub plugins: crate::ui::plugins::PluginSeat,
     /// Each plugin window's size, in layout units, as its nodes need it this frame.
     plugin_sizes: std::collections::HashMap<u32, (f32, f32)>,
+    /// The screen in layout units, which no window of the dashboard's Size may outgrow on a touch
+    /// screen: its close button would be off it. `None` for no limit.
+    pub canvas: Option<(f32, f32)>,
+    /// What a finger was held on in the world, whose wheel is to open.
+    pub wheel_asked: Option<crate::ui::wheel::Held>,
     /// What is typed into the spellbook's search.
     spell_search: String,
     /// Which of the Spellbook's filters are off on each school's tab.
@@ -1261,6 +1266,28 @@ impl Windows {
             .collect()
     }
 
+    /// The size window `id` is drawn at, in percent: the dashboard's, or the largest it fits the
+    /// screen at.
+    fn size_of(&self, id: WindowId) -> u32 {
+        let size = self.rynthai.state.prefs.size;
+        let ((w, h), _) = id.geometry();
+        match self.canvas {
+            Some((cw, ch)) if rynthai::follows_size(id) && !self.is_popped(id) => {
+                let fits = (cw / w.max(1.0)).min(ch / h.max(1.0)) * 100.0;
+                size.min(
+                    u32::try_from(pyreal_primitives::num::to_i32(fits.floor())).unwrap_or(size),
+                )
+            }
+            _ => size,
+        }
+    }
+
+    /// [`Self::size_of`] the window being drawn.
+    pub(super) fn drawn_size(&self) -> u32 {
+        self.drawing
+            .map_or(self.rynthai.state.prefs.size, |id| self.size_of(id))
+    }
+
     /// Window `id`'s size in layout units and where it opens: a plugin window's as its nodes
     /// need it this frame.
     fn geometry_of(&self, id: WindowId) -> ((f32, f32), (f32, f32)) {
@@ -1269,10 +1296,14 @@ impl Windows {
             WindowId::Plugin(n) => (self.plugin_sizes.get(&n).copied().unwrap_or(size), pos),
             WindowId::Loot => (self.loot_size.unwrap_or(size), pos),
             WindowId::RynthAi => (self.rynthai.size.unwrap_or(size), pos),
+            // Beside the half moon, clear of the vitals and the chat.
+            WindowId::DungeonMap if self.dungeon_window.settings.small() => {
+                (dungeon_window::SMALL, (268.0, 40.0))
+            }
             // Its body draws at the dashboard's size, so it grows and shrinks with it.
             id if rynthai::follows_size(id) => {
                 #[allow(clippy::cast_precision_loss)] // LINT-OK: a percent.
-                let k = self.rynthai.state.prefs.size.clamp(50, 200) as f32 / 100.0;
+                let k = self.size_of(id).clamp(50, 200) as f32 / 100.0;
                 let size = match self.rynthai.state.prefs.lua {
                     #[allow(clippy::cast_precision_loss)] // LINT-OK: a window's size.
                     Some((w, h)) if id == WindowId::Lua => {
@@ -1885,6 +1916,12 @@ impl Windows {
                 _ => size,
             };
             s.pop_out = self.can_pop_out(id);
+            // The small map, whose frame shows what is under it, keeps below the vitals.
+            if id == WindowId::DungeonMap && self.dungeon_window.settings.small() {
+                if let Some(at) = &mut s.pos {
+                    at.1 = at.1.max(40.0 * k);
+                }
+            }
             let win = if id == WindowId::RynthAi && !rynthai::FRAMED {
                 let saved = self.rynthai.state.prefs.at;
                 let keep = rynthai::keep(&self.rynthai.state);
@@ -1893,9 +1930,14 @@ impl Windows {
                 let frame = pyreal_rynthai_panel::flat::Frame {
                     title: &title,
                     glyph,
-                    opacity: self.rynthai.state.prefs.opacity,
+                    // The small map's frame is hardly there: only the map stands over the game.
+                    opacity: if id == WindowId::DungeonMap && self.dungeon_window.settings.small() {
+                        0.05
+                    } else {
+                        self.rynthai.state.prefs.opacity
+                    },
                     size: if rynthai::follows_size(id) {
-                        self.rynthai.state.prefs.size
+                        self.size_of(id)
                     } else {
                         100
                     },
@@ -1962,6 +2004,12 @@ impl Windows {
             }
             self.whole_window_drop(ctx, state, id, win.rect);
             self.window_body(p, ctx, state, id, win.body, out);
+            if id == WindowId::DungeonMap && std::mem::take(&mut self.dungeon_window.carried) {
+                let (mx, my) = ctx.input.mouse;
+                if let Some(s) = self.states.get_mut(&id) {
+                    s.grab = Some((mx - win.rect.x, my - win.rect.y));
+                }
+            }
             if win.pop_out {
                 self.pop_out(id);
             }
@@ -2090,7 +2138,9 @@ impl Windows {
         if let (Some(icon), Some(r)) = (self.moving_icon, ctx.input.pad.focus) {
             crate::ui::draw_lifted(p, &icon, (r.x + r.w / 2.0, r.y + r.h / 2.0));
         }
-        if !self.draw_item_details(p, ctx, state, out) {
+        // A finger has no pointer to move aside: a tip would lie over the open menu's rows.
+        let covers = crate::scale::touch() && self.item_menu.is_some();
+        if !self.draw_item_details(p, ctx, state, out) && !covers {
             if let Some((title, lines)) = &self.tip {
                 match &self.tip_alert {
                     Some(alert) => {
@@ -3370,5 +3420,40 @@ pub fn pack_place(
         num_ui_items: u32::try_from(packs.len()).unwrap_or(0),
         dragged_is_container: true,
         container_list: true,
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{WindowId, Windows};
+
+    /// A tablet's screen at 200%, with the dashboard's Size as large as it goes: every window,
+    /// its close button with it, stays on the screen.
+    #[test]
+    fn no_window_outgrows_a_touch_screen_whatever_the_dashboards_size() {
+        let mut w = Windows {
+            canvas: Some((1280.0, 800.0)),
+            ..Windows::default()
+        };
+        w.rynthai.state.prefs.size = 200;
+        for id in WindowId::ALL {
+            let ((width, height), _) = w.geometry_of(id);
+            assert!(
+                width <= 1280.0 && height <= 800.0,
+                "{id:?}: {width} by {height}"
+            );
+        }
+        // What is drawn in the Lua window is as large as its frame.
+        let ((width, _), _) = w.geometry_of(WindowId::Lua);
+        w.drawing = Some(WindowId::Lua);
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: a percent.
+        let drawn = WindowId::Lua.geometry().0 .0 * w.drawn_size() as f32 / 100.0;
+        assert!((width - drawn).abs() < 0.01, "{width} and {drawn}");
+        w.canvas = None;
+        let ((width, _), _) = w.geometry_of(WindowId::RynthSettings);
+        assert!(
+            width > 1280.0,
+            "elsewhere the Size is the player's: {width}"
+        );
     }
 }

@@ -794,6 +794,34 @@ impl<'a, S: Shell> UiContext<'a, S> {
         self.app.orbit_pending.extend(ask);
     }
 
+    /// Have the player step back, and aside, for as long as it is asked
+    /// ([`crate::orbit::MovementKeys::step_back`]). Nothing begins without the orbit camera.
+    pub fn orbit_step_back(&mut self, step: Option<crate::orbit::StepBack>) {
+        if self.app.orbit.is_some() || step.is_none() {
+            let asks = self.app.orbit_keys.step_back(step);
+            self.app.orbit_pending.extend(asks);
+        }
+    }
+
+    /// Turn the player right round where they stand, the view behind them again at once: a touch
+    /// screen's way to look back. Nothing without the orbit camera or a body.
+    pub fn orbit_turn_round(&mut self) {
+        if self.app.orbit.is_none() {
+            return;
+        }
+        let Some(c) = self.app.world.as_ref().and_then(|w| w.character.as_ref()) else {
+            return;
+        };
+        let back =
+            (pyreal_animation::frame::get_heading(&c.position().frame) + 180.0).rem_euclid(360.0);
+        self.app.steer_heading(back);
+        if let Some(c) = self.app.world.as_mut().and_then(|w| w.character.as_mut()) {
+            c.camera.orbit.look_along(back);
+        }
+        self.app
+            .note_player_control(crate::frame_hook::PlayerControl::Steered);
+    }
+
     /// Bring the orbit camera `notches` of the wheel closer (further, for a negative count), as a
     /// pad's stick zooms it a little each frame. Nothing without the orbit camera or a body.
     pub fn orbit_zoom(&mut self, notches: f32) {
@@ -859,6 +887,12 @@ impl<'a, S: Shell> UiContext<'a, S> {
     /// interface's menu ([`Self::take_world_menu`]) instead of examining it.
     pub fn set_right_click_menu(&mut self, on: bool) {
         self.app.interaction.right_click_menu = on;
+    }
+
+    /// Whether a right-click on a creature or another player asks for the menu too, in place of
+    /// examining them, and one on nothing, for [`Self::take_world_menu`] to say with no object.
+    pub fn set_touch_menus(&mut self, on: bool) {
+        self.app.interaction.touch_menus = on;
     }
 
     /// The shortcut slots this interface holds for its own buttons, as a mask of slot numbers:

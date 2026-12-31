@@ -115,7 +115,30 @@ writes `OpDemoteToHelperInvocation` instead, where the device has it (all of Vul
 - `src/vulkan/device.rs`: run beside `mark_sampled_images`.
 - `src/vulkan/adapter.rs`, `src/vulkan/mod.rs`: `demote_to_helper`, the device's feature.
 
-`pyreal-engine`'s `backends::` tests run both over the shaders and say when naga needs neither.
+## Records read from buffers on Qualcomm
+
+`let lamp = lamps[i];` is one `OpLoad` of a whole structure. Passed on to a function, Qualcomm's own
+Vulkan driver reads some of its members from the wrong place: what follows a `vec3` four bytes too
+far on. On an Adreno 750 (Android 17) the light clusters missed most of the lamps that touched them
+and listed others that did not. The same members loaded one by one are right. A tenth change loads
+them so, only under that driver and only on the GPUs seen to misread them:
+
+| Adreno | Seen by |
+|---|---|
+| 650, X1-85 | [gfx-rs/wgpu#10621](https://github.com/gfx-rs/wgpu/issues/10621), with a standalone test |
+| 750 | [Pyreal's pull request 28](https://github.com/jacobjohnston/pyreal/pull/28) |
+| 830 | [google/dawn#114](https://github.com/google/dawn/pull/114), which loads them the same way |
+
+The 740 was tried in the first and reads them right. The standalone test there tells whether another
+GPU belongs in the list, or whether a newer driver no longer needs it.
+
+- `src/vulkan/records.rs` (new): `split_record_loads`, over the SPIR-V naga wrote, and
+  `misread`, the GPUs.
+- `src/vulkan/device.rs`: run after `mark_sampled_images`.
+- `src/vulkan/adapter.rs`, `src/vulkan/mod.rs`: `split_records`, on for those GPUs.
+  `PYREAL_SPLIT_RECORDS` (0 or 1) sets it either way.
+
+`pyreal-engine`'s `backends::` tests run all three over the shaders and say when naga needs none.
 
 ## Updating wgpu
 

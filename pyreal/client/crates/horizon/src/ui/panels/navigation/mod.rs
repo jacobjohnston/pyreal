@@ -622,6 +622,7 @@ impl Windows {
         let follow_refused = refusal(BotFeature::Follow);
         let running = a.features.get(&route).is_some_and(|v| v.on);
         let places = self.world_places(p.art, state);
+        let size = self.drawn_size();
         let panel = &mut self.navigation;
         let steps: Vec<(f32, f32)> = panel.view.points.iter().filter_map(|p| p.at).collect();
         panel
@@ -639,7 +640,6 @@ impl Windows {
         panel.map_view = None;
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
         // At the dashboard's size, as every RynthSuite view.
-        let size = self.rynthai.state.prefs.size;
         let time = ctx.time;
         let mut pen = Pen {
             ui: Ui::with_theme(p, ctx, size, theme),

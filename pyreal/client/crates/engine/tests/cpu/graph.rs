@@ -42,6 +42,7 @@ fn the_engines_frame_graph_validates() {
             "mirror rays",
             "ripples",
             "clouds",
+            "lamp light",
             "lighting",
             "mirrors",
             "water depth",

@@ -1215,6 +1215,17 @@ impl Windows {
 
     /// Ask the game's question before an allegiance action: its words filled with the other
     /// player's name, found by the shell in the game's string table.
+    /// The question before an oath to `who`, as the Allegiance window's Swear asks it.
+    pub(crate) fn ask_to_swear(&mut self, out: &mut Outcome, id: ObjectId, who: &str) {
+        self.ask_allegiance(
+            out,
+            AllegianceAction::Swear,
+            id,
+            pyreal_ui_logic::panels::allegiance::ID_SWEAR_CONFIRMATION,
+            who,
+        );
+    }
+
     fn ask_allegiance(
         &mut self,
         out: &mut Outcome,

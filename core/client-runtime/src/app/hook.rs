@@ -598,7 +598,7 @@ impl<S: Shell> App<S> {
     /// A heading the client's own steering sets at once, a journey's or a plugin's. The server
     /// is told of it as it is told of the mouse's turning: with a movement event, at most every
     /// half second.
-    pub(super) fn steer_heading(&mut self, heading: f32) {
+    pub(crate) fn steer_heading(&mut self, heading: f32) {
         let Some(c) = self
             .world
             .as_mut()

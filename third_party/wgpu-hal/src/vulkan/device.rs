@@ -860,6 +860,9 @@ impl super::Device {
                 }
                 .map_err(|e| crate::PipelineError::Linkage(stage_flags, format!("{e}")))?;
                 super::non_uniform::mark_sampled_images(&mut spv);
+                if self.shared.private_caps.split_records {
+                    super::records::split_record_loads(&mut spv);
+                }
                 if self.shared.private_caps.demote_to_helper {
                     super::demote::demote_kills(&mut spv);
                 }
@@ -2123,6 +2126,9 @@ impl crate::Device for super::Device {
                 )
                 .map_err(|e| crate::ShaderError::Compilation(format!("{e}")))?;
                 super::non_uniform::mark_sampled_images(&mut spv);
+                if self.shared.private_caps.split_records {
+                    super::records::split_record_loads(&mut spv);
+                }
                 if self.shared.private_caps.demote_to_helper {
                     super::demote::demote_kills(&mut spv);
                 }

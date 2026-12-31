@@ -30,6 +30,7 @@ fn item(id: ObjectId, name: &str) -> Item {
         stack: Some(1),
         worn: 0,
         equip_locations: 0,
+        useability: 0,
         ammo_type: 0,
         attuned: false,
         wcid: 0,

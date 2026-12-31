@@ -97,6 +97,7 @@ pub mod glow;
 pub mod gpu;
 pub mod gpu_reset;
 pub mod graph;
+pub mod ground_bake;
 pub mod ground_blend;
 pub mod ground_tint;
 pub mod heavens;
@@ -158,6 +159,7 @@ pub mod spell_sigil;
 pub mod stream;
 pub mod surge;
 pub mod syrup;
+pub mod tablet;
 pub mod temporal;
 pub mod terrain;
 pub mod turning;
@@ -513,6 +515,15 @@ impl Engine {
     /// # Errors
     /// The scene's layout does not fit its pools.
     pub fn upload(&mut self) -> Result<(), EngineError> {
+        // The baked ground's pictures, given their slots once.
+        #[cfg(target_os = "android")]
+        if self.renderer.ground_bake.is_none() && self.renderer.ground_bake_pipeline.is_some() {
+            self.renderer.ground_bake =
+                crate::ground_bake::GroundBake::new(&self.gpu, &mut self.materials);
+            if self.renderer.ground_bake.is_none() {
+                self.renderer.ground_bake_pipeline = None;
+            }
+        }
         self.materials.upload(&self.gpu);
         self.scene.upload(&self.gpu)
     }

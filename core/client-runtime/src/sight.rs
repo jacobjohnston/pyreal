@@ -460,6 +460,36 @@ impl<'w> Sight<'w> {
         self.straight(from, to).map(|r| r.is_ok())
     }
 
+    /// Whether a body running straight from `from` to `to` goes off a ledge on the way, before
+    /// anything else stops it. `None` when it cannot be told, as for [`Self::walkable`].
+    #[must_use]
+    pub fn ledge(&self, from: &Position, to: &Position) -> Option<bool> {
+        let off = |s: &Snag| match s {
+            Snag::NoFloor { .. } => true,
+            Snag::Step { rise, .. } => *rise < 0.0,
+            _ => false,
+        };
+        match self.straight(from, to)? {
+            // A wall further on: the floor as far as that.
+            Err(Snag::Body { at: Some(at), .. }) => {
+                let way = pyreal_physics::math::pos_localtoglobal(from, to, Vec3::ZERO);
+                let a = from.frame.origin;
+                let far = pyreal_primitives::num::math::hypotf(way.x - a.x, way.y - a.y);
+                if at < BODY_RADIUS || far <= at {
+                    return Some(false);
+                }
+                let k = at / far;
+                let mut near = *from;
+                near.frame.origin.x += (way.x - a.x) * k;
+                near.frame.origin.y += (way.y - a.y) * k;
+                near.frame.origin.z += (way.z - a.z) * k;
+                Some(self.straight(from, &near)?.is_err_and(|s| off(&s)))
+            }
+            Err(s) => Some(off(&s)),
+            Ok(()) => Some(false),
+        }
+    }
+
     /// [`Self::walkable`], with what stops the walk.
     pub fn straight(&self, from: &Position, to: &Position) -> Option<Result<(), Snag>> {
         let mut world = self.world.try_borrow_mut().ok()?;

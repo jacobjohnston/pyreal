@@ -431,6 +431,42 @@ fn a_route_walked_fills_the_navigation_card_above_the_waypoint() {
     assert!(both.contains(end.x, end.bottom() - 1.0));
 }
 
+/// On a touch screen, whose own buttons show a dungeon patrol or a walked route and stop it, the
+/// card leaves it out. One being recorded still shows.
+#[cfg(feature = "tablet")]
+#[test]
+fn a_touch_screen_has_no_card_for_what_automation_walks() {
+    let state = standing();
+    let mut h = Harness::with_built_in_art();
+    h.ui.hud.nav_card = Some(pyreal_horizon::nav_marks::NavCard {
+        route: "Singularity Bore South".into(),
+        step: "Waypoint 54 of 570".into(),
+        place: None,
+        next: None,
+        left: None,
+        bearing: Some(0.5),
+        metres: Some(8.0),
+    });
+    for (touch, patrol, route, shown) in [
+        (false, true, true, true),
+        (true, true, false, false),
+        (true, false, true, false),
+        (true, false, false, true),
+    ] {
+        h.ui.touch.on = touch;
+        let a = &mut h.ui.windows.automation.view;
+        a.combat.hunt.patrol = patrol;
+        a.features.entry(BotFeature::CombatRoute).or_default().on = route;
+        h.frame(&state);
+        h.frame(&state);
+        assert_eq!(
+            control(&h, "End Navigation").is_some(),
+            shown,
+            "touched {touch}, patrol {patrol}, route {route}"
+        );
+    }
+}
+
 /// With a route walked and no waypoint, End Navigation stands at the card's foot and ends the
 /// route and the dungeon patrol, with Hunting a route turned off.
 #[test]

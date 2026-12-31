@@ -11,7 +11,8 @@
 //!
 //! Every [`WATCH_SECS`] the walk looks at how far the body went. Running, and less than
 //! [`STUCK_METRES`], it is stuck, and each stuck in a row takes the next rung of the ladder. The
-//! first jumps the way the body faces, or straight up where a portal or a known trap lies that way.
+//! first jumps the way the body faces, or straight up where a portal or a known trap lies that way,
+//! or a ledge for a walk that takes no drops.
 //! The second plans a detour back to the route, a journey on foot that ends when it is stuck or
 //! out of time. The third runs 75 degrees to the right of where the
 //! body faces for [`BURST_SECS`], the fourth 75 degrees to the left, and the fifth backs out at 165
@@ -246,9 +247,11 @@ pub const fn on_foot() -> TravelAllow {
         spells: false,
         items: false,
         commands: false,
+        drops: true,
         fall_share: 0.0,
         ends_when_stuck: false,
         cross_traps: true,
+        remembers_creatures: false,
     }
 }
 
@@ -260,6 +263,25 @@ pub const fn detour() -> TravelAllow {
         ends_when_stuck: true,
         ..on_foot()
     }
+}
+
+/// The place `metres` short of `to` on the straight line there from `here`, at `here` within them.
+#[must_use]
+pub fn short_by(here: &Position, to: &Position, metres: f32) -> Position {
+    let way = pyreal_physics::math::pos_localtoglobal(here, to, pyreal_primitives::Vec3::ZERO);
+    let a = here.frame.origin;
+    let (dx, dy) = (way.x - a.x, way.y - a.y);
+    let far = pyreal_primitives::num::math::hypotf(dx, dy);
+    let k = if far > metres {
+        (far - metres) / far
+    } else {
+        0.0
+    };
+    let mut out = *here;
+    out.frame.origin.x += dx * k;
+    out.frame.origin.y += dy * k;
+    out.frame.origin.z += (way.z - a.z) * k;
+    out
 }
 
 /// The portals in the world, where they stand.
@@ -940,7 +962,11 @@ impl Nav {
             self.let_go(&owner);
         }
         self.drop_held();
-        let out = self.start_journey(&plugin, id, TravelTarget::Place(to), detour(), false);
+        let allow = TravelAllow {
+            drops: !r.no_drops,
+            ..detour()
+        };
+        let out = self.start_journey(&plugin, id, TravelTarget::Place(to), allow, false);
         if let Some(j) = self.journey.as_ref() {
             if r.leg.is_some() && self.unlock_doors {
                 self.travel_out
@@ -1295,7 +1321,8 @@ impl Nav {
                 && !r
                     .walk
                     .as_ref()
-                    .is_some_and(|e| near_portal(&e.portals, me, &far));
+                    .is_some_and(|e| near_portal(&e.portals, me, &far))
+                && !(r.no_drops && frame.places.ledge(me, &far) == Some(true));
             cat_log!(
                 info,
                 "nav",

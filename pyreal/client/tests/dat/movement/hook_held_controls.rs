@@ -98,6 +98,64 @@ fn a_hooks_held_jump_charges_standing_and_leaps_when_let_go() {
     app.shutdown();
 }
 
+/// Walk and jump held from a standstill, and forward a frame later, as a touch screen's Hop holds
+/// them: the body stays where it stands while it charges, then leaps ahead at a walk, a shorter
+/// way than at a run and as high, and rests once they are let go.
+#[test]
+fn a_walking_jump_begun_standing_waits_then_leaps_a_shorter_way_ahead_than_a_running_one() {
+    for charge in [1, 20, 50] {
+        let jump = |walks: bool| {
+            let mut app = setup();
+            player_description(&mut app, "early-inventory-and-casting");
+            let (queue, _) = holder(&mut app);
+            let hold = |app: &mut pyreal_client::app::App, keys: &[(NavKey, bool)]| {
+                let asked = keys.iter().map(|(k, on)| NavRequest::Hold(*k, *on));
+                queue.borrow_mut().push_back(asked.collect());
+                frames(app, 1);
+            };
+            frames(&mut app, 2);
+            let runs = app.objects().world.player_system.options.toggle_run();
+            assert!(runs, "the walk key walks");
+            let at = |app: &pyreal_client::app::App| body(app).position().frame.origin;
+            let start = at(&app);
+            hold(&mut app, &[(NavKey::Walk, walks), (NavKey::Jump, true)]);
+            hold(&mut app, &[(NavKey::Forward, true)]);
+            frames(&mut app, charge);
+            let charged = at(&app);
+            hold(&mut app, &[(NavKey::Jump, false)]);
+            let mut top = f32::MIN;
+            for _ in 0..15 {
+                frames(&mut app, 1);
+                top = top.max(at(&app).z - charged.z);
+            }
+            assert_eq!(app.probe().jump_counts().0, 1, "it leaves the ground");
+            let leapt = at(&app);
+            hold(&mut app, &[(NavKey::Forward, false), (NavKey::Walk, false)]);
+            frames(&mut app, 300);
+            let rest = at(&app);
+            frames(&mut app, 20);
+            let after = at(&app);
+            app.shutdown();
+            let far = |a: pyreal_primitives::Vec3, b: pyreal_primitives::Vec3| {
+                math::hypotf(b.x - a.x, b.y - a.y)
+            };
+            (
+                far(start, charged),
+                far(charged, leapt),
+                far(rest, after),
+                top,
+            )
+        };
+        let (hop, run) = (jump(true), jump(false));
+        let what = format!("{charge} frames: at a walk {hop:?}, at a run {run:?}");
+        println!("{what}");
+        assert!(hop.0 < 0.01, "it waits: {what}");
+        assert!(hop.1 > 0.2 && hop.1 < run.1 * 0.8, "a shorter way: {what}");
+        assert!(hop.2 < 0.01, "and rests: {what}");
+        assert!((hop.3 - run.3).abs() < 0.1, "as high: {what}");
+    }
+}
+
 #[test]
 fn a_hooks_jump_put_down_while_it_charges_ends_without_a_leap() {
     let mut app = setup();

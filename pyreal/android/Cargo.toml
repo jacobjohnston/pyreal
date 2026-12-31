@@ -1,0 +1,20 @@
+[package]
+name = "pyreal-android"
+description = "The Android app's library: the entry point NativeActivity loads, which chooses the folders and starts the client."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "pyreal"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[target.'cfg(target_os = "android")'.dependencies]
+pyreal-client = { path = "../client", features = ["tablet"] }
+pyreal-desktop.workspace = true
+pyreal-engine.workspace = true
+pyreal-input.workspace = true
+keyring = { version = "3" }

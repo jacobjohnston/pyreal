@@ -166,6 +166,7 @@ pub(super) fn step<C: From<Command>>(
                 object: None,
                 place: to,
                 range: 1.0,
+                drops: false,
             },
             &format!("pulling {} away", m.name),
         )

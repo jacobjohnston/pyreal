@@ -99,6 +99,10 @@ rfd = { version = "0.16", default-features = false }
 # in, so neither OpenSSL nor the D-Bus development files are needed.
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "vendored"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# Its own store is in memory: `pyreal-android` gives it one in the app's private storage.
+keyring = { version = "3" }
+
 [dev-dependencies]
 pyreal-client-contract.workspace = true
 pyreal-terrain.workspace = true

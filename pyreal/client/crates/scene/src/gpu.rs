@@ -684,6 +684,9 @@ impl FrameTimes {
 pub struct SceneRenderer {
     pub gpu: Gpu,
     surface: Option<Arc<wgpu::Surface<'static>>>,
+    /// Android: the window the surface was made on (see `follow_android_window`).
+    #[cfg(target_os = "android")]
+    android_window: Option<std::ptr::NonNull<std::ffi::c_void>>,
     /// Held by whoever puts a frame on the window or configures it: this thread, or the portal
     /// thread while portal space is up.
     presenting: Arc<std::sync::Mutex<()>>,
@@ -1299,19 +1302,26 @@ impl SceneRenderer {
         }
         let portal = Arc::new(std::sync::Mutex::new(portal));
         let presenting = Arc::default();
-        let portal_thread = surface.as_ref().and_then(|s| {
-            pyreal_engine::portal::PortalThread::spawn(
-                gpu.clone(),
-                Arc::clone(s),
-                Arc::clone(&presenting),
-                Arc::clone(&portal),
-            )
-            .map_err(|e| tracing::warn!("portal space keeps the frame's thread: {e}"))
-            .ok()
-        });
+        // Android: no portal thread, since the window's surface is made again when
+        // Android hands back the window, and the thread would keep the old one.
+        let portal_thread = surface
+            .as_ref()
+            .filter(|_| !cfg!(target_os = "android"))
+            .and_then(|s| {
+                pyreal_engine::portal::PortalThread::spawn(
+                    gpu.clone(),
+                    Arc::clone(s),
+                    Arc::clone(&presenting),
+                    Arc::clone(&portal),
+                )
+                .map_err(|e| tracing::warn!("portal space keeps the frame's thread: {e}"))
+                .ok()
+            });
         let mut r = Box::new(Self {
             gpu,
             surface,
+            #[cfg(target_os = "android")]
+            android_window: pyreal_engine::gpu::android_window(),
             presenting,
             portal_thread,
             paced: None,
@@ -3120,7 +3130,47 @@ impl SceneRenderer {
         }
     }
 
+    /// Android: whether there is a window to show the frame on. Android takes the
+    /// window away while the app is out of sight (the screen off, another app) and hands back a
+    /// new one; the surface is made again on it.
+    #[cfg(target_os = "android")]
+    fn follow_android_window(&mut self) -> bool {
+        let now = pyreal_engine::gpu::android_window();
+        if now == self.android_window {
+            return now.is_some();
+        }
+        let Some(window) = now else {
+            self.android_window = None;
+            tracing::info!("Android took the window away: nothing is shown until it is back");
+            return false;
+        };
+        match self.gpu.surface_for_android_window(window) {
+            Ok(surface) => {
+                self.android_window = now;
+                self.surface = Some(Arc::new(surface));
+                self.configure();
+                tracing::info!("Android gave the window back: its surface is made again");
+                true
+            }
+            Err(e) => {
+                // Asked again the next frame, and said once.
+                if self.surface.take().is_some() {
+                    tracing::warn!("Android gave the window back, but {e}");
+                }
+                false
+            }
+        }
+    }
+
     fn present(&mut self, back: &wgpu::Texture) {
+        #[cfg(target_os = "android")]
+        {
+            // With no window the frames rest, as for a minimized one.
+            self.hidden = !self.follow_android_window();
+            if self.hidden {
+                return;
+            }
+        }
         let Some(surface) = self.surface.clone() else {
             return;
         };

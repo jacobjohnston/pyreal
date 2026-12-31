@@ -56,6 +56,25 @@ fn given_off(l: Lamp) -> LampNow {
                    vec4<f32>(outdoor_colour(l) * flame * outdoor_share(l), part));
 }
 
+//@lamps-apart
+// How far outside a room's box a lamp still lights: `lamp_light.wgsl`'s ROOM_SLACK.
+const CLUSTER_SLACK: f32 = 0.15;
+
+// Whether lamp `l` can light anything between `lo` and `hi` in the world: one of the rooms its light
+// reaches stands there. A dungeon's lamps are mostly behind walls, and each one left in a cluster is
+// held against all its rooms at every pixel.
+fn lamp_enters(l: Lamp, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    for (var j = 0u; j < min(l.rooms_count, 24u); j++) {
+        let least = lamps[l.rooms_first + j].position - CLUSTER_SLACK;
+        let most = lamps[l.rooms_first + j].colour + CLUSTER_SLACK;
+        if (all(least <= hi) && all(most >= lo)) {
+            return true;
+        }
+    }
+    return l.rooms_count == 0u;
+}
+
+//@end
 @compute @workgroup_size(64)
 fn build(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let tiles = frame.cluster.xy;
@@ -72,11 +91,22 @@ fn build(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
     let z1 = slice_start(wg.z + 1u);
     var lo = vec3<f32>(1e30);
     var hi = vec3<f32>(-1e30);
+//@lamps-apart
+    // The same corners' box in the world: the view turned back about the eye.
+    var world_lo = vec3<f32>(1e30);
+    var world_hi = vec3<f32>(-1e30);
+    let turn = transpose(mat3x3<f32>(frame.view[0].xyz, frame.view[1].xyz, frame.view[2].xyz));
+//@end
     for (var k = 0u; k < 8u; k++) {
         let p = select(p0, p1, vec2<bool>((k & 1u) != 0u, (k & 2u) != 0u));
         let q = view_point(p, select(z0, z1, (k & 4u) != 0u));
         lo = min(lo, q);
         hi = max(hi, q);
+//@lamps-apart
+        let w = turn * (q - frame.view[3].xyz);
+        world_lo = min(world_lo, w);
+        world_hi = max(world_hi, w);
+//@end
     }
     workgroupBarrier();
     for (var i = li; i < count; i += 64u) {
@@ -87,7 +117,11 @@ fn build(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
         let c = (frame.view * vec4<f32>(l.position, 1.0)).xyz;
         let d = max(max(lo - c, c - hi), vec3<f32>(0.0));
         let r = lamp_lit_reach(l);
+//@lamps-apart
+        if (dot(d, d) <= r * r && lamp_enters(l, world_lo, world_hi)) {
+//@else
         if (dot(d, d) <= r * r) {
+//@end
             atomicOr(&found[i >> 5u], 1u << (i & 31u));
         }
     }

@@ -3326,6 +3326,36 @@ fn a_recall_point_takes_the_magic_stance_first_and_with_no_caster_is_passed_over
 }
 
 #[test]
+fn a_recall_point_tries_the_next_wand_when_the_first_is_refused() {
+    const WANDS: [u32; 2] = [0x5000_5001, 0x5000_5002];
+    let mut b = Beat::new(vec![]);
+    b.fight.character.stance = crate::character::Stance::Peace;
+    b.fight.character.pack_casters = WANDS.to_vec();
+    b.fight.refuse_wield = WANDS[..1].to_vec();
+    route_on(
+        &mut b,
+        Arc::new(Route {
+            name: "Recall".into(),
+            kind: RouteKind::Once,
+            points: vec![Waypoint::Recall {
+                spell: 1635,
+                at: None,
+            }],
+        }),
+    );
+    b.run_for(10.0);
+    let wields: Vec<u32> = b
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Wield(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wields[..2], WANDS, "{:?}", b.log());
+}
+
+#[test]
 fn the_servers_lever_only_flag_decides_a_door_ahead_and_the_lever_by_it_is_the_guess() {
     let pulled_first = |flag: Option<bool>| {
         let beyond = Beat::off(20.0, 0.0);
@@ -3636,11 +3666,59 @@ fn learn_blocks(b: &Beat) {
         0x0285,
         Some(Landblock {
             dungeon: true,
+            flat: true,
             cells: vec![dungeon(30.0), dungeon(60.0)],
         }),
     );
     for block in [0xA9B4, 0xA8B2] {
         b.hunt.learn_block(block, Some(Landblock::default()));
+    }
+}
+
+/// Most of a large dungeon stands past its own landblock: a point there is the dungeon's too. A
+/// character put outdoors by a death waits rather than walking across the world to it, and one
+/// over real land is walked to.
+#[test]
+fn a_route_deep_in_a_large_dungeon_waits_for_a_character_put_outdoors() {
+    // The Singularity Bore: its landblock is 0x0291, and this point of it falls in 0x028F.
+    let deep = |x: f32| crate::Place {
+        cell: 0x028F_0011,
+        x,
+        y: 183.75,
+        z: -18.0,
+    };
+    let cell = crate::Place {
+        cell: 0x0291_0154,
+        x: 60.0,
+        y: -200.0,
+        z: -18.0,
+    };
+    for sea in [true, false] {
+        let mut b = Beat::new(vec![]);
+        let route = Route {
+            name: "Bore".into(),
+            kind: RouteKind::Circular,
+            points: vec![Waypoint::Walk(deep(62.75)), Waypoint::Walk(deep(50.0))],
+        };
+        // The client asks from its first frame, and reads a few landblocks a frame, so the route
+        // is on before any is known.
+        assert!(b.hunt.blocks_wanted().is_empty());
+        route_on(&mut b, Arc::new(route));
+        for _ in 0..200 {
+            b.run(1);
+            for block in b.hunt.blocks_wanted().into_iter().take(8) {
+                let bore = block == 0x0291;
+                let land = Landblock {
+                    dungeon: bore,
+                    flat: sea || bore,
+                    cells: if bore { vec![cell] } else { Vec::new() },
+                };
+                b.hunt.learn_block(block, Some(land));
+            }
+        }
+        assert_eq!(b.walks().is_empty(), sea, "{:?}", b.log());
+        let said = b.log().iter().any(|l| l.contains("dungeon 0x0291"));
+        assert_eq!(said, sea, "{:?}", b.log());
     }
 }
 

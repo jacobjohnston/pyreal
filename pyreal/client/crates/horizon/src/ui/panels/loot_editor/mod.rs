@@ -434,11 +434,11 @@ impl Windows {
             target: state.target.as_ref().map(|t| (t.id.0, t.name.clone())),
             now: ctx.time,
         };
+        let size = self.drawn_size();
         let panel = &mut self.loot_editor;
         panel.controls.clear();
         panel.texts.clear();
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
-        let size = self.rynthai.state.prefs.size;
         let mut pen = Pen {
             ui: Ui::with_theme(p, ctx, size, theme),
             s: panel,

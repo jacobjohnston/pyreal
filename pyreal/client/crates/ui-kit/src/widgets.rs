@@ -3272,6 +3272,22 @@ pub fn dropdown_list_greyed(
         *top = top.saturating_add_signed(step).min(last);
         ctx.input.wheel = 0.0;
     }
+    if ctx.input.pad.fingers && last > 0 {
+        // Swiped anywhere on it; a little past its right edge too, where a finger on the bar is.
+        let area = Rect::new(r.x, r.y, r.w + 40.0 * k, r.h);
+        if let Some((_, by)) = ctx.input.pad.scroll_list.filter(|(at, _)| *at == area) {
+            ctx.input.pad.scroll_list = None;
+            ctx.input.pad.swiped += by / row_h;
+            #[allow(clippy::cast_possible_truncation)] // a few rows
+            let rows = ctx.input.pad.swiped.trunc() as isize;
+            #[allow(clippy::cast_precision_loss)] // a few rows
+            {
+                ctx.input.pad.swiped -= rows as f32;
+            }
+            *top = top.saturating_add_signed(rows).min(last);
+        }
+        ctx.input.nav.list(area, true, true, &[]);
+    }
     *top = (*top).min(last);
     // Opaque, so nothing of the page under it shows through.
     let pal = *p.art.palette();
@@ -3314,13 +3330,19 @@ pub fn dropdown_list_greyed(
     }
     if names.len() > shown {
         // Where the rows shown are in the whole list: a thin bar down the right edge.
+        let thick = if ctx.input.pad.fingers { 6.0 } else { 2.0 };
         #[allow(clippy::cast_precision_loss)]
         let (h, y) = (
             (r.h - 6.0 * k) * shown as f32 / names.len() as f32,
             (r.h - 6.0 * k) * *top as f32 / names.len() as f32,
         );
         p.fill(
-            Rect::new(r.right() - 4.0 * k, r.y + 3.0 * k + y, 2.0 * k, h),
+            Rect::new(
+                r.right() - (thick + 2.0) * k,
+                r.y + 3.0 * k + y,
+                thick * k,
+                h,
+            ),
             pal.scroll_thumb,
         );
     }
@@ -4113,6 +4135,7 @@ fn text_box_shown(
     let double = pressed_in && ctx.input.double;
     edit::pointer(p, ctx.input, &style, &shown, area, pressed_in, double);
     edit::keys(ctx.input, text, max);
+    ctx.input.edit.masked = masked;
     if ctx.input.take_key(vk::ENTER) {
         submitted = true;
     }

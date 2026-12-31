@@ -32,7 +32,12 @@ mod windows;
 
 /// The same two calls off Windows, over `arboard`. No `#[allow(unsafe_code)]`: arboard's API is
 /// safe, so this module sits under the crate's `deny` like any other.
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "android")))]
+mod unix;
+/// Android: an in-process clipboard with the same two calls, so copy and paste work
+/// inside the client; the system clipboard needs a JNI call and is left for later.
+#[cfg(target_os = "android")]
+#[path = "android.rs"]
 mod unix;
 
 /// `CF_UNICODETEXT` -- `0 + 0xd` when the OS version is 2.

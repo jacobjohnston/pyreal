@@ -78,7 +78,9 @@ const THROUGH_FAR: f32 = 1.2;
 
 // Whether `l` lights `p`: inside one of its rooms' boxes, so no wall passes its light.
 fn lamp_reaches(l: Lamp, p: vec3<f32>) -> bool {
-    for (var j = 0u; j < l.rooms_count; j++) {
+    // Held to `lamps::ROOMS_PER_LAMP`, the most any lamp is given: a count read wrong would run this
+    // for seconds at a pixel, and lose the device.
+    for (var j = 0u; j < min(l.rooms_count, 24u); j++) {
         let b = lamps[l.rooms_first + j];
         if (all(p >= b.position - ROOM_SLACK) && all(p <= b.colour + ROOM_SLACK)) {
             return true;

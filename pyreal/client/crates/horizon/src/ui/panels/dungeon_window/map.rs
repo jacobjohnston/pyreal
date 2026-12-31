@@ -37,16 +37,27 @@ impl Windows {
         asks: &mut Asks,
     ) {
         let t = ui.t;
-        flat::fill(ui, area.inset(-1.0), flat::RADIUS, t.line);
-        ui.p.fill(area, 0xFF16_1410);
+        // Small, the game shows through where there are no rooms.
+        let small = self.dungeon_window.settings.small();
+        if small {
+            ui.p.fill(area, 0x6016_1410);
+        } else {
+            flat::fill(ui, area.inset(-1.0), flat::RADIUS, t.line);
+            ui.p.fill(area, 0xFF16_1410);
+        }
         ui.note("map", area);
         ui.flush_text();
         let (x, y, _) = state.local.unwrap_or((0.0, 0.0, 0.0));
         let k = ui.k;
-        let side = ui.px(flat::CHIP + 6.0);
+        // The map alone has a finger's keys: the one in its other corner brings the switches back.
+        let side = ui.px(if small { 34.0 } else { flat::CHIP + 6.0 });
+        let edge = ui.px(6.0);
+        let grow = Rect::new(area.x + edge, area.y + edge, side, side);
         let turn = dv::rotate_rect(area, side, ui.px(6.0));
         let mouse = ui.ctx.input.mouse;
-        let free = ui.ctx.over(&area) && !turn.contains(mouse.0, mouse.1);
+        let free = ui.ctx.over(&area)
+            && !turn.contains(mouse.0, mouse.1)
+            && !(small && grow.contains(mouse.0, mouse.1));
         let w = &mut self.dungeon_window;
         if free {
             w.sight.wheel(ui.ctx.input.wheel);
@@ -152,6 +163,20 @@ impl Windows {
         ) {
             self.dungeon_window.settings.shows.rotate = !shows.rotate;
         }
+        if small {
+            let tip = "The whole window, with the levels and the route.";
+            if flat::icon_key(
+                ui,
+                "show settings",
+                grow,
+                Glyph::ArrowsOut,
+                Look::Plain,
+                None,
+                tip,
+            ) {
+                self.dungeon_window.settings.toolbar = true;
+            }
+        }
     }
 
     /// What the mouse does on the map: a drag pans it, and with Edit Route on a click adds or
@@ -173,6 +198,12 @@ impl Windows {
         // A right click while dragging calls the drag off.
         if ui.ctx.input.pressed[1] && w.drag.take().is_some() {
             ui.ctx.input.pressed[1] = false;
+        }
+        // The small map has hardly a frame to take hold of: dragged anywhere, it moves.
+        if w.settings.small() {
+            w.drag = None;
+            w.carried = free && ui.ctx.input.clicked(&area);
+            return;
         }
         // The press is left to the corpse's stone where no menu takes it.
         let on_stone = w.corpse_stones.iter().any(|r| r.contains(mouse.0, mouse.1));

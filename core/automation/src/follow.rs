@@ -857,7 +857,11 @@ impl<C: From<Command>> Activity<C> for Follow {
                 Action::command(
                     ActionKind::Move,
                     Some(AutoDomain::Nav),
-                    C::from(Command::Walk { to, within: range }),
+                    C::from(Command::Walk {
+                        to,
+                        within: range,
+                        drops: true,
+                    }),
                     what,
                 )
                 .with_timeout(Duration::from_secs_f32((d + 20.0).min(120.0))),
@@ -899,6 +903,7 @@ impl<C: From<Command>> Activity<C> for Follow {
             let to = Command::Walk {
                 to: place,
                 within: range,
+                drops: true,
             };
             (Walk::Around(place), to, (d + 20.0).min(120.0))
         } else {
@@ -906,6 +911,7 @@ impl<C: From<Command>> Activity<C> for Follow {
                 object: None,
                 place,
                 range,
+                drops: true,
             };
             (Walk::Place, to, (d / 2.0 + 5.0).clamp(10.0, 60.0))
         };

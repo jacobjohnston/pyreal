@@ -916,11 +916,12 @@ impl Beat {
                 Command::Leg(leg) => Command::Walk {
                     to: leg.to,
                     within: leg.within,
+                    drops: true,
                 },
                 c => c,
             };
             match cmd {
-                Command::Walk { to, within } => {
+                Command::Walk { to, within, .. } => {
                     self.fight.world.hold(id);
                     if let Some(w) = self.walking.take() {
                         self.fight.world.answer(w.id, Err("replaced".into()));

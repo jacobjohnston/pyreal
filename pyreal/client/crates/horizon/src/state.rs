@@ -1421,6 +1421,7 @@ pub fn item_of(
         stack: deco.as_ref().map(|d| d.stack_size),
         worn: 0,
         equip_locations: view.equip_locations(id),
+        useability: view.useability(id).unwrap_or(0),
         ammo_type: view.ammo_type(id),
         attuned: view.item_attuned(id),
         wcid: view.item_wcid(id),

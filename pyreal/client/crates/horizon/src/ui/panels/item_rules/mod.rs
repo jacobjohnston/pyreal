@@ -376,7 +376,7 @@ impl Windows {
             selected: state.target.as_ref().map(|t| (t.id.0, t.name.clone())),
         };
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
-        let size = self.rynthai.state.prefs.size;
+        let size = self.drawn_size();
         let panel = &mut self.item_rules;
         panel.drawn_at = ctx.time;
         let mut pen = Pen {

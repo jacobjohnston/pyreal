@@ -1917,6 +1917,64 @@ mod drop_tests {
         assert!(ask(0.0).is_none(), "no point to spend on the fall");
     }
 
+    /// A pit in dungeon 5B48 that only a six-metre drop leads into, with no way back up on foot:
+    /// a journey that takes no drops does not go in. It still walks between floors by their ramps.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_journey_that_takes_no_drops_stays_out_of_a_pit_and_still_walks_between_floors() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        let above = at(0x5B48_0112, 130.25, -66.33, -11.995);
+        let pit = at(0x5B48_011B, 125.75, -84.0, -17.995);
+        // The Facility Hub: where its recall lands, and its lowest floor, 18 metres down by ramps.
+        let hub = at(0x8A02_0212, 58.64, -89.92, 6.005);
+        let lowest = at(0x8A02_0114, 60.6, -12.0, -11.995);
+        let ask = |from: Position, to: Position, highest_drop: f32| {
+            let mut planning = Planning::in_frame(&land, &store).expect("a planner");
+            planning.ask(Job::Journey {
+                id: 1,
+                from,
+                to: Goal::Place(to),
+                portals: Vec::new(),
+                teleports: Vec::new(),
+                hand_backs: Vec::new(),
+                reach: None,
+                highest_drop,
+                falls: Some(FallCost {
+                    jump_speed: 15.0,
+                    budget: 0.0,
+                    point_seconds: pyreal_navigation::FALL_POINT_SECONDS,
+                }),
+                pk: None,
+                copy: 0,
+                route: None,
+            });
+            match planning.answers_waited().as_slice() {
+                [Answer::Journey { journey, .. }] => journey.as_ref().map(|(j, _)| j.clone()),
+                other => panic!("{other:?}"),
+            }
+        };
+        let drops = |j: &Journey| {
+            j.legs
+                .iter()
+                .any(|l| matches!(l, pyreal_navigation::Leg::Drop { .. }))
+        };
+        let down = ask(above, pit, 10.0).expect("into the pit, by the drop");
+        assert!(drops(&down), "{down:?}");
+        let none = ask(above, pit, 0.0);
+        assert!(none.is_none(), "without a drop: {none:?}");
+        let out = ask(pit, above, 10.0);
+        assert!(out.is_none(), "and no way out: {out:?}");
+        for (from, to) in [(hub, lowest), (lowest, hub)] {
+            let floors = ask(from, to, 0.0).expect("between floors, on foot");
+            assert!(!drops(&floors), "{floors:?}");
+        }
+    }
+
     /// Behaviour: plugins.nav.a-journey-never-walks-up-cliffs-onto-closed-land
     /// From the Crystalline Crag's foot to the Crystalline Portal on its top, closed by cliffs: the
     /// planning on its own thread, with the land's areas worked out beside it, finds no walk up,
@@ -1976,6 +2034,53 @@ mod drop_tests {
                 .any(|l| matches!(l, pyreal_navigation::Leg::Portal { .. })),
             "{j:?}"
         );
+    }
+
+    /// Behaviour: plugins.nav.rooms-of-a-dungeon-walked-into-are-on-the-land-its-way-in-opens-onto
+    /// The dungeon in 0x2E6C goes on from a building's stairs under land in several areas no walk
+    /// joins. A journey between two of its rooms is a walk, whichever areas lie over them.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_journey_inside_a_dungeon_walked_into_is_a_walk_whatever_land_lies_over_it() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        land.load_block_cells(pyreal_primitives::LandblockId(0x2E6C));
+        let to = at(0x2E6C_02F1, -208.0, 136.0, -17.6);
+        for from in [
+            at(0x2E6C_016F, -205.6, 98.5, -35.6),
+            at(0x2E6C_02EF, -207.5, 151.9, -17.6),
+            at(0x2E6C_02EE, -208.5, 154.4, -18.9),
+        ] {
+            let mut planning = Planning::new(&land, &store).expect("a planner");
+            planning.ask(Job::Journey {
+                id: 1,
+                from,
+                to: Goal::Place(to),
+                portals: Vec::new(),
+                teleports: Vec::new(),
+                hand_backs: Vec::new(),
+                reach: None,
+                highest_drop: 0.0,
+                falls: None,
+                pk: None,
+                copy: 0,
+                route: None,
+            });
+            match planning.answers_waited().as_slice() {
+                [Answer::Journey {
+                    journey: Some((j, _)),
+                    ..
+                }] => assert!(
+                    matches!(j.legs.as_slice(), [pyreal_navigation::Leg::Walk { .. }]),
+                    "{from:?}: {j:?}"
+                ),
+                other => panic!("{from:?}: {other:?}"),
+            }
+        }
     }
 
     /// Behaviour: plugins.nav.a-journey-never-walks-up-cliffs-onto-closed-land

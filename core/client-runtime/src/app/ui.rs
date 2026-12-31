@@ -188,9 +188,11 @@ impl<S: Shell> App<S> {
                     spells: recalls && spells,
                     items: recalls,
                     commands: recalls,
+                    drops: true,
                     fall_share: 0.0,
                     ends_when_stuck: false,
                     cross_traps: true,
+                    remembers_creatures: true,
                 };
                 self.travel.request(if go {
                     TravelRequest::Go { id, target, allow }

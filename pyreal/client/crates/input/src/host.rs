@@ -2,6 +2,16 @@
 
 use crate::keys::{Key, MouseButton};
 
+/// What a finger did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchPhase {
+    Started,
+    Moved,
+    Ended,
+    /// The system took it away: it does nothing more.
+    Cancelled,
+}
+
 /// One window-system event, as the client reads it: the window's lifecycle, which the runtime
 /// consumes, and the devices, which this client turns into actions.
 ///
@@ -40,6 +50,14 @@ pub enum HostEvent {
     CursorLeft,
     /// One button transition, at the last position [`HostEvent::CursorMoved`] reported.
     MouseInput { button: MouseButton, pressed: bool },
+    /// One finger on a touch screen, in client pixels; `id` is its own until it is lifted. The
+    /// interface makes the pointer's events of it.
+    Touch {
+        id: u64,
+        phase: TouchPhase,
+        x: f64,
+        y: f64,
+    },
     /// `WM_MOUSEWHEEL`, in notches — one detent is 1.0.
     MouseWheel { notches: f32 },
 }

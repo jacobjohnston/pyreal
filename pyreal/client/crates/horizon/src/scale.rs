@@ -31,6 +31,17 @@ pub const STEPS: [f32; 6] = [1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 /// parts apart, and every window opens on the screen.
 pub const CANVAS: (f32, f32) = (1600.0, 960.0);
 
+/// Whether the interface is played by touch, as the tablet's is from the start: a finger needs
+/// everything larger, so a step may leave the layouts less room ([`TOUCH_ALLOWANCE`]), and a
+/// player who has not chosen is drawn at the largest.
+#[must_use]
+pub const fn touch() -> bool {
+    cfg!(feature = "tablet")
+}
+
+/// [`ALLOWANCE`] for a touch screen: 200% from 2560 by 1536.
+pub const TOUCH_ALLOWANCE: f32 = 0.8;
+
 /// How much of [`CANVAS`] a step must leave the layouts for the step to be offered.
 pub const ALLOWANCE: f32 = 0.9;
 
@@ -51,7 +62,7 @@ pub fn label(step: f32) -> String {
 pub fn smallest_window(step: f32) -> (u32, u32) {
     let side = |canvas: f32| {
         u32::try_from(pyreal_primitives::num::to_i32(
-            (canvas * step * ALLOWANCE).round(),
+            (canvas * step * if touch() { TOUCH_ALLOWANCE } else { ALLOWANCE }).round(),
         ))
         .unwrap_or(0)
     };

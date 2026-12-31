@@ -305,6 +305,11 @@ pub struct Hud {
     pub named: Vec<(Rect, pyreal_primitives::ObjectId)>,
     /// The carried item of the shortcut the pointer is on this frame, for the windows to show.
     shortcut_item: Option<Item>,
+    /// The touch screen's wheels have the shortcut bar's place, which is not drawn.
+    pub bars_away: bool,
+    /// The touch screen's own Patrol, Nav and Stop say a dungeon patrol or a route is walked: the
+    /// Navigation card leaves it out.
+    pub route_card_away: bool,
     /// The world and character the layout was loaded for.
     layout_for: Option<String>,
     /// The HUD Layout window was open last frame.
@@ -1451,7 +1456,10 @@ impl Hud {
                 self.layout.top.close(raised, p, ctx);
             }
         } else {
-            element!("hotbars", self.hotbars(p, ctx, state, windows, out));
+            // The wheels have the shortcut bar's place, never the spell bar's.
+            if !self.bars_away || self.spell_bar_up(state) {
+                element!("hotbars", self.hotbars(p, ctx, state, windows, out));
+            }
             if let Some(item) = self.shortcut_item.take() {
                 windows.hover_shortcut(item);
             }
@@ -1929,7 +1937,11 @@ impl Hud {
     /// How far the shortcut bar's rows over the first raise what stands over the bar.
     fn action_lift(&self, k: f32) -> f32 {
         #[allow(clippy::cast_precision_loss)]
-        let more = (self.action_rows_shown() - 1) as f32;
+        let more = if self.bars_away {
+            -1.0
+        } else {
+            (self.action_rows_shown() - 1) as f32
+        };
         more * ROW_STEP * k
     }
 
@@ -2778,8 +2790,13 @@ impl Hud {
             self.fit_spell_rows(rows);
         }
         let top = self.spell_top_y(k, sh);
+        let shortcuts = if self.bars_away {
+            0
+        } else {
+            self.action_rows_shown()
+        };
         #[allow(clippy::cast_precision_loss)]
-        let bars: Vec<(f32, u32, usize)> = (0..self.action_rows_shown())
+        let bars: Vec<(f32, u32, usize)> = (0..shortcuts)
             .map(|row| (sh - 86.0 * k - row as f32 * ROW_STEP * k, 1, row))
             .chain((0..rows).map(|row| (top + row as f32 * ROW_STEP * k, 2, row)))
             .collect();
@@ -4161,7 +4178,8 @@ impl Hud {
         out: &mut Outcome,
     ) {
         let k = p.scale;
-        let x = 22.0 * k;
+        // Beside the touch screen's half moon while that is out.
+        let x = if self.log.under_moon { 276.0 } else { 22.0 } * k;
         let mut y = 86.0 * k;
         // The list is the fellowship's: with none, there is no party to show.
         if state.fellowship.is_empty() {

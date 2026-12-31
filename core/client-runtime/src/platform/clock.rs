@@ -82,6 +82,16 @@ pub trait Pacer {
     }
 }
 
+/// The milliseconds a frame of a window that can't be seen is spaced to. A tablet runs on its
+/// battery, and automation keeps up at about fifteen a second.
+const fn hidden_rest_ms() -> u32 {
+    if cfg!(target_os = "android") {
+        66
+    } else {
+        HIDDEN_FRAME_MS
+    }
+}
+
 /// The milliseconds a frame is spaced to, 0 for full speed: the slower of a hidden window's rest
 /// and Limit Background FPS's rate (`background_ms`) while the window isn't the active one,
 /// that rate no slower than running automation's (`automation_ms`).
@@ -92,7 +102,7 @@ pub fn paced_frame_ms(
     background_ms: Option<u32>,
     automation_ms: Option<u32>,
 ) -> u32 {
-    let hidden = if window_hidden { HIDDEN_FRAME_MS } else { 0 };
+    let hidden = if window_hidden { hidden_rest_ms() } else { 0 };
     let background = match (is_active_app, background_ms) {
         (false, Some(ms)) => automation_ms.map_or(ms, |a| ms.min(a)),
         _ => 0,
@@ -120,7 +130,13 @@ pub fn pace_frame(
     least_ms: u32,
 ) -> u32 {
     let background_ms = slowed_in_background(arriving, window_hidden);
-    match paced_frame_ms(is_active_app, window_hidden, background_ms, automation_ms).max(least_ms) {
+    let ms = paced_frame_ms(is_active_app, window_hidden, background_ms, automation_ms);
+    let ms = if arriving {
+        ms.min(HIDDEN_FRAME_MS)
+    } else {
+        ms
+    };
+    match ms.max(least_ms) {
         0 => pacer.frame_sleep(true),
         ms if ms > HIDDEN_FRAME_MS => {
             pacer.woken_frame_sleep(ms, &mut |left| window.wait_for_wake(left).is_some())

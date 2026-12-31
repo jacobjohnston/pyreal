@@ -70,6 +70,7 @@ impl<S: Shell> App<S> {
             // motion swings the camera with no button down until the user presses and
             // releases it again. Synthesised through the same seam a real button-up uses, so
             // there is one code path and not two.
+            self.look_key = false;
             self.mouse_look_button(false);
         }
     }
@@ -662,6 +663,22 @@ impl<S: Shell> App<S> {
         if !c.camera.orbit.placed {
             return;
         }
+        // At the eyes whatever else turned the character since they were last faced (a journey's
+        // steering or the turning key it holds, a turn the game makes) turns the view with them,
+        // unless the player is looking round or their own turning key carries it: faced back to a
+        // view left behind, the character could never finish a turn, and automation never set off.
+        let heading = |c: &crate::character::Character| {
+            pyreal_animation::frame::get_heading(&c.position().frame)
+        };
+        let carries = c.camera.orbit.carried || keys.camera_turns_with_player(settings);
+        if let Some(faced) = self.eyes_faced.take().filter(|_| eyes) {
+            let now = heading(c);
+            let turned = (now - faced + 540.0).rem_euclid(360.0) - 180.0;
+            let looks = looked || self.orbit_look != (0.0, 0.0);
+            if turned.abs() > STEERED_BY && !looks && !carries {
+                c.camera.orbit.look_along(now);
+            }
+        }
         let camera = c.camera.orbit.movement_heading(false);
         // At the eyes the character turns with the view, as in the original game.
         let face = if eyes {
@@ -676,15 +693,19 @@ impl<S: Shell> App<S> {
             keys.facing(settings, camera)
         };
         c.camera.orbit_turns_with_player = keys.camera_turns_with_player(settings);
+        c.camera.orbit.steers = keys.mouse_steers();
         // A mouse button held keeps the camera where it is: it no longer goes on round with the
         // player's turn or settles behind.
         if keys.buttons.0 || keys.buttons.1 {
             c.camera.orbit.let_go_of_player();
         }
         // Moving ahead under character-based movement brings the camera round behind, from the
-        // moment the player is not holding it with a mouse button or the look stick.
+        // moment the player is not holding it with a mouse button or the look stick, when the
+        // settings have it come behind at all.
         let ahead = self.char_input.forward && !self.char_input.back;
-        if keys.camera_comes_behind_moving_ahead(settings, ahead, self.orbit_look) {
+        if c.camera.orbit.comes_behind()
+            && keys.camera_comes_behind_moving_ahead(settings, ahead, self.orbit_look)
+        {
             c.camera.orbit.settling_behind = true;
         }
         // Turned by the game itself (a move or turn toward something used, cast at or fought),
@@ -694,6 +715,9 @@ impl<S: Shell> App<S> {
         // spot, and swung round only once the character ran.
         c.camera.orbit.follow_behind =
             keys.camera_follows_game_turn(face, c.is_moving_to() || steered);
+        if eyes {
+            self.eyes_faced = Some(face.unwrap_or_else(|| heading(c)));
+        }
         let Some(face) = face else {
             return;
         };
@@ -795,6 +819,11 @@ impl<S: Shell> App<S> {
             | C::FrontView(_) => {}
             C::AlternateMode { on } => {
                 shell.control_notice(crate::shell::ControlNotice::AlternateCamera(on));
+                if on != self.look_key && (self.orbit.is_some() || !on) {
+                    self.look_key = on;
+                    let (left, right) = self.orbit_keys.buttons;
+                    self.mouse_look_button(left || right || on);
+                }
             }
             // The four rotations, and `NotHandled`.
             _ => return false,

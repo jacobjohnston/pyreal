@@ -70,6 +70,7 @@ impl DeviceMessages {
             // The held pointer's motion turns the camera and is no window message: the pointer
             // itself stays where it was.
             HostEvent::PointerMotion { .. }
+            | HostEvent::Touch { .. }
             | HostEvent::CloseRequested
             | HostEvent::Destroyed
             | HostEvent::Focused(_)

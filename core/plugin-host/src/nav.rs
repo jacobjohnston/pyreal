@@ -80,7 +80,8 @@ mod route_leg;
 mod slide;
 pub use escape::{
     by_trap, crosses_trap, in_trap, near_portal, nearest_named, on_foot, portals, runs_on_to,
-    short_of_trap, stop_short_of_trap, traps, walks_up_to_trap, PORTAL_KEEP_OUT, TRAP_SWAY,
+    short_by, short_of_trap, stop_short_of_trap, traps, walks_up_to_trap, PORTAL_KEEP_OUT,
+    TRAP_SWAY,
 };
 use route_leg::RouteLeg;
 
@@ -369,6 +370,8 @@ struct Running {
     opens: Option<OpensDoors>,
     /// A short walk to beside a trap, walked on the forward key rather than run.
     walked_up: bool,
+    /// A journey it goes on by takes no drop off a ledge.
+    no_drops: bool,
 }
 
 /// Where the town `name` stands on the game's map, metres across the world: a portal named for it
@@ -680,6 +683,7 @@ impl Nav {
             leg: None,
             opens: None,
             walked_up: false,
+            no_drops: false,
         });
         old.map(|r| settled(&r, Err("replaced".into())))
     }
@@ -707,6 +711,13 @@ impl Nav {
     pub fn steer_as_walk(&mut self, steering: Steering) {
         if let Some(r) = self.running.as_mut() {
             r.leg = Some(RouteLeg::walk(steering));
+        }
+    }
+
+    /// The straight walk just started never goes down a ledge, where it goes on by a journey.
+    pub fn keep_off_drops(&mut self) {
+        if let Some(r) = self.running.as_mut() {
+            r.no_drops = true;
         }
     }
 

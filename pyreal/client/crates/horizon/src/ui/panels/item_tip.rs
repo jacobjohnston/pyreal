@@ -281,7 +281,9 @@ pub fn spell_notes(c: &Compared) -> Vec<String> {
 impl Windows {
     /// The pointer is on `item` this frame.
     pub(super) fn hover_item(&mut self, ctx: &Ctx<'_>, item: &Item) {
-        if ctx.drag.as_ref().is_some_and(|d| d.active) {
+        // Under a finger a tap would lay an item's whole description over the screen: held, its
+        // menu has Examine.
+        if ctx.drag.as_ref().is_some_and(|d| d.active) || crate::scale::touch() {
             return;
         }
         match &mut self.item_hover {

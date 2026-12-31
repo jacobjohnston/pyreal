@@ -1227,3 +1227,9 @@ mod tests {
         assert!(chat < text, "Tab must still leave the chat bar");
     }
 }
+
+/// Android: shows (`true`) or hides the system's on-screen keyboard, set by the
+/// app's start-up; the shell calls it as a text box takes or lets go of the keyboard.
+#[cfg(target_os = "android")]
+pub static SOFT_KEYBOARD: std::sync::OnceLock<Box<dyn Fn(bool) + Send + Sync>> =
+    std::sync::OnceLock::new();

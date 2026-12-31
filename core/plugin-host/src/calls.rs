@@ -117,6 +117,8 @@ pub struct Shared {
     /// The floor under the world's ambient light, `0xRRGGBB`, and the plugin that set it last:
     /// taken away when it stops.
     pub light_floor: Option<(String, u32)>,
+    /// The client's own floor under it, `0xRRGGBB` (RynthVision's dungeon light); 0 for none.
+    pub own_light: u32,
     /// The sounds the plugins asked to play this frame, in order.
     pub sounds_out: Vec<pyreal_client_runtime::frame_hook::HookSound>,
     /// The game's sounds the plugins have played, decoded, by id.
@@ -129,6 +131,8 @@ pub struct Shared {
     pub next_image: i64,
     /// Lines to send, for this frame's interaction step.
     pub chat_out: Vec<String>,
+    /// Tells to send by object, for this frame's interaction step.
+    pub tells_out: Vec<(ObjectId, String)>,
     /// An attack to stop, for this frame's interaction step.
     pub abort_attack: bool,
     /// An attack to stop if the client is still attacking: an unloaded or suspended plugin's.
@@ -194,9 +198,10 @@ pub const TOAST_MAX_SECS: f64 = 30.0;
 /// The client's own commands that open a file the line names: never a plugin's line.
 const FILE_VERBS: [&str; 4] = ["log", "loadfile", "loadui", "saveui"];
 
-/// The bots' command words (VTank, RynthAi, Mag-Tools, UtilityBelt): never sent to the world, and
+/// The bots' command words (VTank, RynthAi, Mag-Tools, UtilityBelt, RynthSort,
+/// RynthOracle, RynthVision): never sent to the world, and
 /// kept for the client's automation (no plugin claims one).
-pub const BOT_VERBS: [&str; 4] = ["vt", "ra", "mt", "ub"];
+pub const BOT_VERBS: [&str; 7] = ["vt", "ra", "mt", "ub", "rsort", "ro", "rv"];
 
 /// What a line a plugin sends asks of the game, by the client command it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,6 +367,7 @@ fn journey_allow(opts: &Value, may_buff: bool) -> Result<(TravelAllow, bool), Ca
         spells: recalls && may_buff,
         items: recalls,
         commands: recalls,
+        drops: true,
         fall_share: match opts.get("max_fall_health_share") {
             Value::Nil => 0.0,
             v => {
@@ -376,6 +382,7 @@ fn journey_allow(opts: &Value, may_buff: bool) -> Result<(TravelAllow, bool), Ca
         },
         ends_when_stuck: false,
         cross_traps: true,
+        remembers_creatures: true,
     };
     Ok((allow, show))
 }
@@ -2141,8 +2148,8 @@ impl Call<'_, '_> {
     }
 
     /// `quests.refresh_flags`: ask the server for the character's quest flags, sending
-    /// [`crate::quest_flags::ASK`] and the line that bounds its answer from the plugin's own chat
-    /// allowance; or join the request already out, which costs nothing. Answers the promise's id,
+    /// [`crate::quest_flags::ASK`] and the line that bounds its answer (or
+    /// [`crate::quest_flags::ASK_LOG`] alone) from the plugin's own chat allowance; or join the request already out, which costs nothing. Answers the promise's id,
     /// settled with the answer.
     fn refresh_flags(&mut self) -> Result<Value, CallError> {
         const NAME: &str = "quests.refresh_flags";
@@ -2153,6 +2160,7 @@ impl Call<'_, '_> {
                 "{NAME} needs a character in the world"
             )));
         }
+        let log = frame.world.journal.quest_log();
         let now = self.now();
         let me = self.slot.manifest.id.to_string();
         if !self.shared.quest_flags.asking() {
@@ -2170,9 +2178,11 @@ impl Call<'_, '_> {
         }
         let id = self.shared.actions.allocate();
         if self.shared.quest_flags.ask(now, (me, id)) {
+            use crate::quest_flags::{ASK, ASK_LOG, BOUND};
+            let ask: &[&str] = if log { &[ASK_LOG] } else { &[ASK, BOUND] };
             self.shared
                 .chat_out
-                .extend([crate::quest_flags::ASK, crate::quest_flags::BOUND].map(str::to_owned));
+                .extend(ask.iter().map(|l| (*l).to_owned()));
         }
         Ok(Value::Int(id))
     }
@@ -2311,6 +2321,17 @@ impl Call<'_, '_> {
         false
     }
 
+    /// Room for one more line of chat now: three in any three seconds.
+    fn chat_turn(&mut self) -> Result<(), CallError> {
+        let now = self.now();
+        if self.slot.chat_pace.try_send(now) {
+            return Ok(());
+        }
+        Err(CallError::Failed(
+            "a plugin may send one chat line a second (three at once)".into(),
+        ))
+    }
+
     /// The class of an action that goes by what it is done to.
     fn act_class(&self, name: &str, a: &Value) -> [Class; 2] {
         let id = |key: &str| {
@@ -2442,6 +2463,25 @@ impl Call<'_, '_> {
                     return Err(bad("a line is eaten only while the script is told of it"));
                 };
                 *input = true;
+                Ok(Some(Value::Nil))
+            }
+            // A tell to an object by id: a townsperson hears one too.
+            "rynth.tell" => {
+                let to = ObjectId(arg_u32(args, 0, "the object's id")?);
+                let text = arg_str(args, 1, "the message")?.trim().to_owned();
+                if !pyreal_plugin_api::pace::chat_line_fits(&text) {
+                    return Err(bad("a chat line is one line of at most 400 characters"));
+                }
+                let world = self.frame(op)?.world;
+                if world.weenie(to).is_none() {
+                    return Err(bad("the client does not know that object"));
+                }
+                let conversion = &*world.chat.text_conversion;
+                if pyreal_client_runtime::frame_hook::submitted_line(conversion, &text).is_none() {
+                    return Err(bad("the line has characters the client cannot send"));
+                }
+                self.chat_turn()?;
+                self.shared.tells_out.push((to, text));
                 Ok(Some(Value::Nil))
             }
             "rynth.combat_info" => Ok(Some(self.spell_owners())),
@@ -3669,13 +3709,7 @@ impl HostCalls for Call<'_, '_> {
                         }
                     }
                 }
-                let now = self.now();
-                // Three lines in any three seconds: one a second, with a burst of three.
-                if !self.slot.chat_pace.try_send(now) {
-                    return Err(CallError::Failed(
-                        "a plugin may send one chat line a second (three at once)".into(),
-                    ));
-                }
+                self.chat_turn()?;
                 // A line right after a move's arrival may be a recall's command: said standing.
                 self.shared.nav.act_instead(self.slot.manifest.id.as_str());
                 self.shared.chat_out.push(text);

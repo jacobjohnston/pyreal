@@ -665,6 +665,8 @@ pub struct App<S: Shell> {
     pub movement: crate::character::MovementCommands,
     /// Right button held: the cursor drives the look direction.
     pub mouse_look: bool,
+    /// The alternate camera's key held: the cursor turns the orbit camera as with a button held.
+    pub look_key: bool,
     /// The orbit camera an interface asked for in place of the game's own, with its movement
     /// scheme and pointer directions; `None` is the game's camera.
     pub orbit: Option<crate::orbit::OrbitSettings>,
@@ -807,6 +809,9 @@ pub struct App<S: Shell> {
     player_took: Option<crate::frame_hook::PlayerControl>,
     /// The player turned or tilted the view since the orbit camera last faced the character.
     player_looked: bool,
+    /// The heading the orbit camera left the character on last, at their eyes: one they have since
+    /// left was not the view's doing.
+    eyes_faced: Option<f32>,
     /// Where the pointer was when mouse look began: it turns the camera for the player once it
     /// has gone a drag's distance from there.
     look_from: Option<(f64, f64)>,
@@ -890,6 +895,8 @@ pub struct App<S: Shell> {
     pub perf: crate::perf::FramePerf,
     /// How long each step of the last whole frame took.
     perf_steps: [f32; crate::frame::STEPS],
+    /// How long each part of it took ([`crate::perf_parts`]).
+    perf_parts: [f32; crate::perf_parts::PARTS],
     /// Whether the performance panel's font is on the device.
     perf_font: bool,
     /// The video memory the panel shows, and when it was asked for (monotonic seconds).

@@ -570,6 +570,12 @@ impl OrbitCamera {
         self.let_go_of_player();
     }
 
+    /// Set it looking the way a player facing `heading` does; what is shown eases round after it.
+    pub fn look_along(&mut self, heading: f32) {
+        self.yaw = wrap(yaw_of_heading(heading));
+        self.let_go_of_player();
+    }
+
     /// Turned by hand, or held by a mouse button: it no longer goes on round with the player's turn
     /// or settles behind them.
     pub fn let_go_of_player(&mut self) {
@@ -835,6 +841,14 @@ impl HeldMovement {
     }
 }
 
+/// A step back: straight, or to one side as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepBack {
+    Straight,
+    Left,
+    Right,
+}
+
 /// What the movement keys do while the orbit camera is in use, turned into the game's movement:
 /// the keys held, what has been asked of the game for them, and the run/walk latch.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -855,6 +869,8 @@ pub struct MovementKeys {
     /// Which of those were pressed while the facing was held, and so went the way the movement
     /// keys go then (backing up and stepping sideways): their letting go goes the same way.
     stick_keys_held: [bool; 4],
+    /// What a touch screen's stick has the player step ([`Self::step_back`]).
+    stepped: Option<StepBack>,
     /// A spell is being cast.
     casting: bool,
     /// The player's facing is held where it is ([`Self::locked`]).
@@ -1531,6 +1547,34 @@ impl MovementKeys {
         if pushed != self.held.stick {
             self.held.stick = pushed;
             out.extend(self.run_for_held(!settings.sidestep));
+        }
+        out
+    }
+
+    /// Have the player step back, and aside, by the game's own keys, or let go of them: a touch
+    /// screen's stick pulled back, or pushed to the side in a fight. They are asked of the game as
+    /// they are, apart from the movement keys, whose reading changes as a spell begins and ends: so
+    /// what began under one reading always ends under another. What the game is asked for.
+    #[must_use]
+    pub fn step_back(
+        &mut self,
+        step: Option<StepBack>,
+    ) -> Vec<pyreal_client_contract::actions::Action> {
+        use pyreal_client_contract::actions::{movement as a, Action};
+        let keys = |s: Option<StepBack>| match s {
+            None => [None, None],
+            Some(StepBack::Straight) => [Some(a::MOVE_BACKWARD), None],
+            Some(StepBack::Left) => [Some(a::MOVE_BACKWARD), Some(a::STRAFE_LEFT)],
+            Some(StepBack::Right) => [Some(a::MOVE_BACKWARD), Some(a::STRAFE_RIGHT)],
+        };
+        let was = keys(std::mem::replace(&mut self.stepped, step));
+        let now = keys(step);
+        let mut out = Vec::new();
+        for (was, now) in was.into_iter().zip(now) {
+            if was != now {
+                out.extend(was.map(Action::end));
+                out.extend(now.map(Action::begin));
+            }
         }
         out
     }

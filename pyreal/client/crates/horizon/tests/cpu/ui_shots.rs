@@ -933,6 +933,7 @@ fn draw_the_hud_with_vitals_and_a_fellowship_for_a_person_to_look_at() {
             stack: Some(stack),
             worn,
             equip_locations: worn,
+            useability: 0,
             ammo_type: 0x1,
             ..Item::default()
         };
@@ -11497,6 +11498,7 @@ fn promo_health(
         stack: Some(stack),
         worn,
         equip_locations: worn,
+        useability: 0,
         ammo_type: 1,
         decoration: Some(SlotDecoration {
             obj_type: 0x100,

@@ -246,6 +246,8 @@ pub struct Interaction {
     /// An interface's choice that a right-click on something in the world other than a creature
     /// selects it and asks for that interface's menu ([`Self::world_menu`]) instead of examining it.
     pub right_click_menu: bool,
+    /// So does a right-click on a creature, another player, or nothing (no object).
+    pub touch_menus: bool,
     /// What a right-click asked the interface's menu for, until the interface takes it.
     pub world_menu: Option<ObjectId>,
     /// Shortcut slots an interface holds for its own buttons, as a mask of slot numbers: a

@@ -375,7 +375,11 @@ impl<C: From<Command>> Activity<C> for HazardEscape {
             Action::command(
                 ActionKind::Move,
                 Some(AutoDomain::Nav),
-                C::from(Command::Walk { to: next, within }),
+                C::from(Command::Walk {
+                    to: next,
+                    within,
+                    drops: true,
+                }),
                 format!("walking back out of the {}", e.what),
             )
             .with_timeout(Duration::from_secs(10)),

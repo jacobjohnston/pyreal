@@ -61,6 +61,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 open = "5"
 
+# Android: the NativeActivity backend, no Java code
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { workspace = true, features = ["rwh_06", "android-native-activity"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { workspace = true, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
 
