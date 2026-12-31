@@ -1887,11 +1887,15 @@ fn the_world_s_picture_is_drawn_under_the_route_and_kept_while_the_map_is_closed
     assert!(!h.ui.windows.is_open(WindowId::Map));
     // The tile under Holtburg is drawn, and the map under the route draws from it.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let tile = {
+    let tile = |times: u8| {
         let (x, y) = map_pixel(42.12, 33.56);
-        tile_key((x / 1024.0) as u32, (y / 1024.0) as u32)
+        let side = 512.0 / f32::from(times);
+        tile_key((times.into(), (x / side) as u32, (y / side) as u32))
     };
-    let sprite = art.lookup(&tile).flatten().expect("Holtburg's tile drawn");
+    let sprite = [1, 3]
+        .into_iter()
+        .find_map(|times| art.lookup(&tile(times)).flatten())
+        .expect("Holtburg's tile drawn");
     let map = control(&h, "map");
     assert!(h
         .list

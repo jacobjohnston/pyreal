@@ -299,7 +299,7 @@ fn the_map_is_the_sea_until_its_picture_is_drawn_and_then_the_whole() {
         .iter()
         .rfind(|q| q.tex.is_none() && q.dst == area)
         .expect("the plain ground");
-    assert_eq!(sea.colour, 0xFF70_859F, "the sea's colour");
+    assert_eq!(sea.colour, 0xFF42_6185, "the sea's colour");
     assert!(art.lookup(OVERVIEW_KEY).is_none(), "no data, no picture");
 
     h.ui.windows.map_view.show(drawn());
@@ -321,8 +321,12 @@ fn tiles_are_drawn_for_a_close_view_one_a_frame_and_let_go_when_the_map_closes()
     h.frame(&state);
     assert!(art.lookup(OVERVIEW_KEY).is_some(), "the whole, at the fit");
     let kept = |art: &Art| {
-        (0..6)
-            .flat_map(|c| (0..6).map(move |r| tile_key(c, r)))
+        let all = |times: u32| {
+            let side = 12 * times;
+            (0..side).flat_map(move |c| (0..side).map(move |r| tile_key((times, c, r))))
+        };
+        all(1)
+            .chain(all(3))
             .filter(|t| art.lookup(t).is_some())
             .count()
     };
@@ -337,10 +341,23 @@ fn tiles_are_drawn_for_a_close_view_one_a_frame_and_let_go_when_the_map_closes()
         h.frame(&state);
     }
     assert_eq!(
-        drawn_from(&h, &art, &tile_key(3, 1)),
+        drawn_from(&h, &art, &tile_key((1, 7, 3))),
         1,
         "the tile under Holtburg"
     );
+
+    // Closer still the tiles are of the picture made three times as large.
+    h.ui.windows.map_view.zoom = 30.0;
+    for _ in 0..5 {
+        h.frame(&state);
+    }
+    assert_eq!(
+        drawn_from(&h, &art, &tile_key((3, 23, 10))),
+        1,
+        "the finer tile under Holtburg"
+    );
+    h.ui.windows.map_view.zoom = 12.0;
+    h.frame(&state);
 
     h.ui.windows.close(WindowId::Map);
     h.frame(&state);
@@ -357,7 +374,7 @@ fn tiles_are_drawn_for_a_close_view_one_a_frame_and_let_go_when_the_map_closes()
     assert!(!h.ui.windows.map_view.is_building(), "nothing built again");
     assert_eq!(art.lookup(OVERVIEW_KEY).flatten().map(|s| s.tex), whole);
     assert_eq!(
-        drawn_from(&h, &art, &tile_key(3, 1)),
+        drawn_from(&h, &art, &tile_key((1, 7, 3))),
         1,
         "a tile drawn again"
     );

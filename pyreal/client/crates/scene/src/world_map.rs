@@ -1,21 +1,27 @@
 //! The world map's picture, drawn from the landblocks of whichever data the client plays with.
 //!
-//! The picture draws three of its pixels to a landcell, [`SIDE`] to a side: the land in its
-//! terrain's colour shaded by its relief, the roads, the sea with a lighter band along the shore,
-//! and a grid line every five units. The colours are the original map's, by terrain name
-//! ([`PALETTE`]), so the older data draws as the later does.
+//! The picture draws three of its pixels to a landcell, [`SIDE`] to a side, or [`FINE`] times that
+//! for the closest views: the land in its terrain's colour shaded by its relief, the coasts, the
+//! roads, the buildings and the sea ([`draw`], [`lines`]). The colours go by terrain name, so the
+//! older data draws as the later does. The open sea is clear and the grid is left to whoever shows
+//! the picture ([`grid_lines`]).
 //!
-//! A [`MapGrid`] holds the landblocks' vertices as read; [`MapGrid::prepare`] leaves out the
-//! placeholder land and works out the shore and the shading once, into a [`WorldMap`], which draws
-//! any window of the picture or the whole shrunk to [`OVERVIEW`]. [`MapBuild`] does the reading,
+//! A [`MapGrid`] holds the landblocks' vertices and buildings as read; [`MapGrid::prepare`] leaves
+//! out the placeholder land and works out the shore and the shading once, into a [`WorldMap`], which
+//! draws any window of the picture or the whole [`OVERVIEW`] a side. [`MapBuild`] does the reading,
 //! the preparing and the overview off the frame, on a thread of its own.
 
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
-use pyreal_assets::world::CellLandblock;
-use pyreal_assets::Region;
+use pyreal_assets::world::{BuildInfo, CellLandblock};
+use pyreal_assets::{GfxObj, Region};
 use pyreal_dat::RetailDatStore;
+
+pub mod draw;
+pub mod lines;
+pub mod rows;
 
 /// Landcell vertices to a side of the world.
 pub const VERTS: usize = 2041;
@@ -25,9 +31,9 @@ pub const CELL_PX: usize = 3;
 /// The picture's side, in its pixels.
 pub const SIDE: usize = VERTS * CELL_PX;
 /// A tile's side, in the picture's pixels.
-pub const TILE: usize = 1024;
-/// Tiles to a side; the last row and column are short.
-pub const TILES: usize = SIDE.div_ceil(TILE);
+pub const TILE: usize = 512;
+/// How many times as large the picture is drawn for the closest views.
+pub const FINE: usize = 3;
 /// The side of the whole picture shrunk.
 pub const OVERVIEW: usize = 2048;
 /// Landblocks to a side of the world.
@@ -38,54 +44,42 @@ const CELL_M: f32 = 24.0;
 const ORIGIN: (f64, f64) = (3060.0, 3063.0);
 /// The grid's spacing, in the picture's pixels: five units.
 const GRID_EVERY: f64 = 150.0;
-const GRID_COLOUR: [u8; 3] = [72, 72, 72];
-/// How much steeper than it is the shading draws the land.
-const RELIEF: f32 = 2.0;
-/// How many landcells from the shore the sea's lighter band reaches.
-const HALO_CELLS: f32 = 3.0;
-/// A shore distance past every one the band reads: a landcell's neighbours are within a diagonal.
-const FAR_FROM_SHORE: f32 = HALO_CELLS + 3.0;
-/// The colour of a terrain the palette does not name.
-const UNNAMED: [u8; 3] = [128, 128, 128];
-
-/// The original map's colours: each terrain's by its name, then the open sea's, the shore's and
-/// the roads'.
-pub const PALETTE: &[(&str, [u8; 3])] = &[
-    ("BarrenRock", [92, 83, 51]),
-    ("Grassland", [68, 79, 39]),
-    ("Ice", [191, 193, 196]),
-    ("LushGrass", [65, 78, 36]),
-    ("MarshSparseSwamp", [69, 69, 40]),
-    ("MudRichDirt", [72, 71, 46]),
-    ("ObsidianPlain", [36, 35, 38]),
-    ("PackedDirt", [88, 78, 49]),
-    ("PatchyDirt", [69, 73, 37]),
-    ("PatchyGrassland", [67, 80, 37]),
-    ("sand-yellow", [131, 103, 60]),
-    ("sand-grey", [92, 93, 52]),
-    ("sand-rockStrewn", [119, 94, 58]),
-    ("SedimentaryRock", [95, 83, 50]),
-    ("SemiBarrenRock", [84, 88, 53]),
-    ("Snow", [185, 185, 185]),
-    ("forestfloor", [51, 63, 32]),
-    ("SeaSlime", [126, 131, 121]),
-    ("Argila", [151, 140, 106]),
-    ("Volcano1", [48, 51, 34]),
-    ("Volcano2", [72, 64, 44]),
-    ("BlueIce", [168, 181, 183]),
-    ("Moss", [89, 87, 55]),
-    ("DarkMoss", [91, 90, 58]),
-    ("olthoi", [81, 80, 46]),
-    ("DesolateLands", [112, 133, 137]),
-];
-const SEA: [u8; 3] = [112, 133, 159];
-const SHORE: [u8; 3] = [148, 167, 190];
-const ROAD: [u8; 3] = [186, 181, 167];
 
 /// The sea's colour, for a map that is not drawn yet.
 #[must_use]
-pub const fn sea_colour() -> [u8; 3] {
-    SEA
+pub fn sea_colour() -> [u8; 3] {
+    draw::open_sea()
+}
+
+/// The colour of the grid's lines, drawn over the picture and past its edges.
+#[must_use]
+pub const fn grid_colour() -> [u8; 3] {
+    draw::GRID_COLOR
+}
+
+/// How strongly the grid's lines are drawn over the picture made `times` as large, from 0 to 1.
+#[must_use]
+pub const fn grid_strength(times: usize) -> f32 {
+    if times < FINE {
+        draw::GRID_STRENGTH
+    } else {
+        draw::GRID_CLOSE
+    }
+}
+
+/// The picture's columns, or its `rows`, the grid's lines stand on from `from` to `to`, on past
+/// its edges, each a pixel wide.
+#[must_use]
+pub fn grid_lines(rows: bool, from: f32, to: f32) -> Vec<f32> {
+    let origin = if rows { ORIGIN.1 } else { ORIGIN.0 };
+    #[allow(clippy::cast_possible_truncation)] // LINT-OK: a few dozen lines about the picture.
+    let step = |at: f32| ((f64::from(at) - origin) / GRID_EVERY) as i32;
+    #[allow(clippy::cast_possible_truncation)] // LINT-OK: as above.
+    let at = |n: i32| (origin + GRID_EVERY * f64::from(n)) as f32;
+    (step(from) - 1..=step(to) + 1)
+        .map(at)
+        .filter(|at| *at >= from && *at < to)
+        .collect()
 }
 
 /// Pixels of the picture, four bytes to a pixel in blue, green, red, alpha order.
@@ -116,7 +110,24 @@ pub struct MapGrid {
     road: Vec<bool>,
     /// How many landblocks were read.
     pub blocks: usize,
+    /// Where each building stands and how it is turned, by its model.
+    standing: Vec<Standing>,
+    /// The ground each building's model covers.
+    covers: BTreeMap<u32, Covers>,
 }
+
+/// A building as the landblock stands it: its model, its place in landcells from the world's
+/// south-west corner, and which way its own east points.
+#[derive(Clone, Copy, Debug)]
+struct Standing {
+    model: u32,
+    at: [f32; 2],
+    east: [f32; 2],
+}
+
+/// The ground a model covers about its own origin, in meters: its south-west and north-east.
+#[derive(Clone, Copy, Debug)]
+struct Covers([f32; 2], [f32; 2]);
 
 impl std::fmt::Debug for MapGrid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -138,6 +149,8 @@ impl MapGrid {
             kind: vec![u8::MAX; VERTS * VERTS],
             road: vec![false; VERTS * VERTS],
             blocks: 0,
+            standing: Vec::new(),
+            covers: BTreeMap::new(),
         }
     }
 
@@ -192,14 +205,114 @@ impl MapGrid {
         Ok(Self::of_region(&region))
     }
 
-    /// Read the landblocks of column `bx`, south to north.
+    /// Read the landblocks of column `bx`, south to north, and the buildings they stand.
     fn read_column(&mut self, store: &RetailDatStore, bx: i32) {
+        use pyreal_client_runtime::world_build::{read_landblock, read_lbi};
         for by in 0..BLOCKS {
-            if let Some(land) = pyreal_client_runtime::world_build::read_landblock(store, bx, by) {
-                #[allow(clippy::cast_sign_loss)] // LINT-OK: both within 0..255.
-                self.add_landblock((bx as usize, by as usize), &land);
+            let Some(land) = read_landblock(store, bx, by) else {
+                continue;
+            };
+            #[allow(clippy::cast_sign_loss)] // LINT-OK: both within 0..255.
+            self.add_landblock((bx as usize, by as usize), &land);
+            if land.lbi_exists == 0 {
+                continue;
+            }
+            let Some(info) = read_lbi(store, bx, by) else {
+                continue;
+            };
+            self.add_buildings((bx, by), &info.buildings, |model| {
+                use pyreal_assets::Decode as _;
+                use pyreal_primitives::AssetSource as _;
+                let bytes = store.read(model).ok()?;
+                GfxObj::decode_payload_in(store.era_of(model), model, &bytes).ok()
+            });
+        }
+    }
+
+    /// Add the buildings landblock `(bx, by)` stands, each at its place and drawn at the size of
+    /// its model, which `model` reads; one whose model does not read is not drawn.
+    pub fn add_buildings(
+        &mut self,
+        (bx, by): (i32, i32),
+        buildings: &[BuildInfo],
+        model: impl Fn(pyreal_primitives::DataId) -> Option<GfxObj>,
+    ) {
+        for b in buildings {
+            let at = (b.frame.origin.x, b.frame.origin.y);
+            let covers = match self.covers.entry(b.id.0) {
+                Entry::Occupied(known) => Some(*known.get()),
+                Entry::Vacant(new) => model(b.id).and_then(|m| covers(&m)).map(|c| *new.insert(c)),
+            };
+            if covers.is_some() {
+                self.stand_building((bx, by), b.id.0, at, b.frame.rotation);
             }
         }
+    }
+
+    /// Stand `model` on the picture at `(x, y)` meters into landblock `(bx, by)`, turned by
+    /// `turned`.
+    fn stand_building(
+        &mut self,
+        (bx, by): (i32, i32),
+        model: u32,
+        (x, y): (f32, f32),
+        turned: pyreal_primitives::Quat,
+    ) {
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: within 0..255.
+        let cells = |block: i32, m: f32| block as f32 * 8.0 + m / CELL_M;
+        let q = turned;
+        // The model's own east on the map: buildings stand upright, so its length is all but 1.
+        let east = [
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+            2.0 * (q.x * q.y + q.w * q.z),
+        ];
+        self.standing.push(Standing {
+            model,
+            at: [cells(bx, x), cells(by, y)],
+            east,
+        });
+    }
+
+    /// The ground each building covers. A bridge is a row of buildings, some of them on its banks
+    /// and piers: one of a model that stands over water, beside one that does, is part of it.
+    fn footprints(&self, water: &[bool]) -> Vec<lines::Footprint> {
+        /// How near a bridge's pieces stand, in landcells.
+        const BESIDE: f32 = 1.6;
+        let mut models = Vec::new();
+        let mut all: Vec<lines::Footprint> = Vec::new();
+        for b in &self.standing {
+            let Some(&Covers(low, high)) = self.covers.get(&b.model) else {
+                continue;
+            };
+            let [ex, ey] = b.east;
+            let middle = [0, 1].map(|c| (low[c] + high[c]) / 2.0 / CELL_M);
+            let middle = [
+                b.at[0] + middle[0] * ex - middle[1] * ey,
+                b.at[1] + middle[0] * ey + middle[1] * ex,
+            ];
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // LINT-OK: held to the world.
+            let vertex = |v: f32| (v.max(0.0).round() as usize).min(LAST);
+            models.push(b.model);
+            all.push(lines::Footprint {
+                middle,
+                east: b.east,
+                half: [0, 1].map(|c| (high[c] - low[c]) / 2.0 / CELL_M),
+                over_water: self.wet(water, vertex(middle[1]) * VERTS + vertex(middle[0])),
+            });
+        }
+        let mut over: BTreeMap<u32, Vec<[f32; 2]>> = BTreeMap::new();
+        for (model, b) in models.iter().zip(&all).filter(|(_, b)| b.over_water) {
+            over.entry(*model).or_default().push(b.middle);
+        }
+        let wet: Vec<[f32; 2]> = over.values().flatten().copied().collect();
+        for (model, b) in models.iter().zip(&mut all) {
+            b.over_water |= over.contains_key(model)
+                && wet.iter().any(|at| {
+                    (at[0] - b.middle[0]).abs() <= BESIDE && (at[1] - b.middle[1]).abs() <= BESIDE
+                });
+        }
+        all
     }
 
     fn finish_read(self) -> Result<Self, String> {
@@ -348,36 +461,14 @@ impl MapGrid {
         }
         // Past the band every distance draws alike.
         for v in &mut d {
-            *v = v.min(FAR_FROM_SHORE);
+            *v = v.min(draw::FAR_FROM_SHORE);
         }
         d
     }
 
-    /// Each vertex's light, lit from the north-west: 1 on the flat, more on a slope facing the
-    /// light and less on one facing away.
+    /// Each vertex's light ([`draw::light`]).
     fn shading(&self) -> Vec<f32> {
-        let h = |x: usize, y: usize| self.heights[usize::from(self.height[y * VERTS + x])];
-        let light = {
-            let (x, y, z) = (-0.5f32, 0.5f32, std::f32::consts::FRAC_1_SQRT_2);
-            let n = (x * x + y * y + z * z).sqrt();
-            (x / n, y / n, z / n)
-        };
-        let mut out = vec![1.0; VERTS * VERTS];
-        for (y, row) in out.chunks_mut(VERTS).enumerate() {
-            for (x, lit) in row.iter_mut().enumerate() {
-                let (xl, xr) = (x.saturating_sub(1), (x + 1).min(LAST));
-                let (yd, yu) = (y.saturating_sub(1), (y + 1).min(LAST));
-                #[allow(clippy::cast_precision_loss)] // LINT-OK: one or two landcells.
-                let dzdx = (h(xr, y) - h(xl, y)) / ((xr - xl) as f32 * CELL_M);
-                #[allow(clippy::cast_precision_loss)] // LINT-OK: one or two landcells.
-                let dzdy = (h(x, yu) - h(x, yd)) / ((yu - yd) as f32 * CELL_M);
-                let (nx, ny, nz) = (-RELIEF * dzdx, -RELIEF * dzdy, 1.0f32);
-                let len = (nx * nx + ny * ny + nz * nz).sqrt();
-                let facing = (nx * light.0 + ny * light.1 + nz * light.2) / len / light.2;
-                *lit = (0.3 + 0.7 * facing).clamp(0.45, 1.45);
-            }
-        }
-        out
+        draw::light(|i| self.heights[usize::from(self.height[i])])
     }
 
     /// The placeholder land left out, and the shore and the shading worked out: everything the
@@ -387,8 +478,8 @@ impl MapGrid {
         self.drop_placeholder_land();
         let water = self.water_kinds();
         let distance = self.shore_distance(&water);
-        let shade = self.shading();
-        WorldMap::new(self, water, distance, shade)
+        let light = self.shading();
+        WorldMap::new(self, water, &distance, &light)
     }
 }
 
@@ -424,268 +515,66 @@ fn index(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
-/// The world as the picture is drawn from it: each vertex's terrain, road, distance from the shore
-/// and light, and the colours.
+/// The ground `model` covers, from its corners.
+fn covers(model: &GfxObj) -> Option<Covers> {
+    let mut corners = model.vertex_array.vertices.iter().map(|v| v.position);
+    let first = corners.next()?;
+    let from = Covers([first.x, first.y], [first.x, first.y]);
+    Some(corners.fold(from, |Covers(low, high), p| {
+        Covers(
+            [low[0].min(p.x), low[1].min(p.y)],
+            [high[0].max(p.x), high[1].max(p.y)],
+        )
+    }))
+}
+
+/// The world as the picture is drawn from it.
+#[derive(Debug)]
 pub struct WorldMap {
-    kind: Vec<u8>,
-    road: Vec<bool>,
-    distance: Vec<f32>,
-    shade: Vec<f32>,
-    /// Each terrain's colour and whether it is water, by its index.
-    land: Vec<[f32; 3]>,
-    water: Vec<bool>,
-    /// Which of the picture's columns and rows are grid lines.
-    grid_col: Vec<bool>,
-    grid_row: Vec<bool>,
-}
-
-impl std::fmt::Debug for WorldMap {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorldMap")
-            .field("terrains", &self.land.len())
-            .finish_non_exhaustive()
-    }
-}
-
-fn colour(c: [u8; 3]) -> [f32; 3] {
-    c.map(f32::from)
-}
-
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
-}
-
-/// For each of `to` pixels shrunk from `from`, the source pixels it covers and by how much.
-fn spans(from: usize, to: usize) -> Vec<Vec<(usize, f64)>> {
-    #[allow(clippy::cast_precision_loss)] // LINT-OK: sides of a few thousand pixels.
-    let scale = from as f64 / to as f64;
-    (0..to)
-        .map(|o| {
-            #[allow(clippy::cast_precision_loss)] // LINT-OK: as above.
-            let (a, b) = (o as f64 * scale, (o + 1) as f64 * scale);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            // LINT-OK: within 0..=from.
-            let (first, last) = (a.floor() as usize, (b.ceil() as usize).min(from));
-            #[allow(clippy::cast_precision_loss)] // LINT-OK: as above.
-            (first..last)
-                .map(|s| (s, (b.min((s + 1) as f64) - a.max(s as f64)) / scale))
-                .collect()
-        })
-        .collect()
-}
-
-/// Fill `out`, rows of `row_len` bytes, by `rows(first_row, band)` over bands of `band` rows,
-/// shared among the machine's threads (on the calling thread alone where it has none to share).
-fn in_bands(out: &mut [u8], row_len: usize, band: usize, rows: &(dyn Fn(usize, &mut [u8]) + Sync)) {
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let len = row_len * band;
-    let bands = out.len().div_ceil(len.max(1));
-    if threads <= 1 || bands <= 1 {
-        for (b, chunk) in out.chunks_mut(len.max(1)).enumerate() {
-            rows(b * band, chunk);
-        }
-        return;
-    }
-    let queue = Mutex::new(out.chunks_mut(len).enumerate());
-    std::thread::scope(|scope| {
-        for _ in 0..threads.min(bands) {
-            scope.spawn(|| loop {
-                let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
-                let Some((b, chunk)) = next else { break };
-                rows(b * band, chunk);
-            });
-        }
-    });
+    land: draw::Land,
 }
 
 impl WorldMap {
-    fn new(grid: MapGrid, water: Vec<bool>, distance: Vec<f32>, shade: Vec<f32>) -> Self {
-        let land = grid
-            .names
-            .iter()
-            .map(|n| {
-                let c = PALETTE.iter().find(|(name, _)| name == n);
-                colour(c.map_or(UNNAMED, |(_, c)| *c))
-            })
-            .collect();
-        let (mut grid_col, mut grid_row) = (vec![false; SIDE], vec![false; SIDE]);
-        for k in -25i32..=25 {
-            #[allow(clippy::cast_possible_truncation)] // LINT-OK: within a few thousand.
-            let col = (ORIGIN.0 + GRID_EVERY * f64::from(k)) as i64;
-            #[allow(clippy::cast_possible_truncation)] // LINT-OK: as above.
-            let row = (ORIGIN.1 - GRID_EVERY * f64::from(k)) as i64;
-            if let Some(c) = usize::try_from(col).ok().filter(|c| *c < SIDE) {
-                grid_col[c] = true;
-            }
-            if let Some(r) = usize::try_from(row).ok().filter(|r| *r < SIDE) {
-                grid_row[r] = true;
-            }
-        }
+    fn new(grid: MapGrid, water: Vec<bool>, distance: &[f32], light: &[f32]) -> Self {
+        let lines = lines::Lines::new(&grid.road, &grid.footprints(&water));
         Self {
-            kind: grid.kind,
-            road: grid.road,
-            distance,
-            shade,
-            land,
-            water,
-            grid_col,
-            grid_row,
+            land: draw::Land::new(&grid.names, water, grid.kind, distance, light, lines),
         }
     }
 
-    fn is_water(&self, i: usize) -> bool {
-        self.water
-            .get(usize::from(self.kind[i]))
-            .copied()
-            .unwrap_or(true)
+    /// The whole picture `side` pixels a side, to draw from.
+    #[must_use]
+    pub const fn sheet(&self, side: usize) -> draw::Sheet<'_> {
+        draw::Sheet {
+            land: &self.land,
+            side,
+            grid: false,
+        }
     }
 
-    /// Picture row `j`, columns from `i0`, into `out` at four bytes a pixel.
-    fn draw_row(&self, j: usize, i0: usize, out: &mut [u8]) {
-        let grid = [GRID_COLOUR[2], GRID_COLOUR[1], GRID_COLOUR[0], 255];
-        if self.grid_row[j] {
-            for px in out.as_chunks_mut::<4>().0 {
-                *px = grid;
-            }
-            return;
-        }
-        #[allow(clippy::cast_precision_loss)] // LINT-OK: a pixel within the picture.
-        let v = (LAST as f32 - (j as f32 - 1.0) / CELL_PX as f32).clamp(0.0, LAST as f32);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        // LINT-OK: clamped to the grid above.
-        let y0 = (v.floor() as usize).min(LAST - 1);
-        #[allow(clippy::cast_precision_loss)] // LINT-OK: as above.
-        let fy = v - y0 as f32;
-        let (sea, halo, road_colour) = (colour(SEA), colour(SHORE), colour(ROAD));
-        for (n, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let i = i0 + n;
-            if self.grid_col[i] {
-                *px = grid;
-                continue;
-            }
-            #[allow(clippy::cast_precision_loss)] // LINT-OK: as above.
-            let u = ((i as f32 - 1.0) / CELL_PX as f32).clamp(0.0, LAST as f32);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            // LINT-OK: as above.
-            let x0 = (u.floor() as usize).min(LAST - 1);
-            #[allow(clippy::cast_precision_loss)] // LINT-OK: as above.
-            let fx = u - x0 as f32;
-            let corners = [
-                (y0 * VERTS + x0, (1.0 - fx) * (1.0 - fy)),
-                (y0 * VERTS + x0 + 1, fx * (1.0 - fy)),
-                ((y0 + 1) * VERTS + x0, (1.0 - fx) * fy),
-                ((y0 + 1) * VERTS + x0 + 1, fx * fy),
-            ];
-            let mut land = [0.0f32; 3];
-            let mut land_weight = 0.0;
-            let (mut wet, mut road, mut shore) = (0.0, 0.0, 0.0);
-            for &(k, w) in &corners {
-                shore += w * self.distance[k];
-                if self.is_water(k) {
-                    wet += w;
-                } else {
-                    let base = self.land[usize::from(self.kind[k])];
-                    for c in 0..3 {
-                        land[c] += w * base[c] * self.shade[k];
-                    }
-                    land_weight += w;
-                    if self.road[k] {
-                        road += w;
-                    }
-                }
-            }
-            if land_weight > 0.0 {
-                for c in &mut land {
-                    *c /= land_weight;
-                }
-            }
-            let sea = mix(halo, sea, (shore - HALO_CELLS).clamp(0.0, 1.0));
-            let mut rgb = mix(land, sea, smoothstep(0.35, 0.65, wet));
-            rgb = mix(rgb, road_colour, smoothstep(0.4, 0.6, road));
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            // LINT-OK: a colour channel, clamped to its range.
-            let byte = |c: f32| c.round().clamp(0.0, 255.0) as u8;
-            *px = [byte(rgb[2]), byte(rgb[1]), byte(rgb[0]), 255];
-        }
+    /// The `w`×`h` window at pixel `(x0, y0)` of the picture made `times` as large.
+    #[must_use]
+    pub fn window_at(&self, times: usize, at: (usize, usize), size: (usize, usize)) -> Pixels {
+        rows::window(&self.sheet(SIDE * times), at, size)
     }
 
     /// The `w`×`h` window of the picture at pixel `(x0, y0)`.
     #[must_use]
-    pub fn window(&self, (x0, y0): (usize, usize), (w, h): (usize, usize)) -> Pixels {
-        let (w, h) = (w.min(SIDE - x0.min(SIDE)), h.min(SIDE - y0.min(SIDE)));
-        let mut bgra = vec![0u8; w * h * 4];
-        in_bands(&mut bgra, w * 4, 64, &|row, band| {
-            for (r, out) in band.chunks_mut(w * 4).enumerate() {
-                self.draw_row(y0 + row + r, x0, out);
-            }
-        });
-        Pixels {
-            width: u32::try_from(w).unwrap_or(0),
-            height: u32::try_from(h).unwrap_or(0),
-            bgra,
-        }
+    pub fn window(&self, at: (usize, usize), size: (usize, usize)) -> Pixels {
+        self.window_at(1, at, size)
     }
 
-    /// Tile `(col, row)`: the picture's [`TILE`]-pixel square there, short at the east and south.
+    /// Tile `(col, row)` of the picture made `times` as large: its [`TILE`]-pixel square there,
+    /// short at the east and south.
     #[must_use]
-    pub fn tile(&self, (col, row): (usize, usize)) -> Pixels {
-        self.window((col * TILE, row * TILE), (TILE, TILE))
+    pub fn tile(&self, times: usize, (col, row): (usize, usize)) -> Pixels {
+        self.window_at(times, (col * TILE, row * TILE), (TILE, TILE))
     }
 
-    /// Rows `rows` of the whole picture shrunk to [`OVERVIEW`], each drawn from the picture's own
-    /// rows it covers, into `out`.
-    fn overview_rows(&self, spans: &[Vec<(usize, f64)>], first: usize, out: &mut [u8]) {
-        let mut src = vec![0u8; SIDE * 4];
-        let mut acc = vec![0.0f64; OVERVIEW * 3];
-        for (o, row) in out.chunks_mut(OVERVIEW * 4).enumerate() {
-            acc.fill(0.0);
-            for &(s, cover) in &spans[first + o] {
-                self.draw_row(s, 0, &mut src);
-                for (x, span) in spans.iter().enumerate() {
-                    for c in 0..3 {
-                        let mut sum = 0.0f64;
-                        for &(si, part) in span {
-                            sum += f64::from(src[si * 4 + 2 - c]) * part;
-                        }
-                        #[allow(clippy::cast_possible_truncation)]
-                        // LINT-OK: kept to a single's precision, as the two-pass shrink keeps it.
-                        let single = sum as f32;
-                        acc[x * 3 + c] += f64::from(single) * cover;
-                    }
-                }
-            }
-            for (px, a) in row
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(acc.as_chunks::<3>().0)
-            {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                // LINT-OK: a colour channel, clamped to its range.
-                let byte = |c: f64| c.round().clamp(0.0, 255.0) as u8;
-                *px = [byte(a[2]), byte(a[1]), byte(a[0]), 255];
-            }
-        }
-    }
-
-    /// The whole picture shrunk to [`OVERVIEW`] a side.
+    /// The whole picture drawn [`OVERVIEW`] a side.
     #[must_use]
     pub fn overview(&self) -> Pixels {
-        let spans = spans(SIDE, OVERVIEW);
-        let mut bgra = vec![0u8; OVERVIEW * OVERVIEW * 4];
-        in_bands(&mut bgra, OVERVIEW * 4, 16, &|row, band| {
-            self.overview_rows(&spans, row, band);
-        });
-        overview_pixels(bgra)
+        rows::window(&self.sheet(OVERVIEW), (0, 0), (OVERVIEW, OVERVIEW))
     }
 }
 
@@ -719,7 +608,7 @@ enum Stage {
     Shore(MapGrid),
     Shading(MapGrid, Vec<f32>),
     /// The overview drawn up to a row.
-    Overview(Arc<WorldMap>, Vec<Vec<(usize, f64)>>, Vec<u8>, usize),
+    Overview(Arc<WorldMap>, Vec<u8>, usize),
     Done,
 }
 
@@ -750,26 +639,28 @@ impl Steps {
                 Stage::Shading(grid, distance)
             }
             Stage::Shading(grid, distance) => {
-                let shade = grid.shading();
+                let light = grid.shading();
                 let water = grid.water_kinds();
-                let map = Arc::new(WorldMap::new(grid, water, distance, shade));
+                let map = Arc::new(WorldMap::new(grid, water, &distance, &light));
                 if !self.overview {
                     return Some(Ok(Built {
                         map,
                         overview: None,
                     }));
                 }
-                let spans = spans(SIDE, OVERVIEW);
-                Stage::Overview(map, spans, vec![0; OVERVIEW * OVERVIEW * 4], 0)
+                Stage::Overview(map, vec![0; OVERVIEW * OVERVIEW * 4], 0)
             }
-            Stage::Overview(map, spans, mut bgra, row) if row < OVERVIEW => {
+            Stage::Overview(map, mut bgra, row) if row < OVERVIEW => {
                 let band = 16;
                 let at = row * OVERVIEW * 4;
                 let end = ((row + band) * OVERVIEW * 4).min(bgra.len());
-                map.overview_rows(&spans, row, &mut bgra[at..end]);
-                Stage::Overview(map, spans, bgra, row + band)
+                let sheet = map.sheet(OVERVIEW);
+                for (r, out) in bgra[at..end].chunks_mut(OVERVIEW * 4).enumerate() {
+                    rows::Rows::draw_row(&sheet, row + r, 0, out);
+                }
+                Stage::Overview(map, bgra, row + band)
             }
-            Stage::Overview(map, _, bgra, _) => {
+            Stage::Overview(map, bgra, _) => {
                 return Some(Ok(Built {
                     map,
                     overview: Some(overview_pixels(bgra)),

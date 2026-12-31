@@ -4,8 +4,9 @@
 //! landblocks of the data the client plays with ([`pyreal_scene::world_map`]): the world is read
 //! and the picture of the whole at a third of that size ([`OVERVIEW`]) drawn in the background as
 //! the player enters the world ([`MapView::preload`]), and kept until the data changes. Tiles of it
-//! at its own size ([`TILE`]) are drawn as a view first needs them, one a frame, and let go when no
-//! view has needed them for a while or the map closes.
+//! at its own size, or three times that in the closest views ([`TILE`], [`FINE`]), are drawn as a
+//! view first needs them, one a frame, and let go when no view has needed them for a while or the
+//! map closes.
 //!
 //! The picture names nothing: the places are drawn over it, the world's own when its server
 //! publishes them ([`GameState::map_places`], a place store, [`drawn_places`]) and otherwise those
@@ -41,14 +42,14 @@ pub const MAP_SIZE: f32 = pyreal_scene::world_map::SIDE as f32;
 const OVERVIEW: f32 = pyreal_scene::world_map::OVERVIEW as f32;
 /// What the picture of the whole is kept under.
 pub const OVERVIEW_KEY: &str = "map.overview";
-/// A tile's side, in the picture's own pixels.
-#[allow(clippy::cast_precision_loss)] // LINT-OK: 1024.
+/// A tile's side, in its own pixels.
+#[allow(clippy::cast_precision_loss)] // LINT-OK: 512.
 const TILE: f32 = pyreal_scene::world_map::TILE as f32;
-/// How many tiles make a side.
-#[allow(clippy::cast_possible_truncation)] // LINT-OK: 6.
-const TILES: u32 = pyreal_scene::world_map::TILES as u32;
-/// How far past its own size the picture of the whole is drawn before the tiles take over.
-const OVERVIEW_STRETCH: f32 = 1.3;
+/// How many times as large the picture's tiles are in the closest views.
+#[allow(clippy::cast_possible_truncation)] // LINT-OK: 3.
+const FINE: u32 = pyreal_scene::world_map::FINE as u32;
+/// How far past its own size a picture is drawn before a larger one takes over.
+const STRETCH: f32 = 1.3;
 /// How long a tile no view needs is kept, in seconds.
 const TILE_KEPT: f64 = 30.0;
 
@@ -709,6 +710,9 @@ fn coords_text(ns: f32, ew: f32) -> String {
     )
 }
 
+/// A tile: how many times as large the picture is made, and its column and row there.
+type Tile = (u32, u32, u32);
+
 /// Where the map's picture comes from.
 #[derive(Debug, Default)]
 enum Picture {
@@ -828,7 +832,7 @@ pub struct MapView {
     /// The journal page under the pointer this frame: its place and name.
     page_pointed: Option<((f64, f64), String)>,
     /// The tiles drawn, and when a view last needed each.
-    tiles: HashMap<(u32, u32), f64>,
+    tiles: HashMap<Tile, f64>,
     /// The places, once read, and what from: the era, and the world's own document by address.
     places: Option<(PlacesFrom, Arc<Vec<Place>>)>,
     /// The world the picture is drawn from.
@@ -931,22 +935,32 @@ impl MapView {
         self.settle(area);
     }
 
-    /// The tiles under the view, each with the part of the picture it draws.
+    /// The tiles under the view of the picture made `times` as large, each with the part of the
+    /// picture it draws.
     #[cfg(test)]
-    fn tiles_shown(&self) -> Vec<((u32, u32), Rect)> {
-        Self::tiles_under(self.shown())
+    fn tiles_shown(&self, times: u32) -> Vec<(Tile, Rect)> {
+        Self::tiles_under(self.shown(), times)
     }
 
-    /// The tiles under the part `shown` of the picture, each with the part of it it draws.
-    fn tiles_under(shown: Rect) -> Vec<((u32, u32), Rect)> {
+    /// The tiles under the part `shown` of the picture made `times` as large, each with the part of
+    /// the picture it draws.
+    fn tiles_under(shown: Rect, times: u32) -> Vec<(Tile, Rect)> {
+        let side = tile_side(times);
+        let last = MAP_SIZE - 0.5;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // LINT-OK: held to the picture.
+        let under = |from: f32, to: f32| {
+            let at = |v: f32| (v.clamp(0.0, last) / side) as u32;
+            at(from)..=at(to)
+        };
         let mut tiles = Vec::new();
-        for row in 0..TILES {
-            for col in 0..TILES {
-                #[allow(clippy::cast_precision_loss)]
-                let (x, y) = (col as f32 * TILE, row as f32 * TILE);
-                let tile = Rect::new(x, y, TILE.min(MAP_SIZE - x), TILE.min(MAP_SIZE - y));
+        for row in under(shown.y, shown.bottom()) {
+            for col in under(shown.x, shown.right()) {
+                #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen.
+                let (x, y) = (col as f32 * side, row as f32 * side);
+                let tile = Rect::new(x, y, side.min(MAP_SIZE - x), side.min(MAP_SIZE - y));
                 if let Some(part) = tile.intersect(&shown) {
-                    tiles.push(((col, row), part));
+                    tiles.push(((times, col, row), part));
                 }
             }
         }
@@ -955,10 +969,10 @@ impl MapView {
 
     /// Let go of the tiles no view has needed since `before`.
     fn let_tiles_go(&mut self, art: &Art, before: f64) {
-        self.tiles.retain(|&(col, row), used| {
+        self.tiles.retain(|&tile, used| {
             let keep = *used >= before;
             if !keep {
-                art.let_go(&tile_key(col, row));
+                art.let_go(&tile_key(tile));
             }
             keep
         });
@@ -1046,7 +1060,9 @@ impl MapView {
     /// whole, or its tiles where it is drawn larger than that has pixels for, over the sea. The
     /// Map draws its view through it, and the Navigation window its map.
     pub fn draw_part(&mut self, p: &mut Painter<'_>, time: f64, area: Rect, shown: Rect) {
-        let close = area.w / shown.w.max(1e-3) * MAP_SIZE > OVERVIEW * OVERVIEW_STRETCH;
+        // Screen pixels to a pixel of the picture.
+        let magnified = area.w / shown.w.max(1e-3);
+        let close = magnified * MAP_SIZE > OVERVIEW * STRETCH;
         self.keep_picture(p.art);
         let overview = p.art.lookup(OVERVIEW_KEY).flatten();
         // The sea under it all, past the picture's edges where the view shows more than it.
@@ -1071,6 +1087,9 @@ impl MapView {
         };
         if !close {
             draw_overview(p);
+            if overview.is_some() {
+                picture_grid(p, area, shown, None);
+            }
             self.let_tiles_go(p.art, time - TILE_KEPT);
             return;
         }
@@ -1081,18 +1100,22 @@ impl MapView {
         let mut drawn = false;
         let mut parts = Vec::new();
         let mut waiting = false;
-        for ((col, row), part) in Self::tiles_under(shown) {
-            let key = tile_key(col, row);
+        let times = if magnified > STRETCH { FINE } else { 1 };
+        for (at, part) in Self::tiles_under(shown, times) {
+            let key = tile_key(at);
             let tile = p.art.lookup(&key).unwrap_or_else(|| {
                 let map = map.as_ref().filter(|_| !drawn)?;
                 drawn = true;
-                p.art
-                    .cached(&key, || Some(image(map.tile((col as usize, row as usize)))))
+                let (_, col, row) = at;
+                p.art.cached(&key, || {
+                    let at = (col as usize, row as usize);
+                    Some(image(map.tile(times as usize, at)))
+                })
             });
             match tile {
                 Some(tile) => {
-                    self.tiles.insert((col, row), time);
-                    parts.push((tile, (col, row), part));
+                    self.tiles.insert(at, time);
+                    parts.push((tile, at, part));
                 }
                 None => waiting = true,
             }
@@ -1100,18 +1123,75 @@ impl MapView {
         if waiting {
             draw_overview(p);
         }
-        for (tile, (col, row), part) in parts {
-            #[allow(clippy::cast_precision_loss)]
+        let side = tile_side(times);
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: 1 or 3.
+        let fine = times as f32;
+        for (tile, (_, col, row), part) in parts {
+            #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen.
             let src = Rect::new(
-                part.x - col as f32 * TILE,
-                part.y - row as f32 * TILE,
-                part.w,
-                part.h,
+                (part.x - col as f32 * side) * fine,
+                (part.y - row as f32 * side) * fine,
+                part.w * fine,
+                part.h * fine,
             );
             p.sprite(&Sprite { src, ..tile }, on_screen(part), WHITE);
         }
+        if overview.is_some() {
+            picture_grid(p, area, shown, Some(times));
+        }
         self.let_tiles_go(p.art, time - TILE_KEPT);
     }
+}
+
+/// The grid of five units over the picture and the ocean past its edges alike, where the part
+/// `shown` of the picture is drawn over `area` from tiles made `times` as large, or from the
+/// picture of the whole. A line is a pixel of what it is drawn over.
+fn picture_grid(p: &mut Painter<'_>, area: Rect, shown: Rect, times: Option<u32>) {
+    use pyreal_scene::world_map::{grid_colour, grid_lines, grid_strength};
+    let k = area.w / shown.w;
+    #[allow(clippy::cast_precision_loss)] // LINT-OK: 1 or 3.
+    let thick = k * times.map_or(MAP_SIZE / OVERVIEW, |t| 1.0 / t as f32);
+    let strength = grid_strength(times.unwrap_or(1) as usize);
+    let [r, g, b] = grid_colour();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: 0 to 255.
+    let colour = |alpha: u8| {
+        let alpha = (f32::from(alpha) * strength).round() as u8;
+        u32::from_be_bytes([alpha, r, g, b])
+    };
+    p.list.push_clip(area);
+    for x in grid_lines(false, shown.x, shown.right()) {
+        for (at, n, alpha) in line_pixels(area.x + (x - shown.x) * k - thick / 2.0, thick) {
+            p.fill(Rect::new(at, area.y, n, area.h), colour(alpha));
+        }
+    }
+    for y in grid_lines(true, shown.y, shown.bottom()) {
+        for (at, n, alpha) in line_pixels(area.y + (y - shown.y) * k - thick / 2.0, thick) {
+            p.fill(Rect::new(area.x, at, area.w, n), colour(alpha));
+        }
+    }
+    p.list.pop_clip();
+}
+
+/// The whole pixels a line from `at`, `thick` across, stands on, as `(first, count, alpha)`: each
+/// as strong as the line covers it, so it is as soft as the picture's own over the land.
+fn line_pixels(at: f32, thick: f32) -> impl Iterator<Item = (f32, f32, u8)> {
+    let (from, to) = (at, at + thick);
+    let (first, last) = (from.floor(), (to - 1e-3).floor());
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: 0 to 255.
+    let alpha = move |x: f32| {
+        let cover = (to.min(x + 1.0) - from.max(x)).clamp(0.0, 1.0);
+        (cover * 255.0).round() as u8
+    };
+    let ends = if last > first {
+        [
+            (first, 1.0, alpha(first)),
+            (first + 1.0, last - first - 1.0, 255),
+            (last, 1.0, alpha(last)),
+        ]
+    } else {
+        [(first, 1.0, alpha(first)), (0.0, 0.0, 0), (0.0, 0.0, 0)]
+    };
+    ends.into_iter().filter(|(_, n, a)| *n > 0.0 && *a > 0)
 }
 
 /// `pixels` as the art keeps a picture.
@@ -1475,10 +1555,16 @@ pub(super) fn link_text(
     (r, over && ctx.input.clicked(&r))
 }
 
-/// What tile `(col, row)` is kept under.
+/// What tile `(col, row)` of the picture made `times` as large is kept under.
 #[must_use]
-pub fn tile_key(col: u32, row: u32) -> String {
-    format!("map.tile-{col}-{row}")
+pub fn tile_key((times, col, row): Tile) -> String {
+    format!("map.tile-{times}-{col}-{row}")
+}
+
+/// A tile's side in the picture's own pixels, of the picture made `times` as large.
+#[allow(clippy::cast_precision_loss)] // LINT-OK: 1 or 3.
+fn tile_side(times: u32) -> f32 {
+    TILE / times as f32
 }
 
 /// What stands before the game's date under the map, as the game's own map window words it.
@@ -3479,14 +3565,16 @@ mod tests {
     #[test]
     fn the_tiles_under_a_view_cover_it() {
         let mut view = MapView::default();
-        assert_eq!(view.tiles_shown().len(), 36);
-        view.zoom = 8.0;
-        view.centre = (1024.0, 1024.0);
-        let parts = view.tiles_shown();
-        assert_eq!(parts.len(), 4, "the view stands on a corner of four tiles");
-        let area: f32 = parts.iter().map(|(_, r)| r.w * r.h).sum();
-        let shown = view.shown();
-        assert!((area - shown.w * shown.h).abs() < 1.0);
+        assert_eq!(view.tiles_shown(1).len(), 144);
+        for (times, zoom) in [(1, 14.0), (FINE, 42.0)] {
+            view.zoom = zoom;
+            view.centre = (1024.0, 1024.0);
+            let parts = view.tiles_shown(times);
+            assert_eq!(parts.len(), 4, "the view stands on a corner of four tiles");
+            let area: f32 = parts.iter().map(|(_, r)| r.w * r.h).sum();
+            let shown = view.shown();
+            assert!((area - shown.w * shown.h).abs() < 1.0);
+        }
     }
 
     /// The places built in for each era read and each stands on the landscape: the end of
