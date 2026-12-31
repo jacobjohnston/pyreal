@@ -250,6 +250,18 @@ fn the_augmentations_window_is_found_by_its_players_words() {
 }
 
 #[test]
+fn the_performance_panel_is_found_by_its_detail_s_old_and_new_captions() {
+    let c = build(&FILES, OVERLAY);
+    for q in ["detailed performance panel", "show detailed info", "fps"] {
+        let found = search(&c, q);
+        assert!(
+            found.iter().any(|(f, _)| f.name == "Performance Panel"),
+            "{q}"
+        );
+    }
+}
+
+#[test]
 fn the_overlay_hides_changes_and_adds_entries() {
     let file = r#"{"area":"RynthAi","features":[
         {"id":"ai.a","name":"A","plugin":"RynthAi","group":"Help","summary":"s","where":["x"],"keywords":["k"]},
@@ -327,5 +339,24 @@ fn the_dashboard_keys_the_font_lacks_are_named() {
                 e.id
             );
         }
+    }
+}
+
+#[test]
+fn the_author_s_british_words_show_and_are_found_the_american_way() {
+    for e in CATALOG.iter() {
+        for text in [&e.name, &e.summary].into_iter().chain(&e.where_) {
+            assert_eq!(*text, american(text), "{}", e.id);
+        }
+    }
+    for (british, american) in [
+        ("colour line", "color line"),
+        ("favourite spells", "favorite spells"),
+        ("debuff grey", "debuff gray"),
+        ("colou", "colo"),
+    ] {
+        let found = search(&CATALOG, british);
+        assert!(!found.is_empty(), "{british}");
+        assert_eq!(found, search(&CATALOG, american), "{british}");
     }
 }

@@ -14,6 +14,8 @@ use pyreal_engine::renderer::{Exposure, Surfaces, RELIEF_HIGH, TRIPLANAR_FROM, T
 use pyreal_engine::scene::{Instance, PipelineKind};
 use pyreal_engine::world::{ground_height, load_area, load_far, Area, AssetLoader};
 use pyreal_engine::{Camera, Engine, SkyLight};
+#[cfg(feature = "natural-edges")]
+use pyreal_primitives::DataId;
 use pyreal_terrain::consts::ROAD_TERRAIN_TYPE;
 use pyreal_terrain::land::merge::get_terrain_tex;
 
@@ -820,4 +822,159 @@ fn the_distant_ground_keeps_its_texture_and_the_near_ground_is_unchanged() {
         "the near ground moved by {:.2} on average",
         near / n
     );
+}
+
+/// Two stone walls round an outside corner at the origin, seen from straight before it: the frame
+/// and its depths, its corners `corners` millimetres round. `shades`: each wall's own; `laid`:
+/// whether each corner knows the other wall's picture.
+#[cfg(feature = "natural-edges")]
+fn corner_frame(corners: u16, sun: Vec3, shades: [f32; 2], laid: bool) -> (Vec<u8>, Vec<f32>) {
+    use pyreal_engine::asset::corners;
+    let mut e = engine();
+    e.renderer.exposure = Exposure::Manual(0.3);
+    e.renderer.bounce = false;
+    e.renderer.ambient_occlusion = false;
+    let white = e
+        .materials
+        .add_texture(&e.gpu, &TexturePixels::solid([255; 4]))
+        .expect("a slot");
+    let materials = shades.map(|s| {
+        e.materials
+            .add_material(MaterialRecord {
+                base_color: [s, s, s, 1.0],
+                textures: [white, NO_TEXTURE, white, NO_TEXTURE, NO_TEXTURE, NO_TEXTURE],
+                flags: flags::HAS_BASE | flags::HAS_HEIGHT | flags::PACKED_SURFACE,
+                roughness: 0.8,
+                alpha_cutoff: 0.5,
+                ..Default::default()
+            })
+            .expect("a record")
+    });
+    let mut mesh = MeshData::default();
+    let up = Vec3::Z * 4.0;
+    for (k, (a, b)) in [(Vec3::X * -2.0, Vec3::ZERO), (Vec3::ZERO, Vec3::Y * 2.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let first = u32::try_from(mesh.vertices.len()).expect("few");
+        let normal = (b - a).cross(up).normalize().to_array();
+        for (p, uv) in [
+            (a, [0.0, 2.0]),
+            (b, [1.0, 2.0]),
+            (b + up, [1.0, 0.0]),
+            (a + up, [0.0, 0.0]),
+        ] {
+            mesh.vertices.push(Vertex {
+                position: p.to_array(),
+                normal,
+                uv,
+                extra: [0, 0],
+            });
+        }
+        mesh.indices
+            .extend([0, 1, 2, 0, 2, 3].map(|i: u32| first + i));
+        mesh.submeshes.push(SubMesh {
+            surface_index: u16::try_from(k).expect("few"),
+            surface: Some(DataId(u32::try_from(k).expect("few"))),
+            sides: Sides::One,
+            first_index: u32::try_from(6 * k).expect("few"),
+            index_count: 6,
+        });
+    }
+    let edges = corners::edges(&mesh, &|_| true, &[]);
+    assert_eq!(edges.len(), 2);
+    let pictures = corners::round(&mut mesh, &|_| true, &edges);
+    if laid {
+        corners::lay(&mut mesh, &pictures, |s| {
+            materials.get(s.0 as usize).copied()
+        });
+    }
+    mesh.fit_bounds();
+    let id = e
+        .scene
+        .add_mesh(&e.gpu, &mesh, |k| {
+            Some((materials[k], PipelineKind::Opaque))
+        })
+        .expect("the walls");
+    e.scene
+        .add_instance(Instance::at(id, Affine3A::IDENTITY, 1, 0))
+        .expect("their instance");
+    let camera = Camera {
+        position: Vec3::new(1.2, -1.2, 1.5),
+        yaw: std::f32::consts::FRAC_PI_4,
+        far: 50.0,
+        ..Camera::default()
+    };
+    let light = SkyLight {
+        sun_dir: sun.normalize(),
+        ..SkyLight::default()
+    };
+    e.renderer.surfaces = Surfaces {
+        corners,
+        ..Surfaces::ALL
+    };
+    let mut frame = Vec::new();
+    for _ in 0..2 {
+        frame = e
+            .render_to_rgba(&camera, &light, (513, 385))
+            .expect("a frame");
+    }
+    let depths = words(&e, e.renderer.depth_texture())
+        .into_iter()
+        .map(f32::from_bits)
+        .collect();
+    (frame, depths)
+}
+
+/// A rounded corner's arc is as far off as it looks, and nothing comes nearer.
+#[cfg(feature = "natural-edges")]
+#[test]
+fn a_rounded_corner_writes_its_arcs_own_depth() {
+    let sun = Vec3::new(1.0, -1.0, 1.0);
+    let ((_, square), (_, round)) = (
+        corner_frame(0, sun, [0.5; 2], true),
+        corner_frame(100, sun, [0.5; 2], true),
+    );
+    let middle = 192 * 513 + 256;
+    let gone = square[middle] / round[middle] - 1.0;
+    // The corner's cut, 100 mm by the root of two less one, over the 1.7 m to it.
+    let want = 0.1 * (2f32.sqrt() - 1.0) / (1.2 * 2f32.sqrt());
+    assert!((gone / want - 1.0).abs() < 0.15, "{gone} for {want}");
+    for (s, r) in square.iter().zip(&round) {
+        assert!(*r <= *s * 1.0001, "{r} is nearer than {s}");
+    }
+    let whole = 192 * 513 + 150;
+    assert!(square[whole] > 0.0, "the wall is there");
+    assert!(
+        (square[whole] / round[whole] - 1.0).abs() < 1e-3,
+        "the flat"
+    );
+}
+
+/// The flat faces that stand before the arc throw no shadow on it.
+#[cfg(feature = "natural-edges")]
+#[test]
+fn a_rounded_corner_is_not_in_its_own_flat_faces_shadow() {
+    let (frame, _) = corner_frame(100, Vec3::new(1.0, -1.0, 0.6), [0.5; 2], true);
+    let row = |x: usize| u32::from(frame[(192 * 513 + x) * 4 + 1]);
+    let flat = row(150).min(row(362));
+    for x in 236..=276 {
+        assert!(row(x) + 4 >= flat, "{} at {x}, {flat} beside it", row(x));
+    }
+}
+
+/// Two walls' pictures run into each other round their corner, with no line down its middle.
+#[cfg(feature = "natural-edges")]
+#[test]
+fn a_rounded_corner_blends_its_walls_pictures() {
+    let steepest = |laid| {
+        let (frame, _) = corner_frame(100, Vec3::new(1.0, -1.0, 0.6), [0.7, 0.1], laid);
+        let row = |x: usize| i32::from(frame[(192 * 513 + x) * 4 + 1]);
+        let step = (200..312).map(|x| (row(x) - row(x + 1)).abs()).max();
+        (step.expect("pixels"), (row(150) - row(362)).abs())
+    };
+    let ((line, _), (blended, whole)) = (steepest(false), steepest(true));
+    assert!(whole > 40, "the walls differ by {whole}");
+    assert!(line * 2 > whole, "{line} of {whole} at once unlaid");
+    assert!(blended * 5 < whole, "{blended} of {whole} at once");
 }

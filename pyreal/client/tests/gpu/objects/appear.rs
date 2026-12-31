@@ -53,7 +53,14 @@ fn app() -> App {
 
 /// Server object `id` of `setup` with state word `state` and script table `scripts`, `ahead`
 /// metres in front of the camera.
-fn create(app: &mut App, id: ObjectId, setup: u32, scripts: Option<u32>, state: u32, ahead: f32) {
+pub(super) fn create(
+    app: &mut App,
+    id: ObjectId,
+    setup: u32,
+    scripts: Option<u32>,
+    state: u32,
+    ahead: f32,
+) {
     let (block, camera) = {
         let w = app.world_state().expect("a world");
         (
@@ -113,7 +120,7 @@ fn set_state(app: &mut App, id: ObjectId, state: u32, at: f64) {
 }
 
 /// The server's delete of `id`.
-fn delete(app: &mut App, id: ObjectId, at: f64) {
+pub(super) fn delete(app: &mut App, id: ObjectId, at: f64) {
     app.probe_mut().objects_mut().apply_event(
         &SessionEvent::WorldObject {
             opcode: ItemDeleteObject::OPCODE,
@@ -136,7 +143,11 @@ fn showing(app: &App, id: ObjectId) -> Option<Show> {
 }
 
 /// Frames until `done` says so, at most `most`; whether it did.
-fn frames_until(app: &mut App, most: Duration, mut done: impl FnMut(&App) -> bool) -> bool {
+pub(super) fn frames_until(
+    app: &mut App,
+    most: Duration,
+    mut done: impl FnMut(&App) -> bool,
+) -> bool {
     let start = Instant::now();
     while start.elapsed() < most {
         assert!(app.frame());

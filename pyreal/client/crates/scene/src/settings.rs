@@ -17,7 +17,8 @@
 //! | Render Scale | the share of the output's pixels the world is drawn at, or Dynamic |
 //! | Dynamic Resolution | the frame rate a Dynamic render scale holds (its GPU budget) |
 //! | VSync | how frames reach the window |
-//! | Weather Effects | rain and snow on the rainy days, wet ground and puddles, lightning ([`pyreal_engine::weather`]) |
+//! | Weather Effects | rain and snow on the rainy days, lightning, and with Water Detail wet ground and puddles ([`pyreal_engine::weather`]) |
+//! | Water Detail | how finely the water's surface is drawn; Off, retail's water pictures and no wet ground or puddles ([`pyreal_engine::renderer::Renderer::wet_ground`]) |
 //! | God Rays | the air's froxels: volumetric fog and the sun's shafts, at the level asked ([`pyreal_engine::air`]) |
 //! | Bloom | the glow round what is past white, at the level asked ([`pyreal_engine::post::BLOOM_SHARES`]) |
 //! | Effects Method | how smoke, steam, fire, liquid and clouds are drawn ([`pyreal_engine::effects::Method`]): Original turns the vapour, the flames and the clouds off as the three settings it replaced did, Enhanced and Volumetric turn them on and say which looks are drawn ([`crate::settings::Settings::with_effects`]) |
@@ -69,6 +70,9 @@ pub struct Settings {
     pub upscaler: pyreal_engine::temporal::Upscaler,
     /// Depth mapping's level, 0 (Off) to 3 (High).
     pub relief: u8,
+    /// Natural Edges: stone's outside corners drawn round.
+    #[cfg(feature = "natural-edges")]
+    pub natural_edges: bool,
     /// The cover's share of the pack's reach; zero for none.
     pub cover: f32,
     /// The world's share of the output's pixels; `None` for dynamic.
@@ -235,6 +239,8 @@ impl Settings {
             anti_aliasing: !on(F::NoAntiAliasing),
             upscaler: upscaler(f.effective(F::Upscaler)),
             relief: u8::try_from(f.effective(F::DepthMapping).min(3)).unwrap_or(0),
+            #[cfg(feature = "natural-edges")]
+            natural_edges: on(F::NaturalEdges),
             cover,
             render_scale,
             frame_rate,
@@ -299,6 +305,14 @@ impl Settings {
         r.anti_aliasing = self.anti_aliasing;
         r.upscaler = self.upscaler;
         r.surfaces.relief = self.relief;
+        #[cfg(feature = "natural-edges")]
+        {
+            r.surfaces.corners = if self.natural_edges {
+                pyreal_engine::renderer::CORNER_RADIUS
+            } else {
+                0
+            };
+        }
         r.cover_on = self.cover > 0.0;
         r.cover_reach = self.cover.max(0.05);
         r.cover_height = self.grass_height;

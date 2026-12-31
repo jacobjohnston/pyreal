@@ -4,7 +4,7 @@
 //! website's search reads), kept as he sends them, with Pyreal's overlay (`features/pyreal.json`)
 //! laid over them: an entry Pyreal has no counterpart for is hidden, one Pyreal has in another
 //! place or way gets Pyreal's fields, and Pyreal's own features are added. A file that doesn't
-//! read is left out.
+//! read is left out. Their text is shown with American spelling ([`american`]).
 //!
 //! The search is RynthAi's: every typed word must match somewhere in the entry, as the start of
 //! one of its words after light stemming, and the results are ranked by where each word hit.
@@ -182,11 +182,26 @@ fn plain_words(e: &mut FeatureEntry) {
             .replace('\u{2026}', "...")
             .replace("Chat command (no button)", "Chat command only")
     };
+    let plain = |s: &str| american(&plain(s));
     e.name = plain(&e.name);
     e.summary = plain(&e.summary);
     for w in &mut e.where_ {
         *w = plain(w);
     }
+}
+
+/// `text` with the author's British words spelled the American way.
+fn american(text: &str) -> String {
+    [
+        ("olou", "olo"),
+        ("avou", "avo"),
+        ("centred", "centered"),
+        ("centre", "center"),
+        ("grey", "gray"),
+        ("Grey", "Gray"),
+    ]
+    .iter()
+    .fold(text.to_owned(), |t, (from, to)| t.replace(from, to))
 }
 
 /// Whether `open` is one of the targets the window's Open takes.
@@ -252,12 +267,12 @@ pub const GROUP_ORDER: [&str; 21] = [
 ];
 
 /// The words of `text`, lower case and without punctuation: "/ra hunt" is "ra" and "hunt", and
-/// "don't" is "dont".
+/// "don't" is "dont". British spellings are read as American ones, so either finds an entry.
 #[must_use]
 pub fn words(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut w = String::new();
-    for ch in text.chars() {
+    for ch in american(text).chars() {
         if ch.is_alphanumeric() {
             w.extend(ch.to_lowercase());
         } else if ch == '\'' || ch == '\u{2019}' {

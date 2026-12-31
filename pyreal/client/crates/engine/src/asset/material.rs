@@ -431,6 +431,9 @@ pub struct PackMaps {
     pub packed_surface: bool,
     /// Glacier ice: drawn as ice whatever the surface blends by.
     pub ice: bool,
+    /// A wall whose outside corners Natural Edges rounds.
+    #[cfg(feature = "natural-edges")]
+    pub rounds: bool,
     /// Whether it opens onto a void ([`VIEWS_VOID`]).
     pub void: Option<Void>,
     /// What it is made of: a metal, how smooth, or clear as ice in its own colour.
@@ -779,6 +782,12 @@ pub const VIEWS_GLOW_MAP: u32 = 1 << 28;
 /// impostor's, a face's, a brew's, a scroll's, tinted ice's, a metal, clear or glow map's, a
 /// sparkle's or a sugar coating's.
 pub const VIEWS_VOID: u32 = 1 << 29;
+
+/// A room seen through a pane (a pack model's `extras.vista`), in the views word: its rows
+/// ([`crate::vista::rows`]) start at material `emissive.y`, its tiles' picture is in the
+/// roughness map's slot and their normals in the normal map's, neither with its `HAS_*` flag.
+/// Never an impostor's or a face's.
+pub const VIEWS_VISTA: u32 = 1 << 30;
 
 /// A void's part of its picture (left, top, width, height in parts of it) as the metal map's slot
 /// holds it: a byte each, in 255ths, left lowest.

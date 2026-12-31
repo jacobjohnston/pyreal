@@ -1381,7 +1381,7 @@ impl Fletcher {
             self.stop_top_off(now, "you stopped it", StopKind::User);
             String::new()
         } else if self.make_now_until.take().is_some() | self.drop_unread_make() {
-            "Make ammo now was cancelled.".into()
+            "Make ammo now was canceled.".into()
         } else {
             "Nothing is making ammunition.".into()
         }
@@ -1826,7 +1826,7 @@ impl super::State {
         } else if turn == Some("follow") {
             "following is under way"
         } else if turn == Some("corpse-recovery") {
-            "the character is travelling back to its corpse"
+            "the character is traveling back to its corpse"
         } else if !readying && world.character.as_deref().is_some_and(|c| c.busy) {
             "the client is busy"
         } else {

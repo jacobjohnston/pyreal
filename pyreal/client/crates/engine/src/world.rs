@@ -19,6 +19,8 @@ use pyreal_terrain::scenery::{generate_scenery, outside_cell_index, SceneryEnv, 
 use pyreal_world_data::env_cells::{DecodedCell, EnvCellLoader};
 use pyreal_world_data::landblock::{landblock_did, lbi_did};
 
+#[cfg(feature = "natural-edges")]
+use crate::asset::corners;
 use crate::asset::material::{
     describe_surface, flags, KindTable, MaterialDesc, MaterialOverrides, MaterialRecord,
     NoOverrides, PackMaps, SurfaceKind, TextureKey, WATER_GROUNDS,
@@ -34,6 +36,8 @@ use crate::eye_glow::EyeLight;
 use crate::materials::MadeTexture;
 use crate::models_ahead::ModelsAhead;
 use crate::pack::{EnginePack, PackOverrides};
+#[cfg(feature = "natural-edges")]
+use crate::rounding::{RoomCorners, Rounding, Shell};
 use crate::scene::{Instance, MeshId, PipelineKind};
 use crate::terrain::{build_ring_block, GroundTextures};
 use crate::Engine;
@@ -178,9 +182,16 @@ pub struct LoadStats {
     pub later_model_parts: usize,
 }
 
+/// A mesh's stone's outside corners, to tell its makes apart (Natural Edges).
+#[cfg(feature = "natural-edges")]
+type CornerKey = Vec<corners::EdgeKey>;
+#[cfg(not(feature = "natural-edges"))]
+type CornerKey = ();
+
 /// A room piece: its environment, cell structure, surfaces, End of Retail's surfaces in their
 /// slots and whether those are tinted ([`AssetLoader::later_slots`]), its hidden surfaces and the
-/// pack's local materials in its slots, and the wear it takes (a dungeon's or a building's).
+/// pack's local materials in its slots, the wear it takes (a dungeon's or a building's),
+/// and its stone's outside corners.
 type RoomKey = (
     u32,
     u16,
@@ -190,6 +201,7 @@ type RoomKey = (
     Vec<u32>,
     Vec<Option<usize>>,
     u32,
+    CornerKey,
 );
 /// The world's surface, End of Retail's, two-sided, tinted.
 type LaterMaterialKey = (u32, u32, bool, bool);
@@ -301,6 +313,8 @@ pub struct AssetLoader {
     /// Each pack body's materials, by its place in the pack, made once for every object.
     // ORDER-OK: looked up by place.
     skin_draws: HashMap<usize, Vec<Option<(u32, PipelineKind)>>>,
+    /// The first material row of each pack vista laid so far ([`crate::vista::rows`]).
+    vista_rows: HashMap<u32, u32>,
     /// The fingerprint of each world picture and object the pack was asked about, by id, and of
     /// each end-of-retail ground picture an older world lays ([`LaterGround`]) apart from those.
     prints: Mutex<HashMap<(u32, bool), Option<Fingerprint>>>,
@@ -364,7 +378,10 @@ pub struct AssetLoader {
     made_of: HashMap<MadeOfKey, Option<(u32, u32)>>,
     meshes: HashMap<u32, Option<MeshId>>,
     /// Graphics objects' meshes made while `wearing`: a building's shell, its stain marked.
-    worn_meshes: HashMap<u32, Option<MeshId>>,
+    worn_meshes: HashMap<(u32, CornerKey), Option<MeshId>>,
+    /// The corners of the building's shell being placed now ([`Rounding::shells`]).
+    #[cfg(feature = "natural-edges")]
+    shell: Shell,
     /// The Wear Patterns mark (`asset::mesh::WEAR_*`) of what is being placed now, 0 for none.
     wearing: u32,
     /// Dressed variants of a graphics object's mesh, by the object, the part model its shading
@@ -390,6 +407,8 @@ pub struct AssetLoader {
     face_mats: HashMap<u32, FaceMat>,
     /// The pictures whose maps are loaded, by picture.
     face_maps: HashMap<u32, FaceMaps>,
+    /// The face pictures no maps can be made of.
+    face_mapless: std::collections::HashSet<u32>,
     /// The faces' clock, seconds since the loader was made, and when it last let detail go.
     face_clock: (std::time::Instant, f64, f64),
     /// Faces given their detail on the frame (an offline view, where nothing waits), or off it.
@@ -400,6 +419,12 @@ pub struct AssetLoader {
     pub round_rings: bool,
     /// The fireplaces retail leaves cold lit ([`crate::flames::LIT_HEARTHS`]).
     pub lit_hearths: bool,
+    /// Whether stone's outside corners are found, to be drawn round ([`Self::round_corners`]).
+    #[cfg(feature = "natural-edges")]
+    round_corners: bool,
+    /// What finds them, with a pack.
+    #[cfg(feature = "natural-edges")]
+    rounding: Option<Arc<Rounding>>,
     /// The world as far as retail drew it: objects on the blocks within [`RETAIL_OBJECT_BLOCKS`]
     /// alone, the rest bare ground on its coarser detail rings ([`load_area_smoothed`]), and each
     /// model's levels to their farthest switch, gone where they end in nothing.
@@ -568,6 +593,7 @@ impl AssetLoader {
             pack_added: std::collections::HashSet::new(),
             pack_least: HashMap::new(),
             skin_draws: HashMap::new(),
+            vista_rows: HashMap::new(),
             cards_from: CARDS_FROM,
             pack_cards: HashMap::new(),
             pack_wakings: HashMap::new(),
@@ -593,6 +619,8 @@ impl AssetLoader {
             made_of: HashMap::new(),
             meshes: HashMap::new(),
             worn_meshes: HashMap::new(),
+            #[cfg(feature = "natural-edges")]
+            shell: Shell::new(),
             wearing: 0,
             dressed: HashMap::new(),
             far_heads: HashMap::new(),
@@ -603,11 +631,16 @@ impl AssetLoader {
             faces: crate::faces::FaceWork::default(),
             face_mats: HashMap::new(),
             face_maps: HashMap::new(),
+            face_mapless: std::collections::HashSet::new(),
             face_clock: (std::time::Instant::now(), 0.0, 0.0),
             faces_now: false,
             polish: true,
             round_rings: true,
             lit_hearths: true,
+            #[cfg(feature = "natural-edges")]
+            round_corners: false,
+            #[cfg(feature = "natural-edges")]
+            rounding: None,
             retail_reach: false,
             shaded: HashMap::new(),
             lumas: HashMap::new(),
@@ -688,7 +721,7 @@ impl AssetLoader {
         // A freed part's dressed brightness is worked out again if it comes back.
         let (meshes_kept, worn_kept) = (&self.meshes, &self.worn_meshes);
         self.lumas
-            .retain(|(g, _), _| meshes_kept.contains_key(g) || worn_kept.contains_key(g));
+            .retain(|(g, _), _| meshes_kept.contains_key(g) || worn_kept.keys().any(|k| k.0 == *g));
         self.cell_meshes.retain(|_, m| !mesh_gone(m));
         self.pack_cards.retain(|_, m| !mesh_gone(m));
         self.pack_wakings.retain(|_, w| {
@@ -1373,6 +1406,31 @@ impl AssetLoader {
             .or_insert_with(|| TextureSource::new(store).is_palettised(texture))
     }
 
+    /// Finds stone's outside corners from here on, to be drawn round, or stops: what is loaded
+    /// stays as it is.
+    #[cfg(feature = "natural-edges")]
+    pub fn set_round_corners(&mut self, on: bool) {
+        self.round_corners = on;
+        self.rounding = self
+            .pack
+            .as_ref()
+            .filter(|_| on)
+            .map(|p| Arc::new(Rounding::new(Arc::clone(&p.pack))));
+    }
+
+    #[cfg(feature = "natural-edges")]
+    #[must_use]
+    pub fn round_corners(&self) -> bool {
+        self.round_corners
+    }
+
+    /// What finds stone's corners, for the [`Planner`]s of the blocks it places.
+    #[cfg(feature = "natural-edges")]
+    #[must_use]
+    pub fn rounding(&self) -> Option<Arc<Rounding>> {
+        self.rounding.clone()
+    }
+
     /// The fingerprint of the world's picture or object `id`, worked out once; with no `store`,
     /// only one already worked out.
     pub(crate) fn print_of(
@@ -1660,11 +1718,17 @@ impl AssetLoader {
         id: DataId,
         foliage: bool,
     ) -> Option<MeshId> {
-        let worn = self.wearing != 0;
-        let cached = if worn {
-            self.worn_meshes.get(&id.0)
-        } else {
-            self.meshes.get(&id.0)
+        #[cfg(feature = "natural-edges")]
+        let corners = || {
+            let edges = self.shell_of(id).iter();
+            edges.map(corners::Edge::key).collect()
+        };
+        #[cfg(not(feature = "natural-edges"))]
+        let corners = CornerKey::default;
+        let worn = (self.wearing != 0).then(|| (id.0, corners()));
+        let cached = match &worn {
+            Some(key) => self.worn_meshes.get(key),
+            None => self.meshes.get(&id.0),
         };
         if let Some(m) = cached {
             return *m;
@@ -1678,12 +1742,18 @@ impl AssetLoader {
         } else {
             self.stats.empty_meshes += 1;
         }
-        if worn {
-            self.worn_meshes.insert(id.0, made);
-        } else {
-            self.meshes.insert(id.0, made);
-        }
+        match worn {
+            Some(key) => self.worn_meshes.insert(key, made),
+            None => self.meshes.insert(id.0, made),
+        };
         made
+    }
+
+    /// The corners graphics object `id` rounds as part of the building being placed.
+    #[cfg(feature = "natural-edges")]
+    fn shell_of(&self, id: DataId) -> &[corners::Edge] {
+        let part = self.shell.iter().find(|(g, _)| *g == id.0);
+        part.map_or(&[], |(_, e)| e.as_slice())
     }
 
     /// Graphics object `id`'s mesh made anew, beside the one [`Self::mesh`] keeps.
@@ -1809,6 +1879,17 @@ impl AssetLoader {
                 Some((k, flat, height, lava))
             })
             .collect();
+        #[cfg(feature = "natural-edges")]
+        let mut laid = Vec::new();
+        #[cfg(feature = "natural-edges")]
+        if let Some(r) = self
+            .rounding
+            .as_ref()
+            .filter(|_| webs.is_none() && !self.shell_of(id).is_empty())
+        {
+            let stone = r.stone_of(store, &mesh);
+            laid = corners::round(&mut mesh, &|k| stone[k], self.shell_of(id));
+        }
         let mut draws = Vec::with_capacity(mesh.submeshes.len());
         for (k, s) in mesh.submeshes.iter().enumerate() {
             if let Some((silk, material, cards)) = &webs {
@@ -1847,6 +1928,11 @@ impl AssetLoader {
                 self.material(engine, store, surface, two_sided)
             };
             draws.push(m.map(|(index, f)| (index, pipeline_for(f, s.sides))));
+        }
+        #[cfg(feature = "natural-edges")]
+        {
+            let drawn = drawn_with(&mesh, &draws);
+            corners::lay(&mut mesh, &laid, |s| drawn.get(&s).copied());
         }
         let id = engine
             .scene
@@ -2222,11 +2308,17 @@ impl AssetLoader {
     }
 
     /// Marks `mesh`'s face and hair materials as drawn near now, giving those whose maps are made
-    /// their detail and asking for the rest's maps.
-    pub fn want_faces(&mut self, engine: &mut Engine, store: &RetailDatStore, mesh: MeshId) {
+    /// their detail and asking for the rest's maps; whether each has all the detail it will get.
+    pub fn want_faces(
+        &mut self,
+        engine: &mut Engine,
+        store: &RetailDatStore,
+        mesh: MeshId,
+    ) -> bool {
         if self.faces_now || !crate::face_detail::enabled() {
-            return;
+            return true;
         }
+        let mut whole = true;
         let now = self.face_clock.1;
         let mats: Vec<u32> = engine
             .scene
@@ -2244,10 +2336,18 @@ impl AssetLoader {
                 if !fm.detailed {
                     self.detail(engine, store, index);
                 }
-            } else {
+            } else if !self.face_mapless.contains(&picture.0) {
                 self.faces.ask_maps(store, picture);
+                whole = false;
             }
         }
+        whole
+    }
+
+    /// How many face pictures drawn near still wait for their maps.
+    #[must_use]
+    pub fn faces_waiting(&self) -> usize {
+        self.faces.maps_waiting()
     }
 
     /// Gives face material `index` its detail (its picture's maps loaded).
@@ -2325,6 +2425,9 @@ impl AssetLoader {
                     for index in waiting {
                         self.detail(engine, store, index);
                     }
+                }
+                crate::faces::Made::Maps(id, ..) if on => {
+                    self.face_mapless.insert(id.0);
                 }
                 crate::faces::Made::Head(id, key, Some(mesh)) if on => {
                     let base = self.upload_mesh(engine, store, id, mesh, false, 0);
@@ -3425,6 +3528,9 @@ impl AssetLoader {
         }
         // A remade room's or a building's model takes Wear Patterns' stain as the retail one would.
         crate::asset::mesh::wear(&mut mesh, wear);
+        if retail.is_some_and(|(_, id)| id == crate::police_box::SETUP) {
+            crate::police_box::band(&mut mesh);
+        }
         if mesh.indices.is_empty() {
             return None;
         }
@@ -3546,6 +3652,17 @@ impl AssetLoader {
         )
     }
 
+    /// The first material row of the pack's vista `scene`, laid the first time.
+    fn vista(&mut self, engine: &mut Engine, scene: u32) -> Option<u32> {
+        if let Some(&first) = self.vista_rows.get(&scene) {
+            return Some(first);
+        }
+        let v = self.pack.as_ref()?.pack.vistas.get(scene as usize)?;
+        let first = engine.materials.add_rows(&crate::vista::rows(v)).ok()?;
+        self.vista_rows.insert(scene, first);
+        Some(first)
+    }
+
     /// Each primitive of a pack level's material and the pipeline it draws with.
     fn pack_materials(
         &mut self,
@@ -3580,6 +3697,28 @@ impl AssetLoader {
                 },
             ];
             let glow_map = textures[5] != crate::asset::material::NO_TEXTURE;
+            if let Some(v) = p.material.vista.filter(|_| lod.views.is_none()) {
+                if let Some(first) = self.vista(engine, v.scene) {
+                    let [seen, bent] = crate::pack::vista_pictures(&v)
+                        .map(|k| k.and_then(|k| self.pack_texture(engine, &k)))
+                        .map(|t| t.unwrap_or(crate::asset::material::NO_TEXTURE));
+                    let none = crate::asset::material::NO_TEXTURE;
+                    #[allow(clippy::cast_precision_loss)] // a row's number, far under 2^24
+                    let record = MaterialRecord {
+                        base_color: p.material.base_color,
+                        emissive: [1.0, first as f32, 0.0, 0.0],
+                        textures: [textures[0], bent, none, seen, none, none],
+                        flags: f & (flags::HAS_BASE | flags::TWO_SIDED) | flags::LUMINOUS,
+                        roughness: 1.0,
+                        pad: crate::asset::material::VIEWS_VISTA,
+                        ..MaterialRecord::default()
+                    };
+                    let material = engine.materials.add_material(record).ok();
+                    self.stats.materials += usize::from(material.is_some());
+                    draws.push(material.map(|m| (m, pipeline_for(record.flags, sub.sides))));
+                    continue;
+                }
+            }
             let kind = if let Some(m) = p.material.mirror {
                 SurfaceKind::of_mirror(m)
             } else if f & flags::FOLIAGE != 0 {
@@ -4257,6 +4396,7 @@ impl AssetLoader {
         engine: &mut Engine,
         store: &RetailDatStore,
         d: &DecodedCell,
+        #[cfg(feature = "natural-edges")] rounded: Option<&RoomCorners>,
     ) -> Option<MeshId> {
         // The surfaces whose polygons a pack's remade cell draws in their place.
         let hidden: Vec<u32> = self.remade(store, d).map_or_else(Vec::new, |c| {
@@ -4298,12 +4438,30 @@ impl AssetLoader {
             hidden.clone(),
             locals.clone(),
             wear,
+            #[cfg(feature = "natural-edges")]
+            rounded.map_or_else(Vec::new, |r| {
+                r.edges.iter().map(corners::Edge::key).collect()
+            }),
+            #[cfg(not(feature = "natural-edges"))]
+            (),
         );
         if let Some(m) = self.cell_meshes.get(&key) {
             return *m;
         }
+        #[cfg(feature = "natural-edges")]
+        let mut mesh = match rounded {
+            Some(r) => r.room.mesh.clone(),
+            None => cell_mesh(d.structure(), &d.cell.surfaces),
+        };
+        #[cfg(not(feature = "natural-edges"))]
         let mut mesh = cell_mesh(d.structure(), &d.cell.surfaces);
         crate::asset::mesh::wear(&mut mesh, wear);
+        #[cfg(feature = "natural-edges")]
+        let mut laid = Vec::new();
+        #[cfg(feature = "natural-edges")]
+        if let Some(r) = rounded {
+            laid = corners::round(&mut mesh, &|k| r.room.stone[k], &r.edges);
+        }
         // A slot's End of Retail picture, by the world's surface (the mesh names surfaces).
         let by_surface: HashMap<u32, crate::later_rooms::LaterSlot> = d
             .cell
@@ -4350,6 +4508,20 @@ impl AssetLoader {
                         Some((m.0, pipeline_for(m.1, s.sides)))
                     })
                     .collect();
+                #[cfg(feature = "natural-edges")]
+                let drawn = drawn_with(&mesh, &draws);
+                #[cfg(feature = "natural-edges")]
+                corners::lay(&mut mesh, &laid, |s| {
+                    // A room next door's, where this one has none of it.
+                    drawn.get(&s).copied().or_else(|| {
+                        let local = any_local.then(|| self.local_of(store, s, block)).flatten();
+                        match local {
+                            Some(i) => self.local_material(engine, store, s, false, i),
+                            None => self.material(engine, store, s, false),
+                        }
+                        .map(|m| m.0)
+                    })
+                });
                 engine
                     .scene
                     .add_mesh(&engine.gpu, &mesh, |k| draws.get(k).copied().flatten())
@@ -4360,13 +4532,15 @@ impl AssetLoader {
         made
     }
 
-    /// Places one room of a block whose south-west corner is at `origin`: its mesh, its furniture,
+    /// Places one room of a block whose south-west corner is at `origin`: its mesh with its
+    /// corners `rounded`, its furniture,
     /// and its volume and portals in the engine's cell graph; its slot.
     pub fn place_cell(
         &mut self,
         engine: &mut Engine,
         store: &RetailDatStore,
         d: &DecodedCell,
+        #[cfg(feature = "natural-edges")] rounded: Option<&RoomCorners>,
         origin: Vec3,
     ) -> u32 {
         let at_block = Affine3A::from_translation(origin);
@@ -4389,7 +4563,13 @@ impl AssetLoader {
                 });
             }
         }
-        if let Some(mesh) = self.room_mesh(engine, store, d) {
+        if let Some(mesh) = self.room_mesh(
+            engine,
+            store,
+            d,
+            #[cfg(feature = "natural-edges")]
+            rounded,
+        ) {
             let object = self.next_object;
             self.next_object += 1;
             if self.add_instance(
@@ -4673,7 +4853,12 @@ impl Prefetch {
             let model = &ahead.pack.pack.models[i];
             for p in model.lods.iter().flat_map(|l| &l.primitives) {
                 let (_, keys) = crate::pack::model_material(&p.material, model.foliage);
-                for key in keys.into_iter().flatten() {
+                let seen = p
+                    .material
+                    .vista
+                    .iter()
+                    .flat_map(crate::pack::vista_pictures);
+                for key in keys.into_iter().chain(seen).flatten() {
                     let TextureKey::Pack(name) = key else {
                         continue;
                     };
@@ -5584,29 +5769,9 @@ pub fn set_far(
     field: crate::far::FarField,
     first_range: f32,
 ) {
-    engine.far = Some(far_terrain(
-        engine,
-        loader,
-        store,
-        region,
-        field,
-        first_range,
-    ));
-}
-
-/// `field` on the GPU, its finest level drawn out to `first_range` metres, with the pipelines of a
-/// far terrain already there.
-pub fn far_terrain(
-    engine: &mut Engine,
-    loader: &mut AssetLoader,
-    store: &RetailDatStore,
-    region: &Region,
-    field: crate::far::FarField,
-    first_range: f32,
-) -> crate::far::FarTerrain {
     let material = loader.terrain_material(engine).unwrap_or(0);
     let grounds = far_grounds(engine, loader, store, region);
-    crate::far::FarTerrain::new(
+    engine.far = Some(crate::far::FarTerrain::new(
         &engine.gpu,
         &engine.renderer.frame_layout,
         &engine.materials.layout,
@@ -5614,12 +5779,8 @@ pub fn far_terrain(
         first_range,
         material,
         &grounds,
-        engine
-            .far
-            .as_ref()
-            .or(engine.above_land.as_ref())
-            .map(crate::far::FarTerrain::pipelines),
-    )
+        engine.far.as_ref().map(crate::far::FarTerrain::pipelines),
+    ));
 }
 
 /// Builds the far terrain `radius` blocks out around `area` (whose exact cells it leaves alone),
@@ -5815,6 +5976,9 @@ pub struct Planner {
     footprints: crate::drawn::PinMemo,
     /// Ground kept as retail has it besides: under the falls modelled ahead of time.
     kept: Arc<Vec<pyreal_terrain::land::drawn::Pin>>,
+    /// Finds its rooms' stone corners, with Natural Edges.
+    #[cfg(feature = "natural-edges")]
+    rounding: Option<Arc<Rounding>>,
 }
 
 impl std::fmt::Debug for Planner {
@@ -5849,6 +6013,12 @@ pub struct BlockPlan {
     pub info: Option<LandblockInfo>,
     /// Its rooms, and how many it promised that would not load.
     pub cells: Vec<DecodedCell>,
+    /// Its rooms' corners to round, in the order of `cells`; empty without Natural Edges.
+    #[cfg(feature = "natural-edges")]
+    pub corners: Vec<Option<RoomCorners>>,
+    /// Its buildings' shells' the same, in its landblock information's order.
+    #[cfg(feature = "natural-edges")]
+    pub shells: Vec<Shell>,
     /// The ids of the rooms left out of `cells` as sealed off from outdoors, ascending; none in
     /// a block planned whole ([`Planner::block_for`]).
     pub sealed: Vec<pyreal_primitives::CellId>,
@@ -5884,6 +6054,8 @@ impl Planner {
             smooth: None,
             footprints: crate::drawn::PinMemo::default(),
             kept: Arc::default(),
+            #[cfg(feature = "natural-edges")]
+            rounding: None,
         }
     }
 
@@ -5900,6 +6072,14 @@ impl Planner {
     #[must_use]
     pub fn keeping(mut self, pins: Arc<Vec<pyreal_terrain::land::drawn::Pin>>) -> Self {
         self.kept = pins;
+        self
+    }
+
+    /// The same, finding its rooms' stone corners with `rounding` ([`AssetLoader::rounding`]).
+    #[cfg(feature = "natural-edges")]
+    #[must_use]
+    pub fn rounding(mut self, rounding: Option<Arc<Rounding>>) -> Self {
+        self.rounding = rounding;
         self
     }
 
@@ -5992,6 +6172,24 @@ impl Planner {
             }
             _ => Vec::new(),
         };
+        #[cfg(feature = "natural-edges")]
+        let corners = self
+            .rounding
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.block(store, &cells));
+        #[cfg(feature = "natural-edges")]
+        let shells =
+            self.rounding
+                .as_ref()
+                .zip(info.as_ref())
+                .map_or_else(Vec::new, |(r, info)| {
+                    r.shells(store, info, &|dx, dy| {
+                        let (x, y) = (bx + dx, by + dy);
+                        let there = (0..=0xFE).contains(&x) && (0..=0xFE).contains(&y);
+                        let id = there.then(|| lbi_did(block_id(x, y)))?;
+                        decode::<LandblockInfo>(store, DbType::Lbi, id)
+                    })
+                });
         let cell_failures = (after.missing + after.undecodable + after.no_environment)
             - (before.missing + before.undecodable + before.no_environment);
         let reaches = info
@@ -6116,6 +6314,10 @@ impl Planner {
             around,
             info,
             cells,
+            #[cfg(feature = "natural-edges")]
+            corners,
+            #[cfg(feature = "natural-edges")]
+            shells,
             sealed,
             cell_failures,
             scenery,
@@ -6155,6 +6357,10 @@ impl Planner {
             around,
             info: None,
             cells: Vec::new(),
+            #[cfg(feature = "natural-edges")]
+            corners: Vec::new(),
+            #[cfg(feature = "natural-edges")]
+            shells: Vec::new(),
             sealed: Vec::new(),
             cell_failures: 0,
             scenery: Vec::new(),
@@ -6845,8 +7051,15 @@ pub fn place_rooms_run(
     slots: &mut Vec<u32>,
 ) {
     let last = range.end >= plan.cells.len();
-    for d in plan.cells.get(range).unwrap_or_default() {
-        slots.push(loader.place_cell(engine, store, d, origin));
+    for k in range.start..range.end.min(plan.cells.len()) {
+        slots.push(loader.place_cell(
+            engine,
+            store,
+            &plan.cells[k],
+            #[cfg(feature = "natural-edges")]
+            plan.corners.get(k).and_then(Option::as_ref),
+            origin,
+        ));
     }
     if last {
         engine.cells.link_slots(slots);
@@ -7078,6 +7291,10 @@ pub fn place_statics_run(
         }
         // Its shell, its outside walls and roofs, takes the outside's stain (Wear Patterns).
         loader.wearing = crate::asset::mesh::WEAR_OUTSIDE;
+        #[cfg(feature = "natural-edges")]
+        {
+            loader.shell = plan.shells.get(k).cloned().unwrap_or_default();
+        }
         loader.place_object(
             engine,
             store,
@@ -7086,12 +7303,26 @@ pub fn place_statics_run(
             false,
         );
         loader.wearing = 0;
+        #[cfg(feature = "natural-edges")]
+        loader.shell.clear();
         loader.stats.buildings += 1;
     }
 }
 
 /// Where a pack model's wear (`AssetLoader::wearing`) rides in its `pack_meshes` key's look.
 const WORN_LOOK_SHIFT: usize = 40;
+
+/// The material each surface of `mesh`'s one-sided polygons is drawn with, by its `draws`.
+#[cfg(feature = "natural-edges")]
+fn drawn_with(
+    mesh: &crate::asset::mesh::MeshData,
+    draws: &[Option<(u32, PipelineKind)>],
+) -> std::collections::BTreeMap<DataId, u32> {
+    let one = mesh.submeshes.iter().zip(draws);
+    one.filter(|(s, _)| s.sides == Sides::One)
+        .filter_map(|(s, d)| Some((s.surface?, (*d)?.0)))
+        .collect()
+}
 
 /// The Wear Patterns stain room `d` takes: a dungeon's where it is never seen from outside, else
 /// a building's rooms'.
@@ -7165,7 +7396,6 @@ pub fn land_field(
 /// reading of it.
 pub fn set_land(engine: &mut Engine, land: crate::land::LandField) {
     engine.renderer.set_land(&engine.gpu, &land);
-    engine.land_serial += 1;
     engine.land = Some(land);
 }
 
@@ -7199,6 +7429,10 @@ pub fn load_area_smoothed(
             .collect(),
     );
     let mut planner = Planner::new(region).smoothing(smoothing).keeping(kept);
+    #[cfg(feature = "natural-edges")]
+    {
+        planner = planner.rounding(loader.rounding());
+    }
     let (cx, cy) = area.center_block();
     let retail = loader.retail_reach;
     let furnished = |(bx, by): (i32, i32)| {

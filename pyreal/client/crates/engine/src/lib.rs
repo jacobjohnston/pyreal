@@ -51,9 +51,14 @@
 //! | [`portal_light`] | portal space's tunnel as a mesh of rings, drawn without a march |
 //! | [`preview`] | small scenes of pool meshes with their own camera and light, for the UI |
 //! | [`waypoint_beacon`] | the waypoint's beacon: a pillar or spiral of light at the place a player set, drawn by the tone map |
-//! | [`above`] | the world from straight above with nothing that moves, for the radar |
 
-pub mod above;
+/// A shader with parts of its own to a feature, as `build.rs` wrote it.
+macro_rules! gated_shader {
+    ($name:literal) => {
+        include_str!(concat!(env!("OUT_DIR"), "/shaders/", $name, ".wgsl"))
+    };
+}
+
 pub mod acid_cards;
 pub mod air;
 pub mod air_light;
@@ -123,6 +128,7 @@ pub mod pack;
 pub mod particles;
 pub mod pillar_glow;
 pub mod pipeline_cache;
+pub mod police_box;
 pub mod pool;
 pub mod portal;
 pub mod portal_light;
@@ -134,6 +140,8 @@ pub mod renderer;
 pub mod rime;
 pub mod roles;
 pub mod rolling_death;
+#[cfg(feature = "natural-edges")]
+pub mod rounding;
 pub mod rt;
 pub mod scene;
 pub mod shadows;
@@ -163,8 +171,10 @@ pub mod tablet;
 pub mod temporal;
 pub mod terrain;
 pub mod turning;
+pub mod turns;
 pub mod vapour;
 pub mod vendor_scale;
+pub mod vista;
 pub mod waking;
 pub mod water;
 pub mod waypoint_beacon;
@@ -206,9 +216,6 @@ pub struct Engine {
     pub visibility: cells::Visibility,
     /// The far terrain, when loaded.
     pub far: Option<far::FarTerrain>,
-    /// The far terrain the picture from above draws past the exact cells ([`above`]), when it
-    /// reaches past them: its own, so the Landscape Draw Distance never cuts it short.
-    pub above_land: Option<far::FarTerrain>,
     /// The region's sky objects, when loaded.
     pub heavens: Option<heavens::Heavens>,
     /// The sky turning from one day's weather to another's.
@@ -253,10 +260,6 @@ pub struct Engine {
     pub loud_falls: Vec<falls::Loud>,
     /// The falls modelled ahead of time (the art pack's), drawn where the land is theirs.
     pub fall_models: Vec<falls::FallModel>,
-    /// The world from straight above, for the radar ([`above`]), once asked for.
-    above: Option<above::Above>,
-    /// Counts the land fields put on the GPU, so the radar's renderer takes each new one.
-    pub land_serial: u64,
 }
 
 impl Engine {
@@ -289,7 +292,6 @@ impl Engine {
             cells: cells::CellGraph::default(),
             visibility: cells::Visibility::everything(1),
             far: None,
-            above_land: None,
             heavens: None,
             turning: turning::Turning::default(),
             ambience: ambience::Ambience::default(),
@@ -310,8 +312,6 @@ impl Engine {
             fall_paths: falls::Paths::default(),
             loud_falls: Vec::new(),
             fall_models: Vec::new(),
-            above: None,
-            land_serial: 0,
         })
     }
 
@@ -360,7 +360,6 @@ impl Engine {
         self.cells = cells::CellGraph::default();
         self.visibility = cells::Visibility::everything(1);
         self.far = None;
-        self.above_land = None;
         self.lamps.clear();
         self.flames.placed.clear();
         self.flames.hearths.clear();
@@ -437,13 +436,12 @@ impl Engine {
         for c in &mut self.clearings {
             *c += delta.truncate().extend(0.0);
         }
-        for f in self.far.iter_mut().chain(&mut self.above_land) {
+        if let Some(f) = self.far.as_mut() {
             f.translate(&self.gpu, delta);
         }
         if let Some(l) = self.land.as_mut() {
             l.translate(delta.truncate());
             self.renderer.set_land(&self.gpu, l);
-            self.land_serial += 1;
         }
         self.renderer.temporal.reset();
         self.renderer.probe_frames = 0;

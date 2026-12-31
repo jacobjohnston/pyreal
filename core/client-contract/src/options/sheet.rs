@@ -82,6 +82,8 @@ pub enum Needs {
     Trade,
     /// Salvaging and the tinkering recipes.
     Tinkering,
+    /// Salvaging items of several materials in one go.
+    SalvageMultiple,
     /// Chess on the game boards.
     Chess,
     /// Corpse-looting permissions.
@@ -123,6 +125,7 @@ impl Needs {
             Self::Titles => S::Titles.offered(f),
             Self::Trade => S::Trade.offered(f),
             Self::Tinkering => S::Salvage.offered(f),
+            Self::SalvageMultiple => S::Salvage.offered(f) && f.salvaging,
             Self::Chess => S::Chess.offered(f),
             Self::CorpsePermissions => f.corpse_permissions,
             Self::FellowshipOptions => f.fellowship_options,
@@ -361,8 +364,13 @@ const CHARACTER: [Heading; 6] = [
         rows: &[
             opt("Keep Combat Targets in View", P::ViewCombatTarget),
             needs(
-                Needs::Tinkering,
-                opt("Salvage Multiple Materials at Once", P::SalvageMultiple),
+                Needs::SalvageMultiple,
+                noted(
+                    "Puts items of different materials in the Salvage window together. Turn it \
+                     off to add only items of the first one's material, which picks one material \
+                     out of a whole pack.",
+                    opt("Salvage Multiple Materials at Once", P::SalvageMultiple),
+                ),
             ),
             needs(
                 Needs::AfterLaunch,
@@ -1143,6 +1151,8 @@ const CLIENT: [Heading; 10] = [
                     Int(super::depth_mapping::DEFAULT),
                 ),
             ),
+            #[cfg(feature = "natural-edges")]
+            fidelity_box(22, Impact::Low),
             tip(
                 super::water_detail::NOTE,
                 Impact::Low,
@@ -1395,6 +1405,7 @@ mod tests {
         };
         for (option, off) in [
             (P::SalvageMultiple, without(|f| f.tinkering = false)),
+            (P::SalvageMultiple, without(|f| f.salvaging = false)),
             (P::DisplayChessRank, without(|f| f.chess = false)),
             (
                 P::AcceptLootPermits,
@@ -1593,6 +1604,8 @@ mod tests {
             (n::GROUND_COVER_DRAW_DISTANCE, Impact::High),
             (n::NO_ANTI_ALIASING, Impact::Medium),
             (n::DEPTH_MAPPING, Impact::Medium),
+            #[cfg(feature = "natural-edges")]
+            (n::NATURAL_EDGES, Impact::Low),
             (n::LANDSCAPE_SMOOTHING, Impact::Medium),
             (n::GLOBAL_ILLUMINATION, Impact::Medium),
             (n::AMBIENT_OCCLUSION, Impact::Medium),

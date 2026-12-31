@@ -373,6 +373,7 @@ fn pack() -> std::sync::Arc<pyreal_art_pack::ArtPack> {
         damp_floors: false,
         slime: false,
         ice: false,
+        rounds: false,
         void: None,
         sheen: 0.0,
         matter: Default::default(),

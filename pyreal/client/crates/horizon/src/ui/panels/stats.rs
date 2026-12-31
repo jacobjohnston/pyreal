@@ -119,7 +119,7 @@ pub(super) fn footer_top(p: &Painter<'_>, area: Rect) -> f32 {
 impl Windows {
     /// Whether the row keyed `key` is still waiting for the answer to a raise, given its price
     /// now. The value it shows also changes with spells and a vital's use.
-    fn raising(&mut self, ctx: &Ctx<'_>, key: (bool, u32), cost: u32) -> bool {
+    pub(super) fn raising(&mut self, ctx: &Ctx<'_>, key: (bool, u32), cost: u32) -> bool {
         let waiting = self
             .raise_wait
             .get(&key)
@@ -358,7 +358,7 @@ impl Windows {
                 }
                 self.tip = Some((s.name.clone(), lines));
             }
-            let key = (true, 0x1000 + s.id);
+            let key = skill_key(s.id);
             let waiting = self.raising(ctx, key, s.cost);
             if s.training >= 2 {
                 if let Some(ten) = self.raise_buttons(
@@ -403,6 +403,16 @@ impl Windows {
         ctx.input.occluders.truncate(occluded);
         p.list.pop_clip();
         self.spend_footer(p, ctx, state, area);
+    }
+
+    /// Asks before a skill is trained, from RynthOracle's Skills tab.
+    pub(super) fn ask_to_train(&mut self, skill: u32, credits: u32, name: String) {
+        self.train_asked = Some(TrainAsked {
+            skill,
+            credits,
+            name,
+            key: skill_key(skill),
+        });
     }
 
     /// The question before a skill is trained: its credits can't be had back.
@@ -511,6 +521,11 @@ pub(crate) fn train_tip(cost: u32, have: i64, next: NextSkillCredit) -> Vec<Stri
     lines
 }
 
+/// A skill's row's key for the raise wait.
+pub(super) const fn skill_key(skill: u32) -> (bool, u32) {
+    (true, 0x1000 + skill)
+}
+
 /// A skill whose training is being asked: its id, credits and name, and its row's key for the
 /// raise wait.
 #[derive(Debug, Clone)]
@@ -542,7 +557,7 @@ pub(crate) fn formula_lines(s: &Skill) -> Vec<String> {
 fn skill_lines(skills: &[Skill]) -> Vec<(Option<&'static str>, Option<&Skill>)> {
     let mut lines = Vec::new();
     for (training, unusable, heading) in [
-        (3, false, "SPECIALISED"),
+        (3, false, "SPECIALIZED"),
         (2, false, "TRAINED"),
         (1, false, "UNTRAINED"),
         (1, true, "UNUSABLE"),

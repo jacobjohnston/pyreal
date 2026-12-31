@@ -1828,7 +1828,7 @@ fn a_whole_rynthai_profile_comes_in_and_no_setting_is_dropped_without_a_word() {
 }
 
 /// What the whole profile names as left out.
-const NOT_HERE: [&str; 36] = [
+const NOT_HERE: [&str; 35] = [
     "AllowMetaKeystrokes",
     "BuffShield",
     "DayNightBox",
@@ -1858,7 +1858,6 @@ const NOT_HERE: [&str; 36] = [
     "SalvageResultDelayFastMs",
     "SalvageResultDelayFirstMs",
     "SalvageSalvageDelayMs",
-    "ShowNoComponentsWarning",
     "ShowTargetStaminaMana",
     "Spell 999999 in ExtraBuffSpellIds",
     "TargetFPSBackground",
@@ -2840,7 +2839,7 @@ fn the_rules_lines_follow_the_world_and_a_refused_features_settings_are_saved_gr
     assert_eq!(c, RuleChip::NotAllowed);
     assert_eq!(
         line,
-        "The monster rules are saved for Auto-Combat. Thistledown doesn't allow Auto-Combat, so its switch stays greyed."
+        "The monster rules are saved for Auto-Combat. Thistledown doesn't allow Auto-Combat, so its switch stays grayed."
     );
     assert_eq!(
         chip(BotFeature::SelfBuff).expect("buff").1,

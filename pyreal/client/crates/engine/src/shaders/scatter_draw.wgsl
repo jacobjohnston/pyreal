@@ -7,8 +7,13 @@
 // is and cast no shadow.
 
 // Their materials in the ids target, which no material takes.
+//#if natural-edges
+const FLOWER_ID: u32 = 0x8000FF01u;
+const STONE_ID: u32 = 0x8000FF02u;
+//#else
 const FLOWER_ID: u32 = 0xBFFFFF01u;
 const STONE_ID: u32 = 0xBFFFFF02u;
+//#end
 // A flower's stem and leaves (linear), and the stem's width, metres.
 const FLOWER_STEM: vec3<f32> = vec3<f32>(0.075, 0.1, 0.035);
 const STEM_WIDTH: f32 = 0.009;

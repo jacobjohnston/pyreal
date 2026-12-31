@@ -306,7 +306,7 @@ pub struct PreviewPass {
 /// The material table's records and flags, cut from the shared header (which also declares the
 /// frame's uniform, at a binding this pass uses for its own).
 fn material_defs() -> &'static str {
-    let common = include_str!("shaders/common.wgsl");
+    let common = gated_shader!("common");
     let start = common.find("struct Material {").unwrap_or(0);
     let end = common[start..]
         .find("@group(0) @binding(0)")

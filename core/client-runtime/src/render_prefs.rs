@@ -279,6 +279,9 @@ pub enum FidelityFeature {
     Hdr,
     /// `Fidelity.DepthMapping`.
     DepthMapping,
+    /// `Fidelity.NaturalEdges`.
+    #[cfg(feature = "natural-edges")]
+    NaturalEdges,
     /// `Fidelity.GodRays`.
     GodRays,
     /// `Fidelity.Bloom`.
@@ -341,7 +344,7 @@ pub enum FidelityFeature {
 
 impl FidelityFeature {
     /// Every option, in the order the names list them.
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 38 + cfg!(feature = "natural-edges") as usize] = [
         Self::Shadows,
         Self::GlobalIllumination,
         Self::AmbientOcclusion,
@@ -351,6 +354,8 @@ impl FidelityFeature {
         Self::VSync,
         Self::Hdr,
         Self::DepthMapping,
+        #[cfg(feature = "natural-edges")]
+        Self::NaturalEdges,
         Self::GodRays,
         Self::Bloom,
         Self::CloudDetail,
@@ -395,6 +400,8 @@ impl FidelityFeature {
             Self::VSync => fidelity::VSYNC,
             Self::Hdr => fidelity::HDR,
             Self::DepthMapping => fidelity::DEPTH_MAPPING,
+            #[cfg(feature = "natural-edges")]
+            Self::NaturalEdges => fidelity::NATURAL_EDGES,
             Self::GodRays => fidelity::GOD_RAYS,
             Self::Bloom => fidelity::BLOOM,
             Self::CloudDetail => fidelity::CLOUD_DETAIL,
@@ -470,6 +477,8 @@ impl FidelityFeature {
             Self::ObjectDetail => pyreal_client_contract::options::object_detail::MOST,
             Self::GrassHeight => pyreal_client_contract::options::grass_height::MOST,
             Self::DistantLandmarks => 2,
+            #[cfg(feature = "natural-edges")]
+            Self::NaturalEdges => 1,
             _ => 4,
         }
     }

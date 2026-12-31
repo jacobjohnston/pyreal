@@ -10,6 +10,13 @@
 @group(1) @binding(4) var<storage, read> lamps: array<Lamp>;
 // The lamps in slots 0 to 3 (0xFFFFFFFF for none).
 @group(1) @binding(5) var<uniform> slots: vec4<u32>;
+//#if natural-edges
+// The pools and the draws, as the probes read them, for stone's rounded corners.
+@group(1) @binding(6) var<storage, read> corner_edges: array<CornerEdge>;
+@group(1) @binding(7) var<storage, read> index_words: array<u32>;
+@group(1) @binding(8) var<storage, read> ray_instances: array<u32>;
+@group(1) @binding(9) var<storage, read> geoms: array<vec2<u32>>;
+//#end
 
 fn unproject_px(p: vec2<f32>, d: f32) -> vec3<f32> {
     let ndc = vec2<f32>(p.x / frame.params.z * 2.0 - 1.0, 1.0 - p.y / frame.params.w * 2.0);
@@ -24,6 +31,26 @@ fn hash(p: vec2<u32>) -> f32 {
     return f32((h ^ (h >> 16u)) & 0xffffu) / 65535.0;
 }
 
+//#if natural-edges
+// Whether the ray meets `c` where a corner is rounded away, and passes it by.
+fn rounded_off(c: RayIntersection, origin: vec3<f32>, ray: vec3<f32>) -> bool {
+    if (frame.corners.x * frame.corners.y <= 0.0) {
+        return false;
+    }
+    let draw = geoms[(ray_instances[c.instance_index] & 0x7FFFFFFFu) + c.geometry_index];
+    let at = index_words[draw.x + c.primitive_index * 3u];
+    // A vertex's two words lie where an edge keeps its face and its spare.
+    let v = corner_edges[at];
+    let list = corner_list(at, v.face, v.pad);
+    if (list == 0u) {
+        return false;
+    }
+    let dir = c.world_to_object * vec4<f32>(ray, 0.0);
+    let p = c.world_to_object * vec4<f32>(origin + ray * c.t, 1.0);
+    return corner_met(list, p, dir, c.t, frame.corners.x * length(dir)) < 0.0;
+}
+
+//#end
 // Whether a ray reaches `reach` past everything but the lamp's own object. A query of its own each
 // ray: Direct3D 12 never traces a query started a second time (gfx-rs/wgpu#11156).
 fn clear_to(origin: vec3<f32>, dir: vec3<f32>, reach: f32, own: u32) -> bool {
@@ -31,7 +58,11 @@ fn clear_to(origin: vec3<f32>, dir: vec3<f32>, reach: f32, own: u32) -> bool {
     rayQueryInitialize(&rq, world_rays, RayDesc(0x4u, 0xFFu, 0.0, reach, origin, dir));
     while (rayQueryProceed(&rq)) {
         let c = rayQueryGetCandidateIntersection(&rq);
+//#if natural-edges
+        if (c.instance_custom_data != own && !rounded_off(c, origin, dir)) {
+//#else
         if (c.instance_custom_data != own) {
+//#end
             rayQueryConfirmIntersection(&rq);
         }
     }

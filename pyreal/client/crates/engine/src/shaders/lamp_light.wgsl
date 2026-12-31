@@ -40,7 +40,11 @@ fn cluster_of(px: vec2<f32>, depth: f32) -> vec2<u32> {
 // only the dats' own lights. A moving object's (and the viewer's) is Direct3D's, its colour over
 // the distance facing it, to its range. Any other is burned into the room: wrapped half way round,
 // over the distance cubed past a metre, to 1.3 of its falloff, no more than its colour.
+//#if natural-edges
+fn retail_lamp(l: Lamp, n: vec3<f32>, to: vec3<f32>, d: f32, facing: f32) -> vec3<f32> {
+//#else
 fn retail_lamp(l: Lamp, n: vec3<f32>, to: vec3<f32>, d: f32, through: f32) -> vec3<f32> {
+//#end
     if ((l.flags & 1024u) == 0u || (l.flags & 2048u) != 0u) {
         return vec3<f32>(0.0);
     }
@@ -48,7 +52,11 @@ fn retail_lamp(l: Lamp, n: vec3<f32>, to: vec3<f32>, d: f32, through: f32) -> ve
         return lamp_retail(l) * max(dot(n, to / d), 0.0) / d;
     }
     let reach = l.range * (1.3 / 1.5);
+//#if natural-edges
+    let n_dot = (facing + d * 0.5) * 0.6666667;
+//#else
     let n_dot = (mix(dot(n, to), max(dot(n, to), 0.0), through) + d * 0.5) * 0.6666667;
+//#end
     if (d >= reach || n_dot <= 0.0) {
         return vec3<f32>(0.0);
     }
@@ -69,6 +77,45 @@ fn lamp_through(l: Lamp, p: vec3<f32>, n: vec3<f32>, to: vec3<f32>) -> f32 {
         return 0.0;
     }
     return 1.0 - smoothstep(THROUGH_NEAR, THROUGH_FAR, -dot(n, to));
+//#if natural-edges
+}
+
+// The faces of the rounded corner `lamp_light` lights and their shares of its light: the two beside
+// the arc, and the way the edge runs. All 0 off one. The lighting sets them for each pixel; no other
+// caller does.
+var<private> lamp_arc: array<vec3<f32>, 3>;
+var<private> lamp_arc_share: vec3<f32> = vec3<f32>(0.0);
+
+// Sets `lamp_arc` for normal `n` on the arc between `faces`.
+fn set_lamp_arc(faces: mat2x3<f32>, n: vec3<f32>) {
+    let c = dot(faces[0], faces[1]);
+    let axis = normalize(cross(faces[0], faces[1]));
+    let along = dot(n, axis);
+    // How far round from the first face to the second, 0 to 1; a normal bent past a face lies
+    // between it and the other's mirror image.
+    let at = clamp(angle_of(vec2<f32>(dot(n, faces[0]), dot(n, cross(axis, faces[0])))) / acos(clamp(c, -1.0, 1.0)), -1.0, 2.0);
+    lamp_arc[0] = select(faces[0], 2.0 * c * faces[1] - faces[0], at > 1.0);
+    lamp_arc[1] = select(faces[1], 2.0 * c * faces[0] - faces[1], at < 0.0);
+    lamp_arc[2] = axis * sign(along);
+    let round = 1.0 - along * along;
+    let second = sin(at * 1.5707963);
+    lamp_arc_share = vec3<f32>(round * (1.0 - second * second), round * second * second, along * along);
+}
+
+// How far `l`, `to` away (`d` metres), stands before a face as the client burns a room's lights. A
+// rounded corner takes what its flat faces do, by their shares: the light through a wall is a flat
+// face's alone.
+fn lamp_facing(l: Lamp, p: vec3<f32>, n: vec3<f32>, to: vec3<f32>, d: f32) -> f32 {
+    if (all(lamp_arc_share == vec3<f32>(0.0))) {
+        return mix(dot(n, to), max(dot(n, to), 0.0), lamp_through(l, p, n, to));
+    }
+    var sum = 0.0;
+    for (var k = 0u; k < 3u; k++) {
+        let at = dot(lamp_arc[k], to);
+        sum += lamp_arc_share[k] * max(mix(at, max(at, 0.0), lamp_through(l, p, lamp_arc[k], to)), d * -0.5);
+    }
+    return sum;
+//#end
 }
 
 // How far behind a face a lamp in another room lights it through the wall, metres: fully to the
@@ -78,9 +125,13 @@ const THROUGH_FAR: f32 = 1.2;
 
 // Whether `l` lights `p`: inside one of its rooms' boxes, so no wall passes its light.
 fn lamp_reaches(l: Lamp, p: vec3<f32>) -> bool {
+//@lamps-apart
     // Held to `lamps::ROOMS_PER_LAMP`, the most any lamp is given: a count read wrong would run this
     // for seconds at a pixel, and lose the device.
     for (var j = 0u; j < min(l.rooms_count, 24u); j++) {
+//@else
+    for (var j = 0u; j < l.rooms_count; j++) {
+//@end
         let b = lamps[l.rooms_first + j];
         if (all(p >= b.position - ROOM_SLACK) && all(p <= b.colour + ROOM_SLACK)) {
             return true;
@@ -266,7 +317,11 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             {
                 // The client's burn of a cell's lights: wrapped half way round, over the square
                 // of the distance past a metre, to 1.3 of its falloff, each no more than its colour.
+//#if natural-edges
+                let wrapped = select(max(lamp_facing(l, world, n, to, d) / d + 0.5, 0.0) * 0.6666667, lit, volume);
+//#else
                 let wrapped = select(max(mix(ndl, max(ndl, 0.0), lamp_through(l, world, n, to)) + 0.5, 0.0) * 0.6666667, lit, volume);
+//#end
                 let reach = max(1.0 - d / (l.range * (1.3 / 1.5)), 0.0);
                 let strength = select(top, min(top, MAGIC_INTENSITY), magic(l));
                 let one = min(tint * strength * reach * wrapped / max(d2, 1.0), tint) * room_flame * copies;
@@ -284,7 +339,11 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             // A volume takes the client's light as its colour over the distance, to its range.
             out.diffuse += lamp_retail(l) * flame * (lit / max(d, 1.0)) * (1.0 - smoothstep(0.85, 1.0, d / l.range)) * vis * copies;
         } else {
+//#if natural-edges
+            out.diffuse += retail_lamp(l, n, to, d, lamp_facing(l, world, n, to, d)) * copies;
+//#else
             out.diffuse += retail_lamp(l, n, to, d, lamp_through(l, world, n, to)) * copies;
+//#end
         }
     }
     if (indoor && has(F_PHYSICAL)) {

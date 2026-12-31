@@ -587,6 +587,8 @@ pub fn maps_of(pack: &ArtPack, i: usize) -> PackMaps {
         kind: material_kind(pack, i),
         packed_surface: surface.is_some(),
         ice: m.ice,
+        #[cfg(feature = "natural-edges")]
+        rounds: m.rounds,
         void: m.void,
         matter: m.matter,
         projected: None,
@@ -637,6 +639,8 @@ impl MaterialOverrides for PackOverrides {
             kind: material_kind(&self.0, i),
             packed_surface: surface.is_some(),
             ice: false,
+            #[cfg(feature = "natural-edges")]
+            rounds: false,
             matter: m.matter,
             projected: Some(size),
             void: None,
@@ -948,6 +952,13 @@ pub fn model_material(m: &PackMaterial, foliage: bool) -> (u32, [Option<TextureK
     (f, keys)
 }
 
+/// The pictures of a room seen through a pane: its tiles' and their normals'.
+#[must_use]
+pub fn vista_pictures(v: &pyreal_art_pack::PackVista) -> [Option<TextureKey>; 2] {
+    [(v.picture, "colour"), (v.normal, "data")]
+        .map(|(i, holds)| i.map(|i| TextureKey::Pack(format!("image:{i}:{holds}"))))
+}
+
 /// A brew's own green, which its rainbow turns from.
 const BREW_GREEN: glam::Vec3 = glam::Vec3::new(0.15, 0.85, 0.25);
 
@@ -1211,6 +1222,7 @@ pub(crate) mod tests {
                         height_image: None,
                         coverage: false,
                         mirror: None,
+                        vista: None,
                     },
                     piece: None,
                 }],

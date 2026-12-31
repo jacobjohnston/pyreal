@@ -4,7 +4,7 @@
 //! shown ([`super::Data::unported`]), the counts, the band and the unported rows and choices are
 //! left out.
 
-use pyreal_rynthai_panel::flat::{self, Look, RowMark};
+use pyreal_rynthai_panel::flat::{self, Entry, Look, RowMark};
 use pyreal_rynthai_panel::glyphs::Glyph;
 use pyreal_rynthai_panel::ui::Face;
 use pyreal_ui_kit::widgets::paragraphs;
@@ -28,24 +28,43 @@ const BADGE_W: f32 = 96.0;
 const BADGE_H: f32 = 16.0;
 const GAP: f32 = 8.0;
 const CHECK_H: f32 = 24.0;
-/// The trace categories go three to a row.
-const TRACE_COLUMNS: usize = 3;
+/// A text row's box: room for an address or a list of names.
+const LONG: Entry<'static> = Entry {
+    max: 256,
+    ..Entry::words()
+};
+/// A grid of switches goes three to a row.
+const GRID_COLUMNS: usize = 3;
 const LINE_H: f32 = 26.0;
 const LIST_W: f32 = 180.0;
 const ITEM_H: f32 = 22.0;
+
+/// What was pressed in a grid of switches: All on, All off or one of them.
+enum Grid {
+    All,
+    None,
+    One(usize, bool),
+}
+
+/// How tall a row with a grid of `n` switches is, in RynthAi pixels.
+fn grid_height(n: usize) -> f32 {
+    let lines = n.div_ceil(GRID_COLUMNS);
+    26.0 + flat::CONTROL_H + 4.0 + f32::from(u8::try_from(lines).unwrap_or(6)) * CHECK_H
+}
 
 /// The words the summary band's tooltip says.
 fn summary(tab: &Tab) -> String {
     let (all, of) = ports::totals();
     let (here, total) = ports::counts(tab);
     format!(
-        "{all} of {of} settings are ported (this tab {here} of {total}). The rest are drawn as RynthAi draws them, greyed, and say Not ported yet. They show what is still to build."
+        "{all} of {of} settings are ported (this tab {here} of {total}). The rest are drawn as RynthAi draws them, grayed, and say Not ported yet. They show what is still to build."
     )
 }
 
 /// What the computer glyph by the RynthCore group says.
 const PC_TIP: &str = "These settings apply to all characters on this PC";
 /// What the person glyph by the RynthAi group says.
+const CHARACTER_TIP: &str = "These settings are kept for each character";
 const PROFILE_TIP: &str = "Settings are per character\nTo reuse them on another character on this server, save a profile under Loaded files in RynthAi.";
 
 impl Pen<'_, '_, '_, '_> {
@@ -83,6 +102,7 @@ impl Pen<'_, '_, '_, '_> {
         self.s.texts.push(group.to_owned());
         let kept = match rest {
             "this PC" => Some((Glyph::Desktop, "kept on this PC", PC_TIP)),
+            "this character" => Some((Glyph::User, "kept for this character", CHARACTER_TIP)),
             "saved in the profile" => Some((Glyph::User, "kept for each character", PROFILE_TIP)),
             _ => None,
         };
@@ -101,9 +121,26 @@ impl Pen<'_, '_, '_, '_> {
         let t = self.ui.t;
         self.ui
             .fill(Rect::new(r.right() - 1.0, r.y, 1.0, r.h), t.line);
-        let mut y = r.y;
+        let (tall, shown) = self.tabs_height();
+        let mut offset = self.s.tab_scroll;
+        if std::mem::take(&mut self.s.show_selected) {
+            let room = self.u(TAB_H + 19.0);
+            offset = offset.max(shown + room - r.h).min((shown - room).max(0.0));
+        }
+        let area = Rect::new(r.x, r.y, r.w - self.u(2.0), r.h);
+        let bar = flat::scroll(&mut self.ui, "tabs scroll", area, tall, &mut offset);
+        self.s.tab_scroll = offset;
+        self.ui.flush_text();
+        self.ui.p.list.push_clip(area);
+        let occluded = self.ui.ctx.input.occluders.len();
+        let big = self.u(2000.0);
+        self.ui.ctx.input.occluders.extend([
+            Rect::new(area.x, area.y - big, area.w, big),
+            Rect::new(area.x, area.bottom(), area.w, big),
+        ]);
+        let mut y = r.y - offset;
         let x = r.x;
-        let w = r.w - self.u(10.0);
+        let w = r.w - self.u(10.0).max(bar + self.u(4.0));
         let h = self.u(TAB_H);
         for (i, tab) in tabs().iter().enumerate() {
             if let Some(group) = tab.group {
@@ -167,6 +204,61 @@ impl Pen<'_, '_, '_, '_> {
             }
             y += h + self.u(1.0);
         }
+        self.ui.flush_text();
+        self.ui.ctx.input.occluders.truncate(occluded);
+        self.ui.p.list.pop_clip();
+    }
+
+    /// How tall the sidebar's groups and tabs are together, and how far down the tab shown is.
+    fn tabs_height(&self) -> (f32, f32) {
+        let (mut y, mut shown) = (0.0, 0.0);
+        for (i, tab) in tabs().iter().enumerate() {
+            if tab.group.is_some() {
+                y += self.u(if i > 0 { 29.0 } else { 19.0 });
+            }
+            if i == self.s.tab {
+                shown = y;
+            }
+            y += self.u(TAB_H + 1.0);
+        }
+        (y, shown)
+    }
+
+    /// All On and All Off under the row `id`'s name, and its switches (their names, their words
+    /// and whether they are on) three to a row down from `top`; what was pressed.
+    fn check_grid(
+        &mut self,
+        id: &str,
+        (x, right, top): (f32, f32, f32),
+        switches: &[(&str, String, bool)],
+        look: Look<'_>,
+    ) -> Option<Grid> {
+        let mut pressed = None;
+        let ch = self.u(flat::CONTROL_H);
+        let a = Rect::new(x, top, self.u(76.0), ch);
+        if flat::key(&mut self.ui, &format!("{id} all on"), a, "All on", look) {
+            pressed = Some(Grid::All);
+        }
+        let b = Rect::new(a.right() + self.u(4.0), a.y, self.u(76.0), ch);
+        if flat::key(&mut self.ui, &format!("{id} all off"), b, "All off", look) {
+            pressed = Some(Grid::None);
+        }
+        let top = a.bottom() + self.u(4.0);
+        let column = (right - x) / 3.0;
+        for (i, (name, text, on)) in switches.iter().enumerate() {
+            let (col, line) = (i % GRID_COLUMNS, i / GRID_COLUMNS);
+            let at = Rect::new(
+                x + column * f32::from(u8::try_from(col).unwrap_or(0)),
+                top + self.u(CHECK_H) * f32::from(u8::try_from(line).unwrap_or(0)),
+                column,
+                self.u(CHECK_H),
+            );
+            if let Some(v) = flat::check(&mut self.ui, &format!("{id} {name}"), at, text, *on, look)
+            {
+                pressed = Some(Grid::One(i, v));
+            }
+        }
+        pressed
     }
 
     /// The header, summary band and rows of the tab shown; where the open list hangs from, if its
@@ -201,7 +293,7 @@ impl Pen<'_, '_, '_, '_> {
             options,
             "Pyreal Options",
             Look::Plain,
-            "Pyreal Options\nAdjust graphics, sound, controls and key bindings.",
+            "Pyreal Options\nAdjust graphics, sound, camera and key bindings.",
         ) {
             self.asks.push(Ask::Open(WindowId::Options));
         }
@@ -327,7 +419,10 @@ impl Pen<'_, '_, '_, '_> {
             while end < tab.rows.len() && !matches!(tab.rows[end].kind, Kind::Section) {
                 end += 1;
             }
-            let any = tab.rows[at..end].iter().any(|r| r.is_setting() && drawn(r));
+            let under = &tab.rows[at..end];
+            // One with only words under it, such as About's, leaves nothing out.
+            let any = under.iter().any(|r| r.is_setting() && drawn(r))
+                || !under.iter().any(Row::is_setting);
             // A heading over rows that are all left out by their conditions (RynthILT's Vaulted
             // Dungeons, which Pyreal has not) is left out with them.
             let held = tab.rows[at..end].iter().any(|r| {
@@ -382,6 +477,21 @@ impl Pen<'_, '_, '_, '_> {
                 None
             }
             Kind::Status => None,
+            Kind::Says => {
+                let style = self.ui.style(Face::Narrow11, self.ui.t.dim, 0.0);
+                let says = self.data.says.get(row.id).cloned().unwrap_or_default();
+                let line_h = self.u(16.0);
+                *y += self.u(2.0);
+                for para in says.lines().filter(|l| !l.trim().is_empty()) {
+                    self.s.texts.push(para.to_owned());
+                    for line in self.ui.p.wrap(&style, para, r.w) {
+                        self.ui.text(style, r.x, *y, line_h, &line);
+                        *y += line_h;
+                    }
+                }
+                *y += self.u(4.0);
+                None
+            }
             // The hotkeys editor draws as tall as its list and editor are.
             Kind::Hotkeys if ports::port_of(row.id).is_some() => {
                 self.hotkeys(row.id, r, y);
@@ -412,11 +522,9 @@ impl Pen<'_, '_, '_, '_> {
         let look = if usable { Look::Plain } else { OFF };
         let height = match row.kind {
             Kind::Bool { .. } => CHECK_H,
-            Kind::Text { .. } => 48.0,
-            Kind::Trace => {
-                let rows = LogCat::ALL.len().div_ceil(TRACE_COLUMNS);
-                26.0 + flat::CONTROL_H + 4.0 + f32::from(u8::try_from(rows).unwrap_or(6)) * CHECK_H
-            }
+            Kind::Text { .. } | Kind::Secret { .. } => 48.0,
+            Kind::Trace => grid_height(LogCat::ALL.len()),
+            Kind::Checks { items, .. } => grid_height(items.len()),
             _ => LINE_H,
         };
         let h = self.u(height);
@@ -525,6 +633,22 @@ impl Pen<'_, '_, '_, '_> {
                     anchor = Some(c);
                 }
             }
+            Kind::Secret { hint } => {
+                let line = Rect::new(r.x, row_rect.y, ctl_right - r.x, top_line);
+                self.words(line, Face::Narrow11, label_colour, label);
+                let b = Rect::new(r.x, row_rect.y + top_line, ctl_right - r.x, ch);
+                let kind = Entry {
+                    secret: true,
+                    ..LONG
+                };
+                if let Some(text) = self.typed(row.id, b, "", kind).filter(|_| usable) {
+                    self.asks.push(Ask::Set(row.id, Val::Text(text)));
+                }
+                if !self.s.typing.iter().any(|t| t.key == row.id) {
+                    let inner = Rect::new(b.x + self.u(6.0), b.y, b.w - self.u(12.0), b.h);
+                    self.words(inner, Face::Narrow11, t.faint, hint);
+                }
+            }
             Kind::Text { default, hint } => {
                 let line = Rect::new(r.x, row_rect.y, ctl_right - r.x, top_line);
                 self.words(line, Face::Narrow11, label_colour, label);
@@ -535,7 +659,7 @@ impl Pen<'_, '_, '_, '_> {
                 };
                 let inner = Rect::new(b.x + self.u(6.0), b.y, b.w - self.u(12.0), b.h);
                 if usable {
-                    if let Some(text) = self.typed(row.id, b, shown, false, "") {
+                    if let Some(text) = self.typed(row.id, b, shown, LONG) {
                         self.asks.push(Ask::Set(row.id, Val::Text(text)));
                     }
                     if shown.is_empty() && !self.s.typing.iter().any(|t| t.key == row.id) {
@@ -570,7 +694,7 @@ impl Pen<'_, '_, '_, '_> {
                 );
                 self.words(label_rect, Face::Narrow11, label_colour, label);
                 if usable {
-                    if let Some(text) = self.typed(row.id, b, &hex, true, "") {
+                    if let Some(text) = self.typed(row.id, b, &hex, Entry::figures()) {
                         if let Some(c) = crate::rynth_colours::parse(&text) {
                             self.asks.push(Ask::Set(row.id, Val::Num(f64::from(c))));
                         }
@@ -614,64 +738,61 @@ impl Pen<'_, '_, '_, '_> {
                     Val::Text(words) => TraceLevels::parse(words),
                     _ => TraceLevels::default(),
                 };
-                let a = Rect::new(r.x, row_rect.y + top_line + self.u(2.0), self.u(76.0), ch);
-                if flat::key(
-                    &mut self.ui,
-                    &format!("{} all on", row.id),
-                    a,
-                    "All on",
-                    look,
-                ) && usable
-                {
-                    let mut all = levels;
-                    for c in LogCat::ALL.into_iter().filter(|c| !levels.traced(*c)) {
-                        all.set(c, TraceLevel::Trace);
-                    }
-                    self.asks.push(Ask::Set(row.id, Val::Text(all.to_words())));
-                }
-                let b = Rect::new(a.right() + self.u(4.0), a.y, self.u(76.0), ch);
-                if flat::key(
-                    &mut self.ui,
-                    &format!("{} all off", row.id),
-                    b,
-                    "All off",
-                    look,
-                ) && usable
-                {
-                    self.asks.push(Ask::Set(row.id, Val::Text(String::new())));
-                }
-                let top = a.bottom() + self.u(4.0);
-                let column = (ctl_right - r.x) / 3.0;
-                for (i, c) in LogCat::ALL.into_iter().enumerate() {
-                    let (col, line) = (i % TRACE_COLUMNS, i / TRACE_COLUMNS);
-                    let at = Rect::new(
-                        r.x + column * f32::from(u8::try_from(col).unwrap_or(0)),
-                        top + self.u(CHECK_H) * f32::from(u8::try_from(line).unwrap_or(0)),
-                        column,
-                        self.u(CHECK_H),
-                    );
-                    let text = if levels.get(c) == TraceLevel::Info {
-                        format!("{} +log", c.name())
-                    } else {
-                        c.name().to_owned()
-                    };
-                    let name = format!("{} {}", row.id, c.name());
-                    if let Some(on) =
-                        flat::check(&mut self.ui, &name, at, &text, levels.traced(c), look)
-                    {
-                        if usable {
-                            let mut now = levels;
-                            now.set(
-                                c,
-                                if on {
-                                    TraceLevel::Trace
-                                } else {
-                                    TraceLevel::Off
-                                },
-                            );
-                            self.asks.push(Ask::Set(row.id, Val::Text(now.to_words())));
+                let switches: Vec<_> = LogCat::ALL
+                    .into_iter()
+                    .map(|c| {
+                        let text = if levels.get(c) == TraceLevel::Info {
+                            format!("{} +log", c.name())
+                        } else {
+                            c.name().to_owned()
+                        };
+                        (c.name(), text, levels.traced(c))
+                    })
+                    .collect();
+                let place = (r.x, ctl_right, row_rect.y + top_line + self.u(2.0));
+                let pressed = self.check_grid(row.id, place, &switches, look);
+                if let Some(pressed) = pressed.filter(|_| usable) {
+                    let mut now = levels;
+                    match pressed {
+                        Grid::All => {
+                            for c in LogCat::ALL.into_iter().filter(|c| !levels.traced(*c)) {
+                                now.set(c, TraceLevel::Trace);
+                            }
                         }
+                        Grid::None => now = TraceLevels::default(),
+                        Grid::One(i, true) => now.set(LogCat::ALL[i], TraceLevel::Trace),
+                        Grid::One(i, false) => now.set(LogCat::ALL[i], TraceLevel::Off),
                     }
+                    self.asks.push(Ask::Set(row.id, Val::Text(now.to_words())));
+                }
+            }
+            Kind::Checks { items, .. } => {
+                let line = Rect::new(r.x, row_rect.y, ctl_right - r.x, top_line);
+                self.words(line, Face::Narrow11, label_colour, label);
+                let words = match &value {
+                    Val::Text(words) => words.as_str(),
+                    _ => "",
+                };
+                let mut switches: Vec<_> = items
+                    .iter()
+                    .map(|name| {
+                        (
+                            *name,
+                            (*name).to_owned(),
+                            words.split(',').any(|w| w == *name),
+                        )
+                    })
+                    .collect();
+                let place = (r.x, ctl_right, row_rect.y + top_line + self.u(2.0));
+                let pressed = self.check_grid(row.id, place, &switches, look);
+                if let Some(pressed) = pressed.filter(|_| usable) {
+                    match pressed {
+                        Grid::All => switches.iter_mut().for_each(|s| s.2 = true),
+                        Grid::None => switches.iter_mut().for_each(|s| s.2 = false),
+                        Grid::One(i, on) => switches[i].2 = on,
+                    }
+                    let on: Vec<&str> = switches.iter().filter(|s| s.2).map(|s| s.0).collect();
+                    self.asks.push(Ask::Set(row.id, Val::Text(on.join(","))));
                 }
             }
             _ => {}
@@ -849,7 +970,7 @@ impl Pen<'_, '_, '_, '_> {
 /// A number row's label and the unit RynthAi writes after it in brackets ("Hunt Range (yd)"),
 /// which the row shows dim after the number instead.
 fn split_unit(label: &str) -> (&str, &str) {
-    const UNITS: [&str; 8] = ["yd", "m", "s", "sec", "ms", "min", "cells", "%"];
+    const UNITS: [&str; 9] = ["yd", "m", "s", "sec", "ms", "min", "days", "cells", "%"];
     label
         .strip_suffix(')')
         .and_then(|l| l.rsplit_once(" ("))

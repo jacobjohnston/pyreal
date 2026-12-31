@@ -9,6 +9,7 @@ mod held_lift;
 mod later_parts;
 mod pack_models;
 mod parked_attachments;
+mod police_box;
 mod spell_event;
 mod target_lift;
 mod waking;

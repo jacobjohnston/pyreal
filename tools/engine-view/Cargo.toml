@@ -14,6 +14,8 @@ path = "src/main.rs"
 [features]
 # NVIDIA DLSS on Windows, linked from the DLSS SDK in the folder `DLSS_SDK` names.
 dlss = ["pyreal-engine/dlss"]
+# Natural Edges: `--corners` and `--corner-light` (`pyreal-engine`'s `natural-edges`).
+natural-edges = ["pyreal-engine/natural-edges"]
 
 [dependencies]
 pyreal-engine.workspace = true

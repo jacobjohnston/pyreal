@@ -378,7 +378,7 @@ pub fn report(
         let (line, chip) = if g.is_refused() {
             (
                 format!(
-                    "{} saved for {}. {world} doesn't allow {}, so its switch stays greyed.",
+                    "{} saved for {}. {world} doesn't allow {}, so its switch stays grayed.",
                     what_for(f),
                     f.name(),
                     f.name()

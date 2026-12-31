@@ -17,6 +17,8 @@ publish = false
 [features]
 # Opt-in fixture controls and observations.
 test-support = ["pyreal-client-model/test-support", "pyreal-client-net/test-support"]
+# Natural Edges, the option (`pyreal-engine`'s `natural-edges`).
+natural-edges = ["pyreal-client-contract/natural-edges"]
 # Tier switch only: no code is gated on it. The lib tests that read the retail dats under
 # $PYREAL_TEST_DAT_DIR are ignored without it, so a checkout with no dats tests green.
 retail-dats = []

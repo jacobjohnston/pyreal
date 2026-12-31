@@ -16,7 +16,7 @@
 //!   with them.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -73,6 +73,9 @@ impl Default for Reach {
 /// How far, in metres, what this character has woken may stand from its [`AwakePlace`]: a marker the
 /// interface doesn't list is kept by where the character stood on using it.
 const AWAKE_REACH: f32 = 20.0;
+/// How near the eye a server's Police Box is first seen for it to have just been made, metres: one
+/// that is walked up to comes into view farther off, and stands there already.
+const BOX_COMES_WITHIN: f32 = 80.0;
 
 /// One drawn object: its number and, per part, what it was dressed as and its instance; or the
 /// art pack's model drawn in place of all its parts, and that model's instance.
@@ -198,6 +201,27 @@ struct Ghost {
     viewer: (i32, i32),
 }
 
+/// A Police Box a server made.
+struct ServerBox {
+    at: pyreal_primitives::Position,
+    /// How far it has come or gone, once it has been in a frame.
+    called: Option<pyreal_engine::police_box::Called>,
+    /// Its object number, 0 before it is drawn.
+    number: u32,
+    drawn: pyreal_engine::police_box::PoliceBox,
+}
+
+impl ServerBox {
+    fn at(at: pyreal_primitives::Position) -> Self {
+        Self {
+            at,
+            called: None,
+            number: 0,
+            drawn: pyreal_engine::police_box::PoliceBox::default(),
+        }
+    }
+}
+
 /// What the last sync said about the frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SyncCounts {
@@ -257,6 +281,12 @@ pub struct Bridge {
     /// When the land last loaded at once, for what comes with it.
     arrivals: pyreal_engine::appear::Arrivals,
     ghosts: Vec<Ghost>,
+    /// The Police Box, while it is on a visit near.
+    police_box: pyreal_engine::police_box::PoliceBox,
+    /// Those a server made, by their objects.
+    boxes: BTreeMap<ObjectId, ServerBox>,
+    /// A visit made here for a test, and when it began (`PYREAL_POLICE_BOX`).
+    box_test: Option<(pyreal_primitives::Position, f64)>,
     /// The places where what this character has woken stands: an object there whose pack model
     /// wakes glows, and one anywhere else is dull.
     pub awake: Vec<AwakePlace>,
@@ -316,6 +346,9 @@ impl Bridge {
             last_sync: None,
             arrivals: pyreal_engine::appear::Arrivals::default(),
             ghosts: Vec::new(),
+            police_box: pyreal_engine::police_box::PoliceBox::default(),
+            boxes: BTreeMap::new(),
+            box_test: None,
             awake: Vec::new(),
         }
     }
@@ -331,6 +364,12 @@ impl Bridge {
             dress_budget: self.dress_budget,
             smoothing: self.smoothing,
             awake: self.awake.clone(),
+            boxes: self
+                .boxes
+                .iter()
+                .filter(|(_, b)| !b.called.is_some_and(|c| c.going()))
+                .map(|(&id, b)| (id, ServerBox::at(b.at)))
+                .collect(),
             ..Self::new_with(
                 Arc::clone(&self.store),
                 Arc::clone(&self.region),
@@ -384,20 +423,6 @@ impl Bridge {
         ) + self.offset()
     }
 
-    /// The ground past the exact cells `ask` shows ([`Stream::land_above`]); whether it is there.
-    pub fn land_above(
-        &mut self,
-        engine: &mut Engine,
-        loader: &mut AssetLoader,
-        ask: &pyreal_client_contract::overlay::AboveAsk,
-    ) -> bool {
-        let block = ask.at.cell.landblock();
-        let at = (i32::from(block.x()), i32::from(block.y()));
-        self.stream
-            .as_mut()
-            .is_some_and(|s| s.land_above(engine, loader, at, ask.across / 2.0))
-    }
-
     /// The server object (or the player) drawn with object number `n`.
     #[must_use]
     pub fn object_of(&self, n: u32) -> Option<ObjectId> {
@@ -409,6 +434,10 @@ impl Bridge {
     pub fn number_of(&self, id: ObjectId) -> Option<u32> {
         if let Some(d) = self.objects.get(&id) {
             return Some(d.number);
+        }
+        let going = |b: &&ServerBox| b.called.is_some_and(|c| c.going());
+        if let Some(b) = self.boxes.get(&id).filter(|b| b.number != 0 && !going(b)) {
+            return Some(b.number);
         }
         self.player
             .as_ref()
@@ -521,6 +550,11 @@ impl Bridge {
                     b.instance = None;
                     b.remove(engine);
                 }
+            }
+            self.police_box = pyreal_engine::police_box::PoliceBox::default();
+            for b in self.boxes.values_mut() {
+                b.drawn = pyreal_engine::police_box::PoliceBox::default();
+                b.number = 0;
             }
             self.numbers.clear();
             self.counts.reloads += 1;
@@ -676,6 +710,16 @@ impl Bridge {
                 _ => a.is_some().cmp(&b.is_some()),
             });
             order = keyed.into_iter().map(|(id, _)| id).collect();
+        }
+        // A server's Police Box is drawn as one, where the pack has its model.
+        if !self.boxes.is_empty() {
+            let setup = pyreal_engine::police_box::SETUP;
+            if loader
+                .pack_object(engine, &self.store, setup, 0, None)
+                .is_some()
+            {
+                order.retain(|id| !self.boxes.contains_key(id));
+            }
         }
         let mut dressing = std::time::Duration::ZERO;
         let mut seen: Vec<ObjectId> = Vec::with_capacity(order.len());
@@ -1039,6 +1083,8 @@ impl Bridge {
             }
         }
         self.draw_ghosts(engine, loader, eye, dt);
+        self.draw_police_box(engine, loader, ws, eye);
+        self.draw_server_boxes(engine, loader, ws, eye, dt);
         // The player.
         match ws.character.as_ref() {
             Some(c) => {
@@ -1143,6 +1189,161 @@ impl Bridge {
                 .map_or(Show::Whole, |d| Show::coming(Kind::of(&d, h.is_creature))),
             _ => Show::Whole,
         }
+    }
+
+    /// The Police Box where its visit under way puts it, while the land there is drawn.
+    fn draw_police_box(
+        &mut self,
+        engine: &mut Engine,
+        loader: &mut AssetLoader,
+        ws: &WorldState,
+        eye: Vec3,
+    ) {
+        let now = pyreal_client_runtime::platform::clock::system_unix_time()
+            .map_or(0.0, |t| t.as_secs_f64());
+        let visit = self
+            .test_visit(ws, now)
+            .or_else(|| pyreal_client_runtime::police_box::visit(now));
+        let stood = visit.and_then(|v| {
+            let at = self.point_of(&v.at, ws);
+            let ground = engine.land.as_ref()?.height_at(at.truncate())?;
+            let foot = at.with_z(ground);
+            let foot = foot + lift(engine, OUTSIDE, foot);
+            #[allow(clippy::cast_possible_truncation)] // under six minutes
+            let (age, left) = (
+                v.age as f32,
+                (pyreal_client_runtime::police_box::LASTS - v.age) as f32,
+            );
+            Some(pyreal_engine::police_box::Stood {
+                at: Affine3A::from_translation(foot)
+                    * Affine3A::from_rotation_z(-v.heading.to_radians()),
+                cell: OUTSIDE,
+                number: 0,
+                age,
+                left,
+            })
+        });
+        self.police_box
+            .draw(engine, loader, &self.store, stood, eye);
+    }
+
+    /// Notes object `id` of `setup` as the server has it at `at`, or gone: a Police Box comes as
+    /// it is made and goes as it is deleted.
+    pub fn note_box(
+        &mut self,
+        id: ObjectId,
+        setup: Option<DataId>,
+        at: Option<pyreal_primitives::Position>,
+    ) {
+        let at = at.filter(|_| setup == Some(pyreal_engine::police_box::SETUP));
+        match (self.boxes.get_mut(&id), at) {
+            (Some(b), Some(at)) if !b.called.is_some_and(|c| c.going()) => b.at = at,
+            (_, Some(at)) => {
+                if let Some(old) = self.boxes.insert(id, ServerBox::at(at)) {
+                    // Made again while it went: the same box, drawn on.
+                    let new = self.boxes.get_mut(&id).expect("inserted above");
+                    (new.drawn, new.number) = (old.drawn, old.number);
+                    if old.number != 0 {
+                        self.numbers.insert(old.number, id);
+                    }
+                }
+            }
+            (Some(b), None) => b
+                .called
+                .get_or_insert(pyreal_engine::police_box::Called::new(false))
+                .let_go(),
+            (None, None) => {}
+        }
+    }
+
+    /// How server object `id` looks as a Police Box, while it is drawn as one.
+    #[must_use]
+    pub fn box_look(&self, id: ObjectId) -> Option<pyreal_engine::police_box::Look> {
+        let (age, left) = self.boxes.get(&id)?.called?.times();
+        Some(pyreal_engine::police_box::look(age, left))
+    }
+
+    /// Every box whose object is `gone` goes.
+    pub fn let_go_boxes(&mut self, gone: impl Fn(ObjectId) -> bool) {
+        let ids: Vec<ObjectId> = self.boxes.keys().copied().filter(|&id| gone(id)).collect();
+        for id in ids {
+            self.note_box(id, None, None);
+        }
+    }
+
+    /// The boxes a server made, `dt` seconds on, each where its object stands.
+    fn draw_server_boxes(
+        &mut self,
+        engine: &mut Engine,
+        loader: &mut AssetLoader,
+        ws: &WorldState,
+        eye: Vec3,
+        dt: f32,
+    ) {
+        for (id, mut b) in std::mem::take(&mut self.boxes) {
+            let at = self.point_of(&b.at, ws);
+            let cell = self.cell_slot(engine, b.at.cell);
+            let at = at + lift(engine, cell, at);
+            // One first seen far off, or with the land, was there before.
+            let stands = self.arrivals.quiet() || at.distance(eye) > BOX_COMES_WITHIN;
+            let called = b
+                .called
+                .get_or_insert(pyreal_engine::police_box::Called::new(stands));
+            let (age, left) = called.times();
+            let lasts = called.step(dt);
+            if called.going() {
+                // What is going is no object to pick.
+                self.numbers.remove(&b.number);
+            } else if b.number == 0 {
+                b.number = self.new_number(id);
+            }
+            if !lasts {
+                b.drawn.remove(engine);
+                continue;
+            }
+            let frame = Frame {
+                origin: pyreal_primitives::Vec3::new(at.x, at.y, at.z),
+                ..b.at.frame
+            };
+            let stood = pyreal_engine::police_box::Stood {
+                at: pyreal_engine::asset::object::frame_affine(&frame),
+                cell,
+                number: b.number,
+                age,
+                left,
+            };
+            b.drawn.draw(engine, loader, &self.store, Some(stood), eye);
+            self.boxes.insert(id, b);
+        }
+    }
+
+    /// A visit beside the player for a test, beginning `PYREAL_POLICE_BOX` seconds after they are
+    /// first seen outdoors and again each time it is over.
+    fn test_visit(
+        &mut self,
+        ws: &WorldState,
+        now: f64,
+    ) -> Option<pyreal_client_runtime::police_box::Visit> {
+        use pyreal_client_runtime::police_box::{Visit, LASTS};
+        static WAIT: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+        let wait = (*WAIT.get_or_init(|| {
+            let v = std::env::var("PYREAL_POLICE_BOX").ok()?;
+            v.parse().ok().filter(|s: &f64| *s >= 0.0)
+        }))?;
+        if self.box_test.is_none_or(|(_, from)| now >= from + LASTS) {
+            let mut at = ws.character.as_ref()?.position();
+            if !pyreal_physics::landdefs::is_outdoors(at.cell) {
+                return None;
+            }
+            at.frame.origin.y += 8.0;
+            self.box_test = Some((at, now + wait));
+        }
+        let (at, from) = self.box_test?;
+        (now >= from).then_some(Visit {
+            at,
+            heading: 0.0,
+            age: now - from,
+        })
     }
 
     /// The ghosts `dt` seconds on: their models dissolving out where they were, their particles
@@ -1686,8 +1887,8 @@ pub fn camera(frame: &Frame, offset: Vec3, fov_y: f32, far: f32, cell: Option<Ce
     }
 }
 
-/// What falls from the sky for the world's weather: on the day's own rain or snow (a rainy or
-/// snowy day of the calendar, or flurries while its sky has them) rain over most land and snow
+/// What falls from the sky for the world's weather: on the day's own rain or snow (a rainy day in
+/// its sky's hours of rain, a snowy one, or flurries while its sky has them) rain over most land and snow
 /// over snowy land, drop by drop, flurries lightly and a blizzard as a storm with no lightning;
 /// rain or a storm asked for with `@weather`, rain everywhere; snow asked for, snow everywhere.
 #[must_use]
@@ -1711,6 +1912,7 @@ pub fn fall(ws: &WorldState) -> pyreal_engine::weather::Downfall {
         match days_fall(ws) {
             DaysFall::Snow(Snowfall::Flurries) => downfall.amount = FLURRIES,
             DaysFall::Snow(Snowfall::Blizzard) => downfall.lightning = false,
+            DaysFall::Rain | DaysFall::Storm => downfall.amount = ws.clock.present_rain(),
             _ => {}
         }
     }
@@ -1771,25 +1973,6 @@ fn has_day(region: &pyreal_engine::world::Region, kind: pyreal_world_render::sky
         .sky_info
         .as_ref()
         .is_some_and(|sky| sky.day_groups.iter().any(|g| kind.is(g)))
-}
-
-/// The light of a clear noon on the present day, for the radar's view from above.
-#[must_use]
-pub fn noon(region: &pyreal_engine::world::Region, ws: &WorldState) -> SkyLight {
-    let group = region
-        .sky_info
-        .as_ref()
-        .and_then(|sky| {
-            let present = pyreal_world_render::sky::drawn_day_group(
-                region,
-                ws.clock.current_year,
-                ws.clock.current_day,
-                Some(pyreal_world_render::sky::DayKind::Clear),
-            )?;
-            sky.day_groups.iter().position(|g| std::ptr::eq(g, present))
-        })
-        .unwrap_or(0);
-    SkyLight::at(region, group, 0.5)
 }
 
 /// The volumetric clouds' knobs with what `@clouds` has asked for in place of their own.
@@ -2082,6 +2265,123 @@ mod snow_day_tests {
             region.sky_info.as_ref().unwrap().day_groups[light.group].day_name,
             "Rainy"
         );
+    }
+
+    // Oracle: each era's own Region. `get_sky` gives the curtains of rain retail shows, and the
+    // hours below were read from the records by hand (day group, time, whether it rains, whether
+    // it thunders).
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn rain_and_thunder_keep_retails_days_and_hours_in_every_era() {
+        type Open = fn() -> pyreal_dat::RetailDatStore;
+        type Hours = &'static [(usize, f32, bool, bool)];
+        let eras: [(&str, Open, usize, Hours); 3] = [
+            (
+                "End of Retail",
+                pyreal_dat::testing::open_store_or_fail,
+                8,
+                &[
+                    (3, 0.1, true, true),
+                    (3, 0.5, true, false),
+                    (3, 0.45, true, true),
+                    (3, 0.75, true, false),
+                    (18, 0.1, true, true),
+                    (18, 0.5, false, false),
+                    (18, 0.95, true, true),
+                ],
+            ),
+            (
+                "2005",
+                pyreal_dat::testing::open_classic_store_or_fail,
+                8,
+                &[
+                    (3, 0.1, true, true),
+                    (3, 0.25, false, false),
+                    (3, 0.5, true, false),
+                    (3, 0.75, false, false),
+                    (18, 0.5, false, false),
+                    (18, 0.95, true, true),
+                ],
+            ),
+            (
+                "1999",
+                pyreal_dat::testing::open_launch_store_or_fail,
+                3,
+                &[
+                    (4, 0.1, true, true),
+                    (4, 0.5, false, false),
+                    (5, 0.5, false, false),
+                    (5, 0.75, true, false),
+                    (6, 0.1, false, false),
+                    (6, 0.9, true, true),
+                ],
+            ),
+        ];
+        for (set, open, rainy, by_hand) in eras {
+            let region = pyreal_world_data::landblock::load_region(&open()).expect("the region");
+            let groups = &region.sky_info.as_ref().expect("a sky").day_groups;
+            let named = groups.iter().filter(|g| g.day_name.contains("Rain"));
+            assert_eq!(named.count(), rainy, "{set}: rainy day groups");
+            let shown = |group: usize, time: f32| {
+                pyreal_world_render::sky::get_sky(&groups[group], time)
+                    .iter()
+                    .filter(|p| p.gfx_id.0 != 0 && p.tex_velocity.1.abs() >= 1.0)
+                    .map(|p| 1.0 - p.transparent / 100.0)
+                    .fold(0.0f32, f32::max)
+            };
+            let thunders = |group: usize, time: f32| {
+                pyreal_world_render::sky::get_sky(&groups[group], time)
+                    .iter()
+                    .any(|p| matches!(p.gfx_id.0, 0x0200_0BA6 | 0x0200_058B))
+            };
+            for &(group, time, rains, storms) in by_hand {
+                assert_eq!(
+                    thunders(group, time),
+                    storms,
+                    "{set}: thunder, {group} at {time}"
+                );
+                assert_eq!(
+                    shown(group, time) > 0.0,
+                    rains,
+                    "{set}: group {group} at {time}"
+                );
+            }
+            let mut ws = pyreal_client_runtime::world_state::WorldState::new(
+                &region,
+                &pyreal_client_runtime::scene::SceneConfig::default(),
+            );
+            let length = f64::from(region.game_time.day_length);
+            for step in 0..360 * 48 {
+                ws.clock
+                    .use_time(1_000_000.0 + f64::from(step) * length / 48.0);
+                let group = pyreal_assets::region::calc_present_day_group(
+                    ws.clock.current_year,
+                    region.game_time.days_per_year,
+                    ws.clock.current_day,
+                    groups.len(),
+                );
+                let time = ws.clock.present_time_of_day;
+                let want = shown(group, time);
+                let d = super::fall(&ws);
+                let falls = if d.fall == Fall::Nothing {
+                    0.0
+                } else {
+                    d.amount
+                };
+                assert!(
+                    (falls - want).abs() < 1e-4,
+                    "{set}: group {group} at {time}: {falls} for retail's {want}"
+                );
+                assert_eq!(
+                    d.storm,
+                    thunders(group, time),
+                    "{set}: a storm, group {group} at {time}"
+                );
+            }
+        }
     }
 
     // Oracle: each era's own Region, with a server's winter laid over it: every land type on

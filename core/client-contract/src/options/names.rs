@@ -125,6 +125,9 @@ pub mod fidelity {
     /// `Fidelity.DepthMapping`: how much relief surfaces take from a pack, a level: 0 Off,
     /// 1 Low, 2 Medium, 3 High.
     pub const DEPTH_MAPPING: &str = "Fidelity.DepthMapping";
+    /// `Fidelity.NaturalEdges`: stone's outside corners are drawn round.
+    #[cfg(feature = "natural-edges")]
+    pub const NATURAL_EDGES: &str = "Fidelity.NaturalEdges";
     /// `Fidelity.GodRays`: how strongly the sunlit air shows shafts of light, a level: 0 Off,
     /// 1 Low, 2 Medium, 3 High.
     pub const GOD_RAYS: &str = "Fidelity.GodRays";
@@ -230,6 +233,8 @@ pub mod fidelity {
         VSYNC,
         HDR,
         DEPTH_MAPPING,
+        #[cfg(feature = "natural-edges")]
+        NATURAL_EDGES,
         GOD_RAYS,
         BLOOM,
         CLOUD_DETAIL,

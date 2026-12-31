@@ -512,7 +512,7 @@ mod tests {
     fn parts() -> Vec<(&'static str, u64)> {
         vec![
             ("FRAME PICTURES", 412 << 20),
-            ("VAPOUR", 132 << 20),
+            ("VAPOR", 132 << 20),
             ("GAME TEXTURES", 300 << 20),
             ("PACK TEXTURES", 180 << 20),
             ("GEOMETRY", 520 << 20),
@@ -522,10 +522,7 @@ mod tests {
 
     #[test]
     fn a_memory_line_rounds_to_whole_megabytes() {
-        assert_eq!(
-            memory_line("VAPOUR", 132 << 20),
-            "VAPOUR             132 MB"
-        );
+        assert_eq!(memory_line("VAPOR", 132 << 20), "VAPOR              132 MB");
         assert_eq!(
             memory_line("  OTHER", (1 << 20) - 1),
             "  OTHER              1 MB"

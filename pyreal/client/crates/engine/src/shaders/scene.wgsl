@@ -8,3 +8,7 @@
 // terrain cell's list of the volumes over it.
 @group(1) @binding(3) var<storage, read> cuts: array<vec4<f32>>;
 @group(1) @binding(4) var<storage, read> cut_lists: array<u32>;
+//#if natural-edges
+// The vertex pool, read for the outside corners' edges (corners.wgsl).
+@group(1) @binding(6) var<storage, read> corner_edges: array<CornerEdge>;
+//#end

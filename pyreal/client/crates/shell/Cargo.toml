@@ -18,6 +18,8 @@ wgpu = ["pyreal-scene/wgpu"]
 # Tier switch only: no code is gated on it. It un-ignores the unit tests that read the retail dats
 # under $PYREAL_TEST_DAT_DIR.
 retail-dats = []
+# The touch interface (`pyreal-horizon`'s `tablet`).
+tablet = ["pyreal-horizon/tablet"]
 
 [dependencies]
 pyreal-world-data.workspace = true

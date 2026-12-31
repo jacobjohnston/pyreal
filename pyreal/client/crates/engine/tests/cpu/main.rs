@@ -10,6 +10,8 @@ mod bulk;
 mod cells;
 mod clusters;
 mod conversion;
+#[cfg(feature = "natural-edges")]
+mod corners;
 mod cover;
 mod crowded;
 mod far;

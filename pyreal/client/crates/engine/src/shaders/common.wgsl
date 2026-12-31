@@ -166,6 +166,15 @@ struct Frame {
     // x: its height, metres; y: its strength; z: how strongly it lights the ground at its
     // foot; w: 1 for the spiral, 0 for the pillar.
     beacon_look: vec4<f32>,
+    // The range rings round the player: xy their middle, z and w their radii, metres (0: none).
+    range: vec4<f32>,
+    // x: how strongly they are drawn.
+    range_look: vec4<f32>,
+//#if natural-edges
+    // x: the radius stone's outside corners are rounded to, metres (0: square); y: 1 when their
+    // outlines are cut round too.
+    corners: vec4<f32>,
+//#end
 }
 
 const F_PHYSICAL: u32 = 1u;
@@ -352,6 +361,8 @@ const VIEWS_GLOW_MAP: u32 = 268435456u;
 // A void (`VIEWS_VOID`): its picture seen in layers down to emissive.y metres below the surface,
 // drifting emissive.z repeats a second.
 const VIEWS_VOID: u32 = 536870912u;
+// A room seen through a pane (`VIEWS_VISTA`, vista.wgsl): emissive.y its first row in the table.
+const VIEWS_VISTA: u32 = 1073741824u;
 const GLOW_MAP_MOST: f32 = 4.0;
 // A visible entry's material word for a picture that scrolls (scene.rs `DRAW_SCROLLS`), above its
 // billboard mode.
@@ -388,8 +399,67 @@ const ID_GROWTH: u32 = 0x80000000u;
 // The ids target's bit for something that moves (as `G_MOVES`), which the resolve drops the history
 // behind.
 const ID_MOVES: u32 = 0x40000000u;
+//#if natural-edges
+// The ids target's bits for the arc of a rounded corner, from `ID_ARC` up: its two faces
+// (`arc_held`; 0 off an arc).
+const ID_ARC: u32 = 16u;
+const ID_ARC_HELD: u32 = 0x00003FFFu;
+// The ids target's material, without those bits.
+const ID_MATERIAL: u32 = 0x0000FFFFu;
+
+// A rounded corner's two faces in 14 bits, never 0. The low 7: a bearing. Of an upright edge, the
+// first face's, then in 6 bits how far round the second stands, in steps of 2 degrees. Of a level
+// edge (`ARC_LEVEL`), the way it looks, then 1 + 15 times which way the first face looks (up, down,
+// level with the other above, level with it below) + how far round the second, in steps of 8.
+const ARC_LEVEL: u32 = 0x2000u;
+const DEGREE: f32 = 0.017453293;
+
+// `atan2(v.y, v.x)`, right too along the y axis, where Metal's own may turn half way round.
+fn angle_of(v: vec2<f32>) -> f32 {
+    if (abs(v.y) > abs(v.x)) {
+        return select(-1.5707963, 1.5707963, v.y > 0.0) - atan(v.x / v.y);
+    }
+    return atan(v.y / v.x) + select(0.0, select(-3.1415927, 3.1415927, v.y >= 0.0), v.x < 0.0);
+}
+
+fn arc_held(n: vec3<f32>, other: vec3<f32>) -> u32 {
+    let axis = cross(n, other);
+    let turn = acos(clamp(dot(n, other), -1.0, 1.0)) / DEGREE;
+    if (abs(axis.z) > 0.7 * length(axis)) {
+        let a = select(other, n, axis.z > 0.0);
+        let way = u32(round(fract(angle_of(a.xy) / 6.2831853 + 1.0) * 128.0)) & 127u;
+        return way | (u32(clamp(round((turn - 40.0) * 0.5), 1.0, 63.0)) << 7u);
+    }
+    // The face nearer to level or upright comes first.
+    let first = max(abs(n.z), length(n.xy)) >= max(abs(other.z), length(other.xy));
+    let a = select(other, n, first);
+    let b = select(n, other, first);
+    let flat = abs(a.z) > 0.7071;
+    let level = select(a.xy, b.xy, flat);
+    let way = u32(round(fract(angle_of(level) / 6.2831853 + 1.0) * 128.0)) & 127u;
+    let kind = select(select(3u, 2u, b.z > 0.0), select(1u, 0u, a.z > 0.0), flat);
+    return ARC_LEVEL | way | ((1u + kind * 15u + u32(clamp(round((turn - 42.0) * 0.125), 0.0, 14.0))) << 7u);
+}
+
+// The two faces `arc_held` kept.
+fn arc_faces(held: u32) -> mat2x3<f32> {
+    let way = f32(held & 127u) * (6.2831853 / 128.0);
+    let level = vec3<f32>(cos(way), sin(way), 0.0);
+    let more = (held >> 7u) & 63u;
+    if ((held & ARC_LEVEL) == 0u) {
+        let b = way + (40.0 + 2.0 * f32(more)) * DEGREE;
+        return mat2x3<f32>(level, vec3<f32>(cos(b), sin(b), 0.0));
+    }
+    let kind = (more - 1u) / 15u;
+    let turn = (42.0 + 8.0 * f32((more - 1u) % 15u)) * DEGREE;
+    let up = vec3<f32>(0.0, 0.0, select(1.0, -1.0, (kind & 1u) != 0u));
+    let a = select(level, up, kind < 2u);
+    return mat2x3<f32>(a, a * cos(turn) + select(up, level, kind < 2u) * sin(turn));
+}
+//#else
 // The ids target's material, without those bits.
 const ID_MATERIAL: u32 = 0x3FFFFFFFu;
+//#end
 
 // Roughness per surface kind, in `SurfaceKind::ALL`'s order.
 const KIND_ROUGHNESS = array<f32, 15>(0.8, 0.75, 0.7, 0.35, 0.95, 0.95, 0.7, 0.06, 0.55, 0.8, 0.3, 0.02, 0.02, 0.2, 0.7);

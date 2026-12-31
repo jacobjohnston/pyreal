@@ -17,7 +17,7 @@ fn shader(m: &MaterialRecord) -> ObjectShader {
 #[test]
 fn each_shader_has_surfaces_of_its_own() {
     let all = ObjectShader::ALL;
-    assert_eq!(all[4], ObjectShader::Whole);
+    assert_eq!(all[all.len() - 1], ObjectShader::Whole);
     assert_eq!(ObjectShader::Whole.holds(), Effects::ALL);
     assert!(ObjectShader::Whole.constants().is_empty());
     for (i, s) in all.iter().enumerate() {
@@ -281,6 +281,9 @@ fn every_gate_shuts_something() {
     let objects = ObjectShader::ALL.map(|s| Reach::of(&wgsl, "fs_object", s.constants()));
     let cover = source::cover_draw();
     let cover = ObjectShader::ALL.map(|s| Reach::of(&cover, "fs_cover", s.cover_constants()));
+    fn whole(reach: &[Reach]) -> &Reach {
+        &reach[ObjectShader::Whole as usize]
+    }
     for (entry, reach) in [("fs_object", &objects), ("fs_cover", &cover)] {
         for (s, r) in ObjectShader::ALL.iter().zip(reach) {
             println!(
@@ -289,13 +292,17 @@ fn every_gate_shuts_something() {
                 r.pictures
             );
         }
-        for r in &reach[..4] {
-            assert!(r.functions.len() < reach[4].functions.len());
-            assert!(r.pictures < reach[4].pictures);
+        for (_, r) in ObjectShader::ALL
+            .iter()
+            .zip(reach)
+            .filter(|(s, _)| **s != ObjectShader::Whole)
+        {
+            assert!(r.functions.len() < whole(reach).functions.len());
+            assert!(r.pictures < whole(reach).pictures);
         }
     }
     // A plant's picture is read at one place, stone's at another (`cover_constants`).
     let stone = "tri_weights";
-    assert!(objects[4].functions.contains(stone));
+    assert!(whole(&objects).functions.contains(stone));
     assert!(cover.iter().all(|r| !r.functions.contains(stone)));
 }

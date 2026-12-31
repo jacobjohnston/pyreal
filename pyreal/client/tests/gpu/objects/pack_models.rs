@@ -19,9 +19,10 @@ const THING: ObjectId = ObjectId(0x7000_0042);
 /// The item type's creature bit.
 const CREATURE: u32 = 0x10;
 
-/// A pack in a scratch folder: one model, a triangle, for `DOOR`.
-fn pack() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("pyreal-pack-models-{}", std::process::id()));
+/// A pack in a scratch folder: one model, a triangle, for `setup`.
+pub(super) fn pack(setup: u32) -> std::path::PathBuf {
+    let name = format!("pyreal-pack-models-{setup:08X}-{}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
     std::fs::create_dir_all(&dir).expect("a pack folder");
     let mut bin = Vec::new();
     for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 2.0]] {
@@ -54,7 +55,7 @@ fn pack() -> std::path::PathBuf {
     std::fs::write(
         dir.join("manifest.toml"),
         format!(
-            "[pack]\nname = \"door\"\nformat = 1\n\n[[model]]\nid = \"{DOOR:#010X}\"\n\
+            "[pack]\nname = \"door\"\nformat = 1\n\n[[model]]\nid = \"{setup:#010X}\"\n\
              author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n\n[[model.lod]]\n\
              file = \"tri.gltf\"\n"
         ),
@@ -100,7 +101,7 @@ fn only_the_built_in_pack_gives_a_creature_its_model() {
 /// an object of item type `obj_type`, the pack the built-in one or, when `added`, another.
 fn packed_after_create(obj_type: u32, added: bool) -> Option<usize> {
     let _gpu = gpu_lock();
-    let dir = pack();
+    let dir = pack(DOOR);
     let mut app = App::new(Config {
         headless: true,
         width: 320,

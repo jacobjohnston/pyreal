@@ -20,6 +20,9 @@
 
 use crate::asset::material::{self, flags, MaterialRecord, SurfaceKind};
 
+/// 1 with the corners' effect, their shaders and their mark (`natural-edges`), else 0.
+const CORNERED: usize = cfg!(feature = "natural-edges") as usize;
+
 /// A part of the object shader only some surfaces use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u32)]
@@ -46,6 +49,8 @@ pub enum Effect {
     Brew,
     /// A picture opening onto a void.
     Void,
+    /// A room seen through a pane.
+    Vista,
     /// Molten rock's hot texels.
     Molten,
     /// Lava drawn live.
@@ -61,10 +66,13 @@ pub enum Effect {
     NightGlow,
     /// Metal that shines with what it mirrors.
     Polish,
+    /// A stone wall's outside corners, rounded.
+    #[cfg(feature = "natural-edges")]
+    Corner,
 }
 
 impl Effect {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21 + CORNERED] = [
         Self::FarPicture,
         Self::Face,
         Self::Projected,
@@ -76,6 +84,7 @@ impl Effect {
         Self::Lip,
         Self::Brew,
         Self::Void,
+        Self::Vista,
         Self::Molten,
         Self::Lava,
         Self::Ooze,
@@ -85,6 +94,8 @@ impl Effect {
         Self::Blink,
         Self::NightGlow,
         Self::Polish,
+        #[cfg(feature = "natural-edges")]
+        Self::Corner,
     ];
 
     /// The WGSL `override` its code stands behind.
@@ -102,6 +113,7 @@ impl Effect {
             Self::Lip => "FX_LIP",
             Self::Brew => "FX_BREW",
             Self::Void => "FX_VOID",
+            Self::Vista => "FX_VISTA",
             Self::Molten => "FX_MOLTEN",
             Self::Lava => "FX_LAVA",
             Self::Ooze => "FX_OOZE",
@@ -111,6 +123,8 @@ impl Effect {
             Self::Blink => "FX_BLINK",
             Self::NightGlow => "FX_NIGHT_GLOW",
             Self::Polish => "FX_POLISH",
+            #[cfg(feature = "natural-edges")]
+            Self::Corner => "FX_CORNER",
         }
     }
 }
@@ -177,17 +191,27 @@ pub enum ObjectShader {
     FarPicture,
     /// Walls, floors and props: depth mapping, wear and a map's shade.
     Built,
+    /// Built stone with corners to round.
+    #[cfg(feature = "natural-edges")]
+    Cornered,
     /// Built surfaces with the commoner extras.
     Dressed,
+    /// The same with corners to round.
+    #[cfg(feature = "natural-edges")]
+    DressedCornered,
     Whole,
 }
 
 impl ObjectShader {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 5 + 2 * CORNERED] = [
         Self::Plain,
         Self::FarPicture,
         Self::Built,
+        #[cfg(feature = "natural-edges")]
+        Self::Cornered,
         Self::Dressed,
+        #[cfg(feature = "natural-edges")]
+        Self::DressedCornered,
         Self::Whole,
     ];
 
@@ -196,19 +220,26 @@ impl ObjectShader {
     pub const fn holds(self) -> Effects {
         use Effect as E;
         const BUILT: Effects = Effects::of(&[E::Height, E::Wear, E::OcclusionMap]);
+        const DRESSED: Effects = BUILT.and(Effects::of(&[
+            E::Overlay,
+            E::GroundCopy,
+            E::WebCard,
+            E::MetalMap,
+            E::GlowMap,
+            E::NightGlow,
+            E::Polish,
+        ]));
+        #[cfg(feature = "natural-edges")]
+        const CORNER: Effects = Effects::of(&[E::Corner]);
         match self {
             Self::Plain => Effects::NONE,
             Self::FarPicture => Effects::of(&[E::FarPicture]),
             Self::Built => BUILT,
-            Self::Dressed => BUILT.and(Effects::of(&[
-                E::Overlay,
-                E::GroundCopy,
-                E::WebCard,
-                E::MetalMap,
-                E::GlowMap,
-                E::NightGlow,
-                E::Polish,
-            ])),
+            #[cfg(feature = "natural-edges")]
+            Self::Cornered => BUILT.and(CORNER),
+            Self::Dressed => DRESSED,
+            #[cfg(feature = "natural-edges")]
+            Self::DressedCornered => DRESSED.and(CORNER),
             Self::Whole => Effects::ALL,
         }
     }
@@ -220,6 +251,16 @@ impl ObjectShader {
             .into_iter()
             .find(|s| s.holds().holds(needs))
             .unwrap_or(Self::Whole)
+    }
+
+    /// Its fragment entry: a rounded corner's writes the arc's own depth.
+    #[must_use]
+    pub const fn entry(self) -> &'static str {
+        match self {
+            #[cfg(feature = "natural-edges")]
+            Self::Cornered | Self::DressedCornered => "fs_corner",
+            _ => "fs_object",
+        }
     }
 
     /// Its pipelines' constants: the gates of the effects it leaves out, shut.
@@ -300,7 +341,7 @@ const _: () = {
 };
 
 /// What each bit of the views word needs, where it holds marks (`MaterialRecord::pad`).
-pub const VIEWS: [(u32, Effects); 6] = [
+pub const VIEWS: [(u32, Effects); 7] = [
     (material::VIEWS_BREW, Effects::of(&[Effect::Brew])),
     // The vertex shader's.
     (material::VIEWS_SCROLL, Effects::NONE),
@@ -308,10 +349,11 @@ pub const VIEWS: [(u32, Effects); 6] = [
     (material::VIEWS_LIP, Effects::of(&[Effect::Lip])),
     (material::VIEWS_GLOW_MAP, Effects::of(&[Effect::GlowMap])),
     (material::VIEWS_VOID, Effects::of(&[Effect::Void])),
+    (material::VIEWS_VISTA, Effects::of(&[Effect::Vista])),
 ];
 
 /// What a polygon's marks need, by the bits of its vertices' second word.
-pub const MARKS: [(u32, Effects); 5] = [
+pub const MARKS: [(u32, Effects); 5 + CORNERED] = [
     // Its baked shade and its share.
     (0xFFFF, Effects::NONE),
     (crate::ground_blend::FLIP, Effects::NONE),
@@ -324,6 +366,8 @@ pub const MARKS: [(u32, Effects); 5] = [
         crate::asset::mesh::WEAR_OUTSIDE,
         Effects::of(&[Effect::Wear]),
     ),
+    #[cfg(feature = "natural-edges")]
+    (crate::asset::corners::MARK, Effects::of(&[Effect::Corner])),
 ];
 
 /// What a surface of `kind` needs.

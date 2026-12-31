@@ -70,6 +70,8 @@ pub mod monitor;
 pub mod perf;
 /// `@perfcapture`: every frame's time for a few seconds, saved to a file.
 pub mod perf_capture;
+/// The interface's, the plugins' and RynthSuite's share of a frame.
+pub mod perf_parts;
 /// `@report`: one line saying where the camera is and how the frame is drawn.
 pub mod report;
 
@@ -210,6 +212,7 @@ pub mod clouds;
 pub mod game_clock;
 /// `@moon` carried out on the moons' phases.
 pub mod moon;
+pub mod police_box;
 /// What a world's server publishes beside its status: its places and its portal table.
 pub mod published;
 /// `@tod` carried out on the world's sky clock.

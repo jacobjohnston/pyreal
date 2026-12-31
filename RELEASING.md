@@ -36,6 +36,11 @@ row is ported never show a count.
 Release workflow's package step passes one or the other by the version. A plain
 `cargo build -p pyreal-client` leaves it off; add `--features rynth-unported` to see the rows.
 
+Natural Edges, the option that rounds stone walls' corners, is unfinished and on hold. The cargo
+feature `natural-edges` builds it in, and no build turns it on: without it the client has neither
+the option, its code nor its parts of the shaders. Add `--features natural-edges` to a
+`cargo build` of `pyreal-client` or `pyreal-engine-view` to work on it.
+
 The version lives in one place, `version` under `[workspace.package]` in the root `Cargo.toml`.
 Every crate inherits it, and it shows in `pyreal --version`, the app bundle and the release files'
 names. The tag is the version with a `v` in front: `v0.1.0`.

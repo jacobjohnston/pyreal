@@ -1513,6 +1513,21 @@ impl Particles {
         }
     }
 
+    /// Draws portal `g` of the client's own outdoors in the next frame, `shown` of it, with its
+    /// lamp; nothing where portals are drawn as retail's.
+    pub fn stand_gate(&mut self, g: &crate::gates::Gate, cell: u32, eye: Vec3, shown: f32) {
+        if !self.on || !self.portals || shown <= 0.0 {
+            return;
+        }
+        let (clock, air, group) = (self.clock, self.air, self.gathered);
+        self.external
+            .extend(crate::gates::drawn(g, cell, eye, clock, air, shown, group));
+        let mut lamp = crate::gates::lamp(g, cell, 1.0);
+        crate::appear::dim(&mut lamp, shown);
+        self.glow_lamps.push(lamp);
+        self.gathered += 1;
+    }
+
     /// The colour of a portal of `setup` as last drawn, if one has been.
     #[must_use]
     pub fn portal_colour(&self, setup: u32) -> Option<Vec3> {

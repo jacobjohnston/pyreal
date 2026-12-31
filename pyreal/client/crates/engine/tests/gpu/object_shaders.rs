@@ -198,6 +198,9 @@ fn every_object_draws_alike_by_its_own_shader_and_the_whole_one() {
     // while its silk is drawn, and a lip only while the acid is not live.
     for e in Effect::ALL {
         let unseen = matches!(e, Effect::WebCard | Effect::Lip);
+        // A tile has no outside corner to round.
+        #[cfg(feature = "natural-edges")]
+        let unseen = unseen || e == Effect::Corner;
         assert!(shown.has(e) || unseen, "no tile shows {e:?}");
     }
 }

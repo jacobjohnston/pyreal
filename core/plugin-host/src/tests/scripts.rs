@@ -1249,7 +1249,9 @@ fn rynthluas_examples_run() {
         }
         let lines = h.lines(name);
         assert!(!lines.is_empty(), "{name}");
-        let wrong = lines.iter().find(|l| l.to_lowercase().contains("error"));
+        // The smoke test's own checks name errors: `PASS  ActionError.TooBusy`.
+        let told = |l: &&String| !l.starts_with("PASS") && l.to_lowercase().contains("error");
+        let wrong = lines.iter().find(told);
         assert_eq!(wrong, None, "{name}: {lines:?}");
     }
 }

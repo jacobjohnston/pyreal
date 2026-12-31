@@ -584,6 +584,8 @@ const SETTINGS: &[&str] = &[
     "Fidelity.VSync",
     "Fidelity.Hdr",
     "Fidelity.DepthMapping",
+    #[cfg(feature = "natural-edges")]
+    "Fidelity.NaturalEdges",
     "Fidelity.GodRays",
     "Fidelity.Bloom",
     "Fidelity.CloudDetail",
@@ -1112,6 +1114,10 @@ impl BugReports {
         let header = crate::diagnostics::header();
         let pinned = (!header.is_empty() && !lines.iter().any(|l| l.contains(&header[0])))
             .then(|| s.scrub(&pinned_header(header)));
+        let mut pinned = pinned.unwrap_or_default();
+        #[cfg(gpu)]
+        pinned.push_str(&crate::memory_report::text(app));
+        let pinned = Some(pinned).filter(|p| !p.is_empty());
         let log = with_header(pinned.as_deref(), &log, PartKind::Log.max_bytes());
         let crash = if draft.crash_log {
             self.crash

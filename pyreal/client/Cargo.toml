@@ -37,6 +37,10 @@ dlss = ["pyreal-scene/dlss"]
 # RynthSuite shows what isn't ported yet (`pyreal-horizon`'s `rynth-unported`). build.py and
 # preview releases turn it on; stable releases leave it off.
 rynth-unported = ["pyreal-horizon/rynth-unported"]
+# Natural Edges (`pyreal-engine`'s `natural-edges`), unfinished: no build turns it on.
+natural-edges = ["pyreal-scene/natural-edges"]
+# The touch interface (`pyreal-horizon`'s `tablet`), unfinished: only `pyreal-android` turns it on.
+tablet = ["pyreal-client-shell/tablet"]
 # Tier switch only: no code is gated on it. It selects the `dat` and `gpu` test binaries,
 # whose modules read the retail dats under $PYREAL_TEST_DAT_DIR.
 retail-dats = []
@@ -77,6 +81,7 @@ pyreal-client-contract.workspace = true
 pyreal-launch.workspace = true
 # The screens before the world, which the front door fills and reads.
 pyreal-horizon.workspace = true
+pyreal-rynth-oracle.workspace = true
 # The status ping, which tells the front door the era of a world added by hand.
 pyreal-transport.workspace = true
 # The tracker-login probe, which tells the front door a world speaks the 1999 wire.

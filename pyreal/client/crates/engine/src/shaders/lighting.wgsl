@@ -11,11 +11,13 @@
 @group(1) @binding(6) var g_ids: texture_2d<u32>;
 // What changes slowly over the wet ground, half size (wet_ground.wgsl).
 @group(1) @binding(8) var wet_ground: texture_2d<f32>;
+//@lamps-apart
 // The lamps' light on each pixel where a pass of its own finds it (`fs_lamps`): diffuse and
 // specular at the frame's exposure, and the glow round a lamp's own glass and flame.
 @group(1) @binding(9) var lamps_diffuse: texture_2d<f32>;
 @group(1) @binding(10) var lamps_specular: texture_2d<f32>;
 @group(1) @binding(11) var lamps_glow: texture_2d<f32>;
+//@end
 
 // A face's skin: how far the sun's light reaches round past its shadow edge, and its colour there
 // (light that has passed through skin comes out red).
@@ -395,6 +397,7 @@ fn fs_lighting(in: FsIn) -> LitOut {
     return out;
 }
 
+//@lamps-apart
 struct LampsOut {
     @location(0) diffuse: vec4<f32>,
     @location(1) specular: vec4<f32>,
@@ -427,6 +430,7 @@ fn lamps_read(px: vec2<i32>) -> LampLight {
                      textureLoad(lamps_glow, px, 0).rgb);
 }
 
+//@end
 struct MirrorOut {
     // Laid over the lit picture.
     @location(0) colour: vec4<f32>,
@@ -505,11 +509,15 @@ fn fs_mirrors(in: FsIn) -> MirrorOut {
         // The lamps' highlights `fs_lighting` laid on, held steady with what it mirrors.
         var spec = vec3<f32>(0.0);
         if (has(F_LAMPS)) {
+//@lamps-apart
             if (SPLIT_LAMPS) {
                 spec = lamps_read(px).specular;
             } else {
                 spec = lamp_light(world, n, v, m.r, f0, bits, view_depth_at(world), in.pos.xy, true).specular;
             }
+//@else
+            spec = lamp_light(world, n, v, m.r, f0, bits, view_depth_at(world), in.pos.xy, true).specular;
+//@end
             if ((bits & G_KEY_LAMP) != 0u) {
                 spec *= surface.a;
             }
@@ -545,22 +553,26 @@ fn past_retail(pos: vec2<f32>, d: f32) -> bool {
 // Whether the ground can be wet: the pipeline for a dry day is made without the rain's work
 // (`source::lighting_dry`).
 const RAINS: bool = true;
+//@lamps-apart
 // Whether the lamps' light comes from their own pass (`source::split`), and whether this module is
 // that pass's (`source::lamps`).
-const SPLIT_LAMPS: bool = false;
+const SPLIT_LAMPS: bool = true;
 const LAMPS_ONLY: bool = false;
 // Which pixels that pass's module lights: 0 all, 1 those in rooms, 2 those outdoors. Each half
 // alone is small enough to keep an Adreno's compiler from its slow way with a large shader.
 const LAMPS_OF: u32 = 0u;
+//@end
 
 fn lit_pixel(in: FsIn) -> vec4<f32> {
     let px = vec2<i32>(in.pos.xy);
     let d = textureLoad(g_depth, px, 0);
     let dir = view_line(pixel_ndc(in.pos.xy));
     if (d <= 0.0 || past_retail(in.pos.xy, d)) {
+//@lamps-apart
         if (LAMPS_ONLY) {
             return vec4<f32>(0.0);
         }
+//@end
         // Nothing drawn: the sky when the outside is seen, the dark of a dungeon when not.
         if (frame.switches.x == 0u) {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -591,6 +603,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     var n = oct_decode(textureLoad(g_normal, px, 0).xy);
     var m = textureLoad(g_material, px, 0);
     var bits = u32(m.a * 255.0 + 0.5);
+//@lamps-apart
     if (LAMPS_ONLY && LAMPS_OF == 1u) {
         if ((bits & G_INDOOR) == 0u) {
             discard;
@@ -609,6 +622,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
             return vec4<f32>(0.0);
         }
     }
+//@end
     // The surface's own roughness, before the wet and the snow change it.
     let own_rough = m.r;
     // A face carries how much is skin in its metal channel (crate::face_detail).
@@ -805,20 +819,32 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     var sun_vis = print_sun;
     // A face turned from the sun takes none of it, but for leaves, skin and snow.
     let sun_least = select(0.0, -0.2, (bits & G_FOLIAGE) != 0u || skin > 0.0 || snowy > 0.0);
+//@lamps-apart
     if (!LAMPS_ONLY && has(F_SHADOWS) && (bits & G_INDOOR) == 0u && dot(n, frame.sun_dir.xyz) > sun_least) {
+//@else
+    if (has(F_SHADOWS) && (bits & G_INDOOR) == 0u && dot(n, frame.sun_dir.xyz) > sun_least) {
+//@end
         sun_vis *= sun_shadow(world, n, depth, in.pos.xy);
         if (sun_vis > 0.0) {
             sun_vis *= contact_shadow(world, n, depth, in.pos.xy);
         }
     }
     // The clouds' shadows drift over the land.
+//@lamps-apart
     if (!LAMPS_ONLY && (bits & G_INDOOR) == 0u && sun_vis > 0.0) {
+//@else
+    if ((bits & G_INDOOR) == 0u && sun_vis > 0.0) {
+//@end
         sun_vis *= cloud_shadow(world);
     }
     var lamp = LampLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+//@lamps-apart
     if (SPLIT_LAMPS && has(F_LAMPS)) {
         lamp = lamps_read(px);
     } else if (has(F_LAMPS)) {
+//@else
+    if (has(F_LAMPS)) {
+//@end
         // A film of rain mirrors the lamps more sharply than the sun or the sky.
         var lamp_rough = m.r;
         // The mirrored lamps are the night's: by day they fade as the lamps' glow does.
@@ -828,14 +854,22 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
             lamp_wet = film * lamp_day_share();
             lamp_film_n = oct_decode(unpack2x16snorm(film_held));
         }
+//#if natural-edges
+        let arc = (textureLoad(g_ids, vec2<i32>(in.pos.xy), 0).r >> ID_ARC) & ID_ARC_HELD;
+        if (arc != 0u) {
+            set_lamp_arc(arc_faces(arc), n);
+        }
+//#end
         lamp = lamp_light(world, n, v, lamp_rough, mix(vec3<f32>(0.04), albedo, m.g), bits, depth, in.pos.xy, true);
     } else if ((bits & G_INDOOR) != 0u && has(F_PHYSICAL)) {
         lamp.diffuse = max(room_floor(vec3<f32>(0.0), vec3<f32>(0.0)), vec3<f32>(0.0));
     }
+//@lamps-apart
     if (LAMPS_ONLY) {
         lamp_found = lamp;
         return vec4<f32>(0.0);
     }
+//@end
     // What a surface's relief keeps from its key light: the lamps', or the sun's.
     if ((bits & G_KEY_LAMP) != 0u) {
         lamp.diffuse *= surface.a;

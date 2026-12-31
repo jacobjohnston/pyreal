@@ -291,6 +291,15 @@ pub fn gate_of(
     })
 }
 
+/// The picture portal script `script`'s dust is drawn with, its first emitter's.
+#[must_use]
+pub fn picture_of(
+    assets: &dyn pyreal_animation::data::AnimAssets,
+    script: DataId,
+) -> Option<DataId> {
+    emitters(assets, script).first().map(|e| sprite_of(e))
+}
+
 /// A portal's look from its script: its colour and its heart's, its swirl's reach (its widest
 /// picture's half width at its starting scale, metres), and the picture its dust is drawn with.
 #[derive(Debug, Clone, Copy, PartialEq)]

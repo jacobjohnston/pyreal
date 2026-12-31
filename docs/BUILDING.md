@@ -88,6 +88,19 @@ written. `PYREAL_ART_PACK` still names a pack drawn over the base pack for one r
 served records (its data patch) are kept per world in the cache folder and lie under the packs:
 retail, then the world's records, then the base pack, then the one `PYREAL_ART_PACK` names.
 
+**The Police Box.** It comes five times a day to places far from the towns
+(`core/client-runtime/src/police_box.rs`). `PYREAL_POLICE_BOX=<seconds>` has it come 8 m north of
+you that long after you are first outdoors, and again after each visit, for a test.
+
+A server can call the box too, for a spell or a command of its own. It makes an ordinary object of
+setup `0x020009ED` and deletes it when the box should go. The object needs no script or motion
+table and there is no message to send. Pyreal draws its portal as the object is made and again as
+it is deleted, each for four seconds, so a box that stays a minute is an object that lives 60
+seconds. One that a player walks up to or logs in beside stands there already. A server and
+its players can only have an object whose setup is in their files. 2005's have this one, with the
+cylinder that makes the box solid. End of Retail's and 1999's need it among the records the world
+serves.
+
 **Graphics settings.** Settings, Display: the quality preset (Very Low, Low, Medium, High or Ultra) sets the
 rows below it, each of which switches one part of the engine: sun shadows, bounce light, ambient
 occlusion, anti-aliasing, depth mapping, ground cover and its distance, the render scale (a share

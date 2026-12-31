@@ -68,6 +68,38 @@
 //!  "roughnessFactor": 0.05}, "extras": {"mirror": "tinted"}}
 //! ```
 //!
+//! A model's or a body's glTF material may be a pane onto a room standing deep behind it
+//! (`extras.vista`): a flat, upright, one-sided face whose picture covers it once, through which
+//! the eye sees round the room's corners as it moves. It takes no triangles of its own and nothing
+//! of it stands out behind the pane. Places are metres in the pane's frame: across it, up, and in
+//! behind it.
+//!
+//! - `pane`: the left, foot, width and height of the part the material's picture covers.
+//! - `picture` and `normal`: textures (as glTF's own references) its `tiles` are parts of, up to
+//!   8, each a `rect` (left, top, width, height in parts of the picture) and the `size` it covers,
+//!   repeated mirrored.
+//! - `room`: `width`, `depth`, `floor`, `ceiling`, and the `eaves` its walls slope in from to a
+//!   flat `ridge`; `walls` and `ground` name their tiles, `walls_tint` and `ground_tint` (0 to 2)
+//!   colour them.
+//! - `solids`, up to 24: a block `at` the middle of its foot, its `size`, its top `taper` of its
+//!   foot (0 a point), `turn` degrees about, its `tile` and `tint`; `"crystal": true` makes it cut
+//!   crystal glowing in its tint.
+//! - `lights`, up to 4: `at`, `colour`, `soft` (square metres its falloff is softened by), `beat`
+//!   (how far it swells), `air` (how much of it the dusty air shows), `shadows` and `shaft` (it
+//!   falls straight down).
+//! - `ambient` and `brightness`.
+//!
+//! It is lit by its own lights alone. The material's own `baseColorTexture` and `emissiveFactor`
+//! are the room as a flat picture, which readers that know no vistas, and mirrors, draw.
+//!
+//! ```json
+//! {"name": "hall", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+//!  "emissiveFactor": [1, 1, 1], "extras": {"vista": {"pane": [-0.5, 0, 1, 2],
+//!  "picture": {"index": 1}, "tiles": [{"size": [1.3, 1.3]}],
+//!  "room": {"width": 3, "depth": 6, "ceiling": 3},
+//!  "lights": [{"at": [0, 2.5, 3], "colour": [2, 1.8, 1.4], "shadows": true}]}}}
+//! ```
+//!
 //! A pack may also lay the ground: a material for each retail terrain type it covers, drawn in
 //! place of that type's ground picture wherever retail lays it, through retail's own blend
 //! masks. A type the pack names no material for keeps retail's picture.
@@ -128,6 +160,7 @@
 //! damp_floors = true         # wet on floors too, not only on walls
 //! slime = true               # a film lies on it in a room where it is damp, in pools and runs
 //! ice = true                 # glacier ice: deep blue, opaque, with light bent through it
+//! rounds = true              # a wall whose outside corners Natural Edges rounds, with a height
 //! void_depth = 0.3           # metres below the surface its picture's near layer lies; its far
 //!                            # layers lie at no distance at all, as the sky does
 //! void_drift = 0.01          # repeats a second the void's layers drift, each its own way
@@ -989,6 +1022,8 @@ pub struct ManifestMaterial {
     pub slime: bool,
     /// Whether it is glacier ice: deep blue, opaque, with light bent through it.
     pub ice: bool,
+    /// Whether it is a wall whose outside corners Natural Edges rounds.
+    pub rounds: bool,
     /// A void: its picture seen in layers far below the surface.
     pub void: Option<Void>,
     /// How strongly it shines as silk or satin does, from 0 to 1.
@@ -2331,6 +2366,7 @@ fn material_with(
         damp_floors: flag("damp_floors")?,
         slime: flag("slime")?,
         ice: flag("ice")?,
+        rounds: flag("rounds")?,
         void: number("void_depth", 0.05, 50.0)?
             .map(|depth| {
                 Ok::<_, ManifestError>(Void {
@@ -4462,7 +4498,7 @@ license = \"CC0-1.0\"
         let plain = ArtPackManifest::parse(&wall_with("")).expect("reads");
         let m = plain.material(DataId(0x0500_0001)).expect("named");
         assert!(!m.keep_retail_picture && m.height.is_none() && m.damp == 0.0);
-        assert!(!m.slime && !m.ice);
+        assert!(!m.slime && !m.ice && !m.rounds);
         // The base color is required all the same.
         let bare = wall_with("keep_retail_picture = true").replace("base_color = \"b.png\"\n", "");
         let e = ArtPackManifest::parse(&bare).expect_err("no base_color");
@@ -4472,13 +4508,15 @@ license = \"CC0-1.0\"
             "damp = 2",
             "slime = \"yes\"",
             "ice = 0",
+            "rounds = 1",
             "height = \"../h.png\"",
         ] {
             assert!(ArtPackManifest::parse(&wall_with(bad)).is_err(), "{bad}");
         }
-        let film = ArtPackManifest::parse(&wall_with("slime = true\nice = true")).expect("reads");
+        let film = ArtPackManifest::parse(&wall_with("slime = true\nice = true\nrounds = true"))
+            .expect("reads");
         let m = film.material(DataId(0x0500_0001)).expect("named");
-        assert!(m.slime && m.ice);
+        assert!(m.slime && m.ice && m.rounds);
     }
 
     #[test]

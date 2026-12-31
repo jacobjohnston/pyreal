@@ -47,6 +47,8 @@ pub struct TextureMaterial {
     pub slime: bool,
     /// Whether it is glacier ice: deep blue, opaque, with light bent through it.
     pub ice: bool,
+    /// Whether it is a wall whose outside corners Natural Edges rounds.
+    pub rounds: bool,
     /// Whether it opens onto a void ([`ManifestMaterial::void`]).
     pub void: Option<Void>,
     /// How strongly it shines as silk or satin does, from 0 to 1.
@@ -146,6 +148,7 @@ pub(super) fn with_pictures(
         damp_floors: entry.damp_floors,
         slime: entry.slime,
         ice: entry.ice,
+        rounds: entry.rounds,
         void: entry.void,
         sheen: entry.sheen,
         matter: entry.matter,

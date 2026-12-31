@@ -20,7 +20,12 @@ struct VsOut {
     @location(5) @interpolate(flat) material: u32,
     @location(6) @interpolate(flat) extra: u32,
     @location(7) @interpolate(flat) cell: u32,
+//#if natural-edges
+    // An impostor's: the eye's bearing round its upright axis, and its own x and y axes. `ax` holds
+    // the rounded corners of a polygon that has them ([`corners_of`]).
+//#else
     // An impostor's: the eye's bearing round its upright axis, and its own x and y axes.
+//#end
     @location(8) @interpolate(flat) turn: f32,
     @location(9) @interpolate(flat) ax: vec3<f32>,
     @location(10) @interpolate(flat) ay: vec3<f32>,
@@ -79,6 +84,25 @@ const DISSOLVE_SCALE: f32 = 9.0;
 // The share left out of an instance with sway word `sway`, 0 to 255.
 fn appear_share(sway: u32) -> u32 {
     return select(0u, sway & 0xFFu, (sway & APPEAR) != 0u);
+}
+
+// How far a vertex at `local` of a model drawn out along its own height moves (`police_box.rs`
+// `drawn_out`; `m` its rows): bent into a slack curve about HEART_HIGH and drawn to a point at its
+// ends, by the share in the sway word's second byte.
+const HEART_HIGH: f32 = 2.1;
+const DRAWN_BENDS: vec4<f32> = vec4<f32>(0.62, 1.9, 0.34, 1.3);
+fn drawn_out(sway: u32, local: vec3<f32>, m: array<vec4<f32>, 3>) -> vec3<f32> {
+    if ((sway & APPEAR) == 0u) {
+        return vec3<f32>(0.0);
+    }
+    let k = f32((sway >> 8u) & 127u) / 127.0;
+    let ax = vec3<f32>(m[0].x, m[1].x, m[2].x);
+    let ay = vec3<f32>(m[0].y, m[1].y, m[2].y);
+    let z = local.z - HEART_HIGH;
+    let point = k * min(z * z / (HEART_HIGH * HEART_HIGH), 1.0);
+    let bend = normalize(ax) * (DRAWN_BENDS.x * sin(z * DRAWN_BENDS.y))
+        + normalize(ay) * (DRAWN_BENDS.z * sin(z * DRAWN_BENDS.w));
+    return bend * k - (ax * local.x + ay * local.y) * point;
 }
 
 fn appear_hash(p: vec3<f32>) -> f32 {
@@ -208,7 +232,11 @@ fn facing(local: vec3<f32>, turn: f32) -> vec3<f32> {
 }
 
 @vertex
+//#if natural-edges
+fn vs_main(v: VsIn, @builtin(instance_index) entry: u32, @builtin(vertex_index) index: u32) -> VsOut {
+//#else
 fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
+//#end
     let e = visible[entry];
     let inst = instances[e.x];
     // The material word carries the drawn level's billboard mode in its top byte and its
@@ -241,6 +269,11 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
         world += sway_at(foot, v.position, rise, tall, frame.sun_light.w) * s.x;
         prev += sway_at(foot, v.position, rise, tall, frame.wind.w) * s.x;
     }
+    if (!posed && (inst.sway & APPEAR) != 0u) {
+        let drawn = drawn_out(inst.sway, local, m);
+        world += drawn;
+        prev += drawn;
+    }
     var out: VsOut;
     out.turn = turn;
     out.ax = normalize(vec3<f32>(inst.m0.x, inst.m1.x, inst.m2.x));
@@ -257,6 +290,13 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
     out.extra = select(v.extra, 0u, posed);
     if (!posed) {
         out.extra |= ((v.extra2 >> WEAR_SHIFT) & 3u) << WEAR_HELD;
+//#if natural-edges
+    }
+    if (!posed && (v.extra2 & CORNERED) != 0u) {
+        let list = corner_list(index, v.extra, v.extra2);
+        out.ax = vec3<f32>(f32(list & 0xFFFFFFu), f32(list >> 24u), 0.0);
+        out.extra &= ~0x1FFFFFFCu;
+//#end
     }
     // A scrolling picture repeats, never held to its edge.
     if (any(scroll != vec2<f32>(0.0))) {
@@ -665,6 +705,314 @@ fn relief(m: Material, in: VsOut, n: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, 
     return r;
 }
 
+//#if natural-edges
+// An outside corner near this pixel (corners.rs), metres: how deep the surface here lies under the
+// other face (`b`) and that depth's change along the surface (`inward`) and into it (`c`, the
+// cosine between the faces); how far along the edge it lies (`e`, `along`, `len`); the other face's
+// normal, the corner's radius and how much its joints notch the outline.
+struct Corner {
+    b: f32,
+    c: f32,
+    e: f32,
+    len: f32,
+    inward: vec3<f32>,
+    r: f32,
+    along: vec3<f32>,
+    notch: f32,
+    other: vec3<f32>,
+    // Its place in the pool.
+    at: u32,
+}
+
+// What rounding the corners near a pixel makes of it.
+struct Rounded {
+    uv: vec2<f32>,
+    lit: f32,
+    lamp: f32,
+    n: vec3<f32>,
+    // On the arc, its faces (`arc_held`), else 0.
+    arc: u32,
+    // How far under the flat face the arc lies here, metres.
+    sunk: f32,
+    // The view passes the corner by.
+    past: bool,
+    // How far round toward the other face, 0 to 1.
+    round: f32,
+    // The picture's change across the pixel as it lies on the arc.
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+    // The other face's: its material (0 for none), its axes held, where it is read, its change
+    // across the pixel, and the ways its u and v run.
+    other: u32,
+    hold: u32,
+    other_uv: vec2<f32>,
+    other_dx: vec2<f32>,
+    other_dy: vec2<f32>,
+    u: vec3<f32>,
+    v: vec3<f32>,
+}
+
+// How deep a point `a` under one face and `b` under the other lies inside their corner rounded to
+// `r` (below 0 outside it), and the shares of the two faces' normals there. `c`: the cosine between
+// the faces.
+fn corner_depth(a: f32, b: f32, c: f32, r: f32) -> vec3<f32> {
+    let u = r - a;
+    let v = r - b;
+    let k = max(1.0 - c * c, 1e-3);
+    let p = (u - c * v) / k;
+    let q = (v - c * u) / k;
+    if (p > 0.0 && q > 0.0) {
+        return vec3<f32>(r - sqrt(max(p * u + q * v, 0.0)), p, q);
+    }
+    return select(vec3<f32>(b, 0.0, 1.0), vec3<f32>(a, 1.0, 0.0), a < b);
+}
+
+// How deep under the other face `k` a ray lies that starts at the pixel and goes `z` metres down
+// and `z` times `side` along the surface; past the edge's ends, how far it is from it.
+fn corner_under(k: Corner, side: vec3<f32>, z: f32) -> f32 {
+    let b = k.b + z * (dot(side, k.inward) + k.c);
+    let e = k.e + z * dot(side, k.along);
+    let beyond = max(max(-e, e - k.len), 0.0);
+    return select(b, length(vec2<f32>(max(b, 0.0), beyond)), beyond > 0.0);
+}
+
+// Whether a ray past the corner goes in and comes out between its edge's ends, not through the floor
+// or the ceiling there, which has no sheet under the wall: there it would show nothing.
+fn corner_open(k: Corner, side: vec3<f32>) -> bool {
+    let e = k.e - k.b / min(dot(side, k.inward) + k.c, -1e-4) * dot(side, k.along);
+    return min(e, k.e) >= 0.0 && max(e, k.e) <= k.len;
+}
+
+// A polygon's rounded corners: the first one's place in the pool, past any vertex an axis could be
+// taken for, and how many.
+fn corners_of(in: VsOut) -> vec2<u32> {
+    return select(vec2<u32>(0u), vec2<u32>(in.ax.xy + 0.5), in.ax.x >= 2.0);
+}
+
+// The view into a surface with outside corners near: `relief`'s march with the corners taken off
+// round, `plain` what `relief` made of it.
+fn rounded(m: Material, in: VsOut, bent: vec3<f32>, plain: Relief, wdx: vec3<f32>, wdy: vec3<f32>,
+           dx: vec2<f32>, dy: vec2<f32>, ldx: vec3<f32>, ldy: vec3<f32>, grow: f32, hold: u32) -> Rounded {
+    var o: Rounded;
+    o.uv = plain.uv;
+    o.lit = plain.lit;
+    o.lamp = plain.lamp;
+    o.n = bent;
+    o.dx = dx;
+    o.dy = dy;
+    let radius = frame.corners.x;
+    let list = corners_of(in);
+    let count = list.y;
+    if (count == 0u || radius <= 0.0) {
+        return o;
+    }
+    // The face itself, which the mesh's own normal may lean from.
+    let flat = cross(wdx, wdy);
+    let n = normalize(select(-flat, flat, dot(flat, bent) >= 0.0));
+    let perp2 = cross(wdy, n);
+    let perp1 = cross(n, wdx);
+    let det = dot(wdx, perp2);
+    if (abs(det) < 1e-14) {
+        return o;
+    }
+    let to_eye = frame.camera.xyz - in.world;
+    let dist = length(to_eye);
+    let to = to_eye / max(dist, 1e-3);
+    let facing = dot(to, n);
+    let reach = frame.relief.z;
+    var fade = 0.0;
+    if (has(F_RELIEF) && (m.flags & M_HAS_HEIGHT) != 0u) {
+        fade = (1.0 - smoothstep(reach * RELIEF_NEAR, reach, dist))
+            * smoothstep(RELIEF_FLAT_AT, RELIEF_FULL_AT, facing);
+    }
+    let deep = frame.surfaces.x * fade;
+    let side = -(to - n * facing) / max(facing, RELIEF_FULL_AT);
+    // The two nearest corners the view comes near.
+    var near = array<Corner, 2>();
+    var gap = vec2<f32>(1e9);
+    let first = list.x;
+    let down = deep + radius * fade;
+    for (var i = 0u; i < count; i++) {
+        let g = corner_edges[first + i];
+        let own = oct_decode(unpack2x16snorm(g.face));
+        let other = oct_decode(unpack2x16snorm(g.other));
+        let rel = (in.local - g.at) * grow;
+        var k: Corner;
+        k.b = -dot(rel, other);
+        k.c = dot(own, other);
+        k.r = min(radius, g.most * grow);
+        let s = sqrt(max(1.0 - k.c * k.c, 1e-3));
+        k.inward = (perp2 * -dot(ldx, other) + perp1 * -dot(ldy, other)) * grow / det;
+        k.inward *= s / max(length(k.inward), 1e-4);
+        let least = min(k.b, k.b + down * (dot(side, k.inward) + k.c));
+        if (least > deep + k.r * (1.0 - min(k.c, 0.0)) || least >= gap.y) {
+            continue;
+        }
+        k.len = g.len * grow;
+        k.e = dot(rel, cross(own, other)) / s;
+        if (max(-k.e, k.e - k.len) > deep + k.r) {
+            continue;
+        }
+        k.other = n * k.c - k.inward;
+        k.along = cross(n, k.other) / s;
+        k.at = first + i;
+        k.notch = smoothstep(0.0, 0.25, abs(dot(to, k.other)));
+        if (least < gap.x) {
+            near[1] = near[0];
+            gap.y = gap.x;
+            near[0] = k;
+            gap.x = least;
+        } else {
+            near[1] = k;
+            gap.y = least;
+        }
+    }
+    if (gap.x > 1e8) {
+        return o;
+    }
+    let corners = select(1, 2, gap.y < 1e8);
+    // Where the view meets the stone, and how high its picture stands there.
+    var z = 0.0;
+    var h = 0.0;
+    let per_u = (perp2 * dx.x + perp1 * dy.x) / det;
+    let per_v = (perp2 * dx.y + perp1 * dy.y) / det;
+    if (fade > 0.0 && frame.corners.y > 0.0) {
+        let span = vec2<f32>(dot(side, per_u), dot(side, per_v));
+        let size = vec2<f32>(textureDimensions(textures[m.tex_height]));
+        let level = max(0.0, 0.5 * log2(max(dot(dx * size, dx * size), dot(dy * size, dy * size))) + mip_bias());
+        let steps = max((12.0 + 24.0 * (1.0 - facing)) * frame.relief.x, 10.0);
+        var was_z = 0.0;
+        var was_f = -1e-4;
+        var met = false;
+        // Whether the view left through another face.
+        var out = false;
+        for (var i = 0; i <= 36; i++) {
+            z = min(f32(i) / steps, 1.0) * down;
+            h = deep * (1.0 - relief_height(m, in.uv + span * z, level, hold));
+            var f = z - h;
+            for (var j = 0; j < corners; j++) {
+                let b = corner_under(near[j], side, z);
+                if (b < 0.0 && dot(to, near[j].other) < 0.0) {
+                    out = true;
+                    o.past = o.past || corner_open(near[j], side);
+                }
+                f = min(f, corner_depth(z - h, b - h * near[j].notch, near[j].c, near[j].r * fade).x);
+            }
+            if (out) {
+                return o;
+            }
+            if (f >= 0.0) {
+                z = mix(was_z, z, clamp(-was_f / max(f - was_f, 1e-6), 0.0, 1.0));
+                met = true;
+                break;
+            }
+            was_z = z;
+            was_f = f;
+            if (f32(i) >= steps) {
+                break;
+            }
+        }
+        for (var j = 0; j < corners; j++) {
+            let k = near[j];
+            if (dot(to, k.other) >= 0.0) {
+                continue;
+            }
+            // Down through the floor its edge stands on, before it met any stone.
+            let e = k.e + z * dot(side, k.along);
+            let under = k.e >= 0.0 && k.e <= k.len && (e < 0.0 || e > k.len);
+            out = out || !met || under;
+            o.past = o.past || (!met && corner_under(k, side, z) < deep && corner_open(k, side));
+        }
+        if (out) {
+            return o;
+        }
+        o.uv = in.uv + span * z;
+        h = deep * (1.0 - relief_height(m, o.uv, level, hold));
+    }
+    // The light rolls round the nearest corner's arc; not where the arc is thinner than a pixel.
+    var most = 1e9;
+    var on = 0;
+    for (var j = 0; j < corners; j++) {
+        let k = near[j];
+        let d = corner_depth(max(z - h, 0.0), corner_under(k, side, z) - h * k.notch, k.c, k.r);
+        if (d.x < most) {
+            most = d.x;
+            on = j;
+            let pixel = abs(dot(wdx, k.inward)) + abs(dot(wdy, k.inward));
+            let share = d.z / max(d.y + d.z, 1e-6);
+            let sure = min(4.0 * share, 1.0) * smoothstep(0.7, 2.0, k.r / max(pixel, 1e-6));
+            o.n = normalize(mix(bent, normalize(n * d.y + k.other * d.z), sure));
+            // The grooves' own shade is the flat face's: gone where the other's would take over.
+            o.lit = mix(plain.lit, 1.0, min(2.0 * share, 1.0));
+            o.arc = 0u;
+            o.sunk = 0.0;
+            if (d.z > 0.0) {
+                o.arc = arc_held(n, k.other);
+                o.sunk = max(z - h, 0.0);
+            }
+        }
+    }
+    let k = near[on];
+    let e = k.e + z * dot(side, k.along);
+    if (e < 0.0 || e > k.len) {
+        return o;
+    }
+    // Where the point met lies on the other face, as that face's own pixels find it; `own` and
+    // `its` are how far in from the edge it is along each, `ends` where the arc ends on both.
+    let s = sqrt(max(1.0 - k.c * k.c, 1e-3));
+    let b = k.b + z * (dot(side, k.inward) + k.c);
+    let into = (k.other * k.c - n) / s;
+    let px = wdx - to * (dot(wdx, o.n) / max(dot(to, o.n), ARC_EDGE_ON));
+    let py = wdy - to * (dot(wdy, o.n) / max(dot(to, o.n), ARC_EDGE_ON));
+    o.dx = vec2<f32>(dot(px, per_u), dot(px, per_v));
+    o.dy = vec2<f32>(dot(py, per_u), dot(py, per_v));
+    let own = (b - k.c * z) / s;
+    let its = (z - k.c * b) / s;
+    let ends = k.r * (1.0 - k.c) / s;
+    // A shallow corner's arc is short: the pictures meet over as much of the wall as a square one's.
+    o.round = 0.5 + 0.5 * clamp((its - own) / ((1.0 + k.c) * max(max(ends, k.r), 1e-4)), -1.0, 1.0);
+    let g = corner_picture(k.at, e / k.len);
+    o.other = g.material;
+    o.hold = g.hold;
+    let along = g.along / grow;
+    let inner = g.into / grow;
+    o.other_uv = g.uv + along * e + inner * (its - max(own - ends, 0.0) * (1.0 - k.c));
+    o.other_dx = along * dot(px, k.along) + inner * dot(px, into);
+    o.other_dy = along * dot(py, k.along) + inner * dot(py, into);
+    o.u = k.along * along.x + into * inner.x;
+    o.v = k.along * along.y + into * inner.y;
+    return o;
+}
+
+// The least a rounded corner faces the eye for its picture's change across a pixel (a cosine).
+const ARC_EDGE_ON: f32 = 0.15;
+// How far a picture's height carries it over its neighbour's across a corner, and how softly.
+const ARC_HEIGHTS: f32 = 0.4;
+const ARC_SOFT: f32 = 0.45;
+
+// The level a height is read at for a change `dx`, `dy` across the pixel.
+fn height_level(m: Material, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+    let size = vec2<f32>(textureDimensions(textures[m.tex_height]));
+    return max(0.0, 0.5 * log2(max(dot(dx * size, dx * size), dot(dy * size, dy * size))) + mip_bias());
+}
+
+// The other face's share of the pixel round a corner, the higher stone over the lower: the same
+// from both its faces.
+fn corner_share(m: Material, r: Rounded, hold: u32) -> f32 {
+    if (r.other == 0u || r.round <= 0.5 - 0.5 * (ARC_HEIGHTS + ARC_SOFT)) {
+        return 0.0;
+    }
+    let o = materials[r.other - 1u];
+    let both = M_HAS_BASE | M_HAS_HEIGHT | M_PACKED_SURFACE;
+    if ((o.flags & m.flags & both) != both) {
+        return 0.0;
+    }
+    let own = 1.0 - r.round + ARC_HEIGHTS * relief_height(m, r.uv, height_level(m, r.dx, r.dy), hold);
+    let its = r.round + ARC_HEIGHTS * relief_height(o, r.other_uv, height_level(o, r.other_dx, r.other_dy), r.hold);
+    return smoothstep(-ARC_SOFT, ARC_SOFT, its - own);
+}
+
+//#end
 // A void's layers, nearest first: each one's share of the colour, the way it drifts (whole repeats
 // over the clock's wrap at a whole drift), and for the far ones the repeats across the span
 // looking straight down shows.
@@ -773,6 +1121,29 @@ fn fs_object(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     return g;
 }
 
+//#if natural-edges
+// `GOut` with the depth of a rounded corner's arc, never nearer than the flat face's.
+struct CornerOut {
+    @location(0) albedo: vec4<f32>,
+    @location(1) normal: vec2<f32>,
+    @location(2) material: vec4<f32>,
+    @location(3) motion: vec2<f32>,
+    @location(4) id: u32,
+    @location(5) object: u32,
+    @builtin(frag_depth) depth: f32,
+}
+
+// The depth `object_surface` found for a rounded corner.
+var<private> drawn_depth: f32;
+
+@fragment
+fn fs_corner(in: VsOut, @builtin(front_facing) front: bool) -> CornerOut {
+    drawn_depth = in.clip.z;
+    let g = object_surface(in, front, in.extra);
+    return CornerOut(g.albedo, g.normal, g.material, g.motion, g.id, g.object, drawn_depth);
+}
+
+//#end
 // What glows on a piece of a model that wakes is painted bright: while it does not glow, its paint
 // has these shares of its lightness and saturation (sRGB), in full from this much of its glow map.
 const UNWOKEN_LIGHT: f32 = 0.38;
@@ -827,6 +1198,25 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         void_dx = dpdx(void_at);
         void_dy = dpdy(void_at);
     }
+    if (FX_VISTA) {
+        // The eye's ray across the pane, up and in behind it.
+        let ray = normalize(in.world - frame.camera.xyz);
+        let across = normalize(vec3<f32>(-n.y, n.x + 1e-9, 0.0));
+        let d = vec3<f32>(dot(ray, across), ray.z, -dot(ray, n));
+        let ddx = dpdx(d);
+        let ddy = dpdy(d);
+        // A face's edge slot shares these bits too.
+        if ((m.views & VIEWS_VISTA) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u) {
+            let v = vista(m, in.uv, d, dx, dy, ddx, ddy);
+            let on = vec4<f32>(ray * v.near * grow, 0.0);
+            let bits = select(0u, G_INDOOR, (in.cell & 0xFFFFFFu) != 0u) | select(0u, G_MOVES, (in.fade >> 31u) != 0u);
+            var g = pack(v.c, n, 1.0, 0.0, 1.0, bits, in.material,
+                         in.cur + frame.view_proj * on, in.prev + frame.prev_view_proj * on);
+            g.id |= select(0u, ID_MOVES, (bits & G_MOVES) != 0u);
+            g.object = in.object;
+            return g;
+        }
+    }
     // Every picture is read where the view meets the height (the surface's own place without one).
     // A card's picture is its view's tile. Both are read at the one place below: with a place each, a
     // Radeon RX 6800 faulted on the cover's plants, under Direct3D 12 and Vulkan alike.
@@ -842,6 +1232,31 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     } else if (FX_HEIGHT && !live) {
         at = relief(m, in, n, wdx, wdy, dx, dy, hold);
     }
+//#if natural-edges
+    var arc = 0u;
+    // Round a corner, the picture's change across the pixel, and the other face's share.
+    var gx = dx;
+    var gy = dy;
+    var past = 0.0;
+    var r: Rounded;
+    if (FX_CORNER && !card && !live) {
+        r = rounded(m, in, n, at, wdx, wdy, dx, dy, ldx, ldy, grow, hold);
+        if (r.past) {
+            discard;
+        }
+        at.uv = r.uv;
+        at.lit = r.lit;
+        arc = r.arc;
+        n = r.n;
+        gx = r.dx;
+        gy = r.dy;
+        past = corner_share(m, r, hold);
+        // Where the view meets the arc, down along it from the flat face.
+        let to = normalize(frame.camera.xyz - in.world);
+        let clip = frame.view_proj * vec4<f32>(in.world - to * (r.sunk / max(dot(to, face_n), RELIEF_FULL_AT)), 1.0);
+        drawn_depth = select(in.clip.z, min(clip.z / clip.w, in.clip.z), r.sunk > 0.0);
+    }
+//#end
     // A face's edge slot shares the views word's high bits ([`MaterialRecord::brews`]).
     let brew = FX_BREW && (m.views & VIEWS_BREW) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u;
     var uv = at.uv;
@@ -867,8 +1282,18 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         } else if (void_on) {
             c *= void_colour(m, void_at, void_dx, void_dy);
         } else {
+//#if natural-edges
+            c *= pic_grad(m.tex_base, uv, gx * tile.zw, gy * tile.zw, select(hold, 3u, card));
+        }
+    }
+    if (FX_CORNER && past > 0.0) {
+        let o = materials[r.other - 1u];
+        let pic = o.base_color.rgb * pic_grad(o.tex_base, r.other_uv, r.other_dx, r.other_dy, r.hold).rgb;
+        c = vec4<f32>(mix(c.rgb, pic, past), c.a);
+//#else
             c *= pic_grad(m.tex_base, uv, dx * tile.zw, dy * tile.zw, select(hold, 3u, card));
         }
+//#end
     }
     if (card) {
         return impostor(in, m, c, uv, dx * tile.zw, dy * tile.zw);
@@ -890,9 +1315,28 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         if (projected) {
             n = tri_bend(m.tex_normal, pp, pdx, pdy, m.alpha_cutoff, tw, n, k);
         } else {
+//#if natural-edges
+            let t = pic_grad(m.tex_normal, uv, gx, gy, hold).rg;
+            n = bend(n, unpack_normal(0.5 + (t - 0.5) * k), wdx, wdy, dx, dy);
+        }
+    }
+    if (FX_CORNER && past > 0.0) {
+        let o = materials[r.other - 1u];
+        var its = r.n;
+        if ((o.flags & M_HAS_NORMAL) != 0u) {
+            let rg = pic_grad(o.tex_normal, r.other_uv, r.other_dx, r.other_dy, r.hold).rg;
+            let t = unpack_normal(0.5 + (rg - 0.5) * frame.relief.y);
+            let u = r.u - r.n * dot(r.u, r.n);
+            let v = r.v - r.n * dot(r.v, r.n);
+            let s = inverseSqrt(max(max(dot(u, u), dot(v, v)), 1e-20));
+            its = normalize(u * s * t.x - v * s * t.y + r.n * t.z);
+        }
+        n = normalize(mix(n, its, past));
+//#else
             let t = pic_grad(m.tex_normal, uv, dx, dy, hold).rg;
             n = bend(n, unpack_normal(0.5 + (t - 0.5) * k), wdx, wdy, dx, dy);
         }
+//#end
     }
     var rough = m.roughness;
     var metal = m.metal;
@@ -902,7 +1346,17 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         if (projected) {
             rm = tri_pic(m.tex_rough_metal, pp, pdx, pdy, m.alpha_cutoff, tw);
         } else {
+//#if natural-edges
+            rm = pic_grad(m.tex_rough_metal, uv, gx, gy, hold);
+        }
+        if (FX_CORNER && past > 0.0) {
+            let o = materials[r.other - 1u];
+            if ((o.flags & M_HAS_ROUGH_METAL) != 0u) {
+                rm = mix(rm, pic_grad(o.tex_rough_metal, r.other_uv, r.other_dx, r.other_dy, r.hold), past);
+            }
+//#else
             rm = pic_grad(m.tex_rough_metal, uv, dx, dy, hold);
+//#end
         }
         if ((m.flags & M_PACKED_SURFACE) != 0u) {
             // A pack material's surface: roughness, occlusion, height.
@@ -1053,6 +1507,9 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     var g = pack(c.rgb, n, rough, metal, emissive, bits, in.material, in.cur, in.prev);
     g.albedo.a = at.lit;
     g.id |= select(0u, ID_MOVES, (bits & G_MOVES) != 0u);
+//#if natural-edges
+    g.id |= arc << ID_ARC;
+//#end
     g.object = in.object;
     return g;
 }

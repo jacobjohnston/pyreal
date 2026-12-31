@@ -18,6 +18,11 @@ wgpu = []
 test-support = []
 # NVIDIA DLSS, linked from the DLSS SDK (`pyreal-engine`'s `dlss`).
 dlss = ["pyreal-engine/dlss"]
+# Natural Edges (`pyreal-engine`'s `natural-edges`): its option and its settings with it.
+natural-edges = [
+    "pyreal-engine/natural-edges",
+    "pyreal-client-runtime/natural-edges",
+]
 # Tier switch only: no code is gated on it. It un-ignores the unit tests that read the retail dats
 # under $PYREAL_TEST_DAT_DIR.
 retail-dats = []

@@ -111,7 +111,7 @@ words!(Swatch,
     Red => "Red", "red",
     Orange => "Orange", "orange",
     White => "White", "white",
-    Grey => "Grey", "grey",
+    Grey => "Gray", "grey",
 );
 
 impl Swatch {

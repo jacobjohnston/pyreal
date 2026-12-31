@@ -78,7 +78,7 @@ pub struct FidelityOption {
 }
 
 /// The eleven boxes.
-pub const OPTIONS: [FidelityOption; 22] = [
+pub const OPTIONS: [FidelityOption; 22 + cfg!(feature = "natural-edges") as usize] = [
     FidelityOption {
         name: fidelity::SHADOWS,
         caption: "Sun Shadows",
@@ -106,7 +106,8 @@ pub const OPTIONS: [FidelityOption; 22] = [
     FidelityOption {
         name: fidelity::WEATHER,
         caption: "Weather Effects",
-        note: "Show rain or snow during wet weather, along with puddles, wet ground and lightning.",
+        note: "Show rain or snow during wet weather, along with lightning. Puddles and wet ground also \
+               need Water Detail.",
         needs: Needs::Nothing,
         inverted: false,
         on_by_default: true,
@@ -270,6 +271,16 @@ pub const OPTIONS: [FidelityOption; 22] = [
                pulse. Off restores the original effects.",
         needs: Needs::Nothing,
         inverted: true,
+        on_by_default: false,
+    },
+    #[cfg(feature = "natural-edges")]
+    FidelityOption {
+        name: fidelity::NATURAL_EDGES,
+        caption: "Natural Edges",
+        note: "Round the outside corners of stone walls in dungeons and on buildings. Requires Depth \
+               Mapping.",
+        needs: Needs::Relief,
+        inverted: false,
         on_by_default: false,
     },
 ];
@@ -641,6 +652,8 @@ pub const LEFT_TO_THE_PLAYER: &[&str] = &[
     fidelity::VSYNC,
     super::names::DISPLAY_SLOW_DOWN_IN_BACKGROUND,
     fidelity::HDR,
+    #[cfg(feature = "natural-edges")]
+    fidelity::NATURAL_EDGES,
     fidelity::NO_FLAME_FLICKER,
     fidelity::NO_RAY_TRACED_REFLECTIONS,
     fidelity::FOG_DENSITY,
@@ -726,6 +739,8 @@ pub const NEED_ENHANCED_LIGHTING: &[&str] = &[
     fidelity::AMBIENT_OCCLUSION,
     fidelity::HDR,
     fidelity::DEPTH_MAPPING,
+    #[cfg(feature = "natural-edges")]
+    fidelity::NATURAL_EDGES,
     fidelity::GOD_RAYS,
     fidelity::BLOOM,
     fidelity::CLOUD_DETAIL,
@@ -1078,6 +1093,11 @@ mod tests {
     fn the_effects_start_on_and_a_box_at_its_default_stays_out_of_a_profile() {
         let ini = crate::persist::preferences::UserPreferences::parse("").unwrap();
         for o in &OPTIONS {
+            #[cfg(feature = "natural-edges")]
+            if o.name == fidelity::NATURAL_EDGES {
+                assert!(!o.on_by_default);
+                continue;
+            }
             let draws = !matches!(
                 o.name,
                 fidelity::NO_ANTI_ALIASING

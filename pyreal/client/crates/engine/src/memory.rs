@@ -89,7 +89,7 @@ impl MemoryUse {
     pub fn parts(&self) -> [(&'static str, u64); 6] {
         [
             ("FRAME PICTURES", self.frame_pictures),
-            ("VAPOUR", self.vapour),
+            ("VAPOR", self.vapour),
             ("GAME TEXTURES", self.textures),
             ("PACK TEXTURES", self.pack_textures),
             ("GEOMETRY", self.geometry),

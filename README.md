@@ -219,7 +219,10 @@ Thank you to everyone who has given Pyreal their time.
 - [MaBu-NL](https://github.com/MaBu-NL), for finding why large metas never ran and why the quest
   list was empty on Conquest.
 - [Detritus78](https://github.com/Detritus78), for the first reports here, on following, vendor
-  currencies and side packs in chests.
+  currencies and side packs in chests, for fixing dark lamps on Qualcomm Adreno graphics and for
+  keeping automation from getting stuck in first person.
+- [ryanwlow](https://github.com/ryanwlow), for fixing where a second ring or bracelet goes, dragging
+  plugin windows and large loot profiles in metas.
 
 ## License
 

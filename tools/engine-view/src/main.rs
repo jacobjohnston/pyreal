@@ -21,15 +21,15 @@
 //!             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail]
 //!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3] [--land-shade terrain|subtle|mesh]
 //!             [--day-group N] [--clock SECONDS] [--frames 8] [--fps 60] [--warm SECONDS] [--out place.png] [--window]
-//!             [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0] [--far BLOCKS] [--fog-end METRES]
+//!             [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--one-at-a-time] [--every-shadow-draw] [--particles-every-pixel] [--cards-from 1.0] [--far BLOCKS] [--fog-end METRES]
 //!             [--landmarks off|landmarks|buildings] [--flurries] [--day-name NAME] [--day-fog NEAR,FAR,RRGGBB]
 //!             [--object SETUP[/MOTION_TABLE][*SCALE][@X,Y[,Z]][;KEY=VALUE]...] [--character male|female[@X,Y[,Z]][;KEY=VALUE]...]
 //!             [--stance HandCombat] [--motion WalkForward] [--time-in-anim SECONDS] [--facing DEG]
 //!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T] [--wake dull|SECONDS|glowing]
 //!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
-//!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
+//!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--range-rings METRES[,METRES]] [--markers AHEAD,RIGHT;...]
 //!             [--nav AHEAD,RIGHT;...] [--beacon AHEAD,RIGHT] [--beacon-spiral] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--nav-sink METRES]
-//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--effects original|enhanced|volumetric] [--diagnose DIR] [--retail-portals] [--retail-distances] [--retail-sky] [--retail-rain] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-magma] [--retail-armor] [--retail-spells] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--police-box X,Y@SECONDS[,LASTS]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--effects original|enhanced|volumetric] [--diagnose DIR] [--retail-portals] [--retail-distances] [--retail-sky] [--retail-rain] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-magma] [--retail-armor] [--retail-spells] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
 //!             [--turn DEG] [--advance M] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--whole-shader] [--set-time FRAME:TIME] [--change SECONDS:WEATHER:GROUP] [--day-speed RATE] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
@@ -54,8 +54,9 @@
 //! `--waypoint` rings the first body with the waypoint's ring, its arrow pointing to
 //! a compass heading. `--nav` lays a navigation route on the ground at points ahead of and right
 //! of the camera, metres, the first walked to next; `--nav-guide` draws the guide line to it from
-//! another such point and `--nav-crumbs` a breadcrumb trail. `--nav-sink` lays them so far under
-//! retail's ground, as a route recorded wading does (0.9 in deep water).
+//! another such point and `--nav-crumbs` a breadcrumb trail; `--markers` lays world markers.
+//! `--nav-sink` lays them so far under retail's ground, as a route recorded wading does (0.9 in
+//! deep water).
 //!
 //! The place is a landblock and a block-local position (the height defaults to the ground plus
 //! two metres), a compass heading and a pitch, or a report line's camera (the format of
@@ -218,6 +219,9 @@ struct Args {
     cell: Option<u32>,
     /// Objects to place: setup, block and block-local x and y.
     objects: Vec<Placed>,
+    /// The Police Box: block-local x and y, the seconds since it began to come at the last frame,
+    /// and how long its visit lasts.
+    police_box: Option<(f32, f32, f32, f32)>,
     /// Print every cell the portal walk saw, with its screen rectangle.
     walk: bool,
     /// Leave the ground whole inside rooms.
@@ -234,6 +238,8 @@ struct Args {
     lod_pixels: Option<f32>,
     /// Every caster drawn into every cascade, whether or not its shadow can reach the view.
     no_caster_cull: bool,
+    one_at_a_time: bool,
+    every_shadow_draw: bool,
     /// Blended particles lit at every pixel, as before they were lit once a particle.
     particles_every_pixel: bool,
     /// Where the pack's levels of pictures take over (`AssetLoader::cards_from`); zero for never.
@@ -391,6 +397,8 @@ struct Args {
     tele: Option<(u32, u32)>,
     /// The waypoint's ring round the first body: the compass way to it and its radius.
     waypoint: Option<(f32, f32)>,
+    /// The range rings' radii round the camera, metres.
+    range_rings: Option<[f32; 2]>,
     /// A navigation route's points, the guide line's start and the breadcrumb trail, each metres
     /// ahead of and right of the camera on the ground.
     nav: Vec<(f32, f32)>,
@@ -399,6 +407,8 @@ struct Args {
     beacon: Option<(f32, f32)>,
     beacon_spiral: bool,
     nav_crumbs: Vec<(f32, f32)>,
+    /// World markers, metres ahead and right of the camera.
+    markers: Vec<(f32, f32)>,
     /// How far under retail's ground they are recorded, metres.
     nav_sink: Option<f32>,
 }
@@ -473,6 +483,7 @@ impl Default for Args {
             group_given: None,
             cell: None,
             objects: Vec::new(),
+            police_box: None,
             walk: false,
             no_cut: false,
             no_hiz: false,
@@ -481,6 +492,8 @@ impl Default for Args {
             lod_bias: 1.0,
             lod_pixels: None,
             no_caster_cull: false,
+            one_at_a_time: false,
+            every_shadow_draw: false,
             particles_every_pixel: false,
             cards_from: None,
             far: 24,
@@ -562,11 +575,13 @@ impl Default for Args {
             ui_finish_runs: 0,
             select: None,
             waypoint: None,
+            range_rings: None,
             nav: Vec::new(),
             nav_guide: None,
             beacon: None,
             beacon_spiral: false,
             nav_crumbs: Vec::new(),
+            markers: Vec::new(),
             nav_sink: None,
             hover: None,
             tele: None,
@@ -684,12 +699,12 @@ const USAGE: &str =
             [--ev STOPS] [--retail] [--no-bloom] [--bloom 0-3] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
             [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx] [--day-group N] [--clock SECONDS] [--frames 8] [--fps 60] [--warm SECONDS]
             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail] [--no-macro]
-            [--out place.png] [--window] [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--no-high-res] [--ground-coloring classic|tod] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0]
+            [--out place.png] [--window] [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--no-high-res] [--ground-coloring classic|tod] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--one-at-a-time] [--every-shadow-draw] [--particles-every-pixel] [--cards-from 1.0]
             [--far BLOCKS] [--fog-end METRES] [--landmarks off|landmarks|buildings]
             [--flurries] [--day-name NAME] [--day-fog NEAR,FAR,RRGGBB]
             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
-            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--nav AHEAD,RIGHT;...] [--beacon AHEAD,RIGHT] [--beacon-spiral] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--nav-sink METRES] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
-            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--effects original|enhanced|volumetric] [--diagnose DIR] [--retail-portals] [--retail-distances] [--retail-sky] [--retail-rain] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--retail-spells] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--range-rings METRES[,METRES]] [--markers AHEAD,RIGHT;...] [--nav AHEAD,RIGHT;...] [--beacon AHEAD,RIGHT] [--beacon-spiral] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--nav-sink METRES] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
+            [--script SCRIPT@X,Y[,Z]] [--police-box X,Y@SECONDS[,LASTS]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--effects original|enhanced|volumetric] [--diagnose DIR] [--retail-portals] [--retail-distances] [--retail-sky] [--retail-rain] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--retail-spells] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
             [--turn DEG] [--advance M] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--whole-shader] [--set-time FRAME:TIME] [--change SECONDS:WEATHER:GROUP] [--day-speed RATE] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
             [--faces-async] [--evict-at FRAME] [--clouds-over-frames]
   --diagnose DIR                  reads the switches in DIR/diagnose.txt, for finding what hangs a card
@@ -766,6 +781,12 @@ fn parse() -> Result<Args, String> {
                     .filter(|l| *l <= pyreal_engine::renderer::RELIEF_HIGH)
                     .ok_or("--relief takes 0, 1, 2 or 3")?;
             }
+            #[cfg(feature = "natural-edges")]
+            "--corners" => {
+                a.surfaces.corners = val()?.parse().map_err(|_| "--corners takes millimetres")?;
+            }
+            #[cfg(feature = "natural-edges")]
+            "--corner-light" => a.surfaces.corner_outline = false,
             "--no-height-blend" => a.surfaces.height_blend = false,
             "--no-triplanar" => a.surfaces.triplanar = false,
             "--no-detail" => a.surfaces.detail = false,
@@ -831,6 +852,8 @@ fn parse() -> Result<Args, String> {
             "--lod-bias" => a.lod_bias = num(&val()?)?,
             "--lod-pixels" => a.lod_pixels = Some(num(&val()?)?),
             "--no-caster-cull" => a.no_caster_cull = true,
+            "--one-at-a-time" => a.one_at_a_time = true,
+            "--every-shadow-draw" => a.every_shadow_draw = true,
             "--particles-every-pixel" => a.particles_every_pixel = true,
             "--cards-from" => a.cards_from = Some(num(&val()?)?),
             "--far" => a.far = val()?.parse().map_err(|_| "--far")?,
@@ -862,6 +885,14 @@ fn parse() -> Result<Args, String> {
             "--library" => library = Some(PathBuf::from(val()?)),
             "--name" => name = Some(val()?),
             "--objects" => a.objects.extend(objects(&val()?)?),
+            "--police-box" => {
+                let v = val()?;
+                let (at, age) = v.split_once('@').ok_or("--police-box X,Y@SECONDS")?;
+                let (x, y) = at.split_once(',').ok_or("--police-box X,Y@SECONDS")?;
+                let (age, lasts) = age.split_once(',').unwrap_or((age, "308"));
+                let n = |s: &str| s.parse::<f32>().map_err(|_| "--police-box X,Y@SECONDS");
+                a.police_box = Some((n(x)?, n(y)?, n(age)?, n(lasts)?));
+            }
             "--object" => a.bodies.push(bodies::object(&val()?)?),
             "--character" => a.bodies.push(bodies::character(&val()?)?),
             "--stance" => a.stance = Some(bodies::command(&val()?)?),
@@ -1018,6 +1049,11 @@ fn parse() -> Result<Args, String> {
             "--ui-flat" => a.ui_flat = true,
             "--ui-finish-runs" => a.ui_finish_runs = val()?.parse().map_err(|e| format!("{e}"))?,
             "--select" => a.select = Some(pixel(&val()?)?),
+            "--range-rings" => {
+                let v = val()?;
+                let (near, far) = v.split_once(',').unwrap_or((&v, "0"));
+                a.range_rings = Some([num(near)?, num(far)?]);
+            }
             "--waypoint" => {
                 let v = val()?;
                 let (deg, radius) = v.split_once(',').unwrap_or((&v, "1.6"));
@@ -1028,6 +1064,7 @@ fn parse() -> Result<Args, String> {
             "--beacon-spiral" => a.beacon_spiral = true,
             "--nav-guide" => a.nav_guide = ground_points(&val()?)?.first().copied(),
             "--nav-crumbs" => a.nav_crumbs = ground_points(&val()?)?,
+            "--markers" => a.markers = ground_points(&val()?)?,
             "--nav-sink" => a.nav_sink = Some(num(&val()?)?),
             "--hover" => a.hover = Some(pixel(&val()?)?),
             "--tele" => a.tele = Some(pixel(&val()?)?),
@@ -1280,6 +1317,8 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
     loader.polish = !a.retail;
     loader.round_rings = !a.retail;
     loader.lit_hearths = !a.retail;
+    #[cfg(feature = "natural-edges")]
+    loader.set_round_corners(a.surfaces.corners > 0);
     loader.retail_reach = a.retail_distances;
     engine.scene.hard_switches = a.retail_distances;
     if a.no_face_detail {
@@ -1769,10 +1808,11 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
 /// route's rings joined, the first the point walked to next, then the guide line to it.
 fn lay_nav(engine: &mut Engine, v: &View, a: &Args) {
     use pyreal_engine::renderer::{nav_glyph, NavMarkDraw};
-    // horizon's `colour::nav` NEXT, AHEAD and BREADCRUMB, packed 0xAABBGGRR.
+    // horizon's `colour::nav` NEXT, AHEAD, BREADCRUMB and MARKER, packed 0xAABBGGRR.
     const NEXT: u32 = 0xFFD2_F22E;
     const AHEAD: u32 = 0xFFA6_B41F;
     const CRUMB: u32 = 0xFF70_B0D8;
+    const MARKER: u32 = 0xFF9C_DCF4;
     let f = v.camera.forward();
     let fwd = Vec3::new(f.x, f.y, 0.0).normalize_or(Vec3::Y);
     let right = Vec3::new(fwd.y, -fwd.x, 0.0);
@@ -1820,6 +1860,9 @@ fn lay_nav(engine: &mut Engine, v: &View, a: &Args) {
             draped: true,
             ..mark(at(to), 0.0, NEXT, false, true, 1.0)
         });
+    }
+    for &p in &a.markers {
+        laid.push(mark(at(p), 0.9, MARKER, false, false, 1.0));
     }
     engine.renderer.nav.clear();
     for m in laid {
@@ -2148,6 +2191,8 @@ fn headless(a: &Args) -> Result<(), String> {
         engine.renderer.lod_pixels = px;
     }
     engine.renderer.caster_cull = !a.no_caster_cull;
+    engine.renderer.bulk_draws &= !a.one_at_a_time;
+    engine.renderer.skip_empty = !a.every_shadow_draw;
     engine.renderer.particles_lit_once = !a.particles_every_pixel;
     pyreal_engine::wear_patterns::set(&mut engine, !a.retail && !a.no_wear);
     if let Ok(spec) = std::env::var("PYREAL_WEATHERING") {
@@ -2236,6 +2281,7 @@ fn headless(a: &Args) -> Result<(), String> {
     let warm = (a.warm.max(0.0) / a.step).round() as usize;
     // Where each body was put: a swung one goes round it.
     let centres: Vec<pyreal_primitives::Vec3> = bodies.iter().map(|b| b.frame.origin).collect();
+    let mut police_box = pyreal_engine::police_box::PoliceBox::default();
     for step in 0..warm + a.frames.max(1) {
         let frame = step.saturating_sub(warm);
         if step > 0 && frame == 0 {
@@ -2374,6 +2420,13 @@ fn headless(a: &Args) -> Result<(), String> {
         if frame == 1 {
             select(&mut engine, a, &bodies, &poses);
         }
+        engine.renderer.range = a
+            .range_rings
+            .map(|radii| pyreal_engine::renderer::RangeRings {
+                at: camera.position,
+                radii,
+                strength: 1.0,
+            });
         if let (Some((deg, radius)), Some(b)) = (a.waypoint, bodies.first()) {
             let way = deg.to_radians();
             let (sin, cos) = (
@@ -2396,6 +2449,30 @@ fn headless(a: &Args) -> Result<(), String> {
             statics,
             camera.position,
         );
+        if let Some((x, y, age, lasts)) = a.police_box {
+            let at = glam::Vec3::new(x, y, 0.0);
+            let z = engine
+                .land
+                .as_ref()
+                .and_then(|l| l.height_at(at.truncate()));
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let age = age - ((warm + a.frames.max(1) - 1 - step) as f64 * a.step) as f32;
+            let stood = pyreal_engine::police_box::Stood {
+                at: glam::Affine3A::from_translation(at.with_z(z.unwrap_or(0.0))),
+                cell: OUTSIDE,
+                number: 0,
+                age,
+                left: lasts - age,
+            };
+            engine.clearings.clear();
+            police_box.draw(
+                &mut engine,
+                &mut loader,
+                &v.store,
+                Some(stood),
+                camera.position,
+            );
+        }
         body_ms[1].push(began.elapsed().as_secs_f64() * 1e3);
         loader.tick_sparks(&mut engine, &v.store);
         if a.evict_at == Some(frame) && step >= warm {

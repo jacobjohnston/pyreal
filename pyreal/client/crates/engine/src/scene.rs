@@ -709,6 +709,12 @@ impl Scene {
                 mapped_at_creation: false,
             })
         };
+        // Outside corners' edges lie among the vertices, for the shaders to read.
+        let edges = if cfg!(feature = "natural-edges") {
+            U::STORAGE
+        } else {
+            U::empty()
+        };
         // The pools the rays are traced through feed the ray-tracing structures, and the bounce
         // light's rays read their hits' texture coordinates from them.
         let blas = if gpu.rays() {
@@ -722,7 +728,7 @@ impl Scene {
                 "vertex pool",
                 VERTEX_SIZE,
                 sizes.vertices,
-                U::VERTEX | blas,
+                U::VERTEX | edges | blas,
             )?,
             indices: Pool::new(device, "index pool", 4, sizes.indices, U::INDEX | blas)?,
             instances: Pool::new(
@@ -1765,16 +1771,9 @@ impl Scene {
         let mut stale = std::mem::take(&mut self.stale);
         stale.sort_unstable();
         stale.dedup();
-        let mut k = 0;
-        while k < stale.len() {
-            let first = stale[k];
-            let mut last = first;
-            while k + 1 < stale.len() && stale[k + 1] <= last + 8 {
-                k += 1;
-                last = stale[k];
-            }
-            k += 1;
-            let mut bytes = Vec::new();
+        let mut bytes = Vec::new();
+        for (first, last) in runs(&stale) {
+            bytes.clear();
             for i in first..=last {
                 write_slot(
                     self.placed.get(i as usize).and_then(Option::as_ref),
@@ -1784,9 +1783,7 @@ impl Scene {
             self.instances.write(queue, u64::from(first), &bytes);
         }
         self.fit_still();
-        for i in stale {
-            self.note_still(i as usize, i as usize + 1);
-        }
+        self.note_stale(&stale);
         // New static slots.
         if self.instances_written < self.placed.len() {
             let mut bytes = Vec::with_capacity((self.placed.len() - self.instances_written) * 112);
@@ -2025,17 +2022,41 @@ impl Scene {
         }
     }
 
+    /// Takes static slot `k` into [`Self::still`] again.
+    fn note_slot(&mut self, k: usize) {
+        self.still[k] = self.placed[k]
+            .as_ref()
+            .and_then(|i| self.caster(i))
+            .unwrap_or(NO_CASTER);
+    }
+
+    /// Fits group `g`'s sphere to its casters again.
+    fn note_group(&mut self, g: usize) {
+        let all = &self.still[g * CASTER_GROUP..];
+        self.groups[g] = round_all(&all[..all.len().min(CASTER_GROUP)]);
+    }
+
     /// Takes the static slots `from..to` into [`Self::still`] again.
     fn note_still(&mut self, from: usize, to: usize) {
         for k in from..to.min(self.placed.len()) {
-            self.still[k] = self.placed[k]
-                .as_ref()
-                .and_then(|i| self.caster(i))
-                .unwrap_or(NO_CASTER);
+            self.note_slot(k);
         }
         for g in from / CASTER_GROUP..to.div_ceil(CASTER_GROUP).min(self.groups.len()) {
-            let all = &self.still[g * CASTER_GROUP..];
-            self.groups[g] = round_all(&all[..all.len().min(CASTER_GROUP)]);
+            self.note_group(g);
+        }
+    }
+
+    /// The same for `slots`, in order: a group once, however many of its casters moved.
+    fn note_stale(&mut self, slots: &[u32]) {
+        let group = |k: u32| k as usize / CASTER_GROUP;
+        let held = self.still.len();
+        for same in slots.chunk_by(|a, b| group(*a) == group(*b)) {
+            for &k in same.iter().filter(|k| (**k as usize) < held) {
+                self.note_slot(k as usize);
+            }
+            if group(same[0]) < self.groups.len() {
+                self.note_group(group(same[0]));
+            }
         }
     }
 
@@ -2186,9 +2207,38 @@ impl Scene {
     }
 }
 
+/// Rewritten slots nearer than this go up in one write: a write costs more than the slots between.
+const RUN_GAP: u32 = 256;
+
+/// The sorted slots `stale` as the runs (first and last slot) they are written in.
+fn runs(stale: &[u32]) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for &id in stale {
+        match out.last_mut() {
+            Some((_, last)) if id - *last <= RUN_GAP => *last = id,
+            _ => out.push((id, id)),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The parts of animated scenery, scattered over the slots, go up in a few writes that hold
+    /// them all.
+    #[test]
+    fn scattered_moved_slots_go_up_in_a_few_runs() {
+        let stale: Vec<u32> = (0..1_600).map(|k| k * 20).collect();
+        assert_eq!(runs(&stale), [(0, 31_980)]);
+        let far = 5 + RUN_GAP;
+        assert_eq!(
+            runs(&[3, 5, far, far + RUN_GAP + 1]),
+            [(3, far), (far + RUN_GAP + 1, far + RUN_GAP + 1)]
+        );
+        assert!(runs(&[]).is_empty());
+    }
 
     /// A body seen from its own eyes is faded out of the view all the way, which leaves its cell
     /// slot and keeps its own deeper fade; nothing asked leaves the word as it was.

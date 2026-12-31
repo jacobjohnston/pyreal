@@ -1063,7 +1063,7 @@ fn make_ammo_now_says_why_it_cannot_start() {
         )
     );
     assert!(f.ask_make_now(&scene(0, plain_pack(5)), &s, 35.0).1);
-    assert_eq!(f.stop(ms(100)), "Make ammo now was cancelled.");
+    assert_eq!(f.stop(ms(100)), "Make ammo now was canceled.");
 }
 
 #[test]

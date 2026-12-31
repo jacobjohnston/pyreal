@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Natural Edges, the option (`pyreal-engine`'s `natural-edges`).
+natural-edges = []
+
 [dependencies]
 # The only production dependency. `DataId`/`ObjectId` are the two identifier types the whole
 # contract is expressed in. The rule is that this crate names no presentation and no platform

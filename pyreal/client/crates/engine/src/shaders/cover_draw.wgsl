@@ -167,7 +167,11 @@ fn fs_cover(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 const BLADE_SEGMENTS: vec3<u32> = vec3<u32>(4u, 1u, 2u);
 const BLADE_WIDTH: vec2<f32> = vec2<f32>(0.045, 0.11);
 // The blades' material in the ids target, which no material takes.
+//#if natural-edges
+const BLADE_ID: u32 = 0x8000FF00u;
+//#else
 const BLADE_ID: u32 = 0xBFFFFF00u;
+//#end
 // The colour of the cover's own pictures (linear), which the ground's is mixed with, and how much
 // brighter the blades are drawn to stand level with the cover's lit leaves.
 const BLADE_OWN: vec3<f32> = vec3<f32>(0.1, 0.14, 0.04);

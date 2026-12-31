@@ -16,6 +16,9 @@ retail-dats = []
 # DLSS (`src/dlss.rs`): links NGX from the DLSS SDK in the folder `DLSS_SDK` names (`build.rs`).
 # Windows only; elsewhere it does nothing.
 dlss = []
+# Natural Edges: stone walls' outside corners drawn round (`src/rounding.rs`). Unfinished, so off in
+# every build; without it neither its code nor its parts of the shaders (`build.rs`) are built.
+natural-edges = []
 
 [dependencies]
 pyreal-primitives.workspace = true
