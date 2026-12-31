@@ -1107,7 +1107,7 @@ pub fn taken(chat_type: u8, text: &str, now: f64) -> Option<Taken> {
     }
     let amount = match hit.shown {
         Shown::Amount(n) => n,
-        Shown::Evaded | Shown::Resisted | Shown::Killed | Shown::Proc(_) => 0,
+        Shown::Evaded | Shown::Resisted | Shown::Killed | Shown::Proc(_) | Shown::Gained(..) => 0,
     };
     let kind = match (hit.shown, hit.side, hit.element) {
         (_, Side::Outgoing, _) => return None,

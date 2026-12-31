@@ -360,6 +360,15 @@ pub struct WaypointRing {
     pub camera_height: Option<f32>,
 }
 
+/// The radar's rings laid on the land round the player, dotted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RangeRings {
+    /// How far out each is, metres; 0 for none.
+    pub metres: [f32; 2],
+    /// How strongly they are drawn, 0 to 1.
+    pub strength: f32,
+}
+
 /// The waypoint's beacon: a pillar of light standing outdoors where the waypoint is, on the land's
 /// height there or its water's, however far off. A front end that wants it asks for it each frame;
 /// asking for none takes it away.
@@ -498,27 +507,6 @@ pub struct TeleAim {
     pub z: f32,
     /// How far from the camera it is, metres.
     pub distance: f32,
-}
-
-/// A picture of the world seen from straight above, for a radar: the ground, the water, the
-/// buildings and the scenery about `at` (an outdoor place), with nothing that moves, at noon.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AboveAsk {
-    pub at: pyreal_primitives::Position,
-    /// Metres across the square picture, west to east and south to north.
-    pub across: f32,
-    /// Its side in pixels.
-    pub size: u32,
-}
-
-/// The picture an [`AboveAsk`] asked for, north up: `size` rows of `size` pixels, blue, green,
-/// red and alpha each.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AbovePicture {
-    pub ask: AboveAsk,
-    /// Counts the pictures drawn, so one drawn again for the same ask tells itself apart.
-    pub drawn: u64,
-    pub bgra: Vec<u8>,
 }
 
 #[cfg(test)]

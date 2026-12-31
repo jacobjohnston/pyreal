@@ -294,4 +294,11 @@ fn the_huds_date_and_time_are_the_worlds_clock_from_the_first_frame() {
     app.frame(&mut shell);
     assert_ne!(app.hud.game_date_time, first, "the server's day");
     assert_eq!(app.hud.game_date_time, clock(&app));
+    // Day or night and the time until it changes come off the same clock.
+    let day = app
+        .world
+        .as_ref()
+        .and_then(crate::world_state::WorldState::day_clock);
+    assert!(day.is_some());
+    assert_eq!(app.hud.day_clock, day);
 }

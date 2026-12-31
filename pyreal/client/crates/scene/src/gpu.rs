@@ -70,11 +70,6 @@ fn srgb_byte(v: f32) -> u8 {
 /// How many frames old a pick's answer may be and still be given.
 const PICK_FRESH: u64 = 3;
 
-/// How long the radar's renderer for the world from above is kept once nothing asks for it.
-const ABOVE_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// How soon the world from above is drawn again while the world about it is still loading.
-const ABOVE_RELOAD: std::time::Duration = std::time::Duration::from_secs(1);
 /// How often the world is drawn unseen behind portal space once the landing is placed.
 const WARM_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -456,6 +451,9 @@ macro_rules! view_reads {
             fn game_date_time(&self) -> Option<(String, String)> {
                 self.inner.game_date_time()
             }
+            fn day_clock(&self) -> Option<pyreal_client_contract::view::DayClock> {
+                self.inner.day_clock()
+            }
             fn render_preferences(&self) -> RenderPreferences {
                 *self.look.prefs.borrow()
             }
@@ -689,7 +687,7 @@ pub struct SceneRenderer {
     android_window: Option<std::ptr::NonNull<std::ffi::c_void>>,
     /// Held by whoever puts a frame on the window or configures it: this thread, or the portal
     /// thread while portal space is up.
-    presenting: Arc<std::sync::Mutex<()>>,
+    presenting: Arc<pyreal_engine::turns::Turns>,
     config: Option<wgpu::SurfaceConfiguration>,
     format: wgpu::TextureFormat,
     /// Boxed, as is this renderer: start-up's frames on the main thread would hold copies of it.
@@ -711,6 +709,9 @@ pub struct SceneRenderer {
     chosen: Option<Arc<EnginePack>>,
     /// Enhanced Assets: whether any pack is drawn, and the loader's polish.
     assets: bool,
+    /// Natural Edges: whether the loader finds stone's corners to round.
+    #[cfg(feature = "natural-edges")]
+    natural_edges: bool,
     /// Surface capabilities a headless renderer stands in for a window's, for tests.
     offered_caps: Option<wgpu::SurfaceCapabilities>,
     /// The start-up packs opening on their own thread, joined before anything reads a pack.
@@ -771,6 +772,7 @@ pub struct SceneRenderer {
     /// The bands drawn through the world (a plugin's path, a journey's trail), over the marks.
     world_bands: Vec<pyreal_client_contract::overlay::WorldBand>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
+    range_rings: Option<pyreal_client_contract::overlay::RangeRings>,
     beacon: crate::beacon::BeaconState,
     /// The places [`Self::set_awake`] gave.
     awake: Vec<pyreal_client_contract::overlay::AwakePlace>,
@@ -791,20 +793,6 @@ pub struct SceneRenderer {
     /// from the world's south-west corner, with its distance.
     tele_aim: Option<(f32, f32)>,
     tele_hit: Option<(glam::Vec3, f32)>,
-    /// The radar's ask for the world from above, the ask last drawn, this frame's drawing and the
-    /// newest picture.
-    above_ask: Option<pyreal_client_contract::overlay::AboveAsk>,
-    above_drawn: Option<pyreal_client_contract::overlay::AboveAsk>,
-    /// How much of the world was loaded when the last picture was drawn, and when.
-    above_world: Option<((u64, u32), std::time::Instant)>,
-    above_job: Option<(
-        pyreal_client_contract::overlay::AboveAsk,
-        pyreal_engine::above::AboveView,
-        pyreal_engine::SkyLight,
-        (u64, u32),
-    )>,
-    above_picture: Option<std::sync::Arc<pyreal_client_contract::overlay::AbovePicture>>,
-    above_idle: Option<std::time::Instant>,
     sync: (bool, bool),
     hidden: bool,
     /// When the surface last turned hidden, for the log.
@@ -1338,6 +1326,8 @@ impl SceneRenderer {
             base: None,
             chosen: None,
             assets: true,
+            #[cfg(feature = "natural-edges")]
+            natural_edges: false,
             offered_caps: None,
             opening: None,
             bridge: None,
@@ -1376,6 +1366,7 @@ impl SceneRenderer {
             ground_marks: Vec::new(),
             world_bands: Vec::new(),
             waypoint_ring: None,
+            range_rings: None,
             beacon: crate::beacon::BeaconState::default(),
             awake: Vec::new(),
             nav_marks: Vec::new(),
@@ -1387,12 +1378,6 @@ impl SceneRenderer {
             pick_base: glam::Vec2::ZERO,
             tele_aim: None,
             tele_hit: None,
-            above_ask: None,
-            above_drawn: None,
-            above_world: None,
-            above_job: None,
-            above_picture: None,
-            above_idle: None,
             sync: (false, true),
             hidden: false,
             hidden_since: None,
@@ -1488,10 +1473,7 @@ impl SceneRenderer {
         let caps = surface.get_capabilities(&self.gpu.adapter);
         let config = surface_configuration(&caps, self.format, self.size, self.sync.1);
         {
-            let _held = self
-                .presenting
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _held = self.presenting.take();
             surface.configure(&self.gpu.device, &config);
         }
         self.config = Some(config);
@@ -1554,6 +1536,8 @@ impl SceneRenderer {
         self.loader.polish = self.assets;
         self.loader.round_rings = self.assets;
         self.loader.lit_hearths = self.assets;
+        #[cfg(feature = "natural-edges")]
+        self.loader.set_round_corners(self.natural_edges);
         // The pack's dated stand-ins go by the computer's own calendar.
         self.loader.today = pyreal_client_runtime::platform::clock::local_date();
         // The pack's bare-land looks go by the region's snowy ground.
@@ -1617,8 +1601,17 @@ impl SceneRenderer {
         let settings = crate::settings::Settings::from_preferences(&prefs)
             .with_effects(pyreal_client_contract::options::effects_method::method());
         // Enhanced Assets: the packs drawn or not, the engine made again and the world reloaded.
-        if settings.assets != self.assets {
+        #[cfg(not(feature = "natural-edges"))]
+        let again = settings.assets != self.assets;
+        // Natural Edges the same, as stone's corners are found when it loads.
+        #[cfg(feature = "natural-edges")]
+        let again = settings.assets != self.assets || settings.natural_edges != self.natural_edges;
+        if again {
             self.assets = settings.assets;
+            #[cfg(feature = "natural-edges")]
+            {
+                self.natural_edges = settings.natural_edges;
+            }
             self.finish_opening();
             if self.draw_wanted_pack() {
                 return;
@@ -1843,6 +1836,8 @@ impl SceneRenderer {
             (None, None) => true,
             _ => false,
         };
+        #[cfg(feature = "natural-edges")]
+        let same = same && self.loader.round_corners() == self.natural_edges;
         if same && self.loader.polish == self.assets {
             return false;
         }
@@ -1915,6 +1910,7 @@ impl SceneRenderer {
         // The old engine's last writes hold its buffers until a submission takes them.
         self.gpu.queue.submit([]);
         self.gpu.wait();
+        pyreal_engine::metalfx::release_unused();
         tracing::info!(
             "Low-Power: the engine rests, graphics memory {} to {}",
             before,
@@ -2234,6 +2230,15 @@ impl SceneRenderer {
                 around,
             })
         });
+        // The range rings round the player's feet.
+        self.engine.renderer.range = self.range_rings.and_then(|rings| {
+            let c = ws.character.as_ref()?;
+            Some(pyreal_engine::renderer::RangeRings {
+                at: crate::bridge::frame_point(&c.render_frame()) + offset,
+                radii: rings.metres,
+                strength: rings.strength,
+            })
+        });
         // The waypoint's beacon, on the land where the waypoint is.
         let (vx, vy) = bridge.viewer();
         #[allow(clippy::cast_precision_loss)]
@@ -2316,37 +2321,6 @@ impl SceneRenderer {
             self.warmed = Some(std::time::Instant::now());
             self.unseen = true;
         }
-        // A new ask, or the same once more of the world has loaded since it was drawn.
-        let world = self.bridge.as_ref().map_or((0, 0), |b| {
-            let s = b.stream_stats();
-            (
-                self.engine.land_serial + s.blocks_placed + s.blocks_removed,
-                self.engine.scene.cull_range().static_count,
-            )
-        });
-        let loaded = self
-            .above_world
-            .is_some_and(|(was, at)| was != world && at.elapsed() >= ABOVE_RELOAD);
-        let due = self
-            .above_ask
-            .filter(|a| self.above_drawn != Some(*a) || loaded);
-        // A wide one waits for the ground past the exact cells.
-        let (engine, loader) = (&mut self.engine, &mut self.loader);
-        let due = due.filter(|a| {
-            a.across / 2.0 <= pyreal_engine::above::EXACT_REACH
-                || self
-                    .bridge
-                    .as_mut()
-                    .is_some_and(|b| b.land_above(engine, loader, a))
-        });
-        self.above_job = due.zip(self.bridge.as_ref()).map(|(a, b)| {
-            let view = pyreal_engine::above::AboveView {
-                centre: b.point_of(&a.at, ws),
-                across: a.across,
-                size: a.size,
-            };
-            (a, view, crate::bridge::noon(&b.region, ws), world)
-        });
         self.frame = Some((camera, light));
         self.push_marks(ws);
     }
@@ -2804,7 +2778,6 @@ impl SceneRenderer {
                 {
                     self.look.selected_drawn.set(true);
                 }
-                self.step_above();
                 self.work.render_ms += pyreal_engine::frame_work::ms_since(t);
                 // With no window nothing paces the frames: each waits for the device, so a
                 // headless run's frames, and their times, are the device's own one by one. So
@@ -3175,9 +3148,7 @@ impl SceneRenderer {
             return;
         };
         let presenting = Arc::clone(&self.presenting);
-        let held = presenting
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = presenting.take();
         let t = std::time::Instant::now();
         let got = surface.get_current_texture();
         self.work.gpu_wait_ms += pyreal_engine::frame_work::ms_since(t);
@@ -3563,7 +3534,9 @@ impl SceneRenderer {
         };
         if let Some(ids) = stream.touched_since_sync() {
             for &id in ids {
-                match stream.presence(id) {
+                let p = stream.presence(id);
+                b.note_box(id, p.and_then(|p| p.setup_id), p.and_then(|p| p.position));
+                match p {
                     Some(p) => {
                         if let Some(setup) = p.setup_id {
                             b.setups.entry(id).or_insert(setup);
@@ -3575,8 +3548,10 @@ impl SceneRenderer {
             return;
         }
         let mut held = 0;
+        b.let_go_boxes(|id| stream.presence(id).is_none());
         for (id, p) in stream.presences() {
             held += 1;
+            b.note_box(id, p.setup_id, p.position);
             if let Some(setup) = p.setup_id {
                 b.setups.entry(id).or_insert(setup);
             }
@@ -3655,7 +3630,6 @@ impl SceneRenderer {
             &self.gpu,
             &mut self.overlay,
             &self.overlay_keys,
-            &self.presenting,
             &mut |space, size| {
                 previews.draw(
                     space,
@@ -3756,6 +3730,12 @@ impl SceneRenderer {
         self.waypoint_ring = ring;
     }
 
+    /// The range rings on the land round the player for the frames until the next call; `None` takes
+    /// them away.
+    pub fn set_range_rings(&mut self, rings: Option<pyreal_client_contract::overlay::RangeRings>) {
+        self.range_rings = rings;
+    }
+
     /// The waypoint's beacon for the frames until the next call; `None` lets it fade out.
     pub fn set_waypoint_beacon(
         &mut self,
@@ -3791,68 +3771,6 @@ impl SceneRenderer {
             self.tele_hit = None;
         }
         self.tele_aim = at;
-    }
-
-    /// Draw the world from straight above as `ask` says, a frame or so later; `None` lets its
-    /// picture go, and the radar's renderer a minute later.
-    pub fn ask_above(&mut self, ask: Option<pyreal_client_contract::overlay::AboveAsk>) {
-        if ask.is_none() && self.above_ask.is_some() {
-            self.above_drawn = None;
-            self.above_world = None;
-            self.above_job = None;
-            self.above_picture = None;
-            self.above_idle = Some(std::time::Instant::now());
-        }
-        if ask.is_some() {
-            self.above_idle = None;
-        }
-        self.above_ask = ask;
-    }
-
-    /// The newest picture drawn for [`Self::ask_above`].
-    #[must_use]
-    pub fn above(&self) -> Option<std::sync::Arc<pyreal_client_contract::overlay::AbovePicture>> {
-        self.above_ask?;
-        self.above_picture.clone()
-    }
-
-    /// Takes the picture back once it is read, and starts this frame's drawing, if any.
-    fn step_above(&mut self) {
-        if let Some((_, rgba)) = self.engine.take_above() {
-            if let Some(ask) = self.above_drawn {
-                let mut bgra = rgba;
-                for px in bgra.as_chunks_mut::<4>().0 {
-                    px.swap(0, 2);
-                }
-                self.above_picture = Some(std::sync::Arc::new(
-                    pyreal_client_contract::overlay::AbovePicture {
-                        ask,
-                        drawn: self.above_picture.as_ref().map_or(1, |p| p.drawn + 1),
-                        bgra,
-                    },
-                ));
-            }
-        }
-        if self
-            .above_idle
-            .is_some_and(|t| t.elapsed() > ABOVE_KEPT && self.engine.above_made())
-        {
-            self.engine.drop_above();
-        }
-        let Some((ask, view, light, world)) = self.above_job.take() else {
-            return;
-        };
-        match self.engine.draw_above(view, &light) {
-            Ok(true) => {
-                self.above_drawn = Some(ask);
-                self.above_world = Some((world, std::time::Instant::now()));
-            }
-            Ok(false) => {}
-            Err(e) => {
-                tracing::warn!("the radar's view from above would not draw: {e}");
-                self.above_ask = None;
-            }
-        }
     }
 
     /// Where the teleport aims now: the surface drawn under the pointer a frame or two ago.
@@ -4122,6 +4040,12 @@ impl SceneRenderer {
         })
     }
 
+    /// The upscalers of earlier window sizes still held ([`pyreal_engine::metalfx`]).
+    #[must_use]
+    pub fn upscalers_kept(&self) -> usize {
+        pyreal_engine::metalfx::kept_count()
+    }
+
     /// The graphics memory the device says the game holds, bytes, where it gives a figure.
     #[must_use]
     pub fn device_memory_used(&self) -> Option<u64> {
@@ -4328,7 +4252,7 @@ fn weather_heard(
         *last_strike = Some(s.number);
         let thunder = s.thunder();
         let at = clock + f64::from(thunder.delay - s.age);
-        due.push((at, thunder.peal, thunder.volume * storm.min(1.0)));
+        due.push((at, thunder.peal, thunder.volume));
     }
     let through = open * (1.0 + (WALLED - 1.0) * walled);
     let mut peals = Vec::new();

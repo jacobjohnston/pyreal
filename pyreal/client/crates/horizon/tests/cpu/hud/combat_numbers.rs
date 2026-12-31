@@ -1291,3 +1291,144 @@ fn a_pet_s_hits_go_to_its_owner_s_sides() {
     let got: Vec<_> = n.numbers.iter().map(|n| (n.id, n.hit.side)).collect();
     assert_eq!(got, [(DRUDGE, Side::Outgoing), (PET, Side::Incoming)]);
 }
+
+/// A character with `xp` and `luminance` gained in all.
+fn richer(xp: u64, luminance: i64) -> GameState {
+    GameState {
+        total_xp: xp,
+        xp_next: Some(1_000_000),
+        luminance: (luminance, 1_000_000),
+        ..fight()
+    }
+}
+
+#[test]
+fn experience_and_luminance_rise_over_the_player_as_damage_does() {
+    use pyreal_horizon::ui::gains::Gain;
+    let options = HorizonOptions {
+        rynthsuite: true,
+        ..HorizonOptions::default()
+    };
+    let mut h = Harness::with_built_in_art();
+    h.ui.options = options;
+    h.frame(&richer(5_000, 100));
+    h.frame(&richer(5_000, 100));
+    assert!(drawn_over(&h.list, PLAYER).is_empty(), "nothing gained");
+    h.frame(&richer(17_345, 600));
+    h.frame(&richer(17_345, 600));
+    let shown: Vec<Shown> =
+        h.ui.hud
+            .combat_numbers
+            .numbers
+            .iter()
+            .map(|n| n.hit.shown)
+            .collect();
+    assert_eq!(
+        shown,
+        [
+            Shown::Gained(Gain::Experience, 12_345),
+            Shown::Gained(Gain::Luminance, 500)
+        ]
+    );
+    let boxes = drawn_over(&h.list, PLAYER);
+    assert_eq!(boxes.len(), 2);
+    assert!(!overlap(&boxes[0], &boxes[1]), "stacked as damage is");
+    let said: Vec<String> =
+        h.ui.hud
+            .combat_numbers
+            .numbers
+            .iter()
+            .map(|n| words(&n.hit))
+            .collect();
+    assert_eq!(said, ["+12,345 XP", "+500 Luminance"]);
+}
+
+#[test]
+fn gains_show_with_combat_numbers_off_and_not_with_their_own_switch_or_rynthsuite_off() {
+    let gained = |combat: bool, xp: bool, suite: bool| {
+        let mut h = Harness::with_built_in_art();
+        h.ui.options.rynthsuite = suite;
+        h.ui.options.vision.xp = xp;
+        h.ui.options.combat_numbers.on = combat;
+        h.frame(&richer(5_000, 0));
+        h.frame(&richer(5_000, 0));
+        h.frame(&richer(6_000, 0));
+        h.frame(&richer(6_000, 0));
+        drawn_over(&h.list, PLAYER).len()
+    };
+    assert_eq!(gained(true, true, true), 1);
+    assert_eq!(gained(false, true, true), 1);
+    assert_eq!(gained(true, false, true), 0);
+    assert_eq!(gained(true, true, false), 0);
+}
+
+#[test]
+fn quick_gains_add_up_in_one_number() {
+    use pyreal_horizon::ui::gains::{Gain, Gains};
+    let mut n = CombatNumbers::default();
+    n.gains = Gains {
+        xp: true,
+        ..Gains::default()
+    };
+    n.take(&richer(1_000, 0), 0.0);
+    n.take(&richer(1_100, 0), 1.0);
+    n.take(&richer(1_300, 0), 1.1);
+    let shown: Vec<Shown> = n.numbers.iter().map(|n| n.hit.shown).collect();
+    assert_eq!(shown, [Shown::Gained(Gain::Experience, 300)]);
+    n.take(&richer(1_350, 0), 2.0);
+    assert_eq!(n.numbers.len(), 2);
+}
+
+/// An instrument: a blow, a heal and the three gains over the player, with blows on a creature,
+/// into `<PYREAL_UI_SHOTS>/gains.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_gains_beside_damage_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::gains::Gain;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let pieces = pyreal_horizon::pieces::Pieces::built_in();
+    let art = pyreal_horizon::art::Art::new(std::sync::Arc::new(pieces));
+    let art = std::sync::Arc::new(art);
+    let mut h = Harness::with_built_in_art();
+    h.ui = pyreal_horizon::ui::HorizonUi::new(
+        std::sync::Arc::clone(&art),
+        HorizonOptions {
+            rynthsuite: true,
+            ..HorizonOptions::default()
+        },
+    );
+    let state = fight();
+    h.frame(&state);
+    let mine = |shown, element| hit(Over::Player, Side::Outgoing, shown, element, false);
+    for hit in [
+        hit(
+            Over::Player,
+            Side::Incoming,
+            Shown::Amount(42),
+            Element::Fire,
+            false,
+        ),
+        hit(
+            Over::Player,
+            Side::Healing,
+            Shown::Amount(120),
+            Element::Health,
+            false,
+        ),
+        mine(Shown::Gained(Gain::Experience, 12_345), Element::Physical),
+        mine(Shown::Gained(Gain::Luminance, 500), Element::Physical),
+        mine(Shown::Gained(Gain::Radiance, 3), Element::Physical),
+    ] {
+        let born = h.ui.time;
+        let id = PLAYER;
+        h.ui.hud.combat_numbers.push(Number { id, hit, born });
+    }
+    for _ in 0..30 {
+        h.frame(&state);
+    }
+    crate::ui_shots::write(&dir.join("gains.png"), &h, &art);
+}

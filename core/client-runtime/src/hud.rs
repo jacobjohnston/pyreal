@@ -594,6 +594,8 @@ pub struct Hud {
     /// is **not** derived from the player's cell and does not go away indoors — see
     /// [`pyreal_client_contract::GameView::game_date_time`].
     pub game_date_time: Option<(String, String)>,
+    /// Day or night and how long until it changes, fed beside [`Self::game_date_time`].
+    pub day_clock: Option<pyreal_client_contract::view::DayClock>,
     /// The **player's** position cell id, not the camera's.
     ///
     /// The one input the outdoor-state query reads, and therefore the one input

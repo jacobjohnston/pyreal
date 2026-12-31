@@ -132,6 +132,15 @@ pub struct Open {
     raised: Option<crate::ui::on_top::Open>,
 }
 
+/// What the pointer does to an element moved and sized where it stands, outside the editor.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Touch {
+    /// A press takes hold of it.
+    pub take: bool,
+    /// The wheel turned over it to size it.
+    pub wheel: f32,
+}
+
 /// The layout and its editor.
 #[derive(Debug, Default)]
 pub struct HudLayout {
@@ -143,6 +152,8 @@ pub struct HudLayout {
     /// The element the editor has selected, and where in it the drag took hold.
     pub selected: Option<String>,
     grab: Option<(f32, f32)>,
+    /// The element carried outside the editor, and where in it the drag took hold.
+    carried: Option<(String, (f32, f32))>,
     /// The box round what each element drew, before its placement.
     drawn: std::collections::HashMap<String, Rect>,
     /// How far each element was moved, after its placement, to keep it on the screen.
@@ -690,6 +701,53 @@ impl HudLayout {
         self.outlines = outlines;
     }
 
+    /// Element `name`, drawn this frame, moved and sized as `touch` says; the layout is kept as it
+    /// is let go. The editor has the elements while it is open.
+    pub fn hold(&mut self, name: &str, touch: Touch, p: &Painter<'_>, ctx: &mut Ctx<'_>) {
+        let mine = self.carried.as_ref().is_some_and(|(n, _)| n == name);
+        let at = self.outlines.iter().rev().find(|(n, _)| n == name);
+        let Some(r) = at.map(|(_, r)| *r).filter(|_| !self.editing) else {
+            if mine {
+                self.carried = None;
+            }
+            return;
+        };
+        let (mx, my) = ctx.input.mouse;
+        if touch.take {
+            self.carried = Some((name.to_owned(), (mx - r.x, my - r.y)));
+            ctx.input.pressed[0] = false;
+            ctx.input.captured = true;
+        }
+        let held = self.carried.clone().filter(|(n, _)| n == name);
+        let mut keep = false;
+        if let Some((_, (gx, gy))) = held {
+            if ctx.input.down[0] {
+                let k = p.scale.max(f32::EPSILON);
+                let to = |at: f32, len: f32, screen: f32| at.clamp(0.0, (screen - len).max(0.0));
+                let from = self.placement(name);
+                let pl = self.placements.entry(name.to_owned()).or_insert(from);
+                pl.dx += (to(mx - gx, r.w, p.screen.0) - r.x) / k;
+                pl.dy += (to(my - gy, r.h, p.screen.1) - r.y) / k;
+                ctx.input.captured = true;
+            } else {
+                self.carried = None;
+                keep = true;
+            }
+        }
+        if touch.wheel != 0.0 {
+            let from = self.placement(name);
+            let pl = self.placements.entry(name.to_owned()).or_insert(from);
+            pl.scale =
+                (pl.scale + 0.1_f32.copysign(touch.wheel)).clamp(SCALE_RANGE.0, SCALE_RANGE.1);
+            keep = true;
+        }
+        if keep {
+            if let Err(e) = self.save() {
+                tracing::warn!("the HUD layout was not kept: {e}");
+            }
+        }
+    }
+
     /// The selected element's placement, for the layout window.
     #[must_use]
     pub fn selected_placement(&self) -> Option<(String, Placement)> {
@@ -764,6 +822,7 @@ pub fn element_title(name: &str) -> String {
         "ownbars" => "Player Vitality Bars",
         "xp-tracker" => crate::ui::panels::xp_tracker::TITLE,
         "counts" => crate::ui::panels::item_counts::TITLE,
+        crate::ui::panels::day_night::ELEMENT => crate::ui::panels::day_night::TITLE,
         "waypoint" => crate::ui::hud::waypoint_card::TITLE,
         "activity" => crate::ui::activity::TITLE,
         "split" => "Split Stack",

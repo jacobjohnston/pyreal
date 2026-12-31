@@ -413,6 +413,10 @@ mod imp {
             self.device.set_waypoint_ring(ring);
         }
 
+        fn set_range_rings(&mut self, rings: Option<pyreal_client_contract::overlay::RangeRings>) {
+            self.device.set_range_rings(rings);
+        }
+
         fn set_waypoint_beacon(
             &mut self,
             beacon: Option<pyreal_client_contract::overlay::WaypointBeacon>,
@@ -437,14 +441,6 @@ mod imp {
 
         fn tele_aimed(&self) -> Option<pyreal_client_contract::overlay::TeleAim> {
             self.device.tele_aimed()
-        }
-
-        fn ask_above(&mut self, ask: Option<pyreal_client_contract::overlay::AboveAsk>) {
-            self.device.ask_above(ask);
-        }
-
-        fn above(&self) -> Option<std::sync::Arc<pyreal_client_contract::overlay::AbovePicture>> {
-            self.device.above()
         }
 
         fn preview_ensure(
@@ -549,6 +545,18 @@ mod imp {
                 .previews
                 .get_mut(id)
                 .and_then(|s| s.add_object(setup, objdesc)))
+        }
+
+        fn preview_redress(
+            &mut self,
+            id: PreviewId,
+            index: usize,
+            objdesc: &pyreal_animation::parts::ObjDesc,
+        ) -> bool {
+            self.device
+                .previews
+                .get_mut(id)
+                .is_some_and(|s| s.redress(index, objdesc))
         }
 
         fn preview_set_heading(&mut self, id: PreviewId, index: usize, degrees: f32) {

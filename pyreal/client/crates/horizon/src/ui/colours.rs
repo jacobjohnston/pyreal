@@ -51,6 +51,8 @@ pub mod nav {
     pub const LOS_OTHER_BLOCKED: Argb = 0xFFC9_8080;
     /// The breadcrumb trail of where the character walked.
     pub const BREADCRUMB: Argb = 0xFFD8_B070;
+    /// A place the player marked in RynthVision: a pale gold.
+    pub const MARKER: Argb = 0xFFF4_DC9C;
 }
 
 /// The log window's colour for one of the game's chat types, after the defaults players of other

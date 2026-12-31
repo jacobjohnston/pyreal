@@ -2,26 +2,43 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing. Stable releases, built without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).
 
-359 of 359 settings are ported; 0 are not.
+431 of 431 settings are ported; 0 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
-| Interface | 15 | 15 |
+| Interface | 17 | 17 |
 | Game Client | 1 | 1 |
 | Hotkeys | 1 | 1 |
-| General | 44 | 44 |
+| General | 45 | 45 |
 | Recharge | 25 | 25 |
 | Combat | 66 | 66 |
 | Spell Combat | 30 | 30 |
 | Ranges | 7 | 7 |
-| Navigation | 47 | 47 |
+| Navigation | 46 | 46 |
 | Buffing | 47 | 47 |
 | Looting | 42 | 42 |
 | Inventory | 16 | 16 |
 | Vendoring | 15 | 15 |
+| Crafting | 5 | 5 |
+| Sorting | 6 | 6 |
+| Item Order | 4 | 4 |
+| Records | 2 | 2 |
+| Translation | 8 | 8 |
+| Languages | 3 | 3 |
+| Channels | 3 | 3 |
+| Service | 7 | 7 |
+| Quests | 5 | 5 |
+| Timers | 3 | 3 |
+| Guide | 4 | 4 |
+| Ask | 5 | 5 |
+| About | 0 | 0 |
+| Terrain | 5 | 5 |
+| Light | 4 | 4 |
+| Markers | 3 | 3 |
+| Combat Text | 3 | 3 |
 | Diagnostics | 3 | 3 |
 
-## Interface (15 of 15 ported)
+## Interface (17 of 17 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -37,6 +54,8 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Look: Reset Colors | Button "Use RynthCore's" | yes | sets the Custom colors to the color scheme's. Sets the Custom colors to the ones Pyreal's color scheme gives. |
 | Text Size (in-game panels): Interface Text Size | Choice of 75%, 90%, 100%, 110%, 125%, 150%, 175%, 200%, default 100% | yes | Pyreal Options: Interface Scale. Pyreal's Interface Scale: the size of every window and the HUD together, in the steps the game window's size allows. |
 | Your Vitals: Lock your vitals plate | On/off, default on | yes | the HUD Layout window. Off opens Pyreal's HUD Layout window, where every HUD element can be moved. On saves the layout and closes it. |
+| Day/Night Timer: Show the Day/Night Timer | On/off, default off | yes | the Day/Night timer on the HUD. Drag the timer to move it. Ctrl and the mouse wheel change its size, and a right-click hides it. Each character keeps its own place for it. |
+| Day/Night Timer: Dark Box Behind the Timer | On/off, default off | yes | the Day/Night timer's dark box |
 | Window Layout: Remember Window Layout | On/off, default on | yes | the Settings window's Interface page: Remember Window Layout. Kept on this PC. Popped-out windows and the RynthAi dashboard keep their own places. |
 | Window Layout: Reset This Character's Layout | Button "Reset..." | yes | opens the HUD Layout window. Opens Pyreal's HUD Layout window: Default there puts the HUD back, then Save. |
 | Window Layout: Bring Windows Back | Button "Bring here" | yes | docks every popped-out panel. Docks every popped-out panel back into the game window. |
@@ -53,7 +72,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | --- | --- | --- | --- |
 | Hotkeys | Hotkeys editor | yes | Pyreal's own hotkeys. Kept in hotkeys.txt in Pyreal's settings folder for every character on this PC, in RynthCore's own format, so a copy of RynthCore's file works here. The actions Pyreal can't do are kept in the file and never fire, and RynthCore's one-touch heal keys on F6, F7 and F8 are not added. |
 
-## General (44 of 44 ported)
+## General (45 of 45 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -70,6 +89,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Safety Stops: Leave Game On Death | Choice of Off, Log out, Exit the game, default Off | yes | Staying Safe (safe.leave_on_death). Log out enables Stop Macro On Death and waits at least a minute after the macro stops before logging out. Exit the game also closes the client. Both apply to other automatic stops. |
 | Safety Stops: Stop Macro On No Components | On/off, default off | yes | Staying Safe (safe.components_stop). Stop automation after three missing component errors in one minute or when you run out of a component you started with. Off by default. |
 | Safety Stops: Recall When Out Of Components | Choice of 6 choices, default No recall | yes | Keep Hunting's recalls (recall.after_no_components) |
+| Safety Stops: Show No Components Warning | On/off, default on | yes | The engine (chat.components_warning). Pyreal counts your components before it casts, so the window also shows when a spell is skipped. It closes on OK or after 30 seconds. |
 | Safety Stops: Recall When Low On Components | On/off, default off | yes | Keep Hunting's recalls (recall.low_components) |
 | Safety Stops: Low Tapers At | Whole number 0 to 500, default 10 | yes | Keep Hunting's recalls (recall.low_tapers) |
 | Safety Stops: Low Scarabs At | Whole number 0 to 50, default 2 | yes | Keep Hunting's recalls (recall.low_scarabs) |
@@ -250,7 +270,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | The Rynth looter (rynth.range_min_yards). How close to get before looting a corpse. Capped at Corpse Max. |
 | Corpse Acquisition (Yards): Walk to Corpse Min before opening | On/off, default on | yes | The Rynth looter (rynth.walk_to_corpse_min). Before opening a corpse, move within Corpse Min. Pyreal avoids known traps on the way. When disabled, the server handles movement after the open request. Enabled by default. |
 
-## Navigation (47 of 47 ported)
+## Navigation (46 of 46 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -261,7 +281,6 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Nav Marker Display: Breadcrumbs | On/off, default on | yes | the breadcrumb trail switch. The one switch for the trail: on, it is kept and drawn on the ground and on the Navigation window's map. How far apart the breadcrumbs are laid and how many are kept are under Route Recording. |
 | Nav Marker Display: Ring Thickness | Number 1 to 16, default 6 | yes | the navigation marks' ring thickness |
 | Nav Marker Display: Line Thickness | Number 1 to 16, default 6 | yes | the navigation marks' line thickness |
-| Nav Marker Display: Show Terrain Passability | Choice of Off, Subtle, Visible, default Visible | yes | the land colored where it can't be crossed. Steep ground in red and water that stops a character in blue, judged on the original land as the server judges it. It starts off in Pyreal. RynthAi's own setting is on or off, and Pyreal adds Subtle. |
 | Nav Marker Display: Waypoint Labels | Choice of Off, Numbers, Numbers and names, default Numbers | yes | the navigation marks' labels. Numbers at first. Names give the kind of thing done at a point, such as portal or jump. Off hides every label, the next points' too. |
 | Nav Marker Display: Guide Line | On/off, default off | yes | the navigation marks' guide line. Draw a ground trail to the next route point. When both endpoints are outdoors, the trail extends to the point at any distance and follows the path around obstacles. Disabled by default. |
 | Route Recording: Record Portals | On/off, default on | yes | Route recording (routes.record_portals) |
@@ -441,6 +460,161 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | AutoTrade: Auto Accept After Adding | On/off, default off | yes | AutoTrade (trade.auto_accept) |
 | AutoTrade: Think When Finished | On/off, default off | yes | AutoTrade (trade.think) |
 | AutoTrade: Auto-accept trades from | Text, default empty | yes | AutoTrade (trade.accept_from) |
+
+## Crafting (5 of 5 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Auto-Confirm Crafting: Auto-Confirm Crafting | On/off, default off | yes | Auto-Confirm Crafting (/ra autoconfirm) |
+| Auto-Confirm Crafting: Lowest Chance (%) | Whole number 50 to 100, default 100 | yes | Auto-Confirm Crafting: the lowest chance (/ra autoconfirm) |
+| Make Kits When Low: Make Kits When Low | On/off, default off | yes | Make Kits When Low (/ra kits auto) |
+| Make Kits When Low: When Fewer Than | Whole number 1 to 50, default 2 | yes | Make Kits When Low: when fewer than (/ra kits auto below) |
+| Make Kits When Low: Make Up To | Whole number 1 to 100, default 5 | yes | Make Kits When Low: make up to (/ra kits auto upto) |
+
+## Sorting (6 of 6 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Auto-Sort: Auto-Sort | On/off, default off | yes | RynthSort: Auto-sort |
+| Auto-Sort: Sort During Fights | On/off, default off | yes | RynthSort: moves while Auto-Combat fights |
+| Timing: Wait Before New Loot Moves (sec) | Whole number 0 to 30, default 5 | yes | RynthSort: the wait before new loot moves |
+| Timing: Leave Items I Use Alone For (min) | Whole number 0 to 30, default 3 | yes | RynthSort: how long an item the player used is left alone |
+| Timing: Pause Between Moves (ms) | Whole number 100 to 3000, default 300 | yes | RynthSort: Auto-sort's pause between moves |
+| Tidy Pack: Use RynthSort for Tidy Pack | On/off, default off | yes | the Settings window's Interface page: Use RynthSort for Tidy Pack |
+
+## Item Order (4 of 4 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Inside Packs: Put Items in Order Inside Packs | On/off, default on | yes | RynthSort: items in order inside each pack |
+| Inside Packs: Group by Kind First | On/off, default off | yes | RynthSort: by kind before name |
+| Main Pack: Keep Handy Items at the Front | On/off, default off | yes | RynthSort: handy items at the main pack's front |
+| Main Pack: Handy List | Button "Edit List" | yes | opens RynthSort at its handy list |
+
+## Records (2 of 2 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Inventory Records: Mark Records Stale After (days) | Whole number 1 to 365, default 7 | yes | Global Inventory: the days until a record is stale |
+| Storage: Storage Container Words | Text, default storage, vault, bank, locker, stash | yes | Global Inventory: the words that name a storage container |
+
+## Translation (8 of 8 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Chat Translate: Translate Chat | On/off, default off | yes | Chat Translate: its switch |
+| Chat Translate: Incoming | On/off, default on | yes | Chat Translate: incoming messages |
+| Chat Translate: Outgoing | On/off, default off | yes | Chat Translate: outgoing messages |
+| Messages: Skip My Own Messages | On/off, default on | yes | Chat Translate: the player's own messages |
+| Messages: Show Translations in Chat | On/off, default on | yes | Chat Translate: translations in chat |
+| Messages: Show My Original Message After Sending | On/off, default on | yes | Chat Translate: the original of what was sent |
+| Messages: Send the Original if Translation Fails | On/off, default on | yes | Chat Translate: what is sent after a failure |
+| Messages: Translation Bypass Prefix | Text, default \ | yes | Chat Translate: the bypass prefix |
+
+## Languages (3 of 3 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Incoming: Receive Language | Choice of 29 choices, default English | yes | Chat Translate: the receive language |
+| Incoming: Incoming Source Language | Choice of 30 choices, default Auto-detect | yes | Chat Translate: the incoming language |
+| Outgoing: Default Send Language | Choice of 29 choices, default Spanish | yes | Chat Translate: the send language at login |
+
+## Channels (3 of 3 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Channels: Listen On | Any of Local, Tell, Fellowship, Allegiance, Patron, Vassals, Covassals, Monarch, General, Trade, LFG, Roleplay, Society, Olthoi | yes | Chat Translate: the channels listened to |
+| Channels: Send On | Any of Local, Tell, Fellowship, Allegiance, Patron, Vassals, Covassals, Monarch, General, Trade, LFG, Roleplay, Society, Olthoi | yes | Chat Translate: the channels sent on |
+| Channels: Default Channels | Button "Restore" | yes | sets Chat Translate's channels to the public ones |
+
+## Service (7 of 7 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Translation Service: Service | Choice of Google Cloud Translation, DeepL, LibreTranslate, default Google Cloud Translation | yes | Chat Translate: the service |
+| Translation Service: API Key | Hidden text, default empty | yes | Chat Translate: the API key, in the computer's secret store |
+| Translation Service: Saved Key | Button "Clear" | yes | removes Chat Translate's saved API key |
+| Translation Service: Address | Text, default empty | yes | Chat Translate: the service's address |
+| Translation Service: Minimum Request Interval (ms) | Whole number 250 to 10000, default 750 | yes | Chat Translate: the least time between requests |
+| Test: Test Message | Text, default empty | yes | Chat Translate: the test message, for this session |
+| Test: Translate the Test Message | Button "Test" | yes | translates the test message |
+
+## Quests (5 of 5 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Quest List: Check Daily for a Newer List | On/off, default off | yes | RynthOracle: the quest list's daily check |
+| Quest List: Newer List | Button "Check Now" | yes | checks GitHub for a newer quest list |
+| Quest List: Bundled List | Button "Go Back" | yes | removes the downloaded quest list |
+| This Server: Quest Files | Button "Read Again" | yes | reads RynthOracle's quest files again |
+| Reading Your Quests: Hide Replies to Oracle's Requests | On/off, default off | yes | RynthOracle: its replies in chat |
+
+## Timers (3 of 3 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Quest Timers: Say When a Quest Timer Is Up | On/off, default off | yes | RynthOracle: the timers' lines in chat |
+| Quest Timers: All the Quests You Hold | On/off, default off | yes | RynthOracle: which quests those lines are for |
+| Void Timers: Show the Void Window at Login | On/off, default off | yes | RynthOracle: the Void window at login |
+
+## Guide (4 of 4 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| AC Community Wiki: Wiki Feed | On/off, default off | yes | RynthOracle: the wiki feed |
+| AC Community Wiki: Read Daily at Login | On/off, default off | yes | RynthOracle: the wiki feed's daily read |
+| AC Community Wiki: Edited Pages | Button "Read Now" | yes | reads the wiki pages edited since the last read |
+| Guide List: Hide Done Quests | On/off, default off | yes | RynthOracle: the Guide tab's Hide done |
+
+## Ask (5 of 5 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| AI Answers: Ask an AI | On/off, default off | yes | RynthOracle: AI answers |
+| AI Answers: Base URL | Text, default https://openrouter.ai/api/v1 | yes | RynthOracle: the AI provider's address |
+| AI Answers: Model | Text, default openrouter/auto | yes | RynthOracle: the AI provider's model |
+| AI Answers: API Key | Hidden text, default empty | yes | RynthOracle: the API key, in the computer's secret store |
+| AI Answers: Saved Key | Button "Clear" | yes | removes the saved API key |
+
+## About (0 of 0 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+
+## Terrain (5 of 5 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Ground Overlays: Unclimbable Slopes | On/off, default off | yes | RynthVision: ground too steep to climb, colored. Judged on the original land as the server judges it. |
+| Ground Overlays: Impassable Water | On/off, default off | yes | RynthVision: water that stops a character, colored. Judged on the original land as the server judges it. |
+| Ground Overlays: Traps And Hazard Floors | On/off, default off | yes | Pyreal's own: traps and hazard floors, colored. Pyreal only. |
+| Ground Overlays: Radar Rings | On/off, default off | yes | RynthVision: the radar's rings on the ground round the character. At the distances of Pyreal's Radar Rings, two of them. RynthVision has one ring at a range of its own, and starts with it on. |
+| Ground Overlays: Overlay Look | Choice of Subtle, Visible, default Visible | yes | how strongly the overlays are drawn. Pyreal only. |
+
+## Light (4 of 4 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Dungeon Light: Dungeon Light | On/off, default off | yes | RynthVision: the dungeon light |
+| Dungeon Light: Light Strength (%) | Whole number 0 to 100, default 40 | yes | RynthVision: the light's strength |
+| Dungeon Light: Light Color | Choice of White, Torch, Moon, default White | yes | RynthVision: the light's color |
+| Dungeon Light: Where It Lights | Choice of Dungeons, Indoors, Everywhere, default Dungeons | yes | RynthVision: where the light works |
+
+## Markers (3 of 3 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| World Markers: Show Markers | On/off, default on | yes | RynthVision: markers drawn in the world |
+| World Markers: Marker Range | Whole number 20 to 500, default 150 | yes | RynthVision: how far off markers are seen |
+| World Markers: Your Markers | Button "Open" | yes | opens RynthVision at its markers |
+
+## Combat Text (3 of 3 ported)
+
+| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
+| --- | --- | --- | --- |
+| Gains Over Your Character: Experience | On/off, default on | yes | RynthVision: experience gained, over the character. Pyreal draws it as it draws damage. |
+| Gains Over Your Character: Luminance | On/off, default on | yes | RynthVision: luminance gained, over the character. Pyreal draws it as it draws damage. |
+| Gains Over Your Character: Radiance | On/off, default on | yes | RynthVision: Radiance gained, over the character. Pyreal draws it as it draws damage. |
 
 ## Diagnostics (3 of 3 ported)
 

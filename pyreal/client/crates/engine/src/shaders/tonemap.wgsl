@@ -263,9 +263,14 @@ fn growth(px: vec2<i32>) -> bool {
 // `up`: where it meets it, and how much of a mark there shows through (w; none where the plant
 // stands too high over it or the ground lies too far behind).
 fn under_growth(w: vec3<f32>, dir: vec3<f32>, c: vec3<f32>, up: vec3<f32>) -> vec4<f32> {
+    return under_growth_to(w, dir, c, up, NAV_GROWTH_DEPTH);
+}
+
+// `under_growth` with the ground at most `depth` metres behind the plant.
+fn under_growth_to(w: vec3<f32>, dir: vec3<f32>, c: vec3<f32>, up: vec3<f32>, depth: f32) -> vec4<f32> {
     let h = dot(w - c, up);
     let down = -dot(dir, up);
-    if (h < -0.1 || h > NAV_GROWTH_TOP || down < 1e-3 || h / down > NAV_GROWTH_DEPTH) {
+    if (h < -0.1 || h > NAV_GROWTH_TOP || down < 1e-3 || h / down > depth) {
         return vec4<f32>(0.0);
     }
     let veil = mix(NAV_VEIL.x, NAV_VEIL.y, smoothstep(0.0, 0.8, h));
@@ -579,6 +584,75 @@ fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
         }
     }
     return lit;
+}
+
+// The range rings round the player: the radar's own dotted rings laid on the land and its water, in
+// a deeper gold than the radar's, which is white on grass. The line's half width, metres, which keeps a least width in pixels far off, and
+// how long a dot and the gap after it are.
+const RANGE_COLOUR: vec3<f32> = vec3<f32>(0.93, 0.74, 0.36);
+const RANGE_LINE: f32 = 0.06;
+const RANGE_DOT: f32 = 0.55;
+
+// How much of the pixel is a range ring's.
+fn range_rings(px: vec2<i32>, p: vec2<f32>) -> f32 {
+    let c = frame.range;
+    if (max(c.z, c.w) <= 0.0) {
+        return 0.0;
+    }
+    let d = textureLoad(t_depth, px, 0);
+    if (d <= 0.0 || moves(px)) {
+        return 0.0;
+    }
+    let grown = growth(px);
+    let bits = u32(textureLoad(t_surface, px, 0).a * 255.0 + 0.5);
+    if (!grown && (bits & (G_TERRAIN | G_WATER)) == 0u) {
+        return 0.0;
+    }
+    let w = world_at(p, d);
+    let near = abs(vec2<f32>(length(w.xy - c.xy)) - c.zw) - c.zw * 0.25;
+    if (min(near.x, near.y) > 4.0) {
+        return 0.0;
+    }
+    // Over grass and low plants it is looked for on the land behind them, so it shows through.
+    var g = vec4<f32>(w, 1.0);
+    var sx = vec3<f32>(0.0);
+    var sy = vec3<f32>(0.0);
+    if (grown) {
+        let up = ring_up(land_rise(w.xy));
+        let ground = vec3<f32>(w.xy, nav_land(w.xy, w.z));
+        // Far off, seen at a slant, the land lies farther behind a plant.
+        let view = w - frame.camera.xyz;
+        let far = length(view);
+        g = under_growth_to(w, view / far, ground, up, max(NAV_GROWTH_DEPTH, 0.2 * far));
+        if (g.w <= 0.0) {
+            return 0.0;
+        }
+        sx = plane_step(p, d, g.xyz, ground, up, vec2<f32>(1.0, 0.0));
+        sy = plane_step(p, d, g.xyz, ground, up, vec2<f32>(0.0, 1.0));
+    } else {
+        sx = surface_step(px, p, w, vec2<i32>(1, 0));
+        sy = surface_step(px, p, w, vec2<i32>(0, 1));
+    }
+    let q = g.xy - c.xy;
+    let out = q / max(length(q), 1e-4);
+    // The ring nearest this far out.
+    let reach = length(q);
+    let radius = select(c.w, c.z, c.z > 0.0 && abs(reach - c.z) < abs(reach - c.w));
+    if (radius <= 0.0) {
+        return 0.0;
+    }
+    // How far out from the middle a pixel's step goes, and how far round.
+    let along = vec2<f32>(-out.y, out.x);
+    let px_m = clamp(length(vec2<f32>(dot(out, sx.xy), dot(out, sy.xy))), 0.001, radius * 0.1);
+    let px_s = clamp(length(vec2<f32>(dot(along, sx.xy), dot(along, sy.xy))), 0.001, RANGE_DOT);
+    let half = max(RANGE_LINE, 0.6 * px_m);
+    let line = 1.0 - smoothstep(half, half + px_m, abs(reach - radius));
+    // A whole number of dots round it, run together where they are finer than the pixels.
+    let dots = max(floor(6.2831853 * radius / RANGE_DOT), 1.0);
+    let at = abs(fract(atan2(q.y, q.x) / 6.2831853 * dots) - 0.5) * RANGE_DOT;
+    let dot_on = smoothstep(-0.5, 0.5, (0.25 * RANGE_DOT - at) / px_s);
+    let share = mix(dot_on, 0.5, smoothstep(0.3, 0.6, px_s / RANGE_DOT));
+    return line * share * g.w * frame.range_look.x;
 }
 
 // The land's passability (renderer.rs's `LandShade`): each triangle of the original land in its
@@ -1094,6 +1168,12 @@ fn fs_tonemap(in: FsIn) -> @location(0) vec4<f32> {
     if (land.a > 0.0) {
         let shown = pow(max(m, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
         m = pow(mix(shown, land.rgb, land.a), vec3<f32>(2.2));
+    }
+    // The range rings, under the navigation marks, in their gold as the screen shows it.
+    let range = range_rings(px, in.pos.xy);
+    if (range > 0.0) {
+        let shown = pow(max(m, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+        m = pow(mix(shown, RANGE_COLOUR, range * 0.9), vec3<f32>(2.2));
     }
     // The navigation marks, under the highlights, each in its own colour.
     let nav = nav_marks(px, in.pos.xy);

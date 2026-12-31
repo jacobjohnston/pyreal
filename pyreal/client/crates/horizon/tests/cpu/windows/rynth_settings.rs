@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use pyreal_automation::rynth_sort::{ScreenAsk, SortSettings};
 use pyreal_horizon::art::Art;
 use pyreal_horizon::draw::{DrawList, Rect};
 use pyreal_horizon::options::HorizonOptions;
@@ -15,8 +16,8 @@ use pyreal_horizon::ui::corpse::Corpse;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::{vk, InputFrame};
 use pyreal_horizon::ui::panels::automation::{
-    AutomationRequest, CombatRequest, FeatureView, HuntAsk, LootAsk, LootView, ReachView,
-    RechargeAsk, RechargeView,
+    AutomationRequest, CombatRequest, CraftingView, FeatureView, HuntAsk, LootAsk, LootView,
+    ReachView, RechargeAsk, RechargeView,
 };
 use pyreal_horizon::ui::panels::rynth_settings::{
     self, audit, ports, Bind, Client, Code, Cond, Kind, Port, Press, Row, Status, Val,
@@ -30,8 +31,8 @@ use pyreal_rynthai_panel::{Setting, Unported};
 use super::common::{breaks_text_rules, click_rect, in_world, ruled};
 use crate::Harness;
 
-/// RynthAi's tabs in its order, but for Hotkeys, whose rows Pyreal has no use for.
-const TABS: [&str; 14] = [
+/// RynthAi's tabs in its order, with those of the other plugins after them.
+const TABS: [&str; 31] = [
     "Interface",
     "Game Client",
     "Hotkeys",
@@ -45,6 +46,23 @@ const TABS: [&str; 14] = [
     "Looting",
     "Inventory",
     "Vendoring",
+    "Crafting",
+    "Sorting",
+    "Item Order",
+    "Records",
+    "Translation",
+    "Languages",
+    "Channels",
+    "Service",
+    "Quests",
+    "Timers",
+    "Guide",
+    "Ask",
+    "About",
+    "Terrain",
+    "Light",
+    "Markers",
+    "Combat Text",
     "Diagnostics",
 ];
 
@@ -174,6 +192,13 @@ pub(crate) fn fed(h: &mut Harness) {
         failsafe_recall: false,
         held: [false; 3],
     });
+    a.sort_settings = Some((&SortSettings::default()).into());
+    a.crafting = Some(CraftingView {
+        percent: 100,
+        below: 2,
+        up_to: 5,
+        ..CraftingView::default()
+    });
     for f in [BotFeature::Loot, BotFeature::SelfBuff] {
         a.features.insert(
             f,
@@ -235,12 +260,27 @@ fn window(h: &Harness) -> Rect {
 }
 
 fn tab(h: &mut Harness, state: &GameState, name: &str) {
-    let r = control(h, &format!("tab {name}"));
+    let r = reach_tab(h, state, name);
     click_rect(h, state, r);
     assert_eq!(
         rynth_settings::tabs()[h.ui.windows.rynth_settings.tab].name,
         name
     );
+}
+
+/// Scrolls the sidebar until the tab `name` is in sight, and its place.
+pub(crate) fn reach_tab(h: &mut Harness, state: &GameState, name: &str) -> Rect {
+    let name = format!("tab {name}");
+    let win = window(h);
+    let r = control(h, &name);
+    let top = control(h, "pyreal options").y;
+    if r.y < top {
+        h.ui.windows.rynth_settings.tab_scroll -= top - r.y;
+    } else if r.bottom() > win.bottom() - 20.0 {
+        h.ui.windows.rynth_settings.tab_scroll += r.bottom() - win.bottom() + 20.0;
+    }
+    h.frame(state);
+    control(h, &name)
 }
 
 /// Scrolls the rows until the control `name` is in sight, and its place.
@@ -307,8 +347,13 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     let groups: Vec<(&str, Option<&str>)> = tabs.iter().map(|t| (t.name, t.group)).collect();
     assert_eq!(groups[0].1, Some("RynthCore \u{b7} this PC"));
     assert_eq!(groups[3].1, Some("RynthAi \u{b7} saved in the profile"));
-    assert_eq!(groups[13].1, Some("Support"));
-    assert_eq!(groups.iter().filter(|(_, g)| g.is_some()).count(), 3);
+    assert_eq!(groups[14].1, Some("RynthSort \u{b7} this character"));
+    assert_eq!(groups[16].1, Some("Global Inventory \u{b7} this PC"));
+    assert_eq!(groups[17].1, Some("Chat Translate \u{b7} this PC"));
+    assert_eq!(groups[21].1, Some("RynthOracle \u{b7} this PC"));
+    assert_eq!(groups[26].1, Some("RynthVision \u{b7} this PC"));
+    assert_eq!(groups[30].1, Some("Support"));
+    assert_eq!(groups.iter().filter(|(_, g)| g.is_some()).count(), 8);
     // RynthAi's schema holds 353 rows a person can set or press, in 64 sections, and Pyreal adds
     // three beside its Arc Clearance: an arrow arc's length, and a spell arc's height and length.
     // RynthAi's AutoTrade, under Vendoring, is six rows and a section more.
@@ -337,7 +382,12 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // RynthAi's follow only follows. So are the 20 of Safety Stops'
     // stops for deaths, hours, burden, kits, ammunition, vitae and the route's end, and the
     // recall after each stop. RynthAi's Stuck Cast Break was left out until
-    // Pyreal could break a stuck cast. The 6 of Void Magic Debuffs are Pyreal's own.
+    // Pyreal could break a stuck cast. The 6 of Void Magic Debuffs are Pyreal's own. Show No
+    // Components Warning came with its 2026-11-27 build. RynthOracle's 17 were on
+    // its About, Guide and Ask tabs. The 5 of Crafting, RynthSort's 10, Global Inventory's 2
+    // and Chat Translate's 21 were in those plugins' own windows. RynthVision's 15 are its own
+    // window's, with Show Terrain Passability taken out of Navigation for them. The 2 of the
+    // Day/Night Timer are Pyreal's, for RynthSuite's rows of its size and its window.
     assert_eq!(
         rows,
         362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 101
@@ -356,6 +406,11 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
             + 22
             + 1
             + 6
+            + 1
+            + 17
+            + 38
+            + 14
+            + 2
     );
     let sections: usize = tabs
         .iter()
@@ -368,8 +423,12 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
         .sum();
     // Less the 11 sections left with no row; RynthAi's Monster Locations, Chat Messages, Heal
     // Others, the Buff Bot, Debuff While Armed and Use When Passing came after, and Pyreal's Void
-    // Magic Debuffs.
-    assert_eq!(sections, 65 + 4 - 11 + 2 + 1 + 1 + 1 + 1 + 1);
+    // Magic Debuffs, RynthOracle's ten and the 17 of Crafting, RynthSort, Global
+    // Inventory and Chat Translate, then RynthVision's 4 and the Day/Night Timer's.
+    assert_eq!(
+        sections,
+        65 + 4 - 11 + 2 + 1 + 1 + 1 + 1 + 1 + 10 + 17 + 4 + 1
+    );
     // Ids are unique, and every row a condition names is there.
     let mut ids: Vec<&str> = rynth_settings::setting_rows().map(|(_, r)| r.id).collect();
     ids.sort_unstable();
@@ -395,6 +454,10 @@ fn the_window_draws_the_sidebar_header_and_summary() {
     for group in [
         "RynthCore \u{b7} this PC",
         "RynthAi \u{b7} saved in the profile",
+        "RynthSort \u{b7} this character",
+        "Global Inventory \u{b7} this PC",
+        "Chat Translate \u{b7} this PC",
+        "RynthOracle \u{b7} this PC",
         "Support",
     ] {
         assert!(shows(&h, group), "{group}");
@@ -450,7 +513,7 @@ fn every_row_a_tab_shows_is_drawn() {
             }
             let name = match row.kind {
                 Kind::Int { .. } | Kind::Float { .. } => format!("{} box", row.id),
-                Kind::Trace => format!("{} all on", row.id),
+                Kind::Trace | Kind::Checks { .. } => format!("{} all on", row.id),
                 _ => row.id.to_owned(),
             };
             assert!(
@@ -1236,8 +1299,8 @@ fn every_control_is_big_enough() {
         tab(&mut h, &state, t);
         h.frame(&state);
         for (name, r) in &h.ui.windows.rynth_settings.controls {
-            // The rows' scroll bar is thin, as the dashboard's are: the wheel moves the rows too.
-            if name.ends_with("label") || name == "rows scroll" {
+            // The scroll bars are thin, as the dashboard's are: the wheel moves the rows and tabs too.
+            if name.ends_with("label") || name.ends_with(" scroll") {
                 continue;
             }
             assert!(r.h >= 16.0 && r.w >= 16.0, "{name}: {r:?}");
@@ -1342,6 +1405,16 @@ fn engine_rows_are_greyed_with_no_character_and_where_the_world_refuses_them() {
     tab(&mut h, &state, "Looting");
     click(&mut h, &state, "looting/top/boost-loot-priority");
     assert!(asked(&mut h).is_empty());
+}
+
+#[test]
+fn auto_cram_is_held_while_rynth_sorts_auto_sort_is_on() {
+    const ROW: &str = "inventory/packs/enable-autocram";
+    let (mut h, state) = opened();
+    assert!(!h.ui.windows.rynth_held(&state).contains_key(ROW));
+    h.ui.windows.automation.view.auto_sort = true;
+    let held = h.ui.windows.rynth_held(&state);
+    assert!(held[ROW].contains("RynthSort"), "{held:?}");
 }
 
 #[test]
@@ -1540,34 +1613,36 @@ fn rynthsuites_theme_is_pyreals_or_custom_and_custom_keeps_the_players_colours()
 #[test]
 fn the_land_rows_set_what_is_coloured_on_the_ground() {
     use pyreal_horizon::land_view::{MESH_FLOOR, STEEP, WATER};
-    use pyreal_horizon::ui::panels::rynth_settings::LandField;
+    use pyreal_horizon::ui::panels::rynth_settings::{LandField, VisionField};
     let (mut h, state) = opened();
     assert!(
         h.ui.windows.options_page.land_view.shade().is_none(),
         "off until turned on"
     );
-    let terrain = bound(Bind::Client(Client::Land(LandField::Terrain)));
-    assert_eq!(
-        terrain,
-        "navigation/nav-marker-display/show-terrain-passability"
-    );
-    assert_eq!(h.ui.windows.rynth_live(&state)[terrain], Val::Pick(0));
-    let out = set_row(&mut h, &state, terrain, &Val::Pick(1));
+    let slopes = bound(Bind::Vision(VisionField::Slopes));
+    let water = bound(Bind::Vision(VisionField::Water));
+    let look = bound(Bind::Vision(VisionField::Look));
+    assert_eq!(slopes, "terrain/ground-overlays/unclimbable-slopes");
+    assert_eq!(h.ui.windows.rynth_live(&state)[slopes], Val::Bool(false));
+    let out = set_row(&mut h, &state, slopes, &Val::Bool(true));
     assert_eq!(
         out.settings,
-        [("rynth-terrain-passability".to_owned(), "subtle".to_owned())]
+        [("rynth-vision-slopes".to_owned(), "true".to_owned())]
     );
-    assert_eq!(h.ui.windows.rynth_live(&state)[terrain], Val::Pick(1));
+    assert_eq!(h.ui.windows.rynth_live(&state)[slopes], Val::Bool(true));
+    let shade = h.ui.windows.options_page.land_view.shade().expect("on");
+    assert_eq!((shade.steep, shade.water, shade.floor), (STEEP, 0, 0));
+    set_row(&mut h, &state, water, &Val::Bool(true));
+    let out = set_row(&mut h, &state, look, &Val::Pick(0));
+    assert_eq!(
+        out.settings,
+        [("rynth-vision-overlay-look".to_owned(), "subtle".to_owned())]
+    );
     let subtle = h.ui.windows.options_page.land_view.shade().expect("on");
     assert!(subtle.steep >> 24 < STEEP >> 24, "fainter");
-    let out = set_row(&mut h, &state, terrain, &Val::Pick(2));
-    assert_eq!(
-        out.settings,
-        [("rynth-terrain-passability".to_owned(), "visible".to_owned())]
-    );
-    assert_eq!(h.ui.windows.rynth_live(&state)[terrain], Val::Pick(2));
+    set_row(&mut h, &state, look, &Val::Pick(1));
     let shade = h.ui.windows.options_page.land_view.shade().expect("on");
-    assert_eq!((shade.steep, shade.water, shade.floor), (STEEP, WATER, 0));
+    assert_eq!((shade.steep, shade.water), (STEEP, WATER));
 
     let mesh = bound(Bind::Client(Client::Land(LandField::Mesh)));
     let radius = bound(Bind::Client(Client::Land(LandField::Radius)));
@@ -1777,6 +1852,19 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
             ("Looting", None),
             ("Interface", None),
             ("Inventory", None),
+            ("Crafting", None),
+            ("Sorting", None),
+            ("Item Order", None),
+            ("Records", None),
+            ("Translation", None),
+            ("Languages", None),
+            ("Channels", None),
+            ("Service", None),
+            ("Quests", None),
+            ("Timers", None),
+            ("Guide", None),
+            ("Ask", None),
+            ("About", None),
             ("General", None),
         ] {
             let (mut h, art) = harness_and_art(scheme);
@@ -1790,6 +1878,8 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
             h.frame(&state);
             h.ui.windows.open_by_name("rynth-settings");
             fed(&mut h);
+            // The timers' lines on, so the row under them shows.
+            h.ui.windows.rynth_oracle.state.settings.alert_timers = name == "Timers";
             if name == "General" {
                 // The stops on, so their lines and recalls show.
                 let knobs = &mut h.ui.windows.automation.view.knobs;
@@ -2053,4 +2143,149 @@ fn the_dashboards_tips_agree_with_the_rows() {
         .find(|r| r.id == "looting/corpse-ownership/travel-back-to-my-corpse")
         .expect("its row");
     assert!(death.contains(row.label), "{death}");
+}
+
+/// The value row `id` shows now.
+fn shown(h: &Harness, state: &GameState, id: &str) -> Val {
+    h.ui.windows.rynth_live(state)[id].clone()
+}
+
+#[test]
+fn rynth_sorts_rows_ask_the_sorter_and_its_handy_list_opens_in_its_window() {
+    let (mut h, state) = opened();
+    // They work while RynthSort's own window is shut.
+    assert!(!h.ui.windows.is_open(WindowId::RynthSort));
+    tab(&mut h, &state, "Sorting");
+    click(&mut h, &state, "sorting/auto-sort/auto-sort");
+    let sort = |a| AutomationRequest::Sort(a);
+    assert_eq!(asked(&mut h), [sort(ScreenAsk::Auto(true))]);
+    for (id, val, ask) in [
+        (
+            "sorting/auto-sort/sort-during-fights",
+            Val::Bool(true),
+            ScreenAsk::SortInCombat(true),
+        ),
+        (
+            "sorting/timing/wait-before-new-loot-moves",
+            Val::Num(12.0),
+            ScreenAsk::SettleSecs(12),
+        ),
+        (
+            "sorting/timing/leave-items-i-use-alone-for",
+            Val::Num(0.0),
+            ScreenAsk::HoldMins(0),
+        ),
+        (
+            "sorting/timing/pause-between-moves",
+            Val::Num(450.0),
+            ScreenAsk::GapMs(450),
+        ),
+        (
+            "item-order/inside-packs/put-items-in-order-inside-packs",
+            Val::Bool(false),
+            ScreenAsk::OrderInPacks(false),
+        ),
+        (
+            "item-order/inside-packs/group-by-kind-first",
+            Val::Bool(true),
+            ScreenAsk::KindFirst(true),
+        ),
+        (
+            "item-order/main-pack/keep-handy-items-at-the-front",
+            Val::Bool(true),
+            ScreenAsk::HandyFront(true),
+        ),
+    ] {
+        let _ = set_row(&mut h, &state, id, &val);
+        assert_eq!(asked(&mut h), [sort(ask)], "{id}");
+        assert_eq!(shown(&h, &state, id), val, "{id}");
+    }
+    let out = set_row(
+        &mut h,
+        &state,
+        "sorting/tidy-pack/use-rynthsort-for-tidy-pack",
+        &Val::Bool(true),
+    );
+    let key = pyreal_horizon::options::RYNTHSORT_BAGS_KEY;
+    assert_eq!(out.settings, [(key.to_owned(), "true".to_owned())]);
+    tab(&mut h, &state, "Item Order");
+    click(&mut h, &state, "item-order/main-pack/handy-list");
+    assert!(h.ui.windows.is_open(WindowId::RynthSort));
+}
+
+#[test]
+fn the_crafting_rows_send_their_words() {
+    let (mut h, state) = opened();
+    for (id, val, words) in [
+        (
+            "crafting/auto-confirm-crafting/auto-confirm-crafting",
+            Val::Bool(true),
+            "autoconfirm on",
+        ),
+        (
+            "crafting/auto-confirm-crafting/lowest-chance",
+            Val::Num(75.0),
+            "autoconfirm 75",
+        ),
+        (
+            "crafting/make-kits-when-low/make-kits-when-low",
+            Val::Bool(true),
+            "kits auto on",
+        ),
+        (
+            "crafting/make-kits-when-low/when-fewer-than",
+            Val::Num(4.0),
+            "kits auto below 4",
+        ),
+        (
+            "crafting/make-kits-when-low/make-up-to",
+            Val::Num(9.0),
+            "kits auto upto 9",
+        ),
+    ] {
+        let _ = set_row(&mut h, &state, id, &val);
+        let words = words.split(' ').map(str::to_owned).collect();
+        assert_eq!(asked(&mut h), [AutomationRequest::Word(words)], "{id}");
+        assert_eq!(shown(&h, &state, id), val, "{id}");
+    }
+}
+
+#[test]
+fn global_inventorys_rows_are_kept_in_its_file() {
+    let d = std::env::temp_dir().join(format!("pyreal-records-rows-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let (mut h, state) = opened();
+    h.ui.hud.settings_dir = Some(d.clone());
+    h.frame(&state);
+    let days = "records/inventory-records/mark-records-stale-after";
+    let words = "records/storage/storage-container-words";
+    let _ = set_row(&mut h, &state, days, &Val::Num(30.0));
+    let _ = set_row(&mut h, &state, words, &Val::Text("chest, coffer".into()));
+    let (mut h, state) = opened();
+    h.ui.hud.settings_dir = Some(d.clone());
+    h.frame(&state);
+    assert_eq!(shown(&h, &state, days), Val::Num(30.0));
+    assert_eq!(
+        shown(&h, &state, words),
+        Val::Text("chest, coffer".to_owned())
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_sidebar_scrolls_to_the_tab_a_plugins_gear_asks_for() {
+    let (mut h, state) = opened();
+    let foot = window(&h).bottom();
+    assert!(
+        control(&h, "tab Diagnostics").bottom() > foot,
+        "off the foot"
+    );
+    assert!(h.ui.windows.rynth_settings.show_tab("Diagnostics"));
+    h.frame(&state);
+    let r = control(&h, "tab Diagnostics");
+    assert!(r.bottom() < foot, "{r:?} under {foot}");
+    assert!(h.ui.windows.rynth_settings.show_tab("Interface"));
+    h.frame(&state);
+    assert!(control(&h, "tab Interface").y > window(&h).y);
 }

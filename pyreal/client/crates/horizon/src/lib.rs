@@ -9,7 +9,7 @@
 //! **Depends on** the shared crates: `pyreal-primitives`, `pyreal-client-contract`,
 //! `pyreal-client-runtime`, `pyreal-client-model`, `pyreal-dat`, `pyreal-assets`, `pyreal-chargen`,
 //! `pyreal-rules`, `pyreal-animation`, `pyreal-presentation`, `pyreal-client-net`, `pyreal-input`,
-//! `pyreal-navigation` (the map's place store), `pyreal-world-data` (the dungeon map's cell
+//! `pyreal-navigation` (the map's place store), `pyreal-automation` (RynthSort's screen), `pyreal-rynth-oracle` (RynthOracle's quests and guide), `pyreal-world-data` (the dungeon map's cell
 //! floors) and `pyreal-plugin-api` (the plugins' declared windows); the client's `pyreal-ui-kit` (the widget kit it is drawn with),
 //! `pyreal-plugin-ui` (the plugins' windows, drawn with the same kit), `pyreal-scene` (the game's
 //! icons), `pyreal-text` (the game's text), `pyreal-ui-logic` (the game's words, tables and
@@ -47,6 +47,7 @@ pub mod retail_ui;
 pub mod ring;
 pub mod runtime;
 pub mod rynth_colours;
+pub mod rynth_vision;
 pub mod scale;
 pub mod state;
 pub mod strings;

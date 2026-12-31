@@ -28,6 +28,10 @@ impl<S: Shell> App<S> {
             .present
             .scene(self.world.as_ref())
             .and_then(|s| s.game_date_time());
+        self.hud.day_clock = self
+            .present
+            .scene(self.world.as_ref())
+            .and_then(|s| s.day_clock());
         self.hud.selected_reach = self.selected_reach();
     }
 

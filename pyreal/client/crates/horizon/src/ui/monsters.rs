@@ -647,7 +647,7 @@ impl Monsters {
                     }
                     Shown::Evaded => m.it_evaded += 1,
                     Shown::Resisted => m.it_resisted += 1,
-                    Shown::Killed | Shown::Proc(_) => {}
+                    Shown::Killed | Shown::Proc(_) | Shown::Gained(..) => {}
                 }
             }
             (Side::Incoming, Over::Player, Some(Over::Named(name))) => {
@@ -664,7 +664,7 @@ impl Monsters {
                     }
                     Shown::Evaded => m.you_evaded += 1,
                     Shown::Resisted => m.you_resisted += 1,
-                    Shown::Killed | Shown::Proc(_) => {}
+                    Shown::Killed | Shown::Proc(_) | Shown::Gained(..) => {}
                 }
             }
             _ => {}

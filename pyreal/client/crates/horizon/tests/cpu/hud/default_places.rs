@@ -70,6 +70,7 @@ fn no_two_hud_elements_overlap_with_three_action_bar_rows() {
                 let mut h = Harness::with_built_in_art();
                 h.ui.options.scale = Some(step);
                 h.ui.options.action_rows = 3;
+                h.ui.windows.show_day_night(true);
                 h.ui.options.spell_rows = spell_rows;
                 h.screen = screen;
                 for laid_out in [false, true] {
@@ -94,6 +95,7 @@ fn no_two_hud_elements_overlap_with_three_action_bar_rows() {
 fn on(screen: (f32, f32), step: f32, state: &GameState) -> Harness {
     let mut h = Harness::with_built_in_art();
     h.ui.options.scale = Some(step);
+    h.ui.windows.show_day_night(true);
     h.screen = screen;
     h.frame(state);
     h
@@ -111,7 +113,7 @@ fn no_two_hud_elements_default_places_overlap_at_common_sizes_and_scales() {
             h.frame(&state);
             h.frame(&state);
             let shown = names(&h);
-            for name in ["waypoint", "minimap", "tracker", "split"] {
+            for name in ["waypoint", "minimap", "tracker", "split", "day-night"] {
                 assert!(
                     shown.iter().any(|n| n == name),
                     "{name} at {screen:?} {step}"

@@ -2,4 +2,5 @@
 //! Horizon interface's pixels.
 
 mod plugin_windows;
+mod rynth_vision;
 mod script_windows;

@@ -76,6 +76,8 @@ pub enum Shown {
     Killed,
     /// Something the attack set off.
     Proc(crate::ui::procs::Proc),
+    /// Experience or luminance the player gained.
+    Gained(crate::ui::gains::Gain, u64),
 }
 
 /// The damage's type, for the colour of the damage the player deals.
@@ -872,6 +874,9 @@ pub struct CombatNumbers {
     pub numbers: Vec<Number>,
     /// The bodies the player struck lately, oldest first.
     fought: Vec<Fought>,
+    /// Which gains show, whatever the switches say.
+    pub gains: crate::ui::gains::Gains,
+    gained: crate::ui::gains::Follower,
 }
 
 impl CombatNumbers {
@@ -879,8 +884,16 @@ impl CombatNumbers {
     pub fn take(&mut self, state: &GameState, now: f64) {
         self.numbers.retain(|n| now - n.born < n.life());
         self.fought.retain(|f| now - f.at < FOUGHT_SECONDS);
-        if !self.switches.on || !state.in_world {
+        if !state.in_world {
             self.numbers.clear();
+            self.fought.clear();
+            self.gained.left_world();
+            return;
+        }
+        self.take_gains(state, now);
+        if !self.switches.on {
+            self.numbers
+                .retain(|n| matches!(n.hit.shown, Shown::Gained(..)));
             self.fought.clear();
             return;
         }
@@ -930,6 +943,33 @@ impl CombatNumbers {
                     };
                     (hit, id)
                 }
+            };
+            self.push(Number { id, hit, born: now });
+        }
+    }
+
+    /// The experience and luminance gained this frame, over the player.
+    fn take_gains(&mut self, state: &GameState, now: f64) {
+        let gained = self.gained.follow(state, now);
+        let (shown, Some(id)) = (self.gains, state.player_id) else {
+            return;
+        };
+        for g in gained.iter().filter(|g| shown.shows(g.gain)) {
+            if g.told {
+                // The same gain, where the total rose before the line that tells it.
+                self.numbers.retain(|n| {
+                    !(n.hit.periodic
+                        && now - n.born < TICK_MERGE
+                        && matches!(n.hit.shown, Shown::Gained(kind, _) if kind == g.gain))
+                });
+            }
+            let hit = Hit {
+                over: Over::Player,
+                side: Side::Healing,
+                shown: Shown::Gained(g.gain, g.amount),
+                element: Element::Physical,
+                critical: false,
+                periodic: !g.told,
             };
             self.push(Number { id, hit, born: now });
         }
@@ -1036,6 +1076,16 @@ impl CombatNumbers {
     /// Add `n`, pushing out the oldest over the same body past [`PER_BODY`]. A periodic tick
     /// within [`TICK_MERGE`] of another of its kind on the same body adds to that one's number.
     pub fn push(&mut self, n: Number) {
+        if let (true, Shown::Gained(gain, more)) = (n.hit.periodic, n.hit.shown) {
+            for o in self.numbers.iter_mut().rev() {
+                if let Shown::Gained(kind, sum) = &mut o.hit.shown {
+                    if *kind == gain && o.hit.periodic && n.born - o.born < TICK_MERGE {
+                        *sum = sum.saturating_add(more);
+                        return;
+                    }
+                }
+            }
+        }
         if let (true, Shown::Amount(more)) = (n.hit.periodic, n.hit.shown) {
             let merges = self.numbers.iter_mut().rev().find(|o| {
                 o.id == n.id
@@ -1234,6 +1284,11 @@ pub fn words(hit: &Hit) -> String {
         (Shown::Resisted, _) => "Resisted".to_owned(),
         (Shown::Killed, _) => format!("Killed{bang}"),
         (Shown::Proc(proc), _) => proc.words().to_owned(),
+        (Shown::Gained(gain, n), _) => format!(
+            "+{} {}",
+            pyreal_rynth_oracle::time::number(i64::try_from(n).unwrap_or(i64::MAX)),
+            gain.word()
+        ),
         (Shown::Amount(n), Side::Healing) => format!("+{n}{bang}"),
         (Shown::Amount(n), _) if hit.element == Element::Stamina => format!("{n} Stamina{bang}"),
         (Shown::Amount(n), _) if hit.element == Element::Mana => format!("{n} Mana{bang}"),
@@ -1247,6 +1302,7 @@ pub fn words(hit: &Hit) -> String {
 pub const fn colour(hit: &Hit) -> u32 {
     match (hit.shown, hit.side) {
         (Shown::Proc(proc), _) => proc.colour(),
+        (Shown::Gained(gain, _), _) => gain.colour(),
         (Shown::Evaded | Shown::Resisted, _) => 0xFFE6_E6E6,
         (_, Side::Healing) => 0xFF4C_E65A,
         (_, Side::Incoming) => 0xFFFF_3B30,

@@ -43,7 +43,16 @@ described in [nav.md](nav.md). No code is copied.
 
 RynthSuite's author ports RynthAi into Pyreal. Pyreal's automation follows RynthAi's own code in
 the route steering, the RynthAi looter (`core/automation/src/rynth_loot/`), AutoVendor, the spell
-difficulty levels and the independent automation switches. The RynthSuite Settings window
+difficulty levels and the independent automation switches. RynthSort (`core/automation/src/rynth_sort/`,
+`core/plugin-host/src/automation/rynth_sort/` and
+`pyreal/client/crates/horizon/src/ui/panels/rynth_sort/`) is a port of
+`RynthCore.Plugin.RynthSort`: its rules, layouts, commands, files and window. RynthOracle
+(`pyreal/client/crates/rynth-oracle/` and `pyreal/client/crates/horizon/src/ui/panels/rynth_oracle/`)
+is a port of `RynthCore.Plugin.RynthOracle`, itself based on Oracle of Dereth (below). RynthVision
+(`pyreal/client/crates/horizon/src/rynth_vision/` and
+`pyreal/client/crates/horizon/src/ui/panels/rynth_vision.rs`) is a port of
+`RynthCore.Plugin.RynthVision`: its radar ring, terrain overlays, dungeon light, world markers and
+commands, drawn in Pyreal's own style. The RynthSuite Settings window
 (`pyreal/client/crates/horizon/src/ui/panels/rynth_settings/`) takes its rows, labels and tooltips
 from RynthCore's `SettingsData.cs`, the dashboard redraws RynthAi's `InstrumentDashboard.cs`, and
 the meta harness's conformance table comes from `ExpressionTests.cs`. The readers of RynthAi's
@@ -89,6 +98,23 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## Oracle of Dereth
+
+RynthOracle's quest, augmentation, society, title and exploration marker lists
+(`pyreal/client/crates/rynth-oracle/data/`) and the rules that read them come from Oracle of Dereth
+by Advis Eveldan (advis61), with changes by aunrela and porranlc, by way of RynthOracle, at
+`ee618c6847b98b656a47ca87cc347441d206c547` (2.3.0). `legendary.csv` follows the
+[Arwic John Route](https://docs.google.com/spreadsheets/d/1Tyvtw7a7YUlzA1JR0innO-8RNDLE0v3FB4GXhZn30g0)
+sheet, which states no licence. Billobs of the Levistras Discord put the sheet together and wrote its
+notes. Fenix ([ABGFenix Gaming](https://www.youtube.com/@Fenix_Gaming)) grouped it by area, shared it
+and made the videos it links. The server quest packs (`quests.aelrynth.csv`,
+`quests.conquest.csv`, `quests.levistras.csv`) are RynthServers', under the MIT licence above,
+"Copyright (c) 2025 tombohar". Oracle of Dereth is under the same MIT licence terms:
+
+```text
+Copyright (c) 2024-2026 Advis Eveldan (GitHub: advis61) and contributors
 ```
 
 ## Players' files the tests read

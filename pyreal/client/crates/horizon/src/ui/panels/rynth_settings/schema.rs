@@ -7,7 +7,8 @@
 //! (not the profile) shows the engine's usual one. Ids are `tab/section/label`. The tooltips leave
 //! out the commands Pyreal doesn't answer, which a test in the client shell checks.
 
-use super::{Cond, Row, Tab};
+use super::translate::{CHANNELS, SERVICES, SOURCES, TARGETS};
+use super::{Cond, Row, Tab, CRAFTING_TAB, RECORDS_TAB, SERVICE_TAB, SORTING_TAB, TRANSLATION_TAB};
 
 /// Pyreal's own: the recalls a stop can end with.
 const HOMES: &[&str] = &[
@@ -19,7 +20,7 @@ const HOMES: &[&str] = &[
     "Portal Recall",
 ];
 
-pub static TABS: [Tab; 14] = [
+pub static TABS: [Tab; 31] = [
     Tab {
         name: "Interface",
         group: Some("RynthCore · this PC"),
@@ -50,6 +51,10 @@ pub static TABS: [Tab; 14] = [
             Row::combo("interface/in-the-retail-toolbar-s-place/shortcut-bar-size", "Shortcut bar size", "How big it is: 30% to 250% of normal. \"Text size\" = as big as the panels' text (Text Size above).\nAlso: Ctrl+wheel over it.", 0, &["Text size", "30%", "50%", "70%", "85%", "100%", "125%", "150%", "200%", "250%"], Cond::Always),
             Row::combo("interface/in-the-retail-toolbar-s-place/game-panel-buttons-size", "Game panel buttons size", "How big it is: 30% to 250% of normal. \"Text size\" = as big as the panels' text (Text Size above).\nAlso: Ctrl+wheel over it.", 0, &["Text size", "30%", "50%", "70%", "85%", "100%", "125%", "150%", "200%", "250%"], Cond::Always),
             Row::combo("interface/in-the-retail-toolbar-s-place/selection-size", "Selection size", "How big it is: 30% to 250% of normal. \"Text size\" = as big as the panels' text (Text Size above).\nAlso: Ctrl+wheel over it.", 0, &["Text size", "30%", "50%", "70%", "85%", "100%", "125%", "150%", "200%", "250%"], Cond::Always),
+            Row::spacer(),
+            Row::section("Day/Night Timer"),
+            Row::boolean("interface/day-night-timer/show-the-day-night-timer", "Show the Day/Night Timer", "A small timer: day or night in Dereth now, and the real time until the next dawn or dusk (a Dereth day is 2 h 7 min).\nAlso: /ra daynight.", false, Cond::Always),
+            Row::boolean("interface/day-night-timer/dark-box", "Dark Box Behind the Timer", "On: the timer is on a dark box. Off: only its words and the sun or moon show.\nAlso: /ra daynight box and /ra daynight clear.", false, Cond::Always),
             Row::spacer(),
             Row::section("Window Layout"),
             Row::boolean("interface/window-layout/remember-open-windows-and-positions", "Remember Window Layout", "On (default): reopen Rynth panels where you left them.\nOff: do not overwrite the saved panel layout or reopen panels from the last session. Applies to all your clients.", true, Cond::Always),
@@ -97,6 +102,7 @@ pub static TABS: [Tab; 14] = [
             Row::boolean("general/safety-stops/stop-macro-on-no-components", "Stop Macro On No Components", "Stop the macro after 3 \"missing components\" failures within a minute.", false, Cond::Always),
             // Pyreal's own: the recall after that stop.
             Row::combo("general/safety-stops/recall-when-out-of-components", "   Recall When Out Of Components", "Choose a recall method when the macro stops for missing components. The @lifestone command requires no components. Recall spells require components. No recall occurs during the first 10 seconds of a run. Disabled by default.", 0, HOMES, Cond::Is("general/safety-stops/stop-macro-on-no-components")),
+            Row::boolean("general/safety-stops/show-no-components-warning", "Show No Components Warning", "When the server refuses one of RynthAi's spells for missing components, show a small\n\"Out of components\" window at the top of the screen naming the spell. RynthAi passes that level\nover for 10 minutes (or until you pick up scarabs or tapers) and casts a lower one. On by default.\nWith it off, the chat still names the components your buffs lack.", true, Cond::Always),
             Row::boolean("general/safety-stops/recall-when-low-on-components", "Recall When Low On Components", "Stop the macro when the combined taper count reaches Low Tapers At or any scarab type except Diamond reaches Low Scarabs At. Only types carried this session count. Chat identifies the low supply. If the server allows automated travel, the macro uses Recall By. After a restart with supplies still low, this stop applies again only after you restock and supplies drop back to the threshold. Disabled by default.", false, Cond::Always),
             Row::int("general/safety-stops/low-tapers-at", "Low Tapers At", "Recall when your tapers, all kinds together, are at or under this many. 0 = don't check tapers. Default 10.", 10, (0, 500, 5), Cond::Is("general/safety-stops/recall-when-low-on-components")),
             Row::int("general/safety-stops/low-scarabs-at", "Low Scarabs At", "Recall when any one kind of scarab (Lead, Iron, Copper, Silver, Gold, Pyreal, Platinum, Mana; not Diamond)\nis at or under this many. 0 = don't check scarabs. Default 2.", 2, (0, 50, 1), Cond::Is("general/safety-stops/recall-when-low-on-components")),
@@ -370,7 +376,6 @@ Off: it is fought where it stands, and a monster within 3 m is struck whatever l
             Row::boolean("navigation/nav-marker-display/breadcrumbs", "Breadcrumbs", "Record the trail you walk and draw it on the ground (/ra navtrail on|off).\nTurning it off stops and hides the trail; /ra navtrail clear wipes it.", true, Cond::Always),
             Row::float("navigation/nav-marker-display/ring-thickness", "Ring Thickness", "", 6.0, (1.0, 16.0, 1.0), Cond::Always),
             Row::float("navigation/nav-marker-display/line-thickness", "Line Thickness", "", 6.0, (1.0, 16.0, 1.0), Cond::Always),
-            Row::combo("navigation/nav-marker-display/show-terrain-passability", "Show Terrain Passability", "Color the ground a character can't walk on in red and blue, and the hidden traps and lava and acid floors that walks keep away from in purple.\nSubtle draws it faintly so it can stay on while you play. Visible draws it at full strength.", 2, &["Off", "Subtle", "Visible"], Cond::Always),
             Row::combo("navigation/nav-marker-display/waypoint-labels", "Waypoint Labels", "Text over the route's waypoints within 55 m. Numbers: each point's number (as in the Navigation window).\nNumbers and names: also checkpoints and jumps, and what happens at a point\n(recall, chat, pause, portal, NPC, vendor) above it.", 1, &["Off", "Numbers", "Numbers and names"], Cond::Always),
             Row::boolean("navigation/nav-marker-display/guide-line", "Guide Line", "A line from your character to the waypoint nav is heading for.", false, Cond::Always),
             Row::spacer(),
@@ -411,7 +416,7 @@ Off: it is fought where it stands, and a monster within 3 m is struck whatever l
             Row::combo("navigation/dungeon-patrol/coverage", "Coverage", "Choose which areas Dungeon Patrol (/ra dunnav-patrol) covers.\nWhole dungeon includes all reachable rooms and corridors except dead ends up to the length set by Skip Dead Ends Up To.\nLoops only follows loops and paths between junctions. It skips all dead ends, which can exclude most of a hive.\nEverything includes every dead end.\nSweep covers the same area as Whole dungeon, using stops within Sight Distance and line of sight of each location. This shortens routes in open halls and rooms with pillars.\nIf the entire dungeon consists of one corridor, all modes follow it from end to end.", 0, &["Whole dungeon", "Loops only", "Everything", "Sweep (by sight)"], Cond::Always),
             Row::float("navigation/dungeon-patrol/sight-distance-yd", "Sight Distance (m)", "Set how far each Sweep stop covers in meters. Only cells in sight and on roughly the same level count. Larger values allow wider spacing between stops and shorter patrols. The default is 20 m.", 20.0, (5.0, 60.0, 1.0), Cond::Eq("navigation/dungeon-patrol/coverage", 3)),
             Row::int("navigation/dungeon-patrol/skip-dead-ends-up-to-cells", "Skip Dead Ends Up To (cells)", "Dead-end areas this small are not walked into: a closet, a short corridor with a small room at its end,\na little loop off a corridor. Counted in dungeon cells (the pieces a dungeon is built from: a stretch of\ncorridor is one, a small room a few), the whole dead end together. In a longer dead end the patrol goes\nin and turns round where only this much is left ahead. A room at least as big as Walk Into Rooms From\nis never skipped. 0 = walk into every dead end. Default 10.", 10, (0, 30, 1), Cond::Ne("navigation/dungeon-patrol/coverage", 2)),
-            Row::boolean("navigation/dungeon-patrol/patrol-follows-monsters", "Patrol Follows Monsters", "Patrol in a dungeon follows the monsters, whether the Patrol key, Patrol On Login or /ra dunnav-patrol starts it.\nIt walks to the nearest monster, looks into the rooms not seen yet, then goes back to where monsters were found\nas they come due. Rooms without monsters are left alone. Asked for again in the same dungeon it keeps what it has\nlearnt, and it follows you into the next dungeon. After a death it follows only with Keep Hunting After Death on.\nTurn it off for the fixed lap through every room, laid by Coverage and the settings below. Default on.", true, Cond::Always),
+            Row::boolean("navigation/dungeon-patrol/patrol-follows-monsters", "Patrol Follows Monsters", "Patrol in a dungeon follows the monsters, whether the Patrol key, Patrol On Login or /ra dunnav-patrol starts it.\nIt walks to the nearest monster, looks into the rooms not seen yet, then goes back to where monsters were found\nas they come due. Rooms without monsters are left alone. Asked for again in the same dungeon it keeps what it has\nlearned, and it follows you into the next dungeon. After a death it follows only with Keep Hunting After Death on.\nTurn it off for the fixed lap through every room, laid by Coverage and the settings below. Default on.", true, Cond::Always),
             Row::boolean("navigation/dungeon-patrol/avoid-lava-acid-floors", "Avoid Lava/Acid Floors", "Avoid known hazards, including visible traps, lava, acid, previous damage locations on this server, server hazards and floor textures listed in HazardTextures.txt. Cross only if there is no other route.\nWhen off, patrol crosses these hazards. Other visible pools and cells you marked remain off limits either way. On by default.", true, Cond::Always),
             Row::boolean("navigation/dungeon-patrol/traverse-known-traps", "Traverse Known Traps", "If on, traps are still avoided when they can be, but will be traversed when no other option exists. If off, routes that cross a trap will be cut short.", false, Cond::Always),
             Row::float("navigation/dungeon-patrol/distance-from-walls-yd", "Distance From Walls (m)", "How far every patrol waypoint keeps from walls and ledges, where there is room for it. More keeps the\ncharacter off walls and corners in wide rooms and corridors; less lets the route hug the walls. In a\ncorridor narrower than twice this, the waypoints go down its middle. Default 2.5.", 2.5, (0.5, 4.0, 0.25), Cond::Always),
@@ -535,7 +540,7 @@ Nothing else in your pack is ever drained.", true, Cond::Always),
             Row::section("Chest Looter With Keys"),
             Row::button("looting/looter/use-as-chest", "Chest", "Select a chest in the world first.", "Use as Chest", Cond::Always),
             Row::button("looting/looter/use-as-key", "Key", "Select a key in your pack first.", "Use as Key", Cond::Always),
-            Row::button("looting/looter/start-chest-looter", "Start", "Unlocks, opens and loots the chest again and again until the keys are gone. Auto-Loot must be on.", "Start", Cond::Always),
+            Row::button("looting/looter/start-chest-looter", "Start", "Unlocks, opens and loots the chest again and again until the keys are gone, with the macro started or stopped. The chat says how it goes.", "Start", Cond::Always),
             Row::button("looting/looter/stop-chest-looter", "Stop", "Stops the chest looter.", "Stop", Cond::Always),
             Row::spacer(),
             Row::section("Loot By Name"),
@@ -625,6 +630,227 @@ Also /ub autosalvage force.", "Salvage", Cond::Is("inventory/salvage-carried/sal
             Row::boolean("vendoring/autotrade/think-when-finished", "Think When Finished", "Send 'AutoTrade finished: <partner>' and 'Trade accepted: <partner>' as a /tell to yourself,\nfor metas.", false, Cond::Always),
             Row::text("vendoring/autotrade/auto-accept-trades-from", "Auto-accept trades from", "When one of these players accepts a trade, this character accepts it too, after a second with\nnothing changed, whatever is on either side. Separate names with ; and each must match the whole\nname in any case, where .* stands for any text. The lists of /ub autotrade autoaccept add, addg\nand adds count as well.", "", "Name; Mule .*", Cond::Always),
             Row::note("AutoTrade never adds equipped, attuned, bonded, retained, tinkered, imbued, inscribed, rare or Keep-marked items, packs, unidentified items, or anything on your weapon and consumable lists.", Cond::Always),
+        ],
+    },
+    // Pyreal's own: RynthAi and these plugins keep the settings below in their own windows.
+    Tab {
+        name: CRAFTING_TAB,
+        group: None,
+        rows: &[
+            Row::section("Auto-Confirm Crafting"),
+            Row::boolean("crafting/auto-confirm-crafting/auto-confirm-crafting", "Auto-Confirm Crafting", "When you combine items yourself, such as salvage on an item or a recipe, it says Yes to the server's chance question when the chance is at least the lowest chance below. A lower chance shows the game's dialog as usual, and it never says No. Also /ra autoconfirm.", false, Cond::Always),
+            Row::int("crafting/auto-confirm-crafting/lowest-chance", "Lowest Chance (%)", "The lowest chance it says Yes to. Below it the game's dialog shows. Also /ra autoconfirm with a number.", 100, (50, 100, 1), Cond::Always),
+            Row::says("crafting/auto-confirm-crafting/status"),
+            Row::section("Make Kits When Low"),
+            Row::boolean("crafting/make-kits-when-low/make-kits-when-low", "Make Kits When Low", "While the macro runs and you carry fewer Plentiful Healing Kits than When Fewer Than, it makes kits from your pack at the Min Chance of the Crafting window. It waits for a quiet moment with no monster near, no hit for 20 seconds and no healing, buffing, looting or fight. A monster, a hit, a heal or moving stops it at once. Also /ra kits auto on or off.", false, Cond::Always),
+            Row::int("crafting/make-kits-when-low/when-fewer-than", "When Fewer Than", "A run starts when you carry fewer kits than this. Also /ra kits auto below with a number.", 2, (1, 50, 1), Cond::Always),
+            Row::int("crafting/make-kits-when-low/make-up-to", "Make Up To", "The most kits one run makes. It makes fewer when your pack runs out of ingredients. Also /ra kits auto upto with a number.", 5, (1, 100, 1), Cond::Always),
+            Row::says("crafting/make-kits-when-low/status"),
+            Row::note("Min Chance, Make Kits and tinkering are in the Crafting window. Right-click Char on the RynthAi dashboard to find it.", Cond::Always),
+        ],
+    },
+    Tab {
+        name: SORTING_TAB,
+        group: Some("RynthSort · this character"),
+        rows: &[
+            Row::section("Auto-Sort"),
+            Row::boolean("sorting/auto-sort/auto-sort", "Auto-Sort", "Keeps your packs sorted as you play. New items go to their pack after a short wait, and items in the wrong pack move to theirs. While it is on, Auto Cram and Loot Sorting move nothing by themselves. Also /rsort on or off.", false, Cond::Always),
+            Row::boolean("sorting/auto-sort/sort-during-fights", "Sort During Fights", "Lets items move while you fight, between attacks and casts. When this is off, moves wait until the fight is over.", false, Cond::Always),
+            Row::section("Timing"),
+            Row::int("sorting/timing/wait-before-new-loot-moves", "Wait Before New Loot Moves (sec)", "How long a new item stays in your main pack, so you can look at it before it goes to its pack.", 5, (0, 30, 1), Cond::Always),
+            Row::int("sorting/timing/leave-items-i-use-alone-for", "Leave Items I Use Alone For (min)", "An item you select, drag, move, take off or pick up stays where you put it for this long. 0 turns this off.", 3, (0, 30, 1), Cond::Always),
+            Row::int("sorting/timing/pause-between-moves", "Pause Between Moves (ms)", "Auto-Sort's pause between two moves, which leaves RynthAi room to act. Sort Now, Clean and Empty All don't wait.", 300, (100, 3000, 50), Cond::Always),
+            Row::section("Tidy Pack"),
+            Row::boolean("sorting/tidy-pack/use-rynthsort-for-tidy-pack", "Use RynthSort for Tidy Pack", "Tidy Pack, the broom button in your inventory, sorts all your packs by RynthSort's rules. Right-click it to open RynthSort. When this is off, it tidies the pack you have open. This setting is kept for all characters on this PC, and it is also on the Interface tab of Pyreal's Settings.", false, Cond::Always),
+            Row::section("Chat Commands"),
+            Row::note("Type /rsort to open the window, or add a word: on, off, now, clean, back, unpack, add or status.", Cond::Always),
+        ],
+    },
+    Tab {
+        name: "Item Order",
+        group: None,
+        rows: &[
+            Row::section("Inside Packs"),
+            Row::boolean("item-order/inside-packs/put-items-in-order-inside-packs", "Put Items in Order Inside Packs", "Puts like items side by side in each pack, A to Z by name.", true, Cond::Always),
+            Row::boolean("item-order/inside-packs/group-by-kind-first", "Group by Kind First", "Orders items by kind, then A to Z by name.", false, Cond::Always),
+            Row::section("Main Pack"),
+            Row::boolean("item-order/main-pack/keep-handy-items-at-the-front", "Keep Handy Items at the Front", "The items on your handy list sit in the main pack's first slots. Items you are using stay where you put them. A kind that a pack's rule names goes to that pack.", false, Cond::Always),
+            Row::button("item-order/main-pack/handy-list", "Handy List", "Opens RynthSort at your handy list, where you add and remove kinds and names of items.", "Edit List", Cond::Always),
+        ],
+    },
+    Tab {
+        name: RECORDS_TAB,
+        group: Some("Global Inventory · this PC"),
+        rows: &[
+            Row::section("Inventory Records"),
+            Row::int("records/inventory-records/mark-records-stale-after", "Mark Records Stale After (days)", "Global Inventory marks a character's record as stale once it is older than this. Log in to that character to record it again.", 7, (1, 365, 1), Cond::Always),
+            Row::section("Storage"),
+            Row::text("records/storage/storage-container-words", "Storage Container Words", "A container you open is recorded as storage when its name has one of these words. Put commas between them. To record another container, open it and enter /ra ginv keep.", "storage, vault, bank, locker, stash", "storage, vault", Cond::Always),
+        ],
+    },
+    Tab {
+        name: TRANSLATION_TAB,
+        group: Some("Chat Translate · this PC"),
+        rows: &[
+            Row::section("Chat Translate"),
+            Row::boolean("translation/chat-translate/translate-chat", "Translate Chat", "Translates chat through the service on the Service tab with your own API key. Also /ra translate on or off.", false, Cond::Always),
+            Row::boolean("translation/chat-translate/incoming", "Incoming", "Translates incoming messages into your receive language.", true, Cond::Always),
+            Row::boolean("translation/chat-translate/outgoing", "Outgoing", "Translates your messages before sending them on the channels you pick.", false, Cond::Always),
+            Row::says("translation/chat-translate/status"),
+            Row::section("Messages"),
+            Row::boolean("translation/messages/skip-my-own-messages", "Skip My Own Messages", "Leaves your own messages out of incoming translation.", true, Cond::Always),
+            Row::boolean("translation/messages/show-translations-in-chat", "Show Translations in Chat", "Shows each translation in the same chat tab as the original message. Translations also appear on Chat Translate's Log tab.", true, Cond::Always),
+            Row::boolean("translation/messages/show-my-original-message-after-sending", "Show My Original Message After Sending", "Shows what you typed in chat after its translation is sent.", true, Cond::Always),
+            Row::boolean("translation/messages/send-the-original-if-translation-fails", "Send the Original if Translation Fails", "Sends your message as you typed it when the service gives no translation.", true, Cond::Always),
+            Row::text("translation/messages/translation-bypass-prefix", "Translation Bypass Prefix", "Start a message with this prefix to skip translation. The prefix is removed before sending. It can be up to 4 characters.", "\\", "No prefix", Cond::Always),
+        ],
+    },
+    Tab {
+        name: "Languages",
+        group: None,
+        rows: &[
+            Row::section("Incoming"),
+            Row::combo("languages/incoming/receive-language", "Receive Language", "Incoming messages are translated into this language.", 0, &TARGETS, Cond::Always),
+            Row::combo("languages/incoming/incoming-source-language", "Incoming Source Language", "Use Auto-detect for multilingual channels. Select a language to treat all incoming messages as written in that language.", 0, &SOURCES, Cond::Always),
+            Row::section("Outgoing"),
+            Row::combo("languages/outgoing/default-send-language", "Default Send Language", "The language of outgoing messages at login. Change it for the current session in Chat Translate or Mini Remote.", 1, &TARGETS, Cond::Always),
+            Row::note("The chat font does not support some scripts, including Chinese, Thai and Arabic.", Cond::Always),
+        ],
+    },
+    Tab {
+        name: "Channels",
+        group: None,
+        rows: &[
+            Row::section("Channels"),
+            Row::checks("channels/channels/listen-on", "Listen On", "Incoming messages on these channels are translated. Local speech includes NPC dialogue, and translating it uses more of your service quota.", "General,Trade,LFG,Roleplay,Society,Olthoi", &CHANNELS, Cond::Always),
+            Row::checks("channels/channels/send-on", "Send On", "Your messages on these channels are translated before they are sent.", "General,Roleplay", &CHANNELS, Cond::Always),
+            Row::button("channels/channels/default-channels", "Default Channels", "Sets both lists back to the public channels they start with. Private channels start off.", "Restore", Cond::Always),
+        ],
+    },
+    Tab {
+        name: SERVICE_TAB,
+        group: None,
+        rows: &[
+            Row::section("Translation Service"),
+            Row::combo("service/translation-service/service", "Service", "The service that translates. Google Cloud Translation and DeepL need an API key, and DeepL's free plan keys end in :fx. For LibreTranslate, use your own server's address or an API key for libretranslate.com.", 0, &SERVICES, Cond::Always),
+            Row::secret("service/translation-service/api-key", "API Key", "Enter your own API key for the selected service. Pyreal does not include one. It is kept in your system password store and never shown again.", "Paste a new key", Cond::Always),
+            Row::button("service/translation-service/saved-key", "Saved Key", "Removes the API key from your system password store.", "Clear", Cond::Always),
+            Row::text("service/translation-service/address", "Address", "Leave blank to use the service's default address. For your own LibreTranslate server, enter its address, such as http://localhost:5000. The address must begin with https:// unless the service runs on this computer.", "", "The service's default address", Cond::Always),
+            Row::int("service/translation-service/minimum-request-interval", "Minimum Request Interval (ms)", "The least time between two requests to the service.", 750, (250, 10000, 50), Cond::Always),
+            Row::says("service/translation-service/status"),
+            Row::section("Test"),
+            Row::text("service/test/test-message", "Test Message", "The message that Test translates into your send language.", "", "Test message", Cond::Always),
+            Row::button("service/test/test", "Translate the Test Message", "Translates the test message and shows the result in chat and on Chat Translate's Log tab.", "Test", Cond::Always),
+        ],
+    },
+    Tab {
+        name: super::QUESTS_TAB,
+        group: Some("RynthOracle · this PC"),
+        rows: &[
+            Row::section("Quest List"),
+            Row::says("quests/quest-list/status"),
+            Row::boolean("quests/quest-list/check-daily-for-a-newer-list", "Check Daily for a Newer List", "Download Oracle of Dereth's master quest list from GitHub once a day.", false, Cond::Always),
+            Row::button("quests/quest-list/newer-list", "Newer List", "Download Oracle of Dereth's master quest list from GitHub now.", "Check Now", Cond::Always),
+            Row::button("quests/quest-list/bundled-list", "Bundled List", "Remove the downloaded list and go back to the one that comes with Pyreal.", "Go Back", Cond::Always),
+            Row::section("This Server"),
+            Row::says("quests/this-server/quest-pack"),
+            Row::button("quests/this-server/quest-files", "Quest Files", "Read the quest list and the server's quest pack from their files again.", "Read Again", Cond::Always),
+            Row::section("Reading Your Quests"),
+            Row::boolean("quests/reading-your-quests/hide-replies-to-oracle-s-requests", "Hide Replies to Oracle's Requests", "Keep the replies to Oracle's own quest requests out of chat. Oracle then also reads your quests again by itself while quest timers are on screen and the last read is over 10 minutes old, or when the server says you solved a quest too recently. A command you type always shows its reply.", false, Cond::Always),
+        ],
+    },
+    Tab {
+        name: super::TIMERS_TAB,
+        group: None,
+        rows: &[
+            Row::section("Quest Timers"),
+            Row::boolean("timers/quest-timers/say-when-a-quest-timer-is-up", "Say When a Quest Timer Is Up", "Watch the quests you track (the * on Oracle's Quests tab) and print a line in chat when a timer ends.", false, Cond::Always),
+            Row::boolean("timers/quest-timers/all-the-quests-you-hold", "   All the Quests You Hold", "Say it for all the quests you hold, not only the ones you track.", false, Cond::Is("timers/quest-timers/say-when-a-quest-timer-is-up")),
+            Row::section("Void Timers"),
+            Row::boolean("timers/void-timers/show-the-void-window-at-login", "Show the Void Window at Login", "For characters with Void Magic, open the small window with your Corrosion, Corruption and Destructive Curse timers on the selected target.\n/ro void opens and closes it at any time.", false, Cond::Always),
+        ],
+    },
+    Tab {
+        name: super::GUIDE_TAB,
+        group: None,
+        rows: &[
+            Row::section("AC Community Wiki"),
+            Row::boolean("guide/ac-community-wiki/wiki-feed", "Wiki Feed", "Fill Oracle's Guide tab with quests from the AC Community Wiki. Turning it on reads the wiki now. Turning it off keeps the copy already saved.", false, Cond::Always),
+            Row::boolean("guide/ac-community-wiki/read-daily-at-login", "   Read Daily at Login", "Read the wiki again when you log in once the copy is a day old. While this is off, only Read Now reads it.", false, Cond::Is("guide/ac-community-wiki/wiki-feed")),
+            Row::button("guide/ac-community-wiki/edited-pages", "Edited Pages", "Read the pages edited since the last read.", "Read Now", Cond::Always),
+            Row::says("guide/ac-community-wiki/status"),
+            Row::section("Guide List"),
+            Row::boolean("guide/guide-list/hide-done-quests", "Hide Done Quests", "Leave out one-time quests you have done and quests whose timer is running. The box above the list on Oracle's Guide tab is the same setting.", false, Cond::Always),
+        ],
+    },
+    Tab {
+        name: super::ASK_TAB,
+        group: None,
+        rows: &[
+            Row::section("AI Answers"),
+            Row::boolean("ask/ai-answers/ask-an-ai", "Ask an AI", "Also send the questions you ask on Oracle's Ask tab to an AI provider, with your own API key.", false, Cond::Always),
+            Row::says("ask/ai-answers/what-is-sent"),
+            Row::text("ask/ai-answers/base-url", "Base URL", "An OpenAI-compatible address, up to where its chat/completions part starts. It must be https, or http to this computer.", pyreal_rynth_oracle::ai::DEFAULT_URL, "https://", Cond::Always),
+            Row::text("ask/ai-answers/model", "Model", "The provider's name for the model.", pyreal_rynth_oracle::ai::DEFAULT_MODEL, "The provider's name for the model", Cond::Always),
+            Row::secret("ask/ai-answers/api-key", "API Key", "Your own key for the provider. It is kept in this computer's secret store and never shown.", "Type a key and press Enter to save it", Cond::Always),
+            Row::button("ask/ai-answers/saved-key", "Saved Key", "Remove the saved API key.", "Clear", Cond::Always),
+            Row::says("ask/ai-answers/key-status"),
+        ],
+    },
+    Tab {
+        name: super::ABOUT_TAB,
+        group: None,
+        rows: &[
+            Row::section("RynthOracle"),
+            Row::says("about/rynthoracle/credits"),
+            Row::section("Commands"),
+            Row::says("about/commands/list"),
+        ],
+    },
+    // RynthVision's own window's settings, with Pyreal's traps and hazard floors among the overlays.
+    Tab {
+        name: super::TERRAIN_TAB,
+        group: Some("RynthVision · this PC"),
+        rows: &[
+            Row::section("Ground Overlays"),
+            Row::boolean("terrain/ground-overlays/unclimbable-slopes", "Unclimbable Slopes", "Color ground too steep to climb.", false, Cond::Always),
+            Row::boolean("terrain/ground-overlays/impassable-water", "Impassable Water", "Color water your character can't enter.", false, Cond::Always),
+            Row::boolean("terrain/ground-overlays/traps-and-hazard-floors", "Traps And Hazard Floors", "Color hidden traps and the lava and acid floors that navigation keeps away from.", false, Cond::Always),
+            Row::boolean("terrain/ground-overlays/radar-rings", "Radar Rings", "Draw the radar's rings on the land around you, at the distances chosen for Radar Rings in Settings > Interface. They show outdoors.", false, Cond::Always),
+            Row::combo("terrain/ground-overlays/overlay-look", "Overlay Look", "Subtle draws the overlays faintly with a dotted edge, so they can stay on while you play. Visible draws them at full strength.", 1, &["Subtle", "Visible"], Cond::Always),
+        ],
+    },
+    Tab {
+        name: super::LIGHT_TAB,
+        group: None,
+        rows: &[
+            Row::section("Dungeon Light"),
+            Row::boolean("light/dungeon-light/dungeon-light", "Dungeon Light", "Brighten dark places so you can see without a torch. Only your own screen changes. Also /rv light on or off.", false, Cond::Always),
+            Row::int("light/dungeon-light/light-strength", "Light Strength (%)", "0 is the game's own dungeon light. 100 lights the walls fully.", 40, (0, 100, 5), Cond::Always),
+            Row::combo("light/dungeon-light/light-color", "Light Color", "White is plain light, Torch is warm and Moon is cool.", 0, &["White", "Torch", "Moon"], Cond::Always),
+            Row::combo("light/dungeon-light/where-it-lights", "Where It Lights", "Dungeons: rooms with no view of the sky.\nIndoors: dungeons and buildings.\nEverywhere: outdoors at night too.", 0, &["Dungeons", "Indoors", "Everywhere"], Cond::Always),
+            Row::says("light/dungeon-light/status"),
+        ],
+    },
+    Tab {
+        name: super::MARKERS_TAB,
+        group: None,
+        rows: &[
+            Row::section("World Markers"),
+            Row::boolean("markers/world-markers/show-markers", "Show Markers", "Draw your markers in the world: a ring on the ground with the name and distance above it.", true, Cond::Always),
+            Row::int("markers/world-markers/marker-range-m", "Marker Range", "How far away markers are drawn, in meters.", 150, (20, 500, 10), Cond::Always),
+            Row::button("markers/world-markers/your-markers", "Your Markers", "Open the RynthVision window, where you add, rename and remove markers.", "Open", Cond::Always),
+        ],
+    },
+    Tab {
+        name: super::GAINS_TAB,
+        group: None,
+        rows: &[
+            Row::section("Gains Over Your Character"),
+            Row::boolean("combat-text/gains-over-your-character/experience", "Experience", "Show the experience you gain as a number that rises over your character, the way damage does.", true, Cond::Always),
+            Row::boolean("combat-text/gains-over-your-character/luminance", "Luminance", "Show the luminance you gain as a number that rises over your character.", true, Cond::Always),
+            Row::boolean("combat-text/gains-over-your-character/radiance", "Radiance", "Show the Radiance you gain, on servers that have it.", true, Cond::Always),
+            Row::note("Damage, healing, health bars and names over creatures are in Settings > Interface.", Cond::Always),
         ],
     },
     Tab {

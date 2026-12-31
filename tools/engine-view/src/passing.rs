@@ -1,6 +1,6 @@
 //! `--land-shade terrain|subtle|mesh`: the land's passability round the place, read off the
-//! original land as the server judges it and coloured on the drawn ground as RynthSuite's Show
-//! Terrain Passability (steep red, water blue; Visible or Subtle) or Navmesh View (with the
+//! original land as the server judges it and coloured on the drawn ground as RynthVision's
+//! ground overlays (steep red, water blue; Visible or Subtle) or Navmesh View (with the
 //! walkable ground green) colours it in the client, with the End of Retail's trap zones and lava
 //! and acid floors in the place's landblock in purple.
 
@@ -21,7 +21,7 @@ const WATER: u32 = 0x3000_60FF;
 const TRAP: u32 = 0x30B0_40FF;
 const FLOOR: u32 = 0x1D30_E060;
 const OUTLINE: f32 = 0.375;
-/// Show Terrain Passability's Subtle (`horizon::land_view::SUBTLE`, `SUBTLE_OUTLINE`,
+/// The overlays' Subtle (`horizon::land_view::SUBTLE`, `SUBTLE_OUTLINE`,
 /// `SUBTLE_DOTS`): its fill's share of Visible, its rim's opacity and the metres between its dots.
 const SUBTLE: f32 = 0.2;
 const SUBTLE_OUTLINE: f32 = OUTLINE * 0.7;

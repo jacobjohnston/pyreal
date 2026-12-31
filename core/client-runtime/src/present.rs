@@ -82,6 +82,8 @@ pub trait Scene: std::fmt::Debug {
 
     /// The map panel's displayed date and time pair.
     fn game_date_time(&self) -> Option<(String, String)>;
+    /// Day or night now and how long until it changes.
+    fn day_clock(&self) -> Option<pyreal_client_contract::view::DayClock>;
     /// The render preferences held by this scene.
     fn render_preferences(&self) -> crate::render_prefs::RenderPreferences;
     /// A server object's frame, for the sound placement and the selection geometry.
@@ -504,6 +506,11 @@ pub trait Presentation: std::fmt::Debug {
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         let _ = ring;
     }
+    /// Lay the range rings on the land round the player for the frames until the next call; `None`
+    /// takes them away. A presentation with no world draws nothing.
+    fn set_range_rings(&mut self, rings: Option<pyreal_client_contract::overlay::RangeRings>) {
+        let _ = rings;
+    }
     /// Stand the waypoint's beacon where the waypoint is for the frames until the next call; `None`
     /// takes it away. A presentation with no world draws nothing.
     fn set_waypoint_beacon(
@@ -537,16 +544,6 @@ pub trait Presentation: std::fmt::Debug {
     /// Where the teleport aims now, a frame or two behind the pointer; `None` over the sky or
     /// while nothing is aimed.
     fn tele_aimed(&self) -> Option<pyreal_client_contract::overlay::TeleAim> {
-        None
-    }
-    /// Draw the world from straight above as `ask` says, a frame or so later, and again whenever
-    /// the ask changes; `None` lets the drawing and its pictures go. A presentation with no world
-    /// draws nothing.
-    fn ask_above(&mut self, ask: Option<pyreal_client_contract::overlay::AboveAsk>) {
-        let _ = ask;
-    }
-    /// The newest picture drawn for [`Self::ask_above`], while one is asked for.
-    fn above(&self) -> Option<std::sync::Arc<pyreal_client_contract::overlay::AbovePicture>> {
         None
     }
 
@@ -600,6 +597,16 @@ pub trait Presentation: std::fmt::Debug {
         setup: DataId,
         objdesc: Option<&pyreal_animation::parts::ObjDesc>,
     ) -> Result<Option<usize>, PresentError>;
+    /// Dresses preview object `index` anew, its animation going on and its last look drawn until
+    /// the new one is ready; whether it was, a host that cannot leaving the object to be made again.
+    fn preview_redress(
+        &mut self,
+        _id: PreviewSpace,
+        _index: usize,
+        _objdesc: &pyreal_animation::parts::ObjDesc,
+    ) -> bool {
+        false
+    }
     fn preview_set_heading(&mut self, id: PreviewSpace, index: usize, degrees: f32);
     fn preview_set_scale(&mut self, id: PreviewSpace, index: usize, scale: f32);
     /// How far object `index` of space `id` reaches about its own upright axis as it stands now
@@ -686,6 +693,7 @@ pub struct NullPresentation {
     ground_marks: Vec<pyreal_client_contract::overlay::GroundMark>,
     world_bands: Vec<pyreal_client_contract::overlay::WorldBand>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
+    range_rings: Option<pyreal_client_contract::overlay::RangeRings>,
     waypoint_beacon: Option<pyreal_client_contract::overlay::WaypointBeacon>,
     nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
     land_shade: Option<pyreal_client_contract::overlay::LandShade>,
@@ -717,6 +725,7 @@ impl NullPresentation {
             ground_marks: Vec::new(),
             world_bands: Vec::new(),
             waypoint_ring: None,
+            range_rings: None,
             waypoint_beacon: None,
             nav_marks: Vec::new(),
             land_shade: None,
@@ -861,6 +870,9 @@ impl Presentation for NullPresentation {
     }
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         self.waypoint_ring = ring;
+    }
+    fn set_range_rings(&mut self, rings: Option<pyreal_client_contract::overlay::RangeRings>) {
+        self.range_rings = rings;
     }
     fn set_waypoint_beacon(
         &mut self,

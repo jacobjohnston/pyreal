@@ -11,6 +11,12 @@ use pyreal_plugin_api::BotFeature;
 use pyreal_rynthai_panel::Setting;
 
 use super::bind::{Bind, Client, Code, HuntField, LandField, LootField, MarkField, Press};
+use super::crafting::CraftField;
+use super::inventory::RecordField;
+use super::oracle::{OracleField, OraclePress};
+use super::sort::SortField;
+use super::translate::{TranslateField, TranslatePress};
+use super::vision::VisionField;
 use super::{setting_rows, Row};
 use crate::ui::panels::automation::combat::Tune;
 use crate::ui::panels::WindowId;
@@ -206,6 +212,8 @@ pub static PORTS: &[Port] = &[
     port("interface/look/reset-colours", Bind::Press(Press::ResetColours), "Sets the Custom colors to the ones Pyreal's color scheme gives.").caption("Use the scheme's"),
     port("interface/text-size-in-game-panels/interface-text-size", Bind::Client(Client::Scale), "Pyreal's Interface Scale: the size of every window and the HUD together, in the steps the game window's size allows."),
     port("interface/your-vitals/lock-your-vitals-plate", Bind::Client(Client::HudLock), "Off opens Pyreal's HUD Layout window, where every HUD element can be moved. On saves the layout and closes it."),
+    port("interface/day-night-timer/show-the-day-night-timer", Bind::Client(Client::DayNight), "Drag the timer to move it. Ctrl and the mouse wheel change its size, and a right-click hides it. Each character keeps its own place for it."),
+    port("interface/day-night-timer/dark-box", Bind::Client(Client::DayNightBox), ""),
     port("interface/window-layout/reset-this-character-s-layout", Bind::Open(WindowId::Layout), "Opens Pyreal's HUD Layout window: Default there puts the HUD back, then Save.").caption("HUD Layout..."),
     port("interface/window-layout/remember-open-windows-and-positions", Bind::Client(Client::RememberWindows), "Kept on this PC. Popped-out windows and the RynthAi dashboard keep their own places."),
     port("interface/window-layout/bring-windows-back", Bind::Press(Press::DockAll), "Docks every popped-out panel back into the game window."),
@@ -223,6 +231,7 @@ pub static PORTS: &[Port] = &[
     port("general/safety-stops/stop-macro-after-hours", Bind::Engine("safe.stop_after_hours", Code::Num), ""),
     port("general/safety-stops/leave-game-on-death", Bind::Engine("safe.leave_on_death", Code::Words(&["off", "logout", "exit"])), "Log out enables Stop Macro On Death and waits at least a minute after the macro stops before logging out. Exit the game also closes the client. Both apply to other automatic stops."),
     port("general/safety-stops/stop-macro-on-no-components", Bind::Engine("safe.components_stop", Code::Flag), "Stop automation after three missing component errors in one minute or when you run out of a component you started with. Off by default."),
+    port("general/safety-stops/show-no-components-warning", Bind::Engine("chat.components_warning", Code::Flag), "Pyreal counts your components before it casts, so the window also shows when a spell is skipped. It closes on OK or after 30 seconds."),
     port("general/safety-stops/recall-when-low-on-components", Bind::Engine("recall.low_components", Code::Flag), ""),
     port("general/safety-stops/low-tapers-at", Bind::Engine("recall.low_tapers", Code::Num), ""),
     port("general/safety-stops/low-scarabs-at", Bind::Engine("recall.low_scarabs", Code::Num), ""),
@@ -573,11 +582,6 @@ pub static PORTS: &[Port] = &[
         "Draw a ground trail to the next route point. When both endpoints are outdoors, the trail extends to the point at any distance and follows the path around obstacles. Disabled by default.",
     ),
     port(
-        "navigation/nav-marker-display/show-terrain-passability",
-        Bind::Client(Client::Land(LandField::Terrain)),
-        "Steep ground in red and water that stops a character in blue, judged on the original land as the server judges it. It starts off in Pyreal. RynthAi's own setting is on or off, and Pyreal adds Subtle.",
-    ),
-    port(
         "navigation/navmesh-view/show-navmesh",
         Bind::Client(Client::Land(LandField::Mesh)),
         "Pyreal colors the land itself. It judges each piece as the server does, and leaves buildings, trees and dungeons out.",
@@ -756,6 +760,82 @@ pub static PORTS: &[Port] = &[
     port("vendoring/autotrade/auto-accept-after-adding", Bind::Engine("trade.auto_accept", Code::Flag), ""),
     port("vendoring/autotrade/think-when-finished", Bind::Engine("trade.think", Code::Flag), ""),
     port("vendoring/autotrade/auto-accept-trades-from", Bind::Engine("trade.accept_from", Code::Text), ""),
+    // RynthAi's Crafting page.
+    port("crafting/auto-confirm-crafting/auto-confirm-crafting", Bind::Craft(CraftField::AutoConfirm), ""),
+    port("crafting/auto-confirm-crafting/lowest-chance", Bind::Craft(CraftField::LowestChance), ""),
+    port("crafting/make-kits-when-low/make-kits-when-low", Bind::Craft(CraftField::WhenLow), ""),
+    port("crafting/make-kits-when-low/when-fewer-than", Bind::Craft(CraftField::Below), ""),
+    port("crafting/make-kits-when-low/make-up-to", Bind::Craft(CraftField::UpTo), ""),
+    // RynthSort.
+    port("sorting/auto-sort/auto-sort", Bind::Sort(SortField::Auto), ""),
+    port("sorting/auto-sort/sort-during-fights", Bind::Sort(SortField::InCombat), ""),
+    port("sorting/timing/wait-before-new-loot-moves", Bind::Sort(SortField::SettleSecs), ""),
+    port("sorting/timing/leave-items-i-use-alone-for", Bind::Sort(SortField::HoldMins), ""),
+    port("sorting/timing/pause-between-moves", Bind::Sort(SortField::GapMs), ""),
+    port("sorting/tidy-pack/use-rynthsort-for-tidy-pack", Bind::Client(Client::SortTidy), ""),
+    port("item-order/inside-packs/put-items-in-order-inside-packs", Bind::Sort(SortField::OrderInPacks), ""),
+    port("item-order/inside-packs/group-by-kind-first", Bind::Sort(SortField::KindFirst), ""),
+    port("item-order/main-pack/keep-handy-items-at-the-front", Bind::Sort(SortField::HandyFront), ""),
+    port("item-order/main-pack/handy-list", Bind::Press(Press::HandyList), ""),
+    // Global Inventory.
+    port("records/inventory-records/mark-records-stale-after", Bind::Records(RecordField::StaleDays), ""),
+    port("records/storage/storage-container-words", Bind::Records(RecordField::StorageWords), ""),
+    // Chat Translate.
+    port("translation/chat-translate/translate-chat", Bind::Translate(TranslateField::On), ""),
+    port("translation/chat-translate/incoming", Bind::Translate(TranslateField::Incoming), ""),
+    port("translation/chat-translate/outgoing", Bind::Translate(TranslateField::Outgoing), ""),
+    port("translation/messages/skip-my-own-messages", Bind::Translate(TranslateField::SkipOwn), ""),
+    port("translation/messages/show-translations-in-chat", Bind::Translate(TranslateField::EchoIncoming), ""),
+    port("translation/messages/show-my-original-message-after-sending", Bind::Translate(TranslateField::EchoOutgoing), ""),
+    port("translation/messages/send-the-original-if-translation-fails", Bind::Translate(TranslateField::OriginalOnError), ""),
+    port("translation/messages/translation-bypass-prefix", Bind::Translate(TranslateField::Prefix), ""),
+    port("languages/incoming/receive-language", Bind::Translate(TranslateField::Receive), ""),
+    port("languages/incoming/incoming-source-language", Bind::Translate(TranslateField::Source), ""),
+    port("languages/outgoing/default-send-language", Bind::Translate(TranslateField::DefaultSend), ""),
+    port("channels/channels/listen-on", Bind::Translate(TranslateField::Listen), ""),
+    port("channels/channels/send-on", Bind::Translate(TranslateField::Send), ""),
+    port("channels/channels/default-channels", Bind::Press(Press::Translate(TranslatePress::DefaultChannels)), ""),
+    port("service/translation-service/service", Bind::Translate(TranslateField::Service), ""),
+    port("service/translation-service/api-key", Bind::Translate(TranslateField::Key), ""),
+    port("service/translation-service/saved-key", Bind::Press(Press::Translate(TranslatePress::ClearKey)), ""),
+    port("service/translation-service/address", Bind::Translate(TranslateField::Address), ""),
+    port("service/translation-service/minimum-request-interval", Bind::Translate(TranslateField::Interval), ""),
+    port("service/test/test-message", Bind::Translate(TranslateField::TestMessage), ""),
+    port("service/test/test", Bind::Press(Press::Translate(TranslatePress::Test)), ""),
+    // RynthOracle.
+    port("quests/quest-list/check-daily-for-a-newer-list", Bind::Oracle(OracleField::DailyList), ""),
+    port("quests/quest-list/newer-list", Bind::Press(Press::Oracle(OraclePress::CheckList)), ""),
+    port("quests/quest-list/bundled-list", Bind::Press(Press::Oracle(OraclePress::BundledList)), ""),
+    port("quests/this-server/quest-files", Bind::Press(Press::Oracle(OraclePress::ReadFiles)), ""),
+    port("quests/reading-your-quests/hide-replies-to-oracle-s-requests", Bind::Oracle(OracleField::HideReplies), ""),
+    port("timers/quest-timers/say-when-a-quest-timer-is-up", Bind::Oracle(OracleField::AlertTimers), ""),
+    port("timers/quest-timers/all-the-quests-you-hold", Bind::Oracle(OracleField::AlertAll), ""),
+    port("timers/void-timers/show-the-void-window-at-login", Bind::Oracle(OracleField::VoidWindow), ""),
+    port("guide/ac-community-wiki/wiki-feed", Bind::Oracle(OracleField::WikiOn), ""),
+    port("guide/ac-community-wiki/read-daily-at-login", Bind::Oracle(OracleField::WikiDaily), ""),
+    port("guide/ac-community-wiki/edited-pages", Bind::Press(Press::Oracle(OraclePress::ReadWiki)), ""),
+    port("guide/guide-list/hide-done-quests", Bind::Oracle(OracleField::HideDone), ""),
+    port("ask/ai-answers/ask-an-ai", Bind::Oracle(OracleField::AiOn), ""),
+    port("ask/ai-answers/base-url", Bind::Oracle(OracleField::AiUrl), ""),
+    port("ask/ai-answers/model", Bind::Oracle(OracleField::AiModel), ""),
+    port("ask/ai-answers/api-key", Bind::Oracle(OracleField::AiKey), ""),
+    port("ask/ai-answers/saved-key", Bind::Press(Press::Oracle(OraclePress::ClearKey)), ""),
+    // RynthVision.
+    port("terrain/ground-overlays/unclimbable-slopes", Bind::Vision(VisionField::Slopes), "Judged on the original land as the server judges it."),
+    port("terrain/ground-overlays/impassable-water", Bind::Vision(VisionField::Water), "Judged on the original land as the server judges it."),
+    port("terrain/ground-overlays/traps-and-hazard-floors", Bind::Vision(VisionField::Traps), "Pyreal only."),
+    port("terrain/ground-overlays/radar-rings", Bind::Vision(VisionField::Ring), "At the distances of Pyreal's Radar Rings, two of them. RynthVision has one ring at a range of its own, and starts with it on."),
+    port("terrain/ground-overlays/overlay-look", Bind::Vision(VisionField::Look), "Pyreal only."),
+    port("light/dungeon-light/dungeon-light", Bind::Vision(VisionField::Light), ""),
+    port("light/dungeon-light/light-strength", Bind::Vision(VisionField::LightStrength), ""),
+    port("light/dungeon-light/light-color", Bind::Vision(VisionField::LightColour), ""),
+    port("light/dungeon-light/where-it-lights", Bind::Vision(VisionField::LightScope), ""),
+    port("markers/world-markers/show-markers", Bind::Vision(VisionField::Markers), ""),
+    port("markers/world-markers/marker-range-m", Bind::Vision(VisionField::MarkerRange), ""),
+    port("markers/world-markers/your-markers", Bind::Press(Press::Markers), ""),
+    port("combat-text/gains-over-your-character/experience", Bind::Vision(VisionField::Xp), "Pyreal draws it as it draws damage."),
+    port("combat-text/gains-over-your-character/luminance", Bind::Vision(VisionField::Luminance), "Pyreal draws it as it draws damage."),
+    port("combat-text/gains-over-your-character/radiance", Bind::Vision(VisionField::Radiance), "Pyreal draws it as it draws damage."),
 ];
 
 /// What the rows under `prefix` (an id or the start of ids) lack in Pyreal.
