@@ -1,6 +1,7 @@
-//! `DreamWeave`'s ways to its hubs: the stamped gems and the commands, told by a gem's exact name
-//! and a command's line, and where each lands until the character has used it. The facts are the
-//! server's public wiki's ("Quest Stamps", "Custom commands") and its published source's.
+//! `DreamWeave`'s ways to its hubs and a character's own places: the stamped gems and the commands,
+//! told by a gem's exact name and a command's line, and where each lands until the character has
+//! used it. The facts are the server's public wiki's ("Quest Stamps", "Custom commands") and its
+//! published source's.
 
 use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
 
@@ -51,12 +52,14 @@ pub const fn is_hub(cell: CellId) -> bool {
 }
 
 /// The gems by name, and where each goes.
-const GEMS: [(&str, Recall); 5] = [
+const GEMS: [(&str, Recall); 7] = [
     ("Stamped Marketplace Gem", Recall::Marketplace),
     ("Stamped Town Network Gem", Recall::Hub(Hub::TownNetwork)),
     ("Stamped Drift Gem", Recall::Hub(Hub::DriftNetwork)),
     ("Stamped Mines Gem", Recall::Hub(Hub::AbandonedMines)),
     ("Stamped Plateau Gem", Recall::Hub(Hub::Plateau)),
+    ("Stamped Lifestone Gem", Recall::Lifestone),
+    ("Stamped Allegiance Mansion Gem", Recall::Mansion),
 ];
 
 /// The hub commands, by name.
@@ -103,7 +106,7 @@ pub const fn refused_in(recall: Recall) -> Option<u16> {
     match recall {
         Recall::Hub(_) => Some(HALLS),
         Recall::Marketplace => Some(MARKETPLACE),
-        Recall::Spell(_) | Recall::Lifestone => None,
+        Recall::Spell(_) | Recall::Lifestone | Recall::Mansion => None,
     }
 }
 
@@ -117,6 +120,10 @@ mod tests {
             gem("Stamped Town Network Gem"),
             Some(Recall::Hub(Hub::TownNetwork))
         );
+        assert_eq!(gem("Stamped Lifestone Gem"), Some(Recall::Lifestone));
+        let mansion = gem("Stamped Allegiance Mansion Gem");
+        assert_eq!(mansion, Some(Recall::Mansion));
+        assert_eq!(Recall::parse(&Recall::Mansion.word()), mansion);
         assert_eq!(gem("Town Network Gem"), None);
         assert_eq!(gem("Facility Hub Portal Gem"), None);
         for (h, w) in Hub::ALL {

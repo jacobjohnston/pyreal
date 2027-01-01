@@ -468,3 +468,40 @@ fn auto_target_s_pick_is_marked_as_its_own_and_the_player_s_is_not() {
         "re-picking what the player selected leaves it the player's"
     );
 }
+
+/// `DreamWeave` sends an allegiance's Avatar, which fights beside its members, as a monster like any
+/// other: Auto Target's closest pick passes over it there, and takes it on other servers.
+#[test]
+fn auto_target_passes_over_an_allegiance_s_avatar_on_dreamweave() {
+    use pyreal_client_model::selection::SelectionPhysics;
+    const MONSTER: ObjectId = ObjectId(0x8000_0003);
+    for dreamweave in [true, false] {
+        let mut w = world();
+        let mut it = pyreal_client_model::Weenie::new(MONSTER);
+        it.valid = true;
+        w.tables.weenies.insert(MONSTER, it);
+        for id in [ATTACKER, MONSTER] {
+            make_visible(&mut w, id);
+            let it = w.tables.weenies.get_mut(id).expect("placed");
+            it.has_phys_obj = true;
+            it.pwd.obj_type |= pyreal_rules::weenie::item_type::CREATURE;
+            it.pwd.bitfield |= pyreal_rules::weenie::bitfield::ATTACKABLE;
+            it.pwd.radar_enum = Some(4);
+        }
+        // The Avatar is the nearer of the two.
+        w.tables.weenies.get_mut(ATTACKER).expect("placed").pwd.wcid = 1_008_504;
+        w.server_feed.dreamweave = dreamweave;
+        let at = |id: ObjectId| {
+            let y = if id == ATTACKER { 2.0 } else { 6.0 };
+            (id != PLAYER).then_some(SelectionPhysics {
+                player_space: (0.0, y, 0.0),
+                cloaked: false,
+                reports_collisions_as_environment: false,
+            })
+        };
+        let mut out = RecordingSink::default();
+        w.auto_target(&at, RADAR_RADIUS_OUTDOORS, LocalTime(1.0), &mut out);
+        let picked = if dreamweave { MONSTER } else { ATTACKER };
+        assert_eq!(w.selected, Some(picked), "on DreamWeave: {dreamweave}");
+    }
+}

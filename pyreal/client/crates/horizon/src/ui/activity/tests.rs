@@ -222,6 +222,81 @@ fn a_world_event_is_followed_from_its_warning_to_the_claim() {
 }
 
 #[test]
+fn a_champion_rush_counts_its_champions_and_a_spent_day_asks_for_no_claim() {
+    let (mut a, mut s) = (Activity::default(), state());
+    let town = "Shoushi (33.4S, 72.6E)";
+    let none = "You have already taken 3 allegiance event rewards today, so this event will not give you one. You can take another in 3h 5m.";
+    hear(
+        &mut a,
+        &mut s,
+        0.0,
+        &[
+            &format!("[World Event] {none}"),
+            &format!("[World Event] A low rumble near {town}. Roughly a minute out."),
+        ],
+    );
+    let row = |a: &Activity, now: f64, name: &str| value(a, now, Kind::Event, name);
+    assert_eq!(row(&a, 1.0, "Next reward in").as_deref(), Some("3h 5m"));
+    hear(
+        &mut a,
+        &mut s,
+        200.0,
+        &["[World Event] Champion 5 of 6: The Violet Wake has come."],
+    );
+    assert_eq!(row(&a, 201.0, "Champion").as_deref(), Some("5 of 6"));
+    assert_eq!(
+        row(&a, 201.0, "The Violet Wake").as_deref(),
+        Some("Arrived")
+    );
+    hear(
+        &mut a,
+        &mut s,
+        300.0,
+        &["[World Event] The Violet Wake has fallen. The final champion comes now."],
+    );
+    assert_eq!(row(&a, 301.0, "The Violet Wake"), None);
+    hear(
+        &mut a,
+        &mut s,
+        302.0,
+        &[&format!(
+            "[World Event] The final champion, The Ashen Herald, has arrived at {town}!"
+        )],
+    );
+    assert_eq!(row(&a, 303.0, "Champion").as_deref(), Some("6 of 6"));
+    assert_eq!(
+        row(&a, 303.0, "The Ashen Herald").as_deref(),
+        Some("Arrived")
+    );
+    a.event.as_mut().expect("an event").took_part = true;
+    let told = hear(
+        &mut a,
+        &mut s,
+        400.0,
+        &[&format!("[World Event] The Ashen Herald has been slain at {town}! Ardent struck the final blow. Most kills: Ardent (56). 27 defenders took part.")],
+    );
+    assert!(told.notices.is_empty(), "{:?}", told.notices);
+    assert_eq!(row(&a, 401.0, "Claim within"), None);
+    assert_eq!(row(&a, 401.0, "Event").as_deref(), Some("Won"));
+}
+
+#[test]
+fn an_allegiance_event_s_claim_says_how_many_rewards_the_day_has_had() {
+    let (mut a, mut s) = (Activity::default(), state());
+    hear(
+        &mut a,
+        &mut s,
+        0.0,
+        &[
+            "[Allegiance Event] A low rumble near Shoushi (33.4S, 72.6E). Roughly a minute out.",
+            "Allegiance event rewards today: 1 of 3.",
+        ],
+    );
+    let rewards = value(&a, 1.0, Kind::Event, "Rewards today");
+    assert_eq!(rewards.as_deref(), Some("1 of 3"));
+}
+
+#[test]
 fn an_event_some_clicks_from_its_town_is_one_event_with_one_notice() {
     for (words, at) in [
         ("Qalaba'r (74.6S, 19.4E)", Some((-74.6, 19.4))),

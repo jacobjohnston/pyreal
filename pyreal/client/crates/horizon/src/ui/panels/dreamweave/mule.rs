@@ -474,6 +474,9 @@ pub struct Status {
     pub highest_level: Option<u32>,
     pub kills: Option<u32>,
     pub duel_wins: Option<u32>,
+    /// The role and element chosen for the form.
+    pub role: Option<String>,
+    pub element: Option<String>,
 }
 
 impl Status {
@@ -552,6 +555,9 @@ impl Mule {
     /// The command `text`, a `/mule` or `/mk`, went at `now`.
     pub fn commanded(&mut self, text: &str, now: f64) {
         self.last = Some(now);
+        if super::mule_style::chooses(text) {
+            self.style.again();
+        }
         if !summons(text) {
             return;
         }
@@ -732,6 +738,8 @@ pub struct Mule {
     summoned: Option<f64>,
     /// The mule gained a level since the window last looked.
     pub levelled: bool,
+    /// The roles and elements its look offers, and what is chosen.
+    pub style: super::mule_style::Style,
     /// The time now, in seconds since 1970, for the lines heard.
     pub wall: u64,
     /// The mule's duels; `None` until a line tells of them.
@@ -845,6 +853,19 @@ impl Mule {
         if let Some(c) = ENTRIES.captures(text) {
             self.used = number(&c[1]);
             self.cap = number(&c[2]);
+            return true;
+        }
+        let (text, chosen) = super::mule_style::chosen(text);
+        if let Some((role, element)) = chosen {
+            let s = self.status.get_or_insert_with(Status::default);
+            s.role = Some(role);
+            s.element = Some(element);
+            self.status_heard = true;
+            if text.is_empty() {
+                return true;
+            }
+        }
+        if self.style.hear(text) {
             return true;
         }
         if let Some(c) = STATUS_LEVEL.captures(text) {
@@ -1492,11 +1513,22 @@ pub fn log_reply(line: &str) -> Option<bool> {
 /// and duel wins come last.
 #[must_use]
 pub fn status_reply(line: &str) -> Option<bool> {
-    let t = line.trim();
+    let (t, chosen) = super::mule_style::chosen(line.trim());
+    if chosen.is_some() && t.is_empty() {
+        return Some(false);
+    }
     if STATUS_RECORD.is_match(t) || refusal(t) {
         return Some(true);
     }
     (STATUS_LEVEL.is_match(t) || STATUS_BONUS.is_match(t)).then_some(false)
+}
+
+/// Whether `line` answers `/mule role` or `/mule element`.
+#[must_use]
+pub fn style_reply(line: &str, kind: super::mule_style::Kind) -> Option<bool> {
+    let t = line.trim();
+    let listed = super::mule_style::list(t).is_some_and(|(k, _)| k == kind);
+    (listed || refusal(t)).then_some(true)
 }
 
 /// Whether `line` answers `/mule autosalvage`.

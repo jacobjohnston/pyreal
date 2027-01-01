@@ -15,7 +15,7 @@ use crate::ui::game::GameState;
 use crate::ui::panels::dreamweave::from_server;
 use crate::ui::panels::dreamweave::kill_tasks::{share, KillTasks};
 pub use lines::Place;
-use lines::{EventLine, Line, ThreadLine, WaveLine};
+use lines::{Champion, EventLine, Line, ThreadLine, WaveLine};
 
 /// What the HUD Layout window calls the card.
 pub const TITLE: &str = "Activity";
@@ -130,6 +130,8 @@ pub struct Event {
     pub ends_at: Option<f64>,
     /// The boss, once it has arrived, and its health in hundredths once said.
     pub boss: Option<(String, Option<u8>)>,
+    /// A Champion Rush's champion last come, of how many.
+    pub champion: Option<(u32, u32)>,
     /// The character stood at the event while it ran.
     pub took_part: bool,
     /// When the character died at it, while they can still get back and stay counted.
@@ -137,6 +139,10 @@ pub struct Event {
     /// The claim's pay: the share present for and the crate's reward.
     pub pay: Option<(u32, String)>,
     pub claimed_at: Option<f64>,
+    /// The allegiance event rewards taken today and the day's most, once the server counts them.
+    pub rewards: Option<(u32, u32)>,
+    /// The day's rewards are all taken: the time to the next, as the server wrote it.
+    pub no_reward: Option<String>,
     /// The player put its section away.
     pub hidden: bool,
     /// The character has been away from the event since dying at it.
@@ -156,10 +162,13 @@ impl Event {
             wave: None,
             ends_at: None,
             boss: None,
+            champion: None,
             took_part: false,
             died_at: None,
             pay: None,
             claimed_at: None,
+            rewards: None,
+            no_reward: None,
             hidden: false,
             away: false,
             near_at: None,
@@ -182,6 +191,7 @@ impl Event {
         matches!(self.stage, Stage::Ended { at, cache: true, .. } if now - at < CLAIM_WINDOW)
             && self.took_part
             && self.claimed_at.is_none()
+            && self.no_reward.is_none()
     }
 }
 
@@ -287,6 +297,9 @@ pub struct Activity {
     died_at: Option<f64>,
     /// The daily World Event whose notice was given, by its time.
     daily_told: Option<i64>,
+    /// The word that the day's rewards are all taken, and when: it may come before its event's own
+    /// first line.
+    no_reward: Option<(String, f64)>,
     /// A World Event has stopped the Thread's clock.
     hold: Option<Hold>,
     /// When the character last left a Thread.
@@ -321,8 +334,14 @@ const DAILY_TIP: &str =
 const WAVE_COUNT_TIP: &str = "The wave of monsters the event is on.";
 const TIME_TIP: &str = "The time left in the event, counted on from the server's last line.";
 const EVENT_BOSS_TIP: &str = "The event's boss and its health as the server last said it.";
+const CHAMPION_TIP: &str =
+    "The champion the Champion Rush is on. The next one comes as soon as it dies.";
+const REWARDS_TIP: &str =
+    "Your account and household can take rewards from this many allegiance events a day. The count starts over at midnight US Eastern.";
 const RETURN_TIP: &str =
     "You died at the event. Get back inside the ring of purple wisps in time and you stay counted for its reward.";
+const NO_REWARD_TIP: &str =
+    "Your account or household has taken all its allegiance event rewards for today, so this event gives you none.";
 const RESULT_TIP: &str = "How the event ended.";
 const CLAIM_TIP: &str =
     "Use the Weave Cache where the event stood to claim your reward before the time runs out.";
@@ -465,6 +484,20 @@ impl Activity {
                     }
                 }
             }
+            Line::Rewards { taken, most } => {
+                if let Some(e) = &mut self.event {
+                    e.rewards = Some((taken, most));
+                }
+            }
+            Line::NoReward { next, settled } => {
+                self.no_reward = (!settled).then(|| (next.clone(), now));
+                if let Some(e) = &mut self.event {
+                    e.no_reward = Some(next);
+                    if settled && matches!(e.stage, Stage::Ended { .. }) {
+                        e.claimed_at.get_or_insert(now);
+                    }
+                }
+            }
             Line::Thread(line) => self.hear_thread(line, now, wall),
             Line::Wave(WaveLine::Started { wave, of, seconds }) => {
                 // A Gambler's Cache stands only in a Thread.
@@ -499,7 +532,9 @@ impl Activity {
             _ => false,
         };
         let fresh = match (&self.event, &line) {
-            (None, EventLine::Ended { .. } | EventLine::SecondsLeft(_)) => return,
+            (None, EventLine::Ended { .. } | EventLine::SecondsLeft(_) | EventLine::BossFallen) => {
+                return
+            }
             (None, _) => true,
             (Some(e), EventLine::Warning { .. }) => {
                 !matches!(e.stage, Stage::Warned { .. }) || elsewhere(e)
@@ -509,10 +544,19 @@ impl Activity {
                 EventLine::Opening { .. } | EventLine::Started { .. } | EventLine::Progress { .. },
             ) => over(e) || elsewhere(e),
             (Some(e), EventLine::BossArrived { .. } | EventLine::BossHealth { .. }) => over(e),
-            (Some(_), EventLine::Ended { .. } | EventLine::SecondsLeft(_)) => false,
+            (
+                Some(_),
+                EventLine::Ended { .. } | EventLine::SecondsLeft(_) | EventLine::BossFallen,
+            ) => false,
         };
         if fresh {
-            self.event = Some(Event::new(private, Stage::Running, now));
+            let mut event = Event::new(private, Stage::Running, now);
+            event.no_reward = self
+                .no_reward
+                .take()
+                .filter(|(_, at)| now - at < 5.0)
+                .map(|(next, _)| next);
+            self.event = Some(event);
         }
         let Some(e) = &mut self.event else { return };
         e.heard_at = now;
@@ -583,7 +627,16 @@ impl Activity {
                 e.stage = Stage::Running;
             }
             EventLine::SecondsLeft(seconds) => e.ends_at = Some(now + seconds),
-            EventLine::BossArrived { name } => e.boss = Some((name, None)),
+            EventLine::BossArrived { name, champion } => {
+                e.stage = Stage::Running;
+                e.boss = Some((name, None));
+                e.champion = match champion {
+                    Some(Champion::Of(n, of)) => Some((n, of)),
+                    Some(Champion::Last) => e.champion.map(|(_, of)| (of, of)),
+                    None => None,
+                };
+            }
+            EventLine::BossFallen => e.boss = None,
             EventLine::BossHealth { name, percent } => e.boss = Some((name, Some(percent))),
             EventLine::Ended { won, cache } => {
                 e.stage = Stage::Ended {
@@ -1091,6 +1144,10 @@ fn event_section(e: &Event, now: f64) -> Section {
                 };
                 rows.push(Row::new("Time left", span(left), tone, TIME_TIP));
             }
+            if let Some((n, of)) = e.champion {
+                let value = format!("{n} of {of}");
+                rows.push(Row::new("Champion", value, Tone::Plain, CHAMPION_TIP));
+            }
             match &e.boss {
                 Some((name, Some(percent))) => rows.push(
                     Row::new(name, format!("{percent}%"), Tone::Plain, EVENT_BOSS_TIP)
@@ -1142,6 +1199,21 @@ fn event_section(e: &Event, now: f64) -> Section {
                 }
             }
         }
+    }
+    if let Some(next) = &e.no_reward {
+        rows.push(Row::new(
+            "Next reward in",
+            next.clone(),
+            Tone::Warn,
+            NO_REWARD_TIP,
+        ));
+    } else if let Some((taken, most)) = e.rewards {
+        rows.push(Row::new(
+            "Rewards today",
+            format!("{taken} of {most}"),
+            Tone::Plain,
+            REWARDS_TIP,
+        ));
     }
     let running = matches!(e.stage, Stage::Running);
     Section {

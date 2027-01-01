@@ -304,7 +304,13 @@ impl DreamWeave {
         }
         // The list, and the chosen listing's bar under it.
         let bar_h = 34.0 * k;
-        let note_h = 18.0 * k;
+        // Room for Show More under the list, while the website has more.
+        let more = self
+            .market
+            .browse
+            .as_ref()
+            .is_some_and(|b| b.next.is_some());
+        let note_h = if more { 28.0 } else { 18.0 } * k;
         let list = Rect::new(
             r.x,
             r.y + h + gap,
@@ -345,13 +351,28 @@ impl DreamWeave {
             self.sale_rows(p, ctx, list, &rows, now, st);
         }
         // What the list shows, under it.
-        let note_at = Rect::new(r.x, list.bottom() + 3.0 * k, r.w, 14.0 * k);
+        let note_at = Rect::new(r.x, list.bottom() + 3.0 * k, r.w, note_h - 4.0 * k);
+        if more {
+            let w = 104.0 * k;
+            let b = Rect::new(r.right() - w, note_at.y, w, note_at.h);
+            let ready = self.market.more_ready(now);
+            if self.market_button(p, ctx, b, "Show More", "Show More", ready) {
+                self.market.read_more(now);
+            }
+        }
         let note = match (&self.market.browse, game) {
             (_, true) => Some(
                 "The market website is unavailable. The in-game search displays the 20 lowest-priced matches."
                     .to_owned(),
             ),
             (Some(b), _) => b.total.filter(|t| *t as usize > b.rows.len()).map(|t| {
+                if more {
+                    return format!(
+                        "Matches: {}. Showing the first {}.",
+                        thousands(u64::from(t)),
+                        b.rows.len()
+                    );
+                }
                 format!(
                     "Matches: {}. Showing the first {}. Narrow the results by name or category.",
                     thousands(u64::from(t)),

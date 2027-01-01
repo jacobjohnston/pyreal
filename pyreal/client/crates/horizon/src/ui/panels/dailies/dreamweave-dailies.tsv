@@ -89,5 +89,5 @@ PvP Dailies	Crystal Breaker		72000	pvpdailycrystalbreakerdone	pvpdailycrystalbre
 PvP Dailies	Bulwark		72000	pvpdailybulwarkdone	pvpdailybulwarkcount	PvpDailyBulwark	source	Dark Master Vidorian	Marketplace, lower level	@mp	Clear one Thread before you take PvP dailies.
 PvP Dailies	Shatterpoint		72000	pvpdailyshatterpointdone	pvpdailyshatterpointcount	PvpDailyShatterpoint	source	Dark Master Vidorian	Marketplace, lower level	@mp	Clear one Thread before you take PvP dailies.
 PvP Dailies	Holdfast		72000	pvpdailyholdfastdone	pvpdailyholdfastcount	PvpDailyHoldfast	source	Dark Master Vidorian	Marketplace, lower level	@mp	Clear one Thread before you take PvP dailies.
-Allegiance	Allegiance Blessing		eastern				none	Allegiance Avatar			Gives members who are online an hour of offline bonus time. A character can receive it once a day.
+Allegiance	Allegiance Blessing		72000				none	Allegiance Avatar			Gives members who are online an hour of offline bonus time. The Avatar can call it again after 20 hours, and each character can receive it again after 20 hours.
 Allegiance	Allegiance Gauntlet		72000				none	Allegiance Avatar			Bought at the summoned Avatar from Avatar level 75. Type /avatar for your allegiance's Avatar.

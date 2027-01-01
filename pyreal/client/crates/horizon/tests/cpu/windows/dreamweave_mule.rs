@@ -7,6 +7,7 @@ use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::{Blip, BlipKind, ChatLine, GameState, Item, Relation, Target};
 use pyreal_horizon::ui::panels::dreamweave::mule::{Level, Scope};
+use pyreal_horizon::ui::panels::dreamweave::mule_style::{Choice, Kind};
 use pyreal_horizon::ui::panels::dreamweave::native::mule_fighting::not_beside;
 use pyreal_horizon::ui::panels::dreamweave::native::MULE_PAGE;
 use pyreal_horizon::ui::panels::WindowId;
@@ -755,7 +756,7 @@ fn the_fighting_view_selects_and_assesses_the_character_s_own_mule_near_it() {
 }
 
 #[test]
-fn the_fighting_view_reads_the_status_once_and_again_when_asked() {
+fn the_fighting_view_reads_the_status_and_the_look_once_and_again_when_asked() {
     let (mut h, state) = mule_page(0);
     h.ui.windows.dreamweave.mule.view = FIGHTING;
     h.ui.windows.dreamweave.mule_shown();
@@ -778,12 +779,14 @@ fn the_fighting_view_reads_the_status_once_and_again_when_asked() {
     }
     let s = h.ui.windows.dreamweave.mule.status.clone().expect("read");
     assert_eq!((s.level, s.kills, s.duel_wins), (122, Some(3), Some(6)));
+    // The look named, what it can be is read, once.
     h.ui.windows.dreamweave.mule_shown();
-    for _ in 0..400 {
-        assert!(!sent(&h.frame(&state))
-            .iter()
-            .any(|c| c.starts_with("/mule")));
+    let mut got = Vec::new();
+    for _ in 0..1400 {
+        got.extend(sent(&h.frame(&state)));
     }
+    got.retain(|c| c.starts_with("/mule"));
+    assert_eq!(got, ["/mule role", "/mule element"]);
     // The view has no button of its own for it: the window's Refresh reads the status again.
     let controls = &h.ui.windows.dreamweave.mule.controls;
     assert!(!controls.iter().any(|(k, _)| k == "Read Again"));
@@ -792,6 +795,40 @@ fn the_fighting_view_reads_the_status_once_and_again_when_asked() {
     h.ui.windows.dreamweave.mule.view = 4;
     h.frame(&state);
     assert_eq!(refreshed(&mut h, &state), ["/mule status"]);
+}
+
+/// The look's roles and elements, as DreamWeave lists them.
+const ROLES: &str =
+    "Your Lugian mule can be: mage, melee hybrid, melee fighter. Now: automatic (melee hybrid).";
+const ELEMENTS: &str =
+    "Your Lugian mule can use, weapon: bludgeoning. Spells: bludgeoning, acid. Now: automatic.";
+
+#[test]
+fn the_fighting_view_chooses_the_mule_s_role_and_element_from_its_look_s_lists() {
+    for scale in [1.0, 1.5] {
+        let (mut h, state) = mule_page(FIGHTING);
+        at_scale(&mut h, scale);
+        h.frame(&says(&state, &[ROLES, ELEMENTS]));
+        h.frame(&state);
+        // A press on the list takes the row, not the Element box under it.
+        press(&mut h, &state, "Role");
+        let role = control(&h, "Role");
+        h.move_to(role.x + 20.0, role.bottom() + role.h * 1.5);
+        h.frame(&state);
+        h.press();
+        let mut got = sent(&h.frame(&state));
+        h.release();
+        h.move_to(0.0, 0.0);
+        for _ in 0..480 {
+            got.extend(sent(&h.frame(&state)));
+        }
+        got.retain(|c| c.starts_with("/mule role "));
+        assert_eq!(got, ["/mule role mage"]);
+        let style = &h.ui.windows.dreamweave.mule.style;
+        assert_eq!(style.open, None);
+        let shown = style.get(Kind::Role).map(Choice::shown);
+        assert_eq!(shown.as_deref(), Some("Mage"));
+    }
 }
 
 #[test]
@@ -864,6 +901,8 @@ fn draw_the_fighting_view_for_a_person_to_look_at() {
                 "Your Bokrok Lugian mule is level 122 (1213746 XP to level 123).",
                 "Mule bonus for your account: +605 vault entries, +121 market listings (highest mule level 122).",
                 "Monster kills: 1873. Mule duel wins: 6.",
+                ROLES,
+                ELEMENTS,
             ],
         ));
         for name in ["form", "form-body", "near", "storage", "lost"] {

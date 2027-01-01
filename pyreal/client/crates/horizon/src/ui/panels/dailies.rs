@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 use pyreal_client_contract::journal::{short_time, QuestTimerView};
 
 use super::dreamweave::abilities::num;
-use super::dreamweave::native::{DAILIES_VIEW, QUESTS_PAGE};
+use super::dreamweave::native::{mule_page::RED, DAILIES_VIEW, QUESTS_PAGE};
 use super::dreamweave::quests::Quests;
 use super::equipment_sets::icon_button;
 use super::journal::{QUEST_TIMERS, REFRESH_SECONDS};
@@ -416,11 +416,16 @@ pub fn standing_words(row: &Row) -> (String, Option<u32>) {
     match row.standing {
         Standing::Wait(s) => (short_time(s), Some(super::notebook::RUNNING_COLOUR)),
         Standing::Day(s) => (format!("Resets in {}", short_time(s)), None),
-        _ if row.low => (format!("Level {}", row.activity.min_level), None),
+        _ if row.low => (format!("Level {}", row.activity.min_level), Some(RED)),
         Standing::Ready => ("Ready".to_owned(), Some(super::notebook::READY_COLOUR)),
         Standing::Unknown if row.activity.quests.is_empty() => ("No timer".to_owned(), None),
         Standing::Unknown => ("Not known".to_owned(), None),
     }
+}
+
+/// The tooltip's line for an activity the character's level is too low for.
+fn below_level(a: &Activity) -> String {
+    format!("Your character is below level {}.", a.min_level)
 }
 
 /// What a row's tooltip says.
@@ -436,7 +441,7 @@ pub fn row_tip(row: &Row) -> Vec<String> {
         lines.push(a.note.to_owned());
     }
     if row.low {
-        lines.push(format!("Your character is below level {}.", a.min_level));
+        lines.push(below_level(a));
     }
     if row.standing == Standing::Unknown {
         lines.push(
@@ -515,7 +520,7 @@ fn clock_cells(wall: u64, utc_offset: i32) -> [Cell; 3] {
             "Daily Reset",
             format!("in {}", left(c.day_ends)),
             vec![
-                "Thread surveys, the Avatar's day and the Allegiance Blessing start over at midnight US Eastern.".to_owned(),
+                "Thread surveys and the count of allegiance event rewards start over at midnight US Eastern.".to_owned(),
                 format!("That is {} on your clock.", local(c.day_ends)),
             ],
         ),
@@ -788,7 +793,11 @@ impl Windows {
                 .input
                 .hover(&Rect::new(r.x, r.y, left.right() - r.x, r.h))
             {
-                self.tip = Some((a.name.to_owned(), row_tip(row)));
+                let lines = row_tip(row);
+                let low = row.low.then(|| below_level(a));
+                let red = |l: &String| if low.as_ref() == Some(l) { RED } else { 0 };
+                self.tip_colours = lines.iter().map(red).collect();
+                self.tip = Some((a.name.to_owned(), lines));
             }
             p.text_in(&dim, level, Align::Left, a.level);
             if let Some((n, of)) = row.progress {

@@ -19,6 +19,14 @@ pub struct Place {
     pub at: Option<(f64, f64)>,
 }
 
+/// Where a champion comes in a Champion Rush.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Champion {
+    Of(u32, u32),
+    /// The last one, whose line gives no number.
+    Last,
+}
+
 /// One of a World Event's lines.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventLine {
@@ -46,9 +54,13 @@ pub enum EventLine {
     },
     /// The seconds left, said alone near the end.
     SecondsLeft(f64),
+    /// A boss stands; in a Champion Rush, which of how many.
     BossArrived {
         name: String,
+        champion: Option<Champion>,
     },
+    /// A Champion Rush's champion died with another to come.
+    BossFallen,
     BossHealth {
         name: String,
         percent: u8,
@@ -151,6 +163,17 @@ pub enum Line {
     },
     /// The claim is settled with nothing more to show: claimed already, or no share earned.
     Claimed,
+    /// How many allegiance event rewards were taken today, and the day's most.
+    Rewards {
+        taken: u32,
+        most: u32,
+    },
+    /// The day's allegiance event rewards are all taken: the time to the next, as the server
+    /// writes it. `settled` once the claim was refused for it.
+    NoReward {
+        next: String,
+        settled: bool,
+    },
     Thread(ThreadLine),
     Wave(WaveLine),
 }
@@ -164,10 +187,14 @@ pub fn read(text: &str) -> Option<Line> {
             if let Some(line) = sheltered(rest) {
                 return Some(Line::Thread(line));
             }
+            if let Some(line) = no_reward(rest) {
+                return Some(line);
+            }
             return event(rest.trim()).map(|line| Line::Event { private, line });
         }
     }
     pay(text)
+        .or_else(|| no_reward(text))
         .or_else(|| thread(text).map(Line::Thread))
         .or_else(|| wave(text).map(Line::Wave))
 }
@@ -353,10 +380,24 @@ fn event(text: &str) -> Option<EventLine> {
     }
     if text.ends_with('!') {
         if let Some((name, _)) = text.split_once(" has arrived at ") {
+            let last = name
+                .strip_prefix("The final champion, ")
+                .and_then(|n| n.strip_suffix(','));
             return Some(EventLine::BossArrived {
-                name: name.to_owned(),
+                name: last.unwrap_or(name).to_owned(),
+                champion: last.map(|_| Champion::Last),
             });
         }
+    }
+    if let Some(rest) = text.strip_prefix("Champion ") {
+        if let Some(line) = champion(rest) {
+            return Some(line);
+        }
+    }
+    if text.contains(" has fallen. The next champion comes ")
+        || text.contains(" has fallen. The final champion comes ")
+    {
+        return Some(EventLine::BossFallen);
     }
     if text.ends_with(" pour in!") {
         let (goal, place, _) = goal_and_place(text, " - ")?;
@@ -397,6 +438,36 @@ fn progress(goal: String, place: Option<Place>, rest: &str) -> EventLine {
         wave,
         left,
     }
+}
+
+/// "2 of 6: The Red Reaping has come.": a Champion Rush's next champion.
+fn champion(text: &str) -> Option<EventLine> {
+    let (number_, rest) = number(text)?;
+    let (of, rest) = number(rest.strip_prefix(" of ")?)?;
+    let name = rest.strip_prefix(": ")?.strip_suffix(" has come.")?;
+    Some(EventLine::BossArrived {
+        name: name.to_owned(),
+        champion: Some(Champion::Of(number_, of)),
+    })
+}
+
+/// The day's allegiance event rewards: how many are taken, or that none is left.
+fn no_reward(text: &str) -> Option<Line> {
+    if let Some(rest) = text.strip_prefix("Allegiance event rewards today: ") {
+        let (taken, rest) = number(rest)?;
+        let (most, _) = number(rest.strip_prefix(" of ")?)?;
+        return Some(Line::Rewards { taken, most });
+    }
+    let rest = text
+        .strip_prefix("You have already taken ")
+        .or_else(|| text.strip_prefix("Your household has already taken "))?;
+    let (_, rest) = number(rest)?;
+    let rest = rest.strip_prefix(" allegiance event reward")?;
+    let (said, next) = rest.split_once(" You can take another in ")?;
+    Some(Line::NoReward {
+        next: next.trim_end_matches('.').to_owned(),
+        settled: !said.contains("so this event will not give you one"),
+    })
 }
 
 /// The claim's lines, which come to the character alone.
@@ -781,7 +852,8 @@ mod tests {
         assert_eq!(
             event("[World Event] Marrow the Tall has arrived at Shoushi (33.4S, 72.6E)!"),
             Some(EventLine::BossArrived {
-                name: "Marrow the Tall".into()
+                name: "Marrow the Tall".into(),
+                champion: None
             })
         );
         assert_eq!(
@@ -825,6 +897,55 @@ mod tests {
         ] {
             assert_eq!(read(told), None, "{told}");
         }
+    }
+
+    #[test]
+    fn a_champion_rush_names_each_champion_and_which_it_is() {
+        assert_eq!(
+            event("[World Event] Champion 2 of 6: The Red Reaping has come."),
+            Some(EventLine::BossArrived {
+                name: "The Red Reaping".into(),
+                champion: Some(Champion::Of(2, 6))
+            })
+        );
+        for fallen in [
+            "[World Event] The Red Reaping has fallen. The next champion comes now.",
+            "[World Event] The Violet Wake has fallen. The final champion comes now.",
+        ] {
+            assert_eq!(event(fallen), Some(EventLine::BossFallen), "{fallen}");
+        }
+        assert_eq!(
+            event("[World Event] The final champion, Vhaleth, Matron of the Black Clutch, has arrived at Shoushi (33.4S, 72.6E)!"),
+            Some(EventLine::BossArrived {
+                name: "Vhaleth, Matron of the Black Clutch".into(),
+                champion: Some(Champion::Last)
+            })
+        );
+    }
+
+    #[test]
+    fn the_day_s_allegiance_event_rewards_are_counted_and_run_out() {
+        assert_eq!(
+            read("Allegiance event rewards today: 1 of 3."),
+            Some(Line::Rewards { taken: 1, most: 3 })
+        );
+        let none = |settled| {
+            Some(Line::NoReward {
+                next: "3h 5m".into(),
+                settled,
+            })
+        };
+        for prefix in ["[World Event] ", "[Allegiance Event] ", ""] {
+            assert_eq!(
+                read(&format!("{prefix}You have already taken 3 allegiance event rewards today, so this event will not give you one. You can take another in 3h 5m.")),
+                none(false)
+            );
+        }
+        assert_eq!(
+            read("Your household has already taken 1 allegiance event reward today. You can take another in 3h 5m."),
+            none(true)
+        );
+        assert_eq!(read("You have already taken 3 steps."), None);
     }
 
     #[test]

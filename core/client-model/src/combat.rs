@@ -407,6 +407,9 @@ impl CombatState {
     }
 }
 
+/// The weenie class of `DreamWeave`'s Allegiance Avatar.
+const ALLEGIANCE_AVATAR: u32 = 1_008_504;
+
 /// Power-step arithmetic: truncate `(power + 0.083333336) * 6`, add or subtract one notch,
 /// multiply by `0.16666667`, then clamp to `[0, 1]` and announce the changed desired power.
 ///
@@ -1176,12 +1179,19 @@ impl World {
         if attacker.0 != 0 && fresh && alive {
             self.set_selected_object(Some(attacker), false, out);
         } else {
+            let friends: Vec<ObjectId> = self
+                .tables
+                .visible
+                .iter()
+                .copied()
+                .filter(|id| self.is_allegiance_avatar(*id))
+                .collect();
             self.select_next(
                 true,
                 true,
                 crate::selection::SelectionType::CompassItem,
                 false,
-                phys,
+                &|id| phys(id).filter(|_| !friends.contains(&id)),
                 radar_radius,
                 out,
             );
@@ -1192,6 +1202,15 @@ impl World {
         } else {
             self.selected.is_some()
         };
+    }
+
+    /// Whether `id` is an allegiance's Avatar fighting beside its members, which DreamWeave sends as
+    /// a monster like any other.
+    fn is_allegiance_avatar(&self, id: ObjectId) -> bool {
+        self.server_feed.dreamweave
+            && self
+                .weenie(id)
+                .is_some_and(|w| w.pwd.wcid == ALLEGIANCE_AVATAR)
     }
 
     /// **The tail both defender-notification handlers share, and the only writer of

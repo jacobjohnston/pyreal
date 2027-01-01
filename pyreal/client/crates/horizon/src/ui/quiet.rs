@@ -70,6 +70,10 @@ pub enum Ask {
     MuleSalvage,
     /// The mule's form, level and record, and the account's bonus, with `/mule status`.
     MuleStatus,
+    /// The roles the mule's look can take, with `/mule role`.
+    MuleRole,
+    /// The elements the mule's look can use, with `/mule element`.
+    MuleElement,
     /// A search of the vaults, with `/mule search all|mine|<owner> <words>`: the words are in the
     /// command sent ([`QuietAsks::ask_as`]).
     MuleSearch,
@@ -137,7 +141,7 @@ impl ServerAsk {
 }
 
 use crate::ui::panels::dreamweave::{
-    abilities, bank, boards, catalog, market, mule, web, xp_bonus,
+    abilities, bank, boards, catalog, market, mule, mule_style, web, xp_bonus,
 };
 
 impl Ask {
@@ -163,6 +167,8 @@ impl Ask {
             Self::MuleSalvage => "/mule autosalvage",
             Self::MuleSearch => "/mule search",
             Self::MuleStatus => "/mule status",
+            Self::MuleRole => "/mule role",
+            Self::MuleElement => "/mule element",
             Self::MarketSearch => "/market search",
             Self::MarketVault => "/market vault",
             Self::MarketMine => "/market mine",
@@ -181,6 +187,8 @@ impl Ask {
                 | Self::MuleSalvage
                 | Self::MuleSearch
                 | Self::MuleStatus
+                | Self::MuleRole
+                | Self::MuleElement
         )
     }
 
@@ -308,6 +316,8 @@ impl Ask {
             Self::MuleSalvage => mule::salvage_reply(text),
             Self::MuleSearch => mule::search_reply(text),
             Self::MuleStatus => mule::status_reply(text),
+            Self::MuleRole => mule::style_reply(text, mule_style::Kind::Role),
+            Self::MuleElement => mule::style_reply(text, mule_style::Kind::Element),
             Self::MarketSearch => market::answers("search", text),
             Self::MarketVault => market::answers("vault", text),
             Self::MarketMine => market::answers("mine", text),

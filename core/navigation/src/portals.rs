@@ -216,18 +216,21 @@ pub enum Recall {
     Lifestone,
     /// The command that sends a character to the marketplace.
     Marketplace,
+    /// `DreamWeave`'s gem to the allegiance's mansion or villa.
+    Mansion,
     /// `DreamWeave`'s way to one of its hubs, by gem or command.
     Hub(Hub),
 }
 
 impl Recall {
-    /// The recall as one store field: `spell <id>`, `lifestone`, `marketplace` or `hub <name>`.
+    /// The recall as one store field: `spell <id>`, `lifestone`, `marketplace`, `mansion` or `hub <name>`.
     #[must_use]
     pub fn word(self) -> String {
         match self {
             Self::Spell(s) => format!("spell {s}"),
             Self::Lifestone => String::from("lifestone"),
             Self::Marketplace => String::from("marketplace"),
+            Self::Mansion => String::from("mansion"),
             Self::Hub(h) => format!("hub {}", h.word()),
         }
     }
@@ -240,7 +243,7 @@ impl Recall {
             Self::Marketplace => Some("/marketplace"),
             Self::Hub(Hub::TownNetwork) => Some("/tn"),
             Self::Hub(Hub::DriftNetwork) => Some("/dn"),
-            Self::Spell(_) | Self::Hub(Hub::AbandonedMines | Hub::Plateau) => None,
+            Self::Spell(_) | Self::Mansion | Self::Hub(Hub::AbandonedMines | Hub::Plateau) => None,
         }
     }
 
@@ -268,6 +271,7 @@ impl Recall {
         match s {
             "lifestone" => Some(Self::Lifestone),
             "marketplace" => Some(Self::Marketplace),
+            "mansion" => Some(Self::Mansion),
             _ => match s.strip_prefix("hub ") {
                 Some(h) => Hub::parse(h).map(Self::Hub),
                 None => s.strip_prefix("spell ")?.parse().ok().map(Self::Spell),

@@ -345,8 +345,11 @@ fn surveys_count_within_the_server_s_day_and_start_over_at_midnight_us_eastern()
     assert_eq!(of(&before), (Some((0, 10)), day));
     let never = BTreeMap::from([("busydoorcomplete".to_owned(), wall)]);
     assert_eq!(of(&never), (Some((0, 10)), day));
-    let blessing = rows_of(&state);
-    assert_eq!(row(&blessing, "Allegiance Blessing").standing, day);
+    // The Blessing waits 20 hours from its last call, which no timer tells.
+    let rows = rows_of(&state);
+    let blessing = row(&rows, "Allegiance Blessing");
+    assert_eq!(blessing.standing, Standing::Unknown);
+    assert_eq!(blessing.activity.repeat, Repeat::After(72_000));
 }
 
 #[test]

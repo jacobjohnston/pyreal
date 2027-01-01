@@ -12,6 +12,7 @@ use crate::ui::game::{Blip, BlipKind, GameState};
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter};
 use crate::ui::panels::dreamweave::mule;
+use crate::ui::panels::dreamweave::mule_style::{Choice, Kind};
 use crate::ui::panels::dreamweave::DreamWeave;
 use crate::ui::panels::info::time_left_exact;
 use crate::ui::panels::item_counts::thousands as grouped;
@@ -20,6 +21,13 @@ use crate::ui::Outcome;
 
 /// The view's words on its duels.
 pub const DUELS_HOW: &str = "Nearby mules from different accounts duel automatically. Each win awards 2 Marks of the Hopeslayer, up to 50 per day. After a loss, your mule stops dueling for one hour unless you resume duels early.";
+
+/// The view's words on the role and element.
+pub const STYLE_HOW: &str =
+    "Your mule takes a new role or element the next time you summon it. Each look keeps its own.";
+
+/// The view's place among the Mule page's.
+const FIGHTING_VIEW: usize = 5;
 
 /// The character's fighting mule, when it is near.
 #[must_use]
@@ -70,14 +78,126 @@ impl DreamWeave {
         let lw = r.w * 0.48;
         let left_col = Rect::new(r.x, r.y, lw, r.h);
         let right_col = Rect::new(r.x + lw + 16.0 * k, r.y, r.w - lw - 16.0 * k, r.h);
-        self.fighter_record(p, ctx, left_col, st);
+        let y = self.fighter_record(p, ctx, left_col, st);
+        let style = Rect::new(left_col.x, y, left_col.w, r.bottom() - y);
         let y = self.fighter_near(p, ctx, right_col, pg.state, st, out);
         let duels = Rect::new(right_col.x, y, right_col.w, r.bottom() - y);
         self.fighter_duels(p, ctx, duels, pg.state.wall, st);
+        // Last: an open list stands over the rest.
+        self.fighter_style(p, ctx, style, st);
     }
 
-    /// The level and the record.
-    fn fighter_record(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, r: Rect, st: &Styles) {
+    /// The Mule page is on its Fighting view.
+    #[must_use]
+    pub fn on_fighting_view(&self) -> bool {
+        self.page == super::MULE_PAGE && self.mule.view == FIGHTING_VIEW
+    }
+
+    /// The role and element the mule's look fights with, each chosen from a list.
+    fn fighter_style(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, r: Rect, st: &Styles) {
+        let k = p.scale;
+        let mark = Mark::Piece("icon.swords");
+        titled(p, &st.card, r.x, r.y, mark, "Fighting Style");
+        let well = Rect::new(r.x, r.y + 24.0 * k, r.w, 72.0 * k);
+        kit::well(p, well);
+        let x = well.x + 10.0 * k;
+        let w = well.w - 20.0 * k;
+        let bw = (w * 0.68).min(250.0 * k);
+        let row_of = |kind: Kind| {
+            let down = if kind == Kind::Role { 9.0 } else { 39.0 };
+            Rect::new(x, well.y + down * k, w, 24.0 * k)
+        };
+        let box_of = |kind: Kind| {
+            let row = row_of(kind);
+            Rect::new(row.right() - bw, row.y, bw, row.h)
+        };
+        // An open list stands over what is under it.
+        let occluders = ctx.input.occluders.len();
+        let mut list = None;
+        if let Some(kind) = self.mule.style.open {
+            let names = self
+                .mule
+                .style
+                .get(kind)
+                .map_or_else(Vec::new, Choice::names);
+            if names.is_empty() || kit::dropdown_dismissed(p, ctx, box_of(kind), names.len()) {
+                self.mule.style.open = None;
+            } else {
+                let over = kit::dropdown_list_rect(p, box_of(kind), names.len());
+                ctx.input.occluders.push(over);
+                list = Some((kind, names));
+            }
+        }
+        for (kind, ask) in Kind::BOTH
+            .into_iter()
+            .zip([Ask::MuleRole, Ask::MuleElement])
+        {
+            let row = row_of(kind);
+            p.text_in(&st.text, row, Align::Left, kind.label());
+            let Some(choice) = self.mule.style.get(kind).cloned() else {
+                if self.reading(ask) || self.reading(Ask::MuleStatus) {
+                    self.value_busy(p, ctx, &st.dim, row, Align::Right, ask);
+                } else {
+                    let status = self.mule.status.as_ref();
+                    let told = status.and_then(|s| match kind {
+                        Kind::Role => s.role.clone(),
+                        Kind::Element => s.element.clone(),
+                    });
+                    let text = told.unwrap_or_else(|| "Not read yet".to_owned());
+                    p.text_in(&st.dim, row, Align::Right, &text);
+                }
+                continue;
+            };
+            let b = box_of(kind);
+            self.mule.controls.push((kind.label().to_owned(), b));
+            let open = self.mule.style.open == Some(kind);
+            let shown = choice.shown();
+            let many = choice.options.len() > 1;
+            if kit::dropdown_box(p, ctx, b, &shown, open, many) {
+                self.mule.style.open = (!open).then_some(kind);
+                self.mule.style.top = 0;
+            }
+            if ctx.over(&row) {
+                let mut tip = vec![match kind {
+                    Kind::Role => "How your mule fights. A mage only casts spells, a fighter only attacks, and a hybrid does both.",
+                    Kind::Element => "The damage type your mule uses.",
+                }
+                .to_owned()];
+                tip.extend(choice.note.iter().cloned());
+                tip.push(STYLE_HOW.to_owned());
+                self.tip = Some((shown, tip));
+            }
+        }
+        let mut y = well.bottom() + 10.0 * k;
+        for line in p.wrap(&st.dim, STYLE_HOW, r.w) {
+            p.text(&st.dim, r.x, y, &line);
+            y += 15.0 * k;
+        }
+        ctx.input.occluders.truncate(occluders);
+        if let Some((kind, names)) = list {
+            let at = self.mule.style.get(kind).map_or(0, Choice::at);
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let picked =
+                kit::dropdown_list(p, ctx, box_of(kind), &names, at, &mut self.mule.style.top);
+            if let Some(i) = picked {
+                self.mule.style.open = None;
+                if i != at {
+                    if let Some(command) = self.mule.style.choose(kind, i) {
+                        self.mule.say(command);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The level and the record. Where the next card starts.
+    fn fighter_record(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        st: &Styles,
+    ) -> f32 {
         let k = p.scale;
         let mark = Mark::Piece("icon.swords");
         titled(p, &st.card, r.x, r.y, mark, "Fighting Mule");
@@ -134,6 +254,7 @@ impl DreamWeave {
             p.text_in(&gs, row, Align::Right, &shown);
             y += 22.0 * k;
         }
+        well.bottom() + 14.0 * k
     }
 
     /// The mule near the character: its health while selected, and Select and Assess. Where the

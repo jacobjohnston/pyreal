@@ -71,9 +71,28 @@ pub const LINKS: [(&str, &str); 3] = [
     ("Discord", "https://discord.gg/p2h3yca4BD"),
 ];
 
+/// The server's guides and news: each page's button, address and tooltip.
+pub const GUIDES: [(&str, &str, &str); 3] = [
+    (
+        "Guides",
+        "https://www.acdreamweave.com/guides",
+        "Opens DreamWeave's guides in your browser: where to start, each class, and the places to go as you level.",
+    ),
+    (
+        "What's New",
+        "https://www.acdreamweave.com/guides/whats-new",
+        "Opens the guide to what DreamWeave adds to Asheron's Call in your browser.",
+    ),
+    (
+        "Patch Notes",
+        "https://wiki.acdreamweave.com/index.php/Patch_notes",
+        "Opens the notes for each DreamWeave update on its wiki in your browser, newest first.",
+    ),
+];
+
 #[cfg(test)]
 mod tests {
-    use super::{COMMANDS, FACTS, LINKS, SUMMARY};
+    use super::{COMMANDS, FACTS, GUIDES, LINKS, SUMMARY};
 
     #[test]
     fn the_card_is_in_plain_sentences_and_its_links_are_https() {
@@ -81,6 +100,7 @@ mod tests {
             .iter()
             .copied()
             .chain(COMMANDS.iter().map(|(_, d)| *d))
+            .chain(GUIDES.iter().map(|(_, _, tip)| *tip))
             .chain([SUMMARY]);
         for t in all {
             assert!(t.ends_with('.'), "{t}");
@@ -90,5 +110,6 @@ mod tests {
             assert!(c.starts_with('/') && !c.contains(' '), "{c}");
         }
         assert!(LINKS.iter().all(|(_, u)| u.starts_with("https://")));
+        assert!(GUIDES.iter().all(|(_, u, _)| u.starts_with("https://")));
     }
 }

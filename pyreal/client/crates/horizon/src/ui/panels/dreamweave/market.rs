@@ -94,6 +94,8 @@ pub struct Browse {
     /// How many listings match, when the page says.
     pub total: Option<u32>,
     pub source: Source,
+    /// The address of the page after the last one read, while the website has more.
+    pub next: Option<String>,
 }
 
 /// A listing's details, from its page: its title, its lines as the website shows them, and their
@@ -204,6 +206,8 @@ pub struct Answer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Want {
     Browse(String),
+    /// The page after those shown for this query.
+    More(String),
     Detail(u32),
     /// The listing's page read again just before buying.
     Check(Buy),
@@ -377,7 +381,9 @@ impl Market {
     /// Whether a Browse read is out.
     #[must_use]
     pub fn browsing(&self) -> bool {
-        self.flying.values().any(|w| matches!(w, Want::Browse(_)))
+        self.flying
+            .values()
+            .any(|w| matches!(w, Want::Browse(_) | Want::More(_)))
     }
 
     /// Whether a buy is being checked.
@@ -408,6 +414,21 @@ impl Market {
         self.asked_at = Some(now);
         self.asked_query = Some(q.clone());
         self.send(Want::Browse(q.clone()), &q);
+    }
+
+    /// Whether the website has a page after those shown that can be read at `now`.
+    #[must_use]
+    pub fn more_ready(&self, now: f64) -> bool {
+        !self.browsing() && self.asked_at.is_none_or(|t| now - t >= BROWSE_GAP)
+    }
+
+    /// Read the website's next page of the listings shown, which joins them.
+    pub fn read_more(&mut self, now: f64) {
+        let next = self.browse.as_ref().and_then(|b| b.next.clone());
+        if let (Some(path), Some(q), true) = (next, self.read_query.clone(), self.more_ready(now)) {
+            self.asked_at = Some(now);
+            self.send(Want::More(q), &path);
+        }
     }
 
     /// Search for the words typed.
@@ -544,6 +565,26 @@ impl Market {
                     }
                 }
             },
+            Want::More(q) => {
+                let more = body.as_deref().ok().and_then(browse_page);
+                match (more, self.browse.as_mut()) {
+                    (Some(more), Some(b)) if self.read_query.as_ref() == Some(&q) => {
+                        // A new listing moves the others along, so one may come twice.
+                        let held: HashSet<u32> = b.rows.iter().map(|l| l.id).collect();
+                        let new = more.rows.into_iter().filter(|l| !held.contains(&l.id));
+                        b.rows.extend(new);
+                        b.total = more.total.or(b.total);
+                        b.next = more.next;
+                    }
+                    (Some(_), _) => {}
+                    (None, _) => {
+                        let why = body
+                            .err()
+                            .unwrap_or_else(|| "The market page could not be read.".to_owned());
+                        self.said = Some((why, true));
+                    }
+                }
+            }
             Want::Detail(id) => match body.as_deref().ok().and_then(listing_page) {
                 Some(d) => {
                     self.details.insert(id, d);
@@ -632,6 +673,7 @@ impl Market {
                     total: None,
                     rows,
                     source: Source::Game,
+                    next: None,
                 });
             }
             Reply::Vault(rows) => {
@@ -1015,7 +1057,31 @@ pub fn browse_page(html: &str) -> Option<Browse> {
         rows,
         total,
         source: Source::Website,
+        next: next_page(html),
     })
+}
+
+/// The address of a Browse page's next one, from its pager's link; only one of the website's own
+/// Browse pages is taken.
+fn next_page(html: &str) -> Option<String> {
+    let nav = html
+        .split("<nav")
+        .skip(1)
+        .map(|n| n.split("</nav>").next().unwrap_or(n))
+        .find(|n| n.split('>').next().is_some_and(|tag| tag.contains("pager")))?;
+    let link = nav
+        .split("<a")
+        .skip(1)
+        .map(|a| a.split('>').next().unwrap_or(a))
+        .find(|a| a.contains("rel=\"next\""))?;
+    let href = between(link, "href=\"", "\"")?.replace("&amp;", "&");
+    let query = href
+        .strip_prefix(SITE)
+        .unwrap_or(&href)
+        .trim_start_matches("/Browse")
+        .strip_prefix('?')?;
+    let plain = |c: char| c.is_ascii_graphic() && !matches!(c, '"' | '<' | '>' | '#');
+    query.chars().all(plain).then(|| format!("/Browse?{query}"))
 }
 
 fn browse_row(row: &str) -> Option<Listing> {
@@ -1365,6 +1431,52 @@ mod tests {
     /// the first row's appraisal), shared with the window's tests.
     pub const BROWSE: &str = include_str!("../../../../tests/cpu/windows/market-browse.html");
     pub const LISTING: &str = include_str!("../../../../tests/cpu/windows/market-listing.html");
+
+    #[test]
+    fn the_website_s_next_page_joins_the_listings_shown() {
+        let pager = |to: &str| {
+            format!(
+                "{BROWSE}<nav class=\"pager\"><a href=\"/Browse?Page=1\" rel=\"prev\">Back</a>\
+                 <a href=\"{to}\" rel=\"next\">Next</a></nav>"
+            )
+        };
+        let next = |html: &str| browse_page(html).expect("a page").next;
+        assert_eq!(next(BROWSE), None, "no pager, no more");
+        assert_eq!(
+            next(&pager("/Browse?Query.Text=ring&amp;Query.Page=2")).as_deref(),
+            Some("/Browse?Query.Text=ring&Query.Page=2")
+        );
+        assert_eq!(
+            next(&pager("https://elsewhere.example/Browse?Page=2")),
+            None
+        );
+        assert_eq!(next(&pager("/Account?Page=2")), None);
+        let mut m = Market::default();
+        m.read(0.0, true);
+        let answer = |m: &mut Market, body: String, now: f64| {
+            let call = m.outbox.pop().expect("a request");
+            let result = Ok((200, body));
+            m.answer(
+                Answer {
+                    id: call.id,
+                    result,
+                },
+                now,
+            );
+            call.url
+        };
+        answer(&mut m, pager("/Browse?Query.Page=2"), 1.0);
+        let shown = m.browse.as_ref().expect("a page").rows.len();
+        m.read_more(2.0);
+        assert!(m.outbox.is_empty(), "the wait between two reads holds");
+        m.read_more(BROWSE_GAP + 1.0);
+        // The second page repeats one listing and has one of its own.
+        let second = BROWSE.replace("/Listing?id=7558", "/Listing?id=990001");
+        let url = answer(&mut m, second, 9.0);
+        assert_eq!(url, format!("{SITE}/Browse?Query.Page=2"));
+        let b = m.browse.as_ref().expect("a page");
+        assert_eq!((b.rows.len(), b.next.clone()), (shown + 1, None));
+    }
 
     #[test]
     fn a_browse_page_reads_each_listing_s_number_name_kind_picture_price_and_seller() {

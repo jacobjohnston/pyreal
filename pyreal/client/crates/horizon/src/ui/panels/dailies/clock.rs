@@ -1,5 +1,5 @@
 //! DreamWeave's fixed clocks: its day, which turns over at midnight US Eastern (the Thread
-//! surveys, the Avatar's day and the Allegiance Blessing), Double Marks from 6 to 7 in the
+//! surveys and the allegiance events' rewards), Double Marks from 6 to 7 in the
 //! morning and in the evening US Pacific, and the daily World Event at 5:30 in the evening US
 //! Pacific.
 //!
