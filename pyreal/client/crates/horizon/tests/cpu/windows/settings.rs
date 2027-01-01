@@ -766,7 +766,7 @@ fn marker_visibility_is_all_or_custom_and_lists_its_boxes_only_under_custom() {
         .ui
         .options
         .awareness
-        .visible(pyreal_horizon::ui::awareness::Visible::Stairs));
+        .visible(pyreal_horizon::ui::awareness::Visible::YourCorpse));
     for v in pyreal_horizon::ui::awareness::Visible::ALL {
         assert!(
             h.ui.windows.options_page.control(v.caption()).is_none(),
@@ -806,7 +806,7 @@ fn marker_visibility_is_all_or_custom_and_lists_its_boxes_only_under_custom() {
         MarkerVisibility::Custom
     );
     assert!(
-        show_on(&mut h, &state, tab::INTERFACE, "Stairs"),
+        show_on(&mut h, &state, tab::INTERFACE, "Your Corpse"),
         "the boxes under Custom"
     );
 }

@@ -462,6 +462,12 @@ pub fn dungeon_cell(d: &DecodedCell) -> pyreal_physics::DungeonCell {
     }
 }
 
+/// The corners of `polygon` of the cell structure `cs`, in the cell's own space.
+#[must_use]
+pub fn corners(cs: &CellStruct, polygon: &RawPolygon) -> Vec<Vec3> {
+    vertices(&cs.vertex_array, polygon)
+}
+
 /// One decoded cell as [`pyreal_physics::LandSource`] wants it.
 ///
 /// Three details of the cell's serialized layout are load-bearing:

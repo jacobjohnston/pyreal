@@ -44,6 +44,8 @@ files!(
     "map-places-launch.tsv",
     "map-places-infiltration.tsv",
     "map-places-eor.tsv",
+    "dungeons-infiltration.tsv",
+    "dungeons-eor.tsv",
     "crafting-launch.tsv",
     "crafting-infiltration.tsv",
     "crafting-eor.tsv",

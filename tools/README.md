@@ -258,6 +258,18 @@ era's recipes, such as cooking, which tooltips tell as a rumor. Which recipes co
 top of `turn-in-lists/src/crafting.rs`. The words of the rumors are in
 `pyreal/client/crates/horizon/src/ui/item_notes/crafting.rs`.
 
+## `dungeon-lists/build.py`: what stands in each dungeon
+
+`dungeon-lists/build.py` writes `pyreal/client/crates/horizon/pieces/dungeons-<era>.tsv`, what the
+dungeon maps mark: each dungeon's name and entrance, its ways in and out, doors and what opens
+them, levers, chests, traps, bosses, people and creatures. It reads an ACE world database, v0.9.296
+for the end of retail and 16PY v0.8.8 for February 2005, and the community wiki's export for the
+dungeons' names. The rules that pick a mark and write its note are in the script:
+
+```text
+python3 tools/dungeon-lists/build.py <world.sql> pyreal/client/crates/horizon/pieces/dungeons-eor.tsv --wiki <pages.jsonl>
+```
+
 ## `lua-names`: the names the Lua window suggests
 
 Reads RynthLua's editor definitions (`rynthlua.d.lua` in RynthSuite) and writes the list the Lua

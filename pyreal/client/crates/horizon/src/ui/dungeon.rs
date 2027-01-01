@@ -1,31 +1,35 @@
 //! The dungeon map: the floors of the dungeon the player is in, from its cells in the data, by
 //! level. The cells the player's cell reaches through its doorways are read off the frame
 //! ([`read_floors`]); each floor polygon facing up is a floor, and the cells fall into levels by
-//! the height of their lowest floor. The level shown is drawn whole and the levels behind it lit
-//! and faint; the rooms the player has walked through are lit, and kept per character. Both maps
-//! draw it through [`super::dungeon_view`].
+//! the height of their lowest floor. The rooms the player has walked through are kept per
+//! character, and the rest is under fog until then, or drawn too with Spoilers on.
+//! `dungeon_paint` paints a level, `dungeon_marks` marks what stands on it, and the maps draw
+//! both through [`super::dungeon_view`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pyreal_dat::RetailDatStore;
 use pyreal_primitives::num::math::hypotf;
 
+use super::dungeon_paint::Painted;
 use crate::art::Image;
 
 /// The world policy's key for the dungeon map, on the Map and under the radar.
 pub const FEATURE: &str = "dungeon_map";
 
 /// How steep a polygon may face and still be a floor: the normal's upward part.
-const FLOOR_UP: f32 = 0.6;
+pub(super) const FLOOR_UP: f32 = 0.6;
 /// Below this a floor is a ramp.
-const FLAT_UP: f32 = 0.98;
+pub(super) const FLAT_UP: f32 = 0.98;
 /// How far apart in height two cells' floors stand to be on different levels, in metres.
 const LEVEL_GAP: f32 = 4.0;
 /// The most pixels a metre the picture is drawn at, and the most pixels to its side.
 const MOST_PER_METRE: f32 = 6.0;
 const MOST_SIDE: f32 = 1600.0;
+/// The rock drawn past the floors on each side, in metres.
+const MARGIN: f32 = 8.0;
 
 /// One floor triangle, in landblock metres.
 #[derive(Debug, Clone, Copy)]
@@ -54,9 +58,115 @@ pub struct Floors {
     /// West, south, east and north edges, in landblock metres.
     pub bounds: (f32, f32, f32, f32),
     cell_level: HashMap<u16, usize>,
+    /// The bridges whose level is not their room's: the room, their heights and their level.
+    bridges: Vec<(u16, (f32, f32), usize)>,
     /// The stairs: each flight of a run of ramps that rises a metre or more.
     pub stairs: Vec<Stair>,
+    /// The ways between its cells.
+    doorways: Vec<Doorway>,
+    /// The rooms' ground and what stands in them, as they are painted.
+    pub(super) rooms: super::dungeon_paint::Rooms,
+    quick: Quick,
 }
+
+/// What the floors are looked up by each frame, made the first time it is asked for.
+#[derive(Debug, Default)]
+struct Quick {
+    tiles: OnceLock<Tiles>,
+    /// The ways out of each cell.
+    ways: OnceLock<HashMap<u16, Vec<Doorway>>>,
+}
+
+/// The side of a tile, in metres.
+const TILE: f32 = 5.0;
+
+/// The floor triangles over each tile of the ground.
+#[derive(Debug)]
+struct Tiles {
+    corner: (f32, f32),
+    wide: usize,
+    over: Vec<Vec<u32>>,
+}
+
+impl Tiles {
+    fn new(tris: &[Tri]) -> Self {
+        // A hair round each triangle, for a spot on its edge.
+        let edges = |t: &Tri| {
+            t.pts.iter().fold(
+                (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+                |(w, s, e, n), p| {
+                    let hair = 0.05;
+                    (
+                        w.min(p.0 - hair),
+                        s.min(p.1 - hair),
+                        e.max(p.0 + hair),
+                        n.max(p.1 + hair),
+                    )
+                },
+            )
+        };
+        let all = tris
+            .iter()
+            .map(edges)
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+            .unwrap_or((0.0, 0.0, 0.0, 0.0));
+        let corner = (all.0, all.1);
+        let (wide, high) = (
+            tile(all.2 - all.0).unwrap_or(0) + 1,
+            tile(all.3 - all.1).unwrap_or(0) + 1,
+        );
+        let mut over = vec![Vec::new(); wide * high];
+        for (i, t) in (0u32..).zip(tris) {
+            let (w, s, e, n) = edges(t);
+            let at = |v: f32, from: f32| tile(v - from).unwrap_or(0);
+            for y in at(s, corner.1)..=at(n, corner.1) {
+                for x in at(w, corner.0)..=at(e, corner.0) {
+                    over[y * wide + x].push(i);
+                }
+            }
+        }
+        Self { corner, wide, over }
+    }
+
+    /// The triangles that may be over `(x, y)`, in their order.
+    fn at(&self, (x, y): (f32, f32)) -> &[u32] {
+        let spot = tile(x - self.corner.0).zip(tile(y - self.corner.1));
+        spot.filter(|(x, _)| *x < self.wide)
+            .and_then(|(x, y)| self.over.get(y * self.wide + x))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Which tile `along` metres from the first's edge is in; none before it.
+fn tile(along: f32) -> Option<usize> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: some hundreds.
+    (along >= 0.0).then(|| (along / TILE) as usize)
+}
+
+/// A way from one cell to another: a doorway, or what moves whoever steps on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Doorway {
+    pub from: u16,
+    pub to: u16,
+    /// Where it is left by, and where it comes out: the same spot for a doorway.
+    pub at: (f32, f32),
+    pub out: (f32, f32),
+    /// How wide it is, in metres.
+    pub wide: f32,
+    /// It leads one way alone.
+    pub one_way: bool,
+}
+
+/// The rooms explored: those walked through with what is open to them, and the rooms past their
+/// doorways, seen a little way in.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Seen {
+    pub rooms: BTreeSet<u16>,
+    pub past: BTreeSet<u16>,
+}
+
+/// A doorway at least this wide joins two cells into one room, in metres.
+const ONE_ROOM: f32 = 7.0;
 
 /// A flight of ramps: where it is stepped onto from below and above in landblock metres, a little
 /// way in from its lowest and highest edges, the way up at its foot and down at its top (unit
@@ -78,16 +188,140 @@ impl Floors {
         self.cells.contains(&cell)
     }
 
+    /// How many rooms were read.
+    #[must_use]
+    pub fn rooms(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// The level of the cell `cell`, where it has floor.
+    pub(super) fn floor_level(&self, cell: u16) -> Option<usize> {
+        self.cell_level.get(&cell).copied()
+    }
+
+    /// What is explored once the cells `walked` are: a hall is seen whole from any part of it.
+    #[must_use]
+    pub fn seen(&self, walked: &BTreeSet<u16>) -> Seen {
+        let mut open: HashMap<u16, Vec<u16>> = HashMap::new();
+        for d in self.doorways.iter().filter(|d| d.wide >= ONE_ROOM) {
+            open.entry(d.from).or_default().push(d.to);
+            open.entry(d.to).or_default().push(d.from);
+        }
+        let mut rooms = BTreeSet::new();
+        let mut queue: VecDeque<u16> = walked.intersection(&self.cells).copied().collect();
+        while let Some(cell) = queue.pop_front() {
+            if rooms.insert(cell) {
+                queue.extend(open.get(&cell).into_iter().flatten().copied());
+            }
+        }
+        let past = self
+            .doorways
+            .iter()
+            .filter(|d| !d.one_way)
+            .flat_map(|d| [(d.from, d.to), (d.to, d.from)])
+            .filter(|(a, b)| rooms.contains(a) && !rooms.contains(b))
+            .map(|(_, b)| b)
+            .collect();
+        Seen { rooms, past }
+    }
+
+    /// The rooms on other levels that a doorway leads to from level `level`, and whether up, from
+    /// the rooms `known` holds.
+    pub(super) fn beyond(&self, level: usize, known: impl Fn(u16) -> bool) -> HashMap<u16, bool> {
+        self.doorways
+            .iter()
+            .filter(|d| !d.one_way)
+            .flat_map(|d| [(d.from, d.to), (d.to, d.from)])
+            .filter(|(from, _)| self.floor_level(*from) == Some(level) && known(*from))
+            .filter_map(|(_, to)| Some((to, self.floor_level(to)?)))
+            .filter(|(_, l)| *l != level)
+            .map(|(to, l)| (to, l > level))
+            .collect()
+    }
+
+    /// The shortest way from the cell `from` to `to` through the doorways, inside `seen` where
+    /// given: where each is left by and comes out, with the cells either side.
+    #[must_use]
+    pub fn way(&self, from: (u16, (f32, f32)), to: u16, seen: Option<&Seen>) -> Vec<Doorway> {
+        use pyreal_primitives::num::math::hypotf;
+        let out = self.quick.ways.get_or_init(|| {
+            let mut out: HashMap<u16, Vec<Doorway>> = HashMap::new();
+            for d in &self.doorways {
+                out.entry(d.from).or_default().push(*d);
+                if !d.one_way {
+                    let back = Doorway {
+                        from: d.to,
+                        to: d.from,
+                        at: d.out,
+                        out: d.at,
+                        ..*d
+                    };
+                    out.entry(d.to).or_default().push(back);
+                }
+            }
+            out
+        });
+        let mut best: HashMap<u16, (f32, Option<Doorway>)> = HashMap::from([(from.0, (0.0, None))]);
+        let mut open = vec![(0.0f32, from.0, from.1)];
+        while let Some(next) = (0..open.len()).min_by(|a, b| open[*a].0.total_cmp(&open[*b].0)) {
+            let (so_far, cell, spot) = open.swap_remove(next);
+            if cell == to {
+                break;
+            }
+            if best.get(&cell).is_some_and(|b| b.0 < so_far) {
+                continue;
+            }
+            for d in out.get(&cell).into_iter().flatten() {
+                if seen.is_some_and(|s| !s.rooms.contains(&d.to)) {
+                    continue;
+                }
+                let far = so_far + hypotf(d.at.0 - spot.0, d.at.1 - spot.1).max(0.1);
+                if best.get(&d.to).is_none_or(|b| far < b.0) {
+                    best.insert(d.to, (far, Some(*d)));
+                    open.push((far, d.to, d.out));
+                }
+            }
+        }
+        let mut steps = Vec::new();
+        let mut at = to;
+        while let Some((_, Some(d))) = best.get(&at) {
+            steps.push(*d);
+            at = d.from;
+        }
+        steps.reverse();
+        steps
+    }
+
+    /// The floors collided with: each triangle, its lowest height, its cell and whether it slopes.
+    pub(super) fn walked_on(&self) -> impl Iterator<Item = ([(f32, f32); 3], f32, u16, bool)> + '_ {
+        self.tris
+            .iter()
+            .map(|t| (t.pts, t.z[0].min(t.z[1]).min(t.z[2]), t.cell, t.ramp))
+    }
+
     /// The part of the landblock read: its lowest cell, the same from whichever cell it is read.
     #[must_use]
     pub fn part(&self) -> (u16, u16) {
         (self.block, self.cells.first().copied().unwrap_or(0))
     }
 
-    /// The level of the cell `cell` (its low 16 bits), or of the height `z` where the cell has
-    /// no floor of its own.
+    /// The bridges not on their own room's level alone: the room, their heights and the level.
+    #[must_use]
+    pub fn bridges(&self) -> &[(u16, (f32, f32), usize)] {
+        &self.bridges
+    }
+
+    /// The level of the cell `cell` (its low 16 bits), of a bridge in it at the height `z`, or of
+    /// the height where the cell has no floor of its own.
     #[must_use]
     pub fn level_of(&self, cell: u16, z: f32) -> usize {
+        if let Some((_, _, level)) = self
+            .bridges
+            .iter()
+            .find(|(c, (low, high), _)| *c == cell && z > low - 0.7 && z < high + 1.5)
+        {
+            return *level;
+        }
         self.cell_level
             .get(&cell)
             .copied()
@@ -105,17 +339,16 @@ impl Floors {
             let (d1, d2, d3) = (side(a, b), side(b, c), side(c, a));
             !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
         };
-        let under: BTreeSet<usize> = self
-            .tris
-            .iter()
-            .filter(|t| inside(t))
-            .map(|t| usize::from(t.level))
-            .collect();
-        let band = |l: &usize| self.levels.get(*l).is_some_and(|h| z + 1.0 >= *h);
-        match (under.iter().rev().find(|l| band(l)), under.first()) {
-            (Some(l), _) | (None, Some(l)) => *l,
-            (None, None) => self.level_of(0, z),
+        let band = |l: usize| self.levels.get(l).is_some_and(|h| z + 1.0 >= *h);
+        let (mut on, mut lowest) = (None, None);
+        for t in self.tris_at((x, y)).filter(|t| inside(t)) {
+            let level = usize::from(t.level);
+            lowest = Some(lowest.map_or(level, |l: usize| l.min(level)));
+            if band(level) {
+                on = on.max(Some(level));
+            }
         }
+        on.or(lowest).unwrap_or_else(|| self.level_of(0, z))
     }
 
     /// Floors of flat rectangular rooms, for tests and pictures of the windows: each room's cell,
@@ -157,7 +390,11 @@ impl Floors {
             tris,
             bounds,
             cell_level,
+            bridges: Vec::new(),
+            quick: Quick::default(),
             stairs: Vec::new(),
+            doorways: Vec::new(),
+            rooms: crate::ui::dungeon_paint::Rooms::default(),
         }
     }
 
@@ -168,12 +405,17 @@ impl Floors {
         self.floor_cell(level, at).map(|(_, z)| z)
     }
 
+    /// The floor triangles that may be over `at`, in their order.
+    fn tris_at(&self, at: (f32, f32)) -> impl Iterator<Item = &Tri> {
+        let tiles = self.quick.tiles.get_or_init(|| Tiles::new(&self.tris));
+        tiles.at(at).iter().map(|i| &self.tris[*i as usize])
+    }
+
     /// The room (its low 16 bits) and height of level `level`'s floor at `(x, y)` (landblock
     /// metres), the highest where two stand over each other.
     #[must_use]
     pub fn floor_cell(&self, level: usize, (x, y): (f32, f32)) -> Option<(u16, f32)> {
-        self.tris
-            .iter()
+        self.tris_at((x, y))
             .filter(|t| usize::from(t.level) == level)
             .filter_map(|t| {
                 let [a, b, c] = t.pts;
@@ -234,7 +476,10 @@ impl Floors {
     #[must_use]
     pub fn scale(&self) -> (f32, (usize, usize)) {
         let (w, s, e, n) = self.bounds;
-        let (mw, mh) = ((e - w).max(1.0) + 8.0, (n - s).max(1.0) + 8.0);
+        let (mw, mh) = (
+            (e - w).max(1.0) + 2.0 * MARGIN,
+            (n - s).max(1.0) + 2.0 * MARGIN,
+        );
         let ppm = MOST_PER_METRE.min(MOST_SIDE / mw.max(mh));
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: pixels.
         let size = ((mw * ppm).ceil() as usize, (mh * ppm).ceil() as usize);
@@ -244,61 +489,7 @@ impl Floors {
     /// The landblock metres of the picture's top left corner.
     #[must_use]
     pub fn origin(&self) -> (f32, f32) {
-        (self.bounds.0 - 4.0, self.bounds.3 + 4.0)
-    }
-
-    /// Which level and cell each of the picture's pixels is floor of, a grid a level.
-    fn grid(&self) -> Vec<Vec<(u16, bool)>> {
-        let (ppm, (w, h)) = self.scale();
-        let origin = self.origin();
-        let mut grid = vec![vec![(0u16, false); w * h]; self.levels.len()];
-        for t in &self.tris {
-            let pts = t
-                .pts
-                .map(|(x, y)| ((x - origin.0) * ppm, (origin.1 - y) * ppm));
-            let lo = pts
-                .iter()
-                .map(|p| p.1)
-                .fold(f32::MAX, f32::min)
-                .floor()
-                .max(0.0);
-            #[allow(clippy::cast_precision_loss)] // LINT-OK: pixels.
-            let hi = pts
-                .iter()
-                .map(|p| p.1)
-                .fold(f32::MIN, f32::max)
-                .ceil()
-                .min(h as f32);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: pixels.
-            for y in lo as usize..hi.max(0.0) as usize {
-                #[allow(clippy::cast_precision_loss)] // LINT-OK: pixels.
-                let yc = y as f32 + 0.5;
-                let mut xs = [0.0f32; 3];
-                let mut n = 0;
-                for i in 0..3 {
-                    let (a, b) = (pts[i], pts[(i + 1) % 3]);
-                    if (a.1 <= yc) != (b.1 <= yc) && n < 3 {
-                        xs[n] = a.0 + (yc - a.1) / (b.1 - a.1) * (b.0 - a.0);
-                        n += 1;
-                    }
-                }
-                if n < 2 {
-                    continue;
-                }
-                let (xa, xb) = (xs[0].min(xs[1]), xs[0].max(xs[1]));
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                // LINT-OK: pixels.
-                let (from, to) = (
-                    (xa - 0.5).round().max(0.0) as usize,
-                    ((xb + 0.5).round().max(0.0) as usize).min(w),
-                );
-                let row = &mut grid[usize::from(t.level)][y * w..(y + 1) * w];
-                for px in &mut row[from.min(to)..to] {
-                    *px = (t.cell, t.ramp);
-                }
-            }
-        }
-        grid
+        (self.bounds.0 - MARGIN, self.bounds.3 + MARGIN)
     }
 }
 
@@ -481,10 +672,134 @@ fn stairs_of(polys: &[Floor]) -> Vec<Stair> {
     stairs
 }
 
+/// `levels` with those that hardly lie over each other made one, which `tris` and `cell_level`
+/// are then on: a dungeon that only winds down is one level.
+fn join_levels(levels: &mut Vec<f32>, tris: &mut [Tri], cell_level: &mut HashMap<u16, usize>) {
+    let flat = tris
+        .iter()
+        .filter(|t| !t.ramp)
+        .map(|t| (usize::from(t.level), t.pts[0], t.pts[1], t.pts[2]));
+    // Counted from the highest.
+    let joined = super::dungeon_paint::joined(levels.len(), flat);
+    let last = joined.iter().max().copied().unwrap_or(0);
+    let level = |l: usize| joined.get(l).map_or(0, |j| last - j);
+    for t in tris.iter_mut() {
+        t.level = u8::try_from(level(usize::from(t.level))).unwrap_or(u8::MAX);
+    }
+    for l in cell_level.values_mut() {
+        *l = level(*l);
+    }
+    let mut lows = vec![f32::MAX; last + 1];
+    for (l, z) in levels.iter().enumerate() {
+        let low = &mut lows[level(l)];
+        *low = low.min(*z);
+    }
+    *levels = lows;
+}
+
+/// Lays the bridges `decks` on their rooms' levels and on those of the floors they are walked onto
+/// from, where they count as of one of that floor's rooms; those not on their room's level alone.
+fn lay_bridges(
+    decks: &[super::dungeon_paint::Deck],
+    cell_level: &HashMap<u16, usize>,
+    tris: &mut Vec<Tri>,
+    rooms: &mut super::dungeon_paint::Rooms,
+) -> Vec<(u16, (f32, f32), usize)> {
+    let mut bridges = Vec::new();
+    for d in decks {
+        let mut on: BTreeMap<usize, u16> = BTreeMap::new();
+        for cell in std::iter::once(d.cell()).chain(d.joins.iter().copied()) {
+            if let Some(level) = cell_level.get(&cell) {
+                on.entry(*level).or_insert(cell);
+            }
+        }
+        for (level, cell) in on {
+            rooms.bridge(d, cell);
+            if cell != d.cell() {
+                // A stair is on the other level only where it is about to reach it.
+                let (low, high) = (d.ends().0.z, d.ends().1.z);
+                let there = match cell_level.get(&d.cell()) {
+                    Some(own) if d.climbs() && level > *own => (high - 0.5, high),
+                    Some(_) if d.climbs() => (low, low),
+                    _ => (low, high),
+                };
+                bridges.push((d.cell(), there, level));
+            }
+            for (t, ramp) in d.tops() {
+                for i in 1..t.len().saturating_sub(1) {
+                    let pts = [t[0], t[i], t[i + 1]];
+                    tris.push(Tri {
+                        pts: pts.map(|p| (p.x, p.y)),
+                        z: pts.map(|p| p.z),
+                        cell,
+                        level: u8::try_from(level).unwrap_or(u8::MAX),
+                        ramp,
+                    });
+                }
+            }
+        }
+    }
+    bridges
+}
+
+/// The doorways the cell `cell` of `d` has to cells after it, which have the same ones back.
+fn doorways_of(d: &pyreal_world_data::env_cells::DecodedCell, cell: u16) -> Vec<Doorway> {
+    use pyreal_primitives::num::math::hypotf;
+    let shape = d.structure();
+    d.cell
+        .portals
+        .iter()
+        .filter(|p| p.other_cell_id != u32::MAX)
+        .filter_map(|p| {
+            let to = u16::try_from(p.other_cell_id & 0xFFFF).ok()?;
+            let poly = shape
+                .polygons
+                .iter()
+                .find(|q| i32::from(q.poly_id) == i32::from(p.polygon_id))?;
+            let pts: Vec<(f32, f32)> = pyreal_world_data::env_cells::corners(shape, poly)
+                .into_iter()
+                .map(|v| {
+                    let w = pyreal_primitives::frame::localtoglobal(&d.cell.frame, v);
+                    (w.x, w.y)
+                })
+                .collect();
+            let apart = |a: &(f32, f32), b: &(f32, f32)| hypotf(a.0 - b.0, a.1 - b.1);
+            let wide = pts
+                .iter()
+                .flat_map(|a| pts.iter().map(move |b| apart(a, b)))
+                .fold(0.0, f32::max);
+            #[allow(clippy::cast_precision_loss)] // LINT-OK: a few corners.
+            let n = pts.len().max(1) as f32;
+            let at = pts
+                .iter()
+                .fold((0.0, 0.0), |m, q| (m.0 + q.0 / n, m.1 + q.1 / n));
+            (to > cell).then_some(Doorway {
+                from: cell,
+                to,
+                at,
+                out: at,
+                wide,
+                one_way: false,
+            })
+        })
+        .collect()
+}
+
 /// The floors of the dungeon cell `start` (its low 16 bits) is in, of landblock `block`: every
 /// cell its doorways reach inside the landblock. `None` where the landblock has no cells.
 #[must_use]
 pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Floors> {
+    read_floors_through(store, block, start, &[])
+}
+
+/// [`read_floors`], going too through `ways`: from one cell to another with no doorway between.
+#[must_use]
+pub fn read_floors_through(
+    store: &RetailDatStore,
+    block: u16,
+    start: u16,
+    ways: &[Doorway],
+) -> Option<Floors> {
     use pyreal_primitives::frame::localtoglobal;
     use pyreal_world_data::env_cells::{physics_geometry, EnvCellLoader};
     let cells = EnvCellLoader::new().load_block(store, block);
@@ -504,6 +819,10 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
             }
         }
     }
+    for w in ways {
+        links.entry(w.from).or_default().push(w.to);
+        links.entry(w.to).or_default().push(w.from);
+    }
     let mut reached = BTreeSet::new();
     let mut queue = VecDeque::from([start]);
     while let Some(id) = queue.pop_front() {
@@ -514,6 +833,10 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
     }
     if reached.is_empty() {
         return None;
+    }
+    let mut doorways = ways.to_vec();
+    for id in &reached {
+        doorways.extend(doorways_of(by_id[id], *id));
     }
     let mut polys: Vec<Floor> = Vec::new();
     for id in &reached {
@@ -554,11 +877,31 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
             }
         }
     }
+    let mut rooms = super::dungeon_paint::read_ground(store, reached.iter().map(|c| by_id[c]));
+    // The tops of walls and shafts are collided with and never seen: not levels of their own.
+    let seen = rooms.cells();
+    if polys.iter().any(|p| seen.contains(&p.1)) {
+        polys.retain(|p| seen.contains(&p.1));
+    }
     let mut low: BTreeMap<u16, f32> = BTreeMap::new();
     for (pts, cell, _) in &polys {
         let z = pts.iter().map(|p| p.2).fold(f32::MAX, f32::min);
         let e = low.entry(*cell).or_insert(z);
         *e = e.min(z);
+    }
+    let walked: Vec<(Vec<pyreal_primitives::Vec3>, u16)> = polys
+        .iter()
+        .map(|(pts, cell, _)| {
+            let pts = pts
+                .iter()
+                .map(|p| pyreal_primitives::Vec3::new(p.0, p.1, p.2));
+            (pts.collect(), *cell)
+        })
+        .collect();
+    let decks = super::dungeon_paint::read_decks(store, reached.iter().map(|c| by_id[c]), &walked);
+    // A room with no floor but its bridge is on the bridge's level.
+    for d in &decks {
+        low.entry(d.cell()).or_insert(d.ends().0.z);
     }
     let mut zs: Vec<f32> = low.values().copied().collect();
     zs.sort_by(f32::total_cmp);
@@ -568,11 +911,22 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
             levels.push(z);
         }
     }
-    let cell_level: HashMap<u16, usize> = low
+    let mut cell_level: HashMap<u16, usize> = low
         .iter()
         .map(|(c, z)| (*c, levels.iter().rposition(|l| z + 0.01 >= *l).unwrap_or(0)))
         .collect();
-    let stairs = stairs_of(&polys);
+    let mut stairs = stairs_of(&polys);
+    stairs.extend(decks.iter().filter(|d| d.climbs()).map(|d| {
+        let (foot, top) = d.ends();
+        Stair {
+            foot: (foot.x, foot.y),
+            top: (top.x, top.y),
+            up_way: (0.0, 0.0),
+            down_way: (0.0, 0.0),
+            low: foot.z,
+            high: top.z,
+        }
+    }));
     let mut bounds = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     let mut tris = Vec::new();
     for (pts, cell, ramp) in polys {
@@ -599,6 +953,9 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
             });
         }
     }
+    join_levels(&mut levels, &mut tris, &mut cell_level);
+    rooms.furnish(store, reached.iter().map(|c| by_id[c]), &low, &decks);
+    let bridges = lay_bridges(&decks, &cell_level, &mut tris, &mut rooms);
     Some(Floors {
         block,
         cells: reached,
@@ -606,7 +963,11 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
         tris,
         bounds,
         cell_level,
+        bridges,
         stairs,
+        doorways,
+        rooms,
+        quick: Quick::default(),
     })
 }
 
@@ -616,108 +977,11 @@ pub struct Look {
     pub level: usize,
     /// Every level behind it, rather than the one above and the one below alone.
     pub all_levels: bool,
-    /// Every room lit, rather than those walked through.
-    pub all_lit: bool,
 }
 
 /// How strongly the levels next to the one shown are drawn behind it, and those beyond.
 pub const NEAR_LEVEL: f32 = 0.10;
 pub const FAR_LEVEL: f32 = 0.06;
-
-/// The picture of `floors` drawn as `look` says, the rooms `walked` lit: BGRA, its side as
-/// [`Floors::scale`] gives it. The other levels are drawn lit and faint, so their walls and ramps
-/// show, nearer ones over farther.
-#[must_use]
-pub fn picture(floors: &Floors, look: Look, walked: &BTreeSet<u16>) -> Image {
-    let (_, (w, h)) = floors.scale();
-    let grid = floors.grid();
-    let mut px = vec![0u8; w * h * 4];
-    let mut behind: Vec<usize> = (0..grid.len())
-        .filter(|l| *l != look.level && (look.all_levels || l.abs_diff(look.level) == 1))
-        .collect();
-    behind.sort_by_key(|l| std::cmp::Reverse(l.abs_diff(look.level)));
-    for lvl in behind {
-        let opacity = if lvl.abs_diff(look.level) == 1 {
-            NEAR_LEVEL
-        } else {
-            FAR_LEVEL
-        };
-        whole_level(&mut px, &grid[lvl], (w, h), opacity, |_| true);
-    }
-    if let Some(g) = grid.get(look.level) {
-        whole_level(&mut px, g, (w, h), 1.0, |c| {
-            look.all_lit || walked.contains(&c)
-        });
-    }
-    image_of(w, h, px)
-}
-
-/// `c` (red, green, blue and opacity) laid over pixel `i` of `px`.
-fn put(px: &mut [u8], i: usize, c: [u8; 4]) {
-    let a = f32::from(c[3]) / 255.0;
-    for k in 0..3 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: a channel.
-        {
-            px[i * 4 + k] = (f32::from(px[i * 4 + k]) * (1.0 - a) + f32::from(c[2 - k]) * a) as u8;
-        }
-    }
-    px[i * 4 + 3] = px[i * 4 + 3].max(c[3]);
-}
-
-/// One level's rooms with their walls and ramps, `opacity` of the whole, the rooms `lit` lit.
-fn whole_level(
-    px: &mut [u8],
-    g: &[(u16, bool)],
-    (w, h): (usize, usize),
-    opacity: f32,
-    lit: impl Fn(u16) -> bool,
-) {
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            let (c, ramp) = g[i];
-            if c == 0 {
-                continue;
-            }
-            let empty = |dx: isize, dy: isize| {
-                let (nx, ny) = (x.checked_add_signed(dx), y.checked_add_signed(dy));
-                match (nx, ny) {
-                    (Some(nx), Some(ny)) if nx < w && ny < h => g[ny * w + nx].0 == 0,
-                    _ => true,
-                }
-            };
-            let edge = empty(0, 1) || empty(1, 0) || empty(0, -1) || empty(-1, 0);
-            let mut colour: [u8; 4] = match (edge, ramp, lit(c)) {
-                (true, _, true) => [236, 222, 184, 255],
-                (true, _, false) => [150, 140, 118, 255],
-                (false, true, true) => [176, 142, 96, 240],
-                (false, true, false) => [104, 88, 66, 220],
-                (false, false, true) => [146, 132, 104, 235],
-                (false, false, false) => [82, 76, 66, 215],
-            };
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            // LINT-OK: a channel.
-            {
-                colour[3] = (f32::from(colour[3]) * opacity) as u8;
-            }
-            if opacity < 1.0 {
-                // The colour as it is: mixed into the empty picture as well as drawn faint, it
-                // would be too dark to see.
-                px[i * 4..i * 4 + 4].copy_from_slice(&[colour[2], colour[1], colour[0], colour[3]]);
-            } else {
-                put(px, i, colour);
-            }
-        }
-    }
-}
-
-fn image_of(w: usize, h: usize, bgra: Vec<u8>) -> Image {
-    Image {
-        width: u32::try_from(w).unwrap_or(0),
-        height: u32::try_from(h).unwrap_or(0),
-        bgra,
-    }
-}
 
 /// The part of `floors`' picture `image` round `(x, y)` (landblock metres) on a radar of
 /// `radius` pixels reaching `range` metres, north up and cut round.
@@ -762,6 +1026,25 @@ pub fn round(floors: &Floors, image: &Image, (x, y): (f32, f32), range: f32, rad
 /// Teleport Here's line, or why there is none.
 pub type TeleportLine = Result<String, &'static str>;
 
+/// A drawing: the part of a landblock, which of its levels, and how many of the level's rooms are
+/// drawn under the fog; none where the whole of it is.
+type Sheet = ((u16, u16), usize, Option<usize>);
+/// A picture kept: its key with the art, and the part, look, painting and rooms seen it shows.
+type Drawn = (String, Shown);
+type Shown = ((u16, u16), Look, u64, usize);
+
+/// Whether two pictures are of one view, painted as more of it was explored.
+fn same_view(a: &Shown, b: &Shown) -> bool {
+    a.0 == b.0 && a.1 == b.1 && (a.3 == usize::MAX) == (b.3 == usize::MAX)
+}
+
+/// How many levels `open` has, and the place of `level` among them, the lowest first.
+#[must_use]
+pub fn place_among(open: &[usize], level: usize) -> (usize, usize) {
+    let at = open.iter().filter(|l| **l < level).count();
+    (open.len().max(1), at.min(open.len().saturating_sub(1)))
+}
+
 /// The dungeon map's state across frames: the floors read, the rooms walked, and the view.
 #[derive(Debug, Default)]
 pub struct DungeonMap {
@@ -784,6 +1067,8 @@ pub struct DungeonMap {
     /// Where the Map's Dungeon tab looks, and what it shows.
     pub sight: super::dungeon_view::Sight,
     pub shows: super::dungeon_view::Shows,
+    /// The legend's box as last drawn on it, which the map under it leaves the pointer to.
+    pub legend_at: Option<crate::draw::Rect>,
     /// Where the pointer was while it drags the Map's picture.
     pub drag: Option<(f32, f32)>,
     /// The Map's picture turned to the player's heading.
@@ -794,14 +1079,30 @@ pub struct DungeonMap {
     pub steps: Vec<(u64, (f32, f32))>,
     /// The player's corpses' stones drawn on the Dungeon tab this frame, the oldest first.
     pub corpse_stones: Vec<crate::draw::Rect>,
+    /// What stands in the dungeon, marked on the maps, and of which era's landblock it is.
+    pub places: Vec<super::dungeon_marks::Place>,
+    places_of: Option<(pyreal_primitives::EraId, u16, bool)>,
+    /// What the player has come across in a world the lists built in don't hold for.
+    pub met: super::dungeon_met::Met,
     /// An administrator's right-click menu on the Dungeon tab: where it opened, and Teleport
     /// Here's line or why it has none; its row as drawn this frame, and why it is greyed.
     pub menu: Option<((f32, f32), TeleportLine)>,
     pub menu_row: Option<(crate::draw::Rect, Option<&'static str>)>,
     /// The pictures drawn, of which part of which landblock and how, newest last: the maps' and
     /// the radar's.
-    drawn: Vec<(String, (u16, u16), Look, usize)>,
+    drawn: Vec<Drawn>,
+    /// The drawings painted, of which part of which landblock, and the one being painted.
+    painted: Vec<(Sheet, u64, Arc<Painted>)>,
+    painting: Option<(Sheet, std::thread::JoinHandle<Painted>)>,
+    /// The picture being put together from one.
+    picturing: Option<(Shown, std::thread::JoinHandle<Image>)>,
     serial: u64,
+    /// What the pictures' keys start with, where not the dungeon stood in.
+    keys: &'static str,
+    /// Every room is drawn and everything in it marked, rather than what is explored alone.
+    pub spoilers: bool,
+    /// What is explored of the part read, once so many cells are walked.
+    seen: Option<((u16, u16), usize, Arc<Seen>)>,
 }
 
 /// How many pictures are kept: the Map's, the Dungeon Map's, the radar's and one changing.
@@ -820,10 +1121,15 @@ impl DungeonMap {
     ) {
         use crate::art::AcArt as _;
         self.load_for(dir, who);
+        let listed = super::dungeon_marks::listed(state);
+        if !listed {
+            self.met.load(state, dir);
+        }
         let inside = state.in_dungeon && state.allows_feature(FEATURE);
         let Some(cell) = state.cell.filter(|_| inside) else {
             if self.was_in {
                 self.save();
+                self.met.save();
             }
             self.was_in = false;
             self.was_block = None;
@@ -858,6 +1164,20 @@ impl DungeonMap {
         }
         self.was_in = true;
         self.was_block = Some(block);
+        let changed = !listed
+            && self
+                .floors
+                .as_ref()
+                .is_some_and(|f| f.block == block && self.met.look(state, f, time));
+        if changed || self.places_of != Some((state.era_id, block, listed)) {
+            self.places_of = Some((state.era_id, block, listed));
+            self.places = if listed {
+                super::dungeon_marks::text_of(art, state.era_id)
+                    .map_or_else(Vec::new, |text| super::dungeon_marks::read(text, block))
+            } else {
+                self.met.of(block).to_vec()
+            };
+        }
         if self.walked.entry(block).or_default().insert(room) {
             self.unsaved = true;
         }
@@ -883,18 +1203,30 @@ impl DungeonMap {
             }
         } else if !have && self.failed != Some(block) {
             if let Some(store) = art.ac_data() {
+                let ways = super::dungeon_marks::ways(&self.places, block);
                 self.job = Some((
                     block,
-                    std::thread::spawn(move || read_floors(&store, block, room)),
+                    std::thread::spawn(move || read_floors_through(&store, block, room, &ways)),
                 ));
             }
         }
+    }
+
+    /// Keep its pictures apart from the other maps', under keys starting with `keys`.
+    pub(super) const fn pictures_of(&mut self, keys: &'static str) {
+        self.keys = keys;
     }
 
     /// How many pictures have been drawn: a new one changes it.
     #[must_use]
     pub const fn pictures(&self) -> u64 {
         self.serial
+    }
+
+    /// Whether a drawing or a picture is still being made off the frame.
+    #[must_use]
+    pub const fn at_work(&self) -> bool {
+        self.painting.is_some() || self.picturing.is_some()
     }
 
     /// The rooms walked through in landblock `block`.
@@ -921,35 +1253,142 @@ impl DungeonMap {
         })
     }
 
-    /// The picture as `look` draws it, kept by the art while it is one of the last few wanted.
+    /// What is explored of `floors`; `None` with Spoilers on, when nothing is hidden.
+    pub fn seen(&mut self, floors: &Floors) -> Option<Arc<Seen>> {
+        if self.spoilers {
+            return None;
+        }
+        let none = BTreeSet::new();
+        let walked = self.walked.get(&floors.block).unwrap_or(&none);
+        let of = (floors.part(), walked.len());
+        match &self.seen {
+            Some((part, n, seen)) if (*part, *n) == of => Some(Arc::clone(seen)),
+            _ => {
+                let seen = Arc::new(floors.seen(walked));
+                self.seen = Some((of.0, of.1, Arc::clone(&seen)));
+                Some(seen)
+            }
+        }
+    }
+
+    /// The levels of `floors` the maps step through, lowest first: those with a room explored, and
+    /// the player's, `player`.
+    pub fn levels_open(&mut self, floors: &Floors, player: usize) -> Vec<usize> {
+        let seen = self.seen(floors);
+        (0..floors.levels.len())
+            .filter(|l| {
+                *l == player
+                    || seen
+                        .as_ref()
+                        .is_none_or(|s| s.rooms.iter().any(|c| floors.floor_level(*c) == Some(*l)))
+            })
+            .collect()
+    }
+
+    /// The level `level` of `floors` painted with what `seen` holds of it, and its number; its
+    /// painting is begun where it is not, and the last one, `false`, is kept on until then.
+    fn painting_of(
+        &mut self,
+        floors: &Arc<Floors>,
+        level: usize,
+        seen: Option<&Arc<Seen>>,
+    ) -> Option<(bool, (u64, Arc<Painted>))> {
+        if self
+            .painting
+            .as_ref()
+            .is_some_and(|(_, job)| job.is_finished())
+        {
+            if let Some((of, job)) = self.painting.take() {
+                if let Ok(done) = job.join() {
+                    // The one before it under the fog is done with.
+                    self.painted.retain(|(was, ..)| {
+                        (was.0, was.1, was.2.is_some()) != (of.0, of.1, of.2.is_some())
+                    });
+                    if self.painted.len() >= KEPT {
+                        self.painted.remove(0);
+                    }
+                    self.serial += 1;
+                    self.painted.push((of, self.serial, Arc::new(done)));
+                }
+            }
+        }
+        let count = seen.map(|s| {
+            s.rooms
+                .iter()
+                .filter(|c| floors.floor_level(**c) == Some(level))
+                .count()
+        });
+        let wanted = (floors.part(), level, count);
+        let have = |(was, ..): &&(Sheet, u64, Arc<Painted>)| {
+            (was.0, was.1, was.2.is_some()) == (wanted.0, wanted.1, wanted.2.is_some())
+        };
+        let found = self
+            .painted
+            .iter()
+            .find(have)
+            .map(|(was, n, p)| (*was == wanted, (*n, Arc::clone(p))));
+        if found.as_ref().is_none_or(|f| !f.0) && self.painting.is_none() {
+            let (floors, seen) = (Arc::clone(floors), seen.cloned());
+            let job = std::thread::Builder::new()
+                .name("dungeon map".to_owned())
+                .spawn(move || super::dungeon_paint::paint(&floors, level, seen.as_deref()));
+            match job {
+                Ok(job) => self.painting = Some((wanted, job)),
+                Err(e) => tracing::warn!("the dungeon map's thread did not start: {e}"),
+            }
+        }
+        found
+    }
+
+    /// The picture as `look` draws it, once painted, kept by the art while it is one of the last
+    /// few wanted.
     pub fn picture_sprite(
         &mut self,
         art: &crate::art::Art,
         look: Look,
     ) -> Option<crate::art::Sprite> {
         let floors = Arc::clone(self.floors.as_ref()?);
-        let walked = self.walked.get(&floors.block).cloned().unwrap_or_default();
-        let wanted = (floors.part(), look, walked.len());
-        let at = match self
-            .drawn
-            .iter()
-            .position(|(_, b, l, n)| (*b, *l, *n) == wanted)
+        let seen = self.seen(&floors);
+        if self
+            .picturing
+            .as_ref()
+            .is_some_and(|(_, job)| job.is_finished())
         {
-            Some(at) => at,
-            None => {
-                if self.drawn.len() >= KEPT {
-                    let (key, ..) = self.drawn.remove(0);
-                    art.let_go(&key);
+            if let Some((of, job)) = self.picturing.take() {
+                if let Ok(image) = job.join() {
+                    // The one before it of the same view is done with, or the oldest.
+                    let before = self.drawn.iter().position(|(_, was)| same_view(was, &of));
+                    let before = before.or((self.drawn.len() >= KEPT).then_some(0));
+                    if let Some(before) = before {
+                        let (key, _) = self.drawn.remove(before);
+                        art.let_go(&key);
+                    }
+                    self.serial += 1;
+                    let key = format!("dungeon.picture.{}{}", self.keys, self.serial);
+                    art.cached(&key, || Some(image));
+                    self.drawn.push((key, of));
                 }
-                self.serial += 1;
-                let key = format!("dungeon.picture.{}", self.serial);
-                let image = picture(&floors, look, &walked);
-                art.cached(&key, || Some(image));
-                self.drawn.push((key, floors.part(), look, walked.len()));
-                self.drawn.len() - 1
             }
-        };
-        let (key, ..) = self.drawn.get(at)?;
+        }
+        let (current, (painting, painted)) =
+            self.painting_of(&floors, look.level, seen.as_ref())?;
+        let known = seen.as_ref().map_or(usize::MAX, |s| s.rooms.len());
+        let wanted = (floors.part(), look, painting, known);
+        let exact = self.drawn.iter().position(|(_, of)| *of == wanted);
+        let at = exact.or_else(|| self.drawn.iter().position(|(_, of)| same_view(of, &wanted)));
+        if exact.is_none() && self.picturing.is_none() && (current || at.is_none()) {
+            let job = std::thread::Builder::new()
+                .name("dungeon picture".to_owned())
+                .spawn(move || {
+                    super::dungeon_paint::picture(&floors, &painted, look, seen.as_deref())
+                });
+            match job {
+                Ok(job) => self.picturing = Some((wanted, job)),
+                Err(e) => tracing::warn!("the dungeon picture's thread did not start: {e}"),
+            }
+        }
+        let at = at?;
+        let (key, _) = self.drawn.get(at)?;
         art.cached(key, || None)
     }
 
@@ -1024,6 +1463,49 @@ pub fn parse(text: &str) -> BTreeMap<u16, BTreeSet<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::dungeon_paint;
+
+    /// The tiles give the floor that going through every triangle does, on their edges and past
+    /// the dungeon's too.
+    #[test]
+    fn the_floor_under_a_spot_is_the_one_every_triangle_gives() {
+        let rooms = [
+            (0x100, (-12.0, -7.0, 31.0, 4.0), 0.0),
+            (0x101, (5.0, -3.0, 8.5, 22.0), 0.0),
+            (0x102, (10.0, 4.0, 20.0, 9.0), 6.0),
+            (0x103, (-12.0, 2.0, 40.0, 3.0), 12.0),
+        ];
+        let floors = Floors::of_rooms(1, &rooms);
+        let inside = |r: &Room, (x, y): (f32, f32)| {
+            let (w, s, e, n) = r.1;
+            x >= w && x <= e && y >= s && y <= n
+        };
+        for (col, row) in (-40..100).flat_map(|c| (-30..60).map(move |r| (c, r))) {
+            let at = (f32::from(i16::try_from(col).unwrap()) / 2.0, {
+                f32::from(i16::try_from(row).unwrap()) / 2.0
+            });
+            let under: Vec<usize> = rooms
+                .iter()
+                .filter(|r| inside(r, at))
+                .map(|r| floors.cell_level[&r.0])
+                .collect();
+            for level in 0..3 {
+                let z = floors.floor_z(level, at);
+                let want = under.contains(&level).then(|| floors.levels[level]);
+                assert!(
+                    z.is_some() == want.is_some()
+                        && z.zip(want).is_none_or(|(a, b)| (a - b).abs() < 1e-3),
+                    "{at:?} on {level}: {z:?}, {want:?}"
+                );
+            }
+            for z in [0.5, 6.5, 12.5] {
+                let best = under.iter().rev().find(|l| z + 1.0 >= floors.levels[**l]);
+                let want = best.or(under.first()).copied();
+                let want = want.unwrap_or_else(|| floors.level_of(0, z));
+                assert_eq!(floors.level_at(at, z), want, "{at:?} at {z}");
+            }
+        }
+    }
 
     #[test]
     fn the_walked_rooms_read_back_as_they_were_kept() {
@@ -1038,7 +1520,7 @@ mod tests {
     }
 
     #[test]
-    fn a_square_room_over_another_is_two_levels_its_floor_lit_once_walked() {
+    fn a_square_room_over_another_is_two_levels_its_floor_drawn_once_walked() {
         let square = |z: f32, cell: u16, level: u8| {
             [
                 Tri {
@@ -1070,24 +1552,123 @@ mod tests {
             tris,
             bounds: (0.0, 0.0, 10.0, 10.0),
             cell_level: HashMap::from([(0x100, 0), (0x101, 1)]),
+            bridges: Vec::new(),
+            quick: Quick::default(),
             stairs: Vec::new(),
+            doorways: Vec::new(),
+            rooms: crate::ui::dungeon_paint::Rooms::default(),
         };
         assert_eq!(floors.level_of(0x101, 6.0), 1);
         assert_eq!(floors.level_of(0x999, 7.0), 1);
         let (ppm, (w, h)) = floors.scale();
         assert_eq!(ppm, MOST_PER_METRE);
-        assert_eq!((w, h), (108, 108));
+        assert_eq!((w, h), (156, 156));
         let look = Look {
             level: 0,
             all_levels: false,
-            all_lit: false,
         };
-        let dark = picture(&floors, look, &BTreeSet::new());
-        let lit = picture(&floors, look, &BTreeSet::from([0x100]));
-        let middle = (54 * w + 54) * 4;
-        // A room not walked is dark, walked it is lit; outside the room nothing is drawn.
-        assert!(lit.bgra[middle] > dark.bgra[middle]);
+        let drawn = |walked: &[u16]| {
+            let seen = floors.seen(&walked.iter().copied().collect());
+            let painted = dungeon_paint::paint(&floors, 0, Some(&seen));
+            dungeon_paint::picture(&floors, &painted, look, Some(&seen))
+        };
+        let (dark, lit) = (drawn(&[]), drawn(&[0x100]));
+        let middle = (78 * w + 78) * 4 + 3;
+        // A room not walked is not there, walked it is; the picture ends clear past the rock.
+        assert_eq!((dark.bgra[middle], lit.bgra[middle]), (0, 255));
         assert_eq!(lit.bgra[3], 0);
+    }
+
+    /// The picture once it is painted.
+    fn painted(map: &mut DungeonMap, art: &crate::art::Art, look: Look) {
+        for _ in 0..2000 {
+            let shown = map.picture_sprite(art, look).is_some();
+            if shown && map.painting.is_none() && map.picturing.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the picture was not painted");
+    }
+
+    /// A hall of two cells, a corridor off it and a room past that, all in a row.
+    fn hall() -> Floors {
+        let mut floors = Floors::of_rooms(
+            1,
+            &[
+                (0x100, (0.0, 0.0, 10.0, 10.0), 0.0),
+                (0x101, (10.0, 0.0, 20.0, 10.0), 0.0),
+                (0x102, (20.0, 3.0, 40.0, 6.0), 0.0),
+                (0x103, (40.0, 0.0, 50.0, 10.0), 0.0),
+            ],
+        );
+        let door = |from: u16, x: f32, wide: f32| Doorway {
+            from,
+            to: from + 1,
+            at: (x, 5.0),
+            out: (x, 5.0),
+            wide,
+            one_way: false,
+        };
+        floors.doorways = vec![
+            door(0x100, 10.0, 10.0),
+            door(0x101, 20.0, 3.0),
+            door(0x102, 40.0, 3.0),
+        ];
+        floors
+    }
+
+    #[test]
+    fn a_hall_is_seen_whole_and_the_corridor_off_it_only_a_little_way_in() {
+        let floors = hall();
+        let seen = floors.seen(&BTreeSet::from([0x100]));
+        assert_eq!(seen.rooms, BTreeSet::from([0x100, 0x101]));
+        assert_eq!(seen.past, BTreeSet::from([0x102]));
+        let painted = dungeon_paint::paint(&floors, 0, Some(&seen));
+        let look = Look {
+            level: 0,
+            all_levels: true,
+        };
+        let image = dungeon_paint::picture(&floors, &painted, look, Some(&seen));
+        let (ppm, (w, _)) = floors.scale();
+        let (west, north) = floors.origin();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let alpha = |x: f32, y: f32| {
+            let (px, py) = ((x - west) * ppm, (north - y) * ppm);
+            image.bgra[(py as usize * w + px as usize) * 4 + 3]
+        };
+        assert_eq!((alpha(5.0, 5.0), alpha(15.0, 5.0)), (255, 255));
+        assert!(alpha(21.0, 4.5) > 150, "seen into from the doorway");
+        assert_eq!((alpha(32.0, 4.5), alpha(45.0, 5.0)), (0, 0), "in the fog");
+    }
+
+    #[test]
+    fn the_way_to_a_room_goes_through_the_doorways_and_not_through_the_fog() {
+        let floors = hall();
+        let to = |seen: Option<&Seen>| -> Vec<u16> {
+            floors
+                .way((0x100, (5.0, 5.0)), 0x103, seen)
+                .iter()
+                .map(|d| d.to)
+                .collect()
+        };
+        assert_eq!(to(None), [0x101, 0x102, 0x103]);
+        assert!(to(Some(&floors.seen(&BTreeSet::from([0x100])))).is_empty());
+        let back = floors.way((0x103, (45.0, 5.0)), 0x102, None);
+        assert_eq!((back[0].from, back[0].to), (0x103, 0x102));
+    }
+
+    #[test]
+    fn a_level_is_stepped_to_once_a_room_on_it_is_walked_or_with_spoilers() {
+        let mut map = DungeonMap::default();
+        let floors = stacked();
+        map.walked.insert(1, BTreeSet::from([0x100, 0x102]));
+        assert_eq!(map.levels_open(&floors, 0), [0, 2]);
+        map.sight.step(0, true, &[0, 2]);
+        assert_eq!(map.sight.level, Some(2));
+        assert_eq!(place_among(&[0, 2], 2), (2, 1));
+        map.spoilers = true;
+        assert_eq!(map.levels_open(&floors, 0), [0, 1, 2]);
     }
 
     /// Three square rooms stacked 6 m apart, and a fourth room on the bottom level beside them
@@ -1120,7 +1701,11 @@ mod tests {
             tris,
             bounds: (0.0, 0.0, 20.0, 10.0),
             cell_level: HashMap::from([(0x100, 0), (0x101, 1), (0x102, 2), (0x103, 0)]),
+            bridges: Vec::new(),
+            quick: Quick::default(),
             stairs: Vec::new(),
+            doorways: Vec::new(),
+            rooms: crate::ui::dungeon_paint::Rooms::default(),
         }
     }
 
@@ -1143,20 +1728,19 @@ mod tests {
         let look = Look {
             level: 0,
             all_levels: false,
-            all_lit: false,
         };
         let mut map = DungeonMap {
             floors: Some(Arc::new(stacked())),
             ..DungeonMap::default()
         };
         map.walked.insert(1, BTreeSet::from([0x100]));
-        map.picture_sprite(&art, look);
+        painted(&mut map, &art, look);
         let mut other = stacked();
         other.block = 2;
         map.floors = Some(Arc::new(other));
         map.walked.insert(2, BTreeSet::from([0x100]));
-        map.picture_sprite(&art, look);
-        assert_eq!(map.pictures(), 2);
+        painted(&mut map, &art, look);
+        assert_eq!(map.drawn.len(), 2);
 
         // A level chosen past the last of a smaller dungeon is shown as its top.
         let mut one = stacked();
@@ -1188,7 +1772,6 @@ mod tests {
         let look = Look {
             level: 0,
             all_levels: false,
-            all_lit: true,
         };
         let mut map = DungeonMap {
             floors: Some(Arc::new(stacked())),
@@ -1216,13 +1799,13 @@ mod tests {
         // The other part's picture is drawn anew, though the landblock, look and rooms walked
         // are the same.
         map.floors = Some(Arc::new(stacked()));
-        map.picture_sprite(&art, look);
+        painted(&mut map, &art, look);
         map.floors = Some(Arc::new(Floors::of_rooms(
             1,
             &[(0x01F6, (0.0, 0.0, 10.0, 10.0), 0.0)],
         )));
-        map.picture_sprite(&art, look);
-        assert_eq!(map.pictures(), 2);
+        painted(&mut map, &art, look);
+        assert_eq!(map.drawn.len(), 2);
         map.follow(&state, &art, None, "", 0.0);
         assert!(map.floors.as_ref().is_some_and(|f| f.has(0x01F6)));
     }
@@ -1255,31 +1838,28 @@ mod tests {
         assert_eq!(floors.floor_z(1, (15.0, 5.0)), None);
         let (ppm, (w, _)) = floors.scale();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let alpha = |image: &Image, x: f32| {
+        let bright = |image: &Image, x: f32| {
             let origin = floors.origin();
             let (px, py) = ((x - origin.0) * ppm, (origin.1 - 5.0) * ppm);
-            image.bgra[(py as usize * w + px as usize) * 4 + 3]
+            let i = (py as usize * w + px as usize) * 4;
+            // As it shows: its color as strong as it is opaque.
+            u32::from(image.bgra[i + 2]) * u32::from(image.bgra[i + 3]) / 255
         };
-        let none = BTreeSet::new();
-        // The room beside the stack is on the bottom level alone.
-        let look = |level, all_levels| Look {
-            level,
-            all_levels,
-            all_lit: false,
+        let picture = |look: Look| {
+            let painted = dungeon_paint::paint(&floors, look.level, None);
+            dungeon_paint::picture(&floors, &painted, look, None)
         };
+        let look = |level, all_levels| Look { level, all_levels };
         // The room beside the stack is on the bottom level, two below the top.
-        let top = picture(&floors, look(2, false), &none);
-        assert_eq!(alpha(&top, 15.0), 0, "two levels down is left out");
-        assert!(alpha(&top, 5.0) > 200, "the level shown is drawn whole");
-        let all = picture(&floors, look(2, true), &none);
-        let far = alpha(&all, 15.0);
-        assert!(far > 0 && far < 40, "faint with all levels: {far}");
-        let middle = picture(&floors, look(1, false), &none);
-        let near = alpha(&middle, 15.0);
+        let bare = bright(&picture(look(2, false)), 17.0);
+        let far = bright(&picture(look(2, true)), 17.0);
+        assert!(far > bare, "faint with all levels: {far} on {bare}");
+        let near = bright(&picture(look(1, false)), 17.0);
         assert!(
-            near > far && near < 60,
+            near > far,
             "the level next to it a little less faint: {near}"
         );
+        assert!(bright(&picture(look(0, false)), 17.0) > near + 30);
     }
 
     #[test]
@@ -1393,11 +1973,8 @@ mod tests {
         assert!(way(2).is_empty());
     }
 
-    /// The stairs' signs are drawn and named under the pointer, unless Stairs is unticked under
-    /// Marker Visibility while it is Custom.
     #[test]
-    fn stairs_are_drawn_unless_marker_visibility_leaves_them_out() {
-        use crate::ui::awareness::{MarkerVisibility, Settings, STAIRS};
+    fn stairs_are_named_under_the_pointer_where_they_are_explored() {
         use crate::ui::dungeon_view as dv;
         let ramp = |x0: f32, z0: f32, z1: f32| {
             (
@@ -1418,38 +1995,24 @@ mod tests {
         let area = crate::draw::Rect::new(0.0, 0.0, 400.0, 400.0);
         let view = dv::View::of(&floors, area, stair.foot, 4.0, 0.0);
         let at = view.on(stair.foot);
-        let scene = dv::Scene {
+        let mut scene = dv::Scene {
             floors: &floors,
             view,
             area,
             level: 0,
             player: 0,
             shows: dv::Shows::default(),
+            seen: None,
             k: 1.0,
             pointer: Some(at),
         };
-        let art = crate::art::Art::empty();
-        let mut list = crate::draw::DrawList::default();
-        let mut draw = |shown: Settings| {
-            list.quads.clear();
-            let mut p = crate::ui::paint::Painter {
-                list: &mut list,
-                art: &art,
-                scale: 1.0,
-                screen: (400.0, 400.0),
-                fade: 1.0,
-            };
-            let named = dv::stairs(&mut p, &scene, shown);
-            (named, list.quads.len())
-        };
-        let (named, drawn) = draw(Settings::default());
-        assert_eq!(named.as_deref(), Some("Stairs up"));
-        assert!(drawn > 0, "the sign");
-        let mut off = Settings::default();
-        assert!(off.set(STAIRS.1, "false"));
-        assert_eq!(draw(off), (None, 0), "left out under Custom");
-        off.marker_visibility = Some(MarkerVisibility::All);
-        assert!(draw(off).1 > 0, "All shows them");
+        assert_eq!(dv::stairs(&scene).as_deref(), Some("Stairs up"));
+        let none = Seen::default();
+        scene.seen = Some(&none);
+        assert_eq!(dv::stairs(&scene), None, "in the fog");
+        scene.seen = None;
+        scene.pointer = Some((at.0 + 40.0, at.1));
+        assert_eq!(dv::stairs(&scene), None, "away from them");
     }
 
     #[test]

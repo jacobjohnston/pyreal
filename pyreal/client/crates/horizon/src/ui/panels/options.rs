@@ -2170,9 +2170,6 @@ impl Windows {
                                 }
                                 aw::draw_sample(p, aw::Mark::Person, centre, 1.5 * k, shapes);
                             }
-                            Some(Visible::Stairs) => {
-                                aw::stair_sign(p, centre, k, true, (0.0, -1.0));
-                            }
                             Some(Visible::JournalEntries) => {
                                 use crate::ui::hud::glyphs;
                                 let quill = at.inset(2.0 * k);

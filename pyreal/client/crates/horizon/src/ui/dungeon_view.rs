@@ -1,17 +1,18 @@
 //! What both dungeon maps draw, the Map's Dungeon tab and RynthSuite's Dungeon Map: the floors as
-//! [`super::dungeon::picture`] draws them, zoomed, panned and turned as the map is looked at; the
-//! stairs; what the game has sent, as the radar's marker settings show it; the player's corpse
+//! `dungeon_paint` paints them, zoomed, panned and turned as the map is looked at; the name of the
+//! stairs pointed at; what the game has sent, as the radar's marker settings show it; the player's corpse
 //! where the corpse marker has it; the route open in the Navigation window, read only, which the
 //! Navigation window's own map draws too ([`route_on`]); the hunt area; and the player's arrow. Each map draws the same controls over it in its own
 //! kit, with [`Sight`] and [`Shows`] holding what they set.
 
-use pyreal_primitives::num::math::{cosf, expf, hypotf, logf, sinf};
+use pyreal_primitives::num::math::{cosf, expf, hypotf, logf, powf, sinf};
 
 use crate::art::Family;
 use crate::draw::{Argb, Rect, WHITE};
 use crate::ui::awareness::{self as aw, Mark};
 use crate::ui::corpse::{self as cp, Corpse};
-use crate::ui::dungeon::{self, DungeonMap, Floors, Look};
+use crate::ui::dungeon::{self, DungeonMap, Floors, Look, Seen};
+use crate::ui::dungeon_marks;
 use crate::ui::game::GameState;
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::panels::navigation::{MapSpot, NavEnd, NavKind, NavView};
@@ -59,21 +60,21 @@ pub type Tip = (String, Vec<String>);
 pub struct Shows {
     /// Every level behind the one shown, rather than those next to it alone.
     pub all_levels: bool,
-    /// The rooms walked through lit and the rest dim; off, every room lit.
-    pub explored: bool,
     /// The route open in the Navigation window.
     pub route: bool,
     /// The way the player faces is up, rather than north.
     pub rotate: bool,
+    /// The legend stays open.
+    pub legend: bool,
 }
 
 impl Default for Shows {
     fn default() -> Self {
         Self {
             all_levels: false,
-            explored: true,
             route: true,
             rotate: false,
+            legend: false,
         }
     }
 }
@@ -118,20 +119,21 @@ impl Sight {
             .map_or(player, |l| l.min(floors.levels.len().saturating_sub(1)))
     }
 
-    /// One level up from `shown` (down where not `up`), of `count`.
-    pub fn step(&mut self, shown: usize, up: bool, count: usize) {
-        self.level = Some(if up {
-            (shown + 1).min(count.saturating_sub(1))
+    /// From the level `shown` to the next of `open` above it, or below where not `up`.
+    pub fn step(&mut self, shown: usize, up: bool, open: &[usize]) {
+        let next = if up {
+            open.iter().find(|l| **l > shown)
         } else {
-            shown.saturating_sub(1)
-        });
+            open.iter().rev().find(|l| **l < shown)
+        };
+        self.level = Some(next.copied().unwrap_or(shown));
     }
 
-    /// Zoomed a notch in for a wheel turned forward, out for back.
+    /// Zoomed in for a wheel turned `turned` notches forward, out for back: a trackpad's small
+    /// parts of a notch zoom as little.
     pub fn wheel(&mut self, turned: f32) {
         if turned != 0.0 {
-            let by = if turned > 0.0 { WHEEL } else { 1.0 / WHEEL };
-            self.zoom = (self.zoom * by).clamp(ZOOM.0, ZOOM.1);
+            self.zoom = (self.zoom * powf(WHEEL, turned)).clamp(ZOOM.0, ZOOM.1);
         }
     }
 
@@ -236,6 +238,8 @@ pub struct Scene<'f> {
     pub level: usize,
     pub player: usize,
     pub shows: Shows,
+    /// What is explored, where the rest is under the fog.
+    pub seen: Option<&'f Seen>,
     /// Pixels a layout unit, for the marks.
     pub k: f32,
     /// The pointer, where it is over the map and nothing covers it there.
@@ -243,13 +247,28 @@ pub struct Scene<'f> {
 }
 
 impl Scene<'_> {
+    /// Whether the room `cell` is explored, or nothing is hidden.
+    #[must_use]
+    pub fn explored(&self, cell: u16) -> bool {
+        self.seen.is_none_or(|s| s.rooms.contains(&cell))
+    }
+
+    /// Whether what stands at `spot` on level `level` is in a room explored.
+    fn in_sight(&self, level: usize, spot: (f32, f32)) -> bool {
+        self.seen.is_none()
+            || self
+                .floors
+                .floor_cell(level, spot)
+                .is_some_and(|(cell, _)| self.explored(cell))
+    }
+
     /// Opacity for something `off` levels from the one shown, as the marks have it.
     fn fade(&self, off: isize, selected: bool) -> Option<f32> {
         dungeon::marker_opacity(off, self.shows.all_levels, selected)
     }
 
     /// How far the pointer is from `q`, where it is over the map.
-    fn reach(&self, q: (f32, f32)) -> Option<f32> {
+    pub(super) fn reach(&self, q: (f32, f32)) -> Option<f32> {
         self.pointer.map(|m| hypotf(m.0 - q.0, m.1 - q.1))
     }
 }
@@ -280,7 +299,6 @@ pub fn picture(
     let look = Look {
         level: scene.level,
         all_levels: scene.shows.all_levels,
-        all_lit: !scene.shows.explored,
     };
     let Some(sprite) = dungeon.picture_sprite(p.art, look) else {
         return;
@@ -357,11 +375,18 @@ fn turn(
     let origin = floors.origin();
     let (iw, ih) = (from.width as usize, from.height as usize);
     let mut bgra = vec![0u8; w * h * 4];
+    // From one pixel of a row to the next, in the picture's.
+    let first = view.under((0.5, 0.5));
+    let next = view.under((1.5, 0.5));
+    let along = ((next.0 - first.0) * ppm, (first.1 - next.1) * ppm);
     for row in 0..h {
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: hundreds of pixels.
+        let (x, y) = view.under((0.5, row as f32 + 0.5));
+        let start = ((x - origin.0) * ppm, (origin.1 - y) * ppm);
         for col in 0..w {
             #[allow(clippy::cast_precision_loss)] // LINT-OK: hundreds of pixels.
-            let (x, y) = view.under((col as f32 + 0.5, row as f32 + 0.5));
-            let (fx, fy) = ((x - origin.0) * ppm, (origin.1 - y) * ppm);
+            let past = col as f32;
+            let (fx, fy) = (start.0 + along.0 * past, start.1 + along.1 * past);
             if fx < 0.0 || fy < 0.0 {
                 continue;
             }
@@ -381,58 +406,35 @@ fn turn(
     }
 }
 
-/// The stairs from the level shown, each a sign turned the way they run and saying up or down,
-/// unless Stairs is unticked under Marker Visibility; the name of the one under the pointer.
-pub fn stairs(p: &mut Painter<'_>, scene: &Scene<'_>, shown: aw::Settings) -> Option<String> {
-    if !shown.shows_stairs() {
-        return None;
-    }
-    let mut named = None;
-    for (stair, up) in scene.floors.stairs_from(scene.level) {
-        let (from, toward) = if up {
-            (stair.foot, stair.up_way)
-        } else {
-            (stair.top, stair.down_way)
-        };
-        let at = scene.view.on(from);
-        // Only whole signs: a slanted bar isn't clipped to the map.
-        let reach = 6.0 * scene.k;
-        let inside = Rect::new(
-            scene.area.x + reach,
-            scene.area.y + reach,
-            scene.area.w - 2.0 * reach,
-            scene.area.h - 2.0 * reach,
-        );
-        if !inside.contains(at.0, at.1) {
-            continue;
-        }
-        // The way the stairs run from here, on the screen; straight up where they don't.
-        let end = scene.view.on((from.0 + toward.0, from.1 + toward.1));
-        let length = hypotf(end.0 - at.0, end.1 - at.1);
-        let way = if length > 1e-3 {
-            ((end.0 - at.0) / length, (end.1 - at.1) / length)
-        } else {
-            (0.0, -1.0)
-        };
-        aw::stair_sign(p, at, scene.k, up, way);
-        if scene.reach(at).is_some_and(|d| d <= 9.0 * scene.k) {
-            named = Some(if up { "Stairs up" } else { "Stairs down" }.to_owned());
-        }
-    }
-    named
+/// Which way the stairs under the pointer lead from the level shown, by the end they are taken from.
+#[must_use]
+pub fn stairs(scene: &Scene<'_>) -> Option<String> {
+    scene
+        .floors
+        .stairs_from(scene.level)
+        .into_iter()
+        .map(|(stair, up)| (if up { stair.foot } else { stair.top }, up))
+        .filter(|(from, _)| scene.in_sight(scene.level, *from))
+        .find(|(from, _)| {
+            scene
+                .reach(scene.view.on(*from))
+                .is_some_and(|d| d <= NAMED_WITHIN * scene.k)
+        })
+        .map(|(_, up)| if up { "Stairs up" } else { "Stairs down" }.to_owned())
 }
 
 /// What the game has sent of the dungeon, the kinds the radar's marker settings show: those on
 /// other levels dimmed with a sign of which way, the selection whole and ringed, nearer levels
-/// over farther, portals named. The player's corpses lying at `corpses` are left to [`corpses`]. The
-/// tooltip of the one under the pointer, with its level.
+/// over farther. The player's corpses lying at `corpses` are left to [`corpses`]. The tooltip of the
+/// one under the pointer, with its level, and the portals on the level shown, which a map zoomed in
+/// close names.
 pub fn marks(
     p: &mut Painter<'_>,
     scene: &Scene<'_>,
     state: &GameState,
     radar: aw::Settings,
     corpses: &[(f32, f32)],
-) -> Option<(String, Vec<String>)> {
+) -> (Option<Tip>, Vec<dungeon_marks::Live>) {
     let k = scene.k;
     let (x, y, z) = state.local.unwrap_or((0.0, 0.0, 0.0));
     let selected = state.target.as_ref().map(|t| t.id);
@@ -459,14 +461,18 @@ pub fn marks(
             continue;
         }
         let dz = state.heights.get(&t.id).copied().unwrap_or(0.0);
-        let off = isize::try_from(scene.floors.level_at(spot, z + dz)).unwrap_or(0) - shown_at;
+        let level = scene.floors.level_at(spot, z + dz);
+        if !chosen && !scene.in_sight(level, spot) {
+            continue;
+        }
+        let off = isize::try_from(level).unwrap_or(0) - shown_at;
         let Some(a) = scene.fade(off, chosen) else {
             continue;
         };
         all.push((t, mark, spot, off, a, chosen));
     }
     all.sort_by_key(|m| std::cmp::Reverse(m.3.unsigned_abs()));
-    let label = TextStyle::new(Family::Body, 12.0, 0xFFE8_D0FF).edge(0xFF00_0000);
+    let mut named = Vec::new();
     let mut under: Option<(f32, &str, isize)> = None;
     for (t, mark, spot, off, a, chosen) in all {
         let at = scene.view.on(spot);
@@ -481,8 +487,8 @@ pub fn marks(
         if chosen {
             aw::ring(p, at, 7.5 * k, 1.4 * k, 0xFFFF_E050, false);
         }
-        if mark == Mark::Portal {
-            p.text(&label, at.0 + 9.0 * k, at.1 - 9.0 * k, &t.name);
+        if mark == Mark::Portal && off == 0 {
+            named.push((spot, t.name.clone()));
         }
         if off != 0 {
             aw::level_sign(p, at, k, (off > 0, off.unsigned_abs() > 1));
@@ -494,12 +500,13 @@ pub fn marks(
             }
         }
     }
-    under.map(|(_, name, off)| {
+    let tip = under.map(|(_, name, off)| {
         let lines = dungeon::level_phrase(off)
             .map(|l| vec![format!("{l}.")])
             .unwrap_or_default();
         (name.to_owned(), lines)
-    })
+    });
+    (tip, named)
 }
 
 /// Where `corpse` lies on `floors`, in landblock metres, and its level: a corpse in a dungeon, in
@@ -1063,6 +1070,17 @@ pub fn rotate_rect(area: Rect, side: f32, gap: f32) -> Rect {
     Rect::new(area.right() - side - gap, area.y + gap, side, side)
 }
 
+/// The legend's key, under Rotate's.
+#[must_use]
+pub fn legend_rect(area: Rect, side: f32, gap: f32) -> Rect {
+    let turn = rotate_rect(area, side, gap);
+    Rect::new(turn.x, turn.bottom() + gap, side, side)
+}
+
+/// The legend key's tooltip, its title over it.
+pub const LEGEND: &str = "Legend";
+pub const LEGEND_TIP: &str = "What the symbols on the map mean. Click to keep it open.";
+
 /// The part of the line from `a` to `b` inside `r`.
 fn inside(r: Rect, a: (f32, f32), b: (f32, f32)) -> Option<((f32, f32), (f32, f32))> {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -1370,51 +1388,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stair_sign_lies_across_the_way_the_stairs_run_narrowing_up_and_widening_down() {
-        let length = |(a, b): ((f32, f32), (f32, f32))| hypotf(b.0 - a.0, b.1 - a.1);
-        // Stairs running east on the screen: the bars stand upright, the far one east.
-        let up = aw::stair_bars((50.0, 50.0), 1.0, (true, (1.0, 0.0)), 0.0);
-        assert!(up[0].0 .0 > up[2].0 .0, "the far bar is east");
-        assert!(
-            (up[0].0 .0 - up[0].1 .0).abs() < 1e-4,
-            "upright across the way east"
-        );
-        assert!(length(up[0]) < length(up[1]) && length(up[1]) < length(up[2]));
-        let down = aw::stair_bars((50.0, 50.0), 1.0, (false, (1.0, 0.0)), 0.0);
-        assert!(length(down[0]) > length(down[1]) && length(down[1]) > length(down[2]));
-    }
-
-    #[test]
-    fn slanted_stairs_keep_their_bars_as_thin_as_straight_ones() {
-        let art = crate::art::Art::empty();
-        let mut list = crate::draw::DrawList::default();
-        let mut p = Painter {
-            list: &mut list,
-            art: &art,
-            scale: 1.0,
-            screen: (200.0, 200.0),
-            fade: 1.0,
-        };
-        let way = (
-            std::f32::consts::FRAC_1_SQRT_2,
-            -std::f32::consts::FRAC_1_SQRT_2,
-        );
-        aw::stair_sign(&mut p, (100.0, 100.0), 2.0, true, way);
-        aw::stair_sign(&mut p, (100.0, 100.0), 2.0, true, (0.0, -1.0));
-        let (slanted, straight) = list.quads.split_at(6);
-        for (s, t) in slanted.iter().zip(straight) {
-            let turn = std::f32::consts::FRAC_PI_4;
-            assert!(
-                (s.turn.abs() - turn).abs() < 1e-4,
-                "one turned rectangle a bar"
-            );
-            assert!((s.dst.h - t.dst.h).abs() < 1e-3, "as thick as straight");
-            assert!((s.dst.w - t.dst.w).abs() < 1e-3, "as long as straight");
-            assert!(t.turn == 0.0);
-        }
-    }
-
-    #[test]
     fn the_zoom_runs_from_the_fit_to_eight_times_by_the_wheel_and_the_slider() {
         let mut s = Sight::default();
         assert!((s.along() - 0.0).abs() < 1e-6);
@@ -1424,13 +1397,20 @@ mod tests {
             s.wheel(1.0);
         }
         assert!((s.zoom - 8.0).abs() < 1e-6);
+        // Ten tenths of a notch are one.
+        s.zoom = 2.0;
+        for _ in 0..10 {
+            s.wheel(0.1);
+        }
+        assert!((s.zoom - 2.5).abs() < 1e-3);
         s.set_along(0.5);
         assert!((s.zoom - 8f32.sqrt()).abs() < 1e-3);
         assert!((s.along() - 0.5).abs() < 1e-4);
         s.centre = Some((1.0, 2.0));
-        s.step(2, true, 4);
-        assert_eq!(s.level, Some(3));
-        s.step(3, true, 4);
+        let open = [0, 1, 3];
+        s.step(1, true, &open);
+        assert_eq!(s.level, Some(3), "past a level that is not open");
+        s.step(3, true, &open);
         assert_eq!(s.level, Some(3), "no higher than the top");
         assert!(!s.is_here());
         s.here();

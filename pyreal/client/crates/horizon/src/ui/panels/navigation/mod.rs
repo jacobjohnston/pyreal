@@ -432,6 +432,8 @@ pub const SPACING: (u32, u32) = (10, 500);
 pub struct MapZoom {
     /// Notches of zoom from the fit: in above 0, out below.
     pub notches: i32,
+    /// The part of a notch the wheel has turned past the last whole one.
+    turned: f32,
     /// Metres east and north the middle is moved from the fit's.
     pub pan: (f32, f32),
     /// Where the pointer was in a drag under way.
@@ -462,6 +464,20 @@ impl MapZoom {
     #[must_use]
     pub fn times(&self) -> f32 {
         ground::NOTCH.powi(self.notches)
+    }
+
+    /// The whole notches a wheel turned `by` more has come to: a trackpad sends small parts of one.
+    fn whole(&mut self, by: f32) -> i32 {
+        if self.turned * by < 0.0 {
+            self.turned = 0.0;
+        }
+        self.turned += by;
+        let whole = (self.turned + self.turned.signum() * 1e-4).trunc();
+        self.turned -= whole;
+        #[allow(clippy::cast_possible_truncation)] // LINT-OK: a few notches.
+        {
+            whole as i32
+        }
     }
 
     /// Zoomed `by` notches; back at the fit, the map fits the route again.
@@ -651,7 +667,6 @@ impl Windows {
                 discovery: &mut self.discovery,
                 places,
                 time,
-                awareness: self.options_page.awareness,
             },
             asks: Vec::new(),
             run: None,

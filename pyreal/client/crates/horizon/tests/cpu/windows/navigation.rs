@@ -96,6 +96,10 @@ fn harness_in(scheme: ColourScheme) -> (Harness, Arc<Art>) {
     let options = HorizonOptions {
         colour_scheme: scheme,
         rynthsuite: true,
+        awareness: pyreal_horizon::ui::awareness::Settings {
+            spoilers: true,
+            ..Default::default()
+        },
         ..HorizonOptions::default()
     };
     let h = Harness {
@@ -1208,6 +1212,15 @@ fn the_map_zooms_with_its_keys_and_the_wheel_and_a_drag_moves_it_while_zoomed() 
         (now.0 - at.0).abs() < 0.5 && (now.1 - at.1).abs() < 0.5,
         "{now:?} {at:?}"
     );
+    // A trackpad's parts of a notch add up to one.
+    let zoomed = h.ui.windows.navigation.map_zoom.notches;
+    for (turned, notches) in [(0.5, 0), (0.5, 1), (-0.5, 1), (-0.5, 0)] {
+        h.input.wheel = turned;
+        h.frame(&state);
+        let now = h.ui.windows.navigation.map_zoom.notches;
+        assert_eq!(now - zoomed, notches);
+    }
+    h.frame(&state);
     // Zoomed, a drag moves the map with the pointer.
     drag(&mut h, 20.0);
     let moved = on_map(&h, step);
@@ -1438,6 +1451,20 @@ fn in_the_hall() -> (GameState, NavView) {
     (state, view)
 }
 
+/// How many dungeon pictures are drawn once the radar's, painted off the frame, is.
+fn settled(h: &mut Harness, state: &GameState) -> u64 {
+    let start = std::time::Instant::now();
+    // Its painting, then the picture of it, and both again once the player's room is explored.
+    while (h.ui.windows.dungeon.pictures() < 2 || h.ui.windows.dungeon.at_work())
+        && start.elapsed().as_secs() < 60
+    {
+        h.frame(state);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.frame(state);
+    h.ui.windows.dungeon.pictures()
+}
+
 /// The window open over `view` in Holtburg Dungeon.
 fn opened_in_the_dungeon(state: &GameState, view: NavView) -> Harness {
     let (mut h, _) = harness_and_art();
@@ -1635,7 +1662,7 @@ fn in_a_dungeon_a_route_outdoors_is_drawn_on_the_world() {
     let (mut h, _) = harness_and_art();
     h.ui.windows.dungeon.floors = Some(Arc::new(floors()));
     h.frame(&state);
-    let pictures = h.ui.windows.dungeon.pictures();
+    let pictures = settled(&mut h, &state);
     h.ui.windows.navigation.set_view(route());
     h.ui.windows.open_by_name("navigation");
     for _ in 0..3 {

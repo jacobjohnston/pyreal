@@ -1085,6 +1085,13 @@ impl GameState {
             .collect()
     }
 
+    /// The cell the viewer stands in (its low 16 bits) and where, in its landblock's metres.
+    #[must_use]
+    pub fn standing(&self) -> Option<(u16, (f32, f32))> {
+        let (x, y, _) = self.local?;
+        Some((u16::try_from(self.cell? & 0xFFFF).ok()?, (x, y)))
+    }
+
     /// Whether the world lets the client offer its own feature `key`, a key of
     /// [`pyreal_plugin_api::CLIENT_FEATURES`]. A feature the world turns off draws nothing and
     /// does nothing, and its row in Settings is greyed with [`GameState::feature_refusal`].

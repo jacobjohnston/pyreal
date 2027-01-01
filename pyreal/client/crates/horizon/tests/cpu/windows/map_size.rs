@@ -223,7 +223,7 @@ fn the_dungeon_tab_s_controls_fit_and_those_over_the_map_keep_their_presses() {
                 "here",
                 "all levels",
                 "zoom",
-                "Explored",
+                "Spoilers",
                 "Route",
                 "markers",
             ] {

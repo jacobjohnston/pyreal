@@ -18,7 +18,8 @@ use crate::art::Family;
 use crate::draw::{with_alpha, Rect, WHITE};
 use crate::ui::awareness as aw;
 use crate::ui::discovery::Discovery;
-use crate::ui::dungeon::{DungeonMap, Floors};
+use crate::ui::dungeon::{place_among, DungeonMap, Floors};
+use crate::ui::dungeon_marks;
 use crate::ui::dungeon_view::{self as dv, Placed, RouteMarks, Scene, Sheet, Shows, View};
 use crate::ui::game::GameState;
 use crate::ui::paint::{Align, TextStyle};
@@ -103,8 +104,6 @@ pub(in crate::ui::panels) struct Ground<'g> {
     /// The world's places, as the Map has them.
     pub places: Arc<Vec<Place>>,
     pub time: f64,
-    /// Marker Visibility, as the Interface options have it.
-    pub awareness: crate::ui::awareness::Settings,
 }
 
 /// East and north metres from the world's south-west corner of map coordinates `(ns, ew)`.
@@ -214,30 +213,35 @@ impl Pen<'_, '_, '_, '_> {
                 ..MapZoom::default()
             };
         }
+        let mut keys = None;
         let drawn = match under {
             Under::World => self.world(r, &v),
             Under::Dungeon(floors, player) => {
                 let count = floors.levels.len();
+                let open = self.g.dungeon.levels_open(&floors, player);
                 let shown = self
                     .s
                     .map_zoom
                     .level
                     .map_or(player, |l| l.min(count.saturating_sub(1)));
+                let (count, at) = place_among(&open, shown);
+                let stands = place_among(&open, player).1;
+                keys = Some((shown, open));
                 Some(Drawn {
                     across: self.dungeon(r, &v, &floors, (shown, player)),
                     hunt: false,
                     below: Vec::new(),
                     ringed: false,
                     rises: Vec::new(),
-                    levels: Some((shown, player, count)),
+                    levels: Some((at, stands, count)),
                 })
             }
         };
         if let Some(d) = &drawn {
             self.zoom_keys(r);
             self.view_keys(r, indoors);
-            if let Some((shown, _, count)) = d.levels.filter(|l| l.2 > 1) {
-                self.level_keys(r, shown, count);
+            if let (Some((shown, open)), Some(_)) = (keys, d.levels.filter(|l| l.2 > 1)) {
+                self.level_keys(r, shown, &open);
             }
         }
         drawn
@@ -336,24 +340,19 @@ impl Pen<'_, '_, '_, '_> {
         (up, down)
     }
 
-    /// The level keys in a dungeon of `count` levels: the level above or below `shown`, from the
-    /// next frame.
-    fn level_keys(&mut self, r: Rect, shown: usize, count: usize) {
+    /// The level keys in a dungeon with the levels `open`: the one above or below `shown`, from
+    /// the next frame.
+    fn level_keys(&mut self, r: Rect, shown: usize, open: &[usize]) {
+        let above = open.iter().find(|l| **l > shown).copied();
+        let below = open.iter().rev().find(|l| **l < shown).copied();
         let (up, down) = self.level_rects(r);
-        for (name, at, glyph, can, rise, tip) in [
-            (
-                "level up",
-                up,
-                Glyph::CaretUp,
-                shown + 1 < count,
-                true,
-                "Up one level",
-            ),
+        for (name, at, glyph, to, rise, tip) in [
+            ("level up", up, Glyph::CaretUp, above, true, "Up one level"),
             (
                 "level down",
                 down,
                 Glyph::CaretDown,
-                shown > 0,
+                below,
                 false,
                 "Down one level",
             ),
@@ -363,9 +362,13 @@ impl Pen<'_, '_, '_, '_> {
             } else {
                 "This is the bottom level."
             };
-            let look = if can { Look::Plain } else { Look::Off(why) };
-            if flat::icon_key(&mut self.ui, name, at, glyph, look, None, tip) && can {
-                self.s.map_zoom.level = Some(if rise { shown + 1 } else { shown - 1 });
+            let look = if to.is_some() {
+                Look::Plain
+            } else {
+                Look::Off(why)
+            };
+            if flat::icon_key(&mut self.ui, name, at, glyph, look, None, tip) && to.is_some() {
+                self.s.map_zoom.level = to;
             }
         }
     }
@@ -452,7 +455,8 @@ impl Pen<'_, '_, '_, '_> {
             if turned != 0.0 {
                 input.wheel = 0.0;
                 let spot = at(zoom).under(m);
-                zoom.notch(if turned > 0.0 { 1 } else { -1 });
+                let by = zoom.whole(turned);
+                zoom.notch(by);
                 if zoom.notches != 0 {
                     // The spot under the pointer stays under it.
                     let now = at(zoom).under(m);
@@ -669,13 +673,14 @@ impl Pen<'_, '_, '_, '_> {
         let k = self.ui.k;
         let state = self.g.state;
         let shows = Shows {
+            legend: false,
             all_levels: false,
-            explored: true,
             route: true,
             rotate: false,
         };
         let (west, south, east, north) = floors.bounds;
         let whole = ((west + east) / 2.0, (south + north) / 2.0);
+        let seen = self.g.dungeon.seen(floors);
         let mut scene = Scene {
             floors,
             view: View::of(floors, r, whole, 1.0, 0.0),
@@ -683,6 +688,7 @@ impl Pen<'_, '_, '_, '_> {
             level,
             player,
             shows,
+            seen: seen.as_deref(),
             k,
             pointer: None,
         };
@@ -731,8 +737,15 @@ impl Pen<'_, '_, '_, '_> {
         self.ui.p.list.push_clip(r);
         let mut turned = dv::Turned::default();
         dv::picture(self.ui.p, self.g.dungeon, &scene, &mut turned);
-        let stair = dv::stairs(self.ui.p, &scene, self.g.awareness);
+        let stair = dv::stairs(&scene);
         self.trail(&view, &crumbs);
+        let place = dungeon_marks::draw(
+            self.ui.p,
+            &scene,
+            &self.g.dungeon.places,
+            &[],
+            state.standing(),
+        );
         let sheet = Sheet { view, area: r, k };
         self.route(&sheet, v, &placed, hovered);
         dv::you(self.ui.p, &scene, state);
@@ -740,6 +753,9 @@ impl Pen<'_, '_, '_, '_> {
 
         if let Some(s) = hovered {
             let (title, lines) = dv::step_tip(v, floors, &s);
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            self.tip(&title, &lines);
+        } else if let Some((title, lines)) = place {
             let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
             self.tip(&title, &lines);
         } else if let Some(name) = stair {

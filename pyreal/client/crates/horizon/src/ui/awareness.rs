@@ -56,13 +56,13 @@ pub const KEYS: [&str; 28] = [
     SHOWN[9].2,
     YOUR_CORPSE.1,
     JOURNAL_ENTRIES.1,
-    STAIRS.1,
     YOUR_PETS.1,
     OTHER_PETS.1,
     ACTIVITY_CARD_KEY,
     EVENT_NOTICES_KEY,
     EVENT_SOUND_KEY,
     NEARBY_HEALTH_KEY,
+    SPOILERS_KEY,
 ];
 
 /// Each kind of marker the radar can leave out: the mark, its box on the Interface page and its
@@ -83,13 +83,15 @@ pub const SHOWN: [(Mark, &str, &str); 10] = [
 /// The box for the player's own corpse on the Interface page and its key in the settings file.
 pub const YOUR_CORPSE: (&str, &str) = ("Your Corpse", "radar-show-your-corpse");
 
-/// The box for the dungeon maps' stairs and its key in the settings file.
-pub const STAIRS: (&str, &str) = ("Stairs", "radar-show-stairs");
-
 /// The boxes for the player's own Mule and summoned creatures and for other people's, whose
 /// markers follow these and not Monsters or People, and their keys in the settings file.
 pub const YOUR_PETS: (&str, &str) = ("Your Mule and Summons", "radar-show-your-pets");
 pub const OTHER_PETS: (&str, &str) = ("Other Mules and Summons", "radar-show-other-pets");
+
+/// The dungeon maps' Spoilers check, and what it says of itself.
+pub const SPOILERS: &str = "Spoilers";
+pub const SPOILERS_KEY: &str = "dungeon-spoilers";
+pub const SPOILERS_TIP: &str = "Shows the whole dungeon and everything in it: creatures, chests, doors, keys and the ways on. Off, the map fills in as you explore.";
 
 /// Marker Visibility's own setting: every marker shown, or the boxes under it chosen one by one.
 pub const MARKER_VISIBILITY_KEY: &str = "marker-visibility";
@@ -98,13 +100,12 @@ pub const MARKER_VISIBILITY_KEY: &str = "marker-visibility";
 pub const JOURNAL_ENTRIES: (&str, &str) = ("Journal Entries", "radar-show-journal-entries");
 
 /// A box under Marker Visibility: a kind of marker by its place in [`SHOWN`], the player's own
-/// corpse, the dungeon maps' stairs, the journal's pages on the map, or the Mules and summoned
+/// corpse, the journal's pages on the map, or the Mules and summoned
 /// creatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visible {
     Kind(usize),
     YourCorpse,
-    Stairs,
     JournalEntries,
     YourPets,
     OtherPets,
@@ -135,9 +136,8 @@ impl Choice for MarkerVisibility {
 
 impl Visible {
     /// The boxes in order, the Mules and summons after the fellows, the player's corpse after the
-    /// creatures', the stairs after the doors,
-    /// the journal's pages before Other Things, which stays last.
-    pub const ALL: [Self; 15] = [
+    /// creatures', the journal's pages before Other Things, which stays last.
+    pub const ALL: [Self; 14] = [
         Self::Kind(0),
         Self::Kind(1),
         Self::Kind(2),
@@ -150,7 +150,6 @@ impl Visible {
         Self::Kind(7),
         Self::YourCorpse,
         Self::Kind(8),
-        Self::Stairs,
         Self::JournalEntries,
         Self::Kind(9),
     ];
@@ -160,7 +159,6 @@ impl Visible {
         match self {
             Self::Kind(i) => SHOWN[i].1,
             Self::YourCorpse => YOUR_CORPSE.0,
-            Self::Stairs => STAIRS.0,
             Self::JournalEntries => JOURNAL_ENTRIES.0,
             Self::YourPets => YOUR_PETS.0,
             Self::OtherPets => OTHER_PETS.0,
@@ -172,7 +170,6 @@ impl Visible {
         match self {
             Self::Kind(i) => SHOWN[i].2,
             Self::YourCorpse => YOUR_CORPSE.1,
-            Self::Stairs => STAIRS.1,
             Self::JournalEntries => JOURNAL_ENTRIES.1,
             Self::YourPets => YOUR_PETS.1,
             Self::OtherPets => OTHER_PETS.1,
@@ -185,9 +182,8 @@ impl Visible {
             Self::Kind(i) => 1 << i,
             Self::YourCorpse => 1 << SHOWN.len(),
             Self::JournalEntries => 1 << (SHOWN.len() + 1),
-            Self::Stairs => 1 << (SHOWN.len() + 2),
-            Self::YourPets => 1 << (SHOWN.len() + 3),
-            Self::OtherPets => 1 << (SHOWN.len() + 4),
+            Self::YourPets => 1 << (SHOWN.len() + 2),
+            Self::OtherPets => 1 << (SHOWN.len() + 3),
         }
     }
 
@@ -372,6 +368,8 @@ pub struct Settings {
     pub event_sound: bool,
     /// The world is asked for the health of the creatures nearest the player (Infinite Leaftide).
     pub nearby_health: bool,
+    /// The dungeon maps show what is not explored yet.
+    pub spoilers: bool,
     /// The kinds the radar leaves out, a bit for each by its place in [`SHOWN`], and the player's
     /// own corpse after them. They count only under [`MarkerVisibility::Custom`].
     pub radar_hidden: u16,
@@ -394,6 +392,7 @@ impl Default for Settings {
             event_notices: true,
             event_sound: true,
             nearby_health: false,
+            spoilers: false,
             radar_hidden: 0,
             marker_visibility: None,
         }
@@ -417,6 +416,7 @@ impl Settings {
             EVENT_NOTICES_KEY => Some(if self.event_notices { "true" } else { "false" }),
             EVENT_SOUND_KEY => Some(if self.event_sound { "true" } else { "false" }),
             NEARBY_HEALTH_KEY => Some(if self.nearby_health { "true" } else { "false" }),
+            SPOILERS_KEY => Some(if self.spoilers { "true" } else { "false" }),
             // Written once chosen; before, it follows the boxes ([`Self::marker_mode`]).
             MARKER_VISIBILITY_KEY => self.marker_visibility.map(MarkerVisibility::word),
             _ => Some(if self.ticked(Visible::of_key(key)?) {
@@ -447,6 +447,7 @@ impl Settings {
             EVENT_NOTICES_KEY => self.event_notices = value.trim() == "true",
             EVENT_SOUND_KEY => self.event_sound = value.trim() == "true",
             NEARBY_HEALTH_KEY => self.nearby_health = value.trim() == "true",
+            SPOILERS_KEY => self.spoilers = value.trim() == "true",
             MARKER_VISIBILITY_KEY => {
                 if let Some(m) = MarkerVisibility::from_word(value.trim()) {
                     self.marker_visibility = Some(m);
@@ -552,12 +553,6 @@ impl Settings {
     #[must_use]
     pub const fn ticked(self, v: Visible) -> bool {
         self.radar_hidden & v.bit() == 0
-    }
-
-    /// Whether the dungeon maps draw their stairs.
-    #[must_use]
-    pub const fn shows_stairs(self) -> bool {
-        self.visible(Visible::Stairs)
     }
 
     /// Whether the radar and the map mark the player's own corpse.
@@ -843,63 +838,6 @@ pub fn level_sign(p: &mut Painter<'_>, at: (f32, f32), k: f32, (up, two): (bool,
         head(p, top + step);
     } else {
         head(p, at.1 - tall / 2.0);
-    }
-}
-
-/// Half of each stair bar's width in layout units, the far bar first, for stairs that climb from
-/// the level shown: narrowing as they climb. Stairs down widen as they go down.
-const STAIR_STEPS: [f32; 3] = [1.5, 3.0, 4.5];
-
-/// The bars of a stair sign at `at`, `k` pixels a layout unit, across the way the stairs run,
-/// `way` (a unit step on the screen from where they are drawn toward their other end): each
-/// bar's two ends, the far bar first, `grow` longer at each end. Shortest at the far end for
-/// stairs that climb from the level shown, widest there for stairs down.
-#[must_use]
-pub fn stair_bars(
-    at: (f32, f32),
-    k: f32,
-    (up, way): (bool, (f32, f32)),
-    grow: f32,
-) -> [((f32, f32), (f32, f32)); 3] {
-    let (bar, gap) = (1.6 * k, 1.4 * k);
-    let across = (-way.1, way.0);
-    std::array::from_fn(|i| {
-        let half = STAIR_STEPS[if up { i } else { 2 - i }] * k + grow - bar / 2.0;
-        #[allow(clippy::cast_precision_loss)] // LINT-OK: three bars.
-        let along = (bar + gap) * (1.0 - i as f32);
-        let mid = (at.0 + way.0 * along, at.1 + way.1 * along);
-        (
-            (mid.0 - across.0 * half, mid.1 - across.1 * half),
-            (mid.0 + across.0 * half, mid.1 + across.1 * half),
-        )
-    })
-}
-
-/// Stairs at `at` as [`stair_bars`] has them, outlined to stand out on any floor: each bar one
-/// rectangle turned to lie across the way, square at its ends on a slant too.
-pub fn stair_sign(p: &mut Painter<'_>, at: (f32, f32), k: f32, up: bool, way: (f32, f32)) {
-    let bar = 1.6 * k;
-    for (grow, colour) in [(1.0 * k, 0xB000_0000), (0.0, 0xE6FF_F6E4)] {
-        for (a, b) in stair_bars(at, k, (up, way), grow) {
-            let w = bar + 2.0 * grow;
-            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-            let long = pyreal_primitives::num::math::hypotf(dx, dy) + w;
-            let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-            if dy.abs() < 1e-3 * long {
-                p.fill(
-                    Rect::new(mid.0 - long / 2.0, mid.1 - w / 2.0, long, w),
-                    colour,
-                );
-            } else if dx.abs() < 1e-3 * long {
-                p.fill(
-                    Rect::new(mid.0 - w / 2.0, mid.1 - long / 2.0, w, long),
-                    colour,
-                );
-            } else {
-                let r = Rect::new(mid.0 - long / 2.0, mid.1 - w / 2.0, long, w);
-                p.fill_turned(r, colour, pyreal_primitives::num::math::atan2f(dy, dx));
-            }
-        }
     }
 }
 
@@ -1365,6 +1303,7 @@ mod tests {
             nearby_health: true,
             radar_hidden: 0b10_1000_0001,
             marker_visibility: Some(MarkerVisibility::Custom),
+            spoilers: true,
         };
         let mut back = Settings::default();
         for line in s.to_text().lines() {
@@ -1533,14 +1472,14 @@ mod tests {
     fn marker_visibility_is_all_until_custom_and_an_older_file_with_a_box_off_reads_custom() {
         let mut s = Settings::default();
         assert_eq!(s.marker_mode(), MarkerVisibility::All);
-        assert!(s.shows_stairs() && s.shows(Mark::Monster));
+        assert!(s.shows_your_corpse() && s.shows(Mark::Monster));
         // A file from before the choice, with a box unticked: Custom, as it was shown.
-        assert!(s.set(STAIRS.1, "false"));
+        assert!(s.set(YOUR_CORPSE.1, "false"));
         assert_eq!(s.marker_mode(), MarkerVisibility::Custom);
-        assert!(!s.shows_stairs() && s.shows(Mark::Monster));
+        assert!(!s.shows_your_corpse() && s.shows(Mark::Monster));
         // All shows every marker and keeps the boxes as they were.
         assert!(s.set(MARKER_VISIBILITY_KEY, "all"));
-        assert!(s.shows_stairs() && !s.ticked(Visible::Stairs));
+        assert!(s.shows_your_corpse() && !s.ticked(Visible::YourCorpse));
         assert_eq!(s.get(MARKER_VISIBILITY_KEY), Some("all"));
         let mut back = Settings::default();
         for line in s.to_text().lines() {
@@ -1552,8 +1491,7 @@ mod tests {
         let fresh = Settings::default();
         assert_eq!(fresh.get(MARKER_VISIBILITY_KEY), None);
         let n = Visible::ALL.len();
-        assert_eq!(Visible::ALL[n - 4], Visible::Kind(8), "Doors");
-        assert_eq!(Visible::ALL[n - 3], Visible::Stairs, "then Stairs");
+        assert_eq!(Visible::ALL[n - 3], Visible::Kind(8), "Doors");
     }
 
     #[test]
