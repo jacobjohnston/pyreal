@@ -478,6 +478,17 @@ struct PanelRow {
     built_in: Option<&'static str>,
 }
 
+/// A plugin's name as its notice on the character screen tells it: [`told_name`]'s, rid of the
+/// characters nothing is drawn for, or its id where that leaves nothing.
+fn notice_name(m: &pyreal_plugin_api::Manifest) -> String {
+    let name = shown::bounded(&shown::seen(&m.name), shown::NAME);
+    if name.is_empty() {
+        m.id.to_string()
+    } else {
+        name
+    }
+}
+
 /// A plugin's name as the host's lines tell it: its manifest's, on one line and cut to its length,
 /// or its id where it has none.
 fn told_name(m: &pyreal_plugin_api::Manifest) -> String {
@@ -3654,6 +3665,23 @@ impl PluginHost {
         }
     }
 
+    /// Forget where the player left each plugin window and the size they gave it, open or not, for
+    /// the character in the world.
+    pub fn forget_window_places(&mut self) {
+        let before = self.shared.layout.len();
+        self.shared
+            .layout
+            .retain(|k, _| !k.starts_with("size/") && !k.starts_with("at/"));
+        self.shared.layout_dirty |= self.shared.layout.len() != before;
+        for slot in &mut self.plugins {
+            for win in slot.state.windows.values_mut() {
+                if win.size.take().is_some() {
+                    win.revision += 1;
+                }
+            }
+        }
+    }
+
     fn layout_key(&self) -> Option<String> {
         Some(format!(
             "{}:{}:{}",
@@ -4503,6 +4531,9 @@ impl PluginHost {
         }
         for r in self.shared.session.take_requests() {
             frame.session_request(r);
+        }
+        if let Some(notice) = self.shared.session.take_notice() {
+            frame.logout_notice(notice);
         }
         for m in std::mem::take(&mut self.shared.peers_out) {
             self.peers.send(&m);

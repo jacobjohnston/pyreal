@@ -1690,6 +1690,7 @@ pub fn window(
         minimize: false,
         pop_out,
         pop_out_at,
+        title_doubled: false,
     }
 }
 

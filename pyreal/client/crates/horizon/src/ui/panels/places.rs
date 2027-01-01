@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::{popout, WindowId, Windows};
+use super::{popout, sizes, WindowId, Windows};
 
 /// The least time between two writes of the file: a window dragged says its place every frame.
 const REST: f64 = 1.0;
@@ -247,10 +247,9 @@ impl Windows {
                 };
                 let kept = self.places.get(key);
                 // A character with nothing kept takes the windows as they stand.
-                if id == WindowId::Map
-                    && (kept != Kept::default() || self.places.size(key).is_some())
-                {
-                    self.map_size.restore(self.places.size(key));
+                let size = self.places.size(key);
+                if sizes::least(id).is_some() && (kept != Kept::default() || size.is_some()) {
+                    self.sizes.restore(id, size);
                 }
                 if let Some((x, y)) = kept.at.filter(|_| keeps_place(id)) {
                     #[allow(clippy::cast_precision_loss)] // LINT-OK: a place on the screen.
@@ -283,8 +282,8 @@ impl Windows {
                 at: s.and_then(|s| s.pos).filter(|_| keeps_place(id)).map(whole),
             };
             self.places.note(key, kept);
-            if id == WindowId::Map {
-                self.places.note_size(key, self.map_size.kept());
+            if sizes::least(id).is_some() {
+                self.places.note_size(key, self.sizes.kept(id));
             }
         }
         self.places.write(now);

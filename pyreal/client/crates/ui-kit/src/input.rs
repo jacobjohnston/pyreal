@@ -91,6 +91,8 @@ pub struct InputFrame {
     /// The tooltip a control asked for this frame, its title and lines
     /// ([`crate::widgets::Ctx::tip`]).
     pub tip: Option<(String, Vec<String>)>,
+    /// The rows of tabs too narrow for their titles, and how far each is scrolled.
+    pub tab_bars: crate::tab_bar::TabBars,
 }
 
 /// A surface the interface draws: the HUD's elements, each window, what stands over every
@@ -219,6 +221,7 @@ impl InputFrame {
         self.pad.pick = None;
         self.pad.close = None;
         self.nav.finish();
+        self.tab_bars.next_frame();
     }
 
     /// Note a left press at `time_ms`: the second within half a second and a few pixels of the

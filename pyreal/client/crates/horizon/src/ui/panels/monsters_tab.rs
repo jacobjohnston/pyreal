@@ -61,6 +61,9 @@ pub struct View {
     buttons: Vec<(&'static str, Rect)>,
     list_scroll: f32,
     loot_scroll: f32,
+    /// The chosen creature's Information, and where the chosen thing was found.
+    pane: super::reading_pane::ReadingPane,
+    found_pane: super::reading_pane::ReadingPane,
     /// The chosen creature's weakness table row in a sentence, by its name in lower case.
     weakness: Option<(String, String)>,
     /// The row's sentence as last drawn on the Information page.
@@ -356,7 +359,8 @@ impl Windows {
         let k = p.scale;
         self.monsters_view.buttons.clear();
         self.monsters_view.weakness_drawn = None;
-        let list = Rect::new(body.x, body.y, 256.0 * k, body.h);
+        let list_w = (0.31 * body.w).round().max(256.0 * k);
+        let list = Rect::new(body.x, body.y, list_w, body.h);
         p.fill(list, 0x6010_0C08);
         let rest = self.list_switch(p, ctx, list);
         let pane = Rect::new(
@@ -620,6 +624,7 @@ impl Windows {
             TextStyle::new(Family::Heading, 16.0, ctx.colours.heading()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let text = TextStyle::new(Family::Body, 12.5, ctx.colours.text()).edge(ctx.colours.edge());
+        let area = self.monsters_view.pane.begin(p, ctx, area, &m.name);
         let col = (area.w - 18.0 * k) / 2.0;
         let mut y = area.y;
         p.text(&section, area.x, y, "KILLS AND LOOT");
@@ -746,7 +751,9 @@ impl Windows {
             false,
         ) {
             p.text(&dim, area.x, y, &line);
+            y += 18.0 * k;
         }
+        self.monsters_view.pane.end(p, area, y);
     }
 
     /// The Loot: every item found, the pyreals a corpse, and the last corpse.
@@ -1120,13 +1127,14 @@ impl Windows {
         p.text(&section, x, y, "WHERE FOUND");
         y += 22.0 * k;
         let row_h = 17.0 * k;
-        let col = (pane.w - 28.0 * k) / 2.0;
         let foot = self.pane_foot(p, ctx, pane);
+        let col = (pane.w - 28.0 * k) / 2.0;
+        let listed = Rect::new(x, y, col, foot.y - y);
+        let found_in = self.monsters_view.found_pane.begin(p, ctx, listed, &t.name);
+        let col = found_in.w;
+        y = found_in.y;
         let mut link = None;
         for a in &areas {
-            if y + row_h > foot.y {
-                break;
-            }
             let r = Rect::new(x, y, col, row_h);
             let (ns, ew) = a.centre();
             let at = coords(ns, ew);
@@ -1147,6 +1155,7 @@ impl Windows {
             }
             y += row_h;
         }
+        self.monsters_view.found_pane.end(p, found_in, y);
         // Show on Map.
         let show = "Show on Map";
         let sw = kit::button_label_width(p, show) + 24.0 * k;

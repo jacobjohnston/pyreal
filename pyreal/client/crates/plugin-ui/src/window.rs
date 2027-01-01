@@ -164,6 +164,8 @@ struct Win {
     /// A window its plugin declares resizable: the body the player gave it (layout units), until
     /// the plugin's own size for it arrives.
     live: Option<(f32, f32)>,
+    /// It is to take its own size when it is next drawn.
+    own_asked: bool,
     /// A window declared neither way: the size the player gave it, frame and all (layout units).
     sized: Option<(f32, f32)>,
 }
@@ -735,6 +737,18 @@ impl PluginUi {
         let (x, y) = frame.pos.unwrap_or(default_pos);
         let rect = Rect::new(x, y, size.0 * k, size.1 * k);
         let inset = kit::window_body_inset(p);
+        let asked = self.wins.get_mut(&key);
+        if asked.is_some_and(|w| std::mem::take(&mut w.own_asked)) {
+            self.own_size(p, ctx, view);
+            return self.outer_size(p, ctx, view);
+        }
+        let over = Held::under(p, ctx, rect, GRIP);
+        if let Some(held) = over.filter(|_| ctx.input.double_clicked(&rect)) {
+            self.own_size(p, ctx, view);
+            let size = self.outer_size(p, ctx, view);
+            frame.pos = Some((held.x(size.0 * k), y));
+            return size;
+        }
         let Some(win) = self.wins.get_mut(&key) else {
             return size;
         };
@@ -768,20 +782,65 @@ impl PluginUi {
         let size = self.outer_size(p, ctx, view);
         frame.pos = Some((held.x(size.0 * k), held.rect.y));
         if released && sizing == Sizing::Plugin {
-            #[allow(clippy::cast_possible_truncation)]
-            // LINT-OK: a window's size in cells and lines, a few hundred at most.
-            let (cw, ch) = (
-                (body.0 / metrics.cell).round().max(1.0) as i64,
-                (body.1 / metrics.line).round().max(1.0) as i64,
-            );
-            self.inputs.push(Input::Resize {
-                plugin: view.plugin.clone(),
-                window: view.window.clone(),
-                width: cw,
-                height: ch,
-            });
+            self.tell_size(view, body, &metrics);
         }
         size
+    }
+
+    /// Tell window `view`'s plugin the size of its `body`, in cells and lines.
+    fn tell_size(&mut self, view: &WindowView, body: (f32, f32), metrics: &layout::Metrics) {
+        #[allow(clippy::cast_possible_truncation)]
+        // LINT-OK: a window's size in cells and lines, a few hundred at most.
+        let (width, height) = (
+            (body.0 / metrics.cell).round().max(1.0) as i64,
+            (body.1 / metrics.line).round().max(1.0) as i64,
+        );
+        self.inputs.push(Input::Resize {
+            plugin: view.plugin.clone(),
+            window: view.window.clone(),
+            width,
+            height,
+        });
+    }
+
+    /// Forget where each window was left, and [`Self::own_size`] for each as it is next drawn.
+    pub fn reset_windows(&mut self) {
+        for win in self.wins.values_mut() {
+            win.frame.pos = None;
+            win.frame.grab = None;
+            win.resizing = None;
+            win.sized = None;
+            win.own_asked = true;
+        }
+    }
+
+    /// Give window `view` the size its nodes ask for, as before the player sized it, this session
+    /// or an earlier one: a double-click on its title or an edge. A window its plugin declares
+    /// resizable tells its plugin.
+    pub fn own_size(&mut self, p: &Painter<'_>, ctx: &Ctx<'_>, view: &WindowView) {
+        let key = (view.plugin.clone(), view.window.clone());
+        let Some(win) = self.wins.get_mut(&key) else {
+            return;
+        };
+        win.resizing = None;
+        win.sized = None;
+        let given = win.live.take().is_some() || view.size.is_some();
+        if sizing(view) != Sizing::Plugin || !given {
+            return;
+        }
+        let unsized_view = WindowView {
+            size: None,
+            ..view.clone()
+        };
+        let body = self.body_size(p, ctx, &unsized_view);
+        if let Some(win) = self.wins.get_mut(&key) {
+            win.live = Some(body);
+            let metrics = win
+                .want
+                .as_ref()
+                .map_or_else(fallback_metrics, |w| w.metrics);
+            self.tell_size(view, body, &metrics);
+        }
     }
 
     /// Draw window `view` whole, its frame from the kit, and answer where it is: for an
@@ -817,6 +876,9 @@ impl PluginUi {
             size,
             (40.0, 60.0),
         );
+        if out.title_doubled {
+            self.own_size(p, ctx, view);
+        }
         // One its plugin opened of its own accord does not take the pad's focus.
         if !view.by_player {
             ctx.input.nav.quiet();

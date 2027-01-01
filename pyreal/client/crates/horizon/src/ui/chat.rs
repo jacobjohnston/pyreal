@@ -2132,7 +2132,7 @@ impl ChatLog {
         let labels: Vec<&str> = fit.iter().map(|i| counted[*i].as_str()).collect();
         let mut shown = fit.iter().position(|i| *i == at).unwrap_or(0);
         let row = Rect::new(bar.x, bar.y, used + 4.0 * k, bar.h);
-        let rects = kit::tab_rects_for(p, row, &labels, shown);
+        let rects = kit::tab_rects(p, row, &labels);
         let mut on_screen = Vec::new();
         for (n, tr) in rects.iter().enumerate() {
             let id = ids[fit[n]];

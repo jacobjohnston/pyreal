@@ -53,7 +53,9 @@ impl HorizonFrontEnd {
                 screen: w.screen,
                 in_front: w.in_front,
             });
-            if let Some(at) = window.filter(|w| w.shown).and_then(|w| w.at) {
+            // One just docked is still closing, and its place is not taken up again.
+            let out = self.ui.windows.is_popped(*id);
+            if let Some(at) = window.filter(|w| w.shown && out).and_then(|w| w.at) {
                 self.ui.windows.popout_places.insert(*id, at);
             }
         }

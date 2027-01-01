@@ -633,6 +633,24 @@ fn paint(
                     continue;
                 }
                 let texel = match &image {
+                    // Between its pixels, as the device stretches it.
+                    Some(img) if q.stretched => {
+                        let u = q.src.x + (fx - q.dst.x) / q.dst.w * q.src.w - 0.5;
+                        let v = q.src.y + (fy - q.dst.y) / q.dst.h * q.src.h - 0.5;
+                        let mut sum = [0.0f32; 4];
+                        for (px, py) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                            let (tx, ty) = (u.floor() + px, v.floor() + py);
+                            let part = (1.0 - (u - tx).abs()) * (1.0 - (v - ty).abs());
+                            let b = img.pixel(
+                                (tx.max(0.0) as u32).min(img.width() - 1),
+                                (ty.max(0.0) as u32).min(img.height() - 1),
+                            );
+                            for (s, k) in sum.iter_mut().zip([2, 1, 0, 3]) {
+                                *s += f32::from(b[k]) / 255.0 * part;
+                            }
+                        }
+                        sum
+                    }
                     Some(img) => {
                         let u = q.src.x + (fx - q.dst.x) / q.dst.w * q.src.w;
                         let v = q.src.y + (fy - q.dst.y) / q.dst.h * q.src.h;
@@ -1881,7 +1899,7 @@ fn draw_the_map_and_its_places_for_a_person_to_look_at() {
     let size = env("PYREAL_MAP_SIZE")
         .map(pair)
         .map(|(w, h)| (w as f32, h as f32));
-    h.ui.windows.map_size.given = size;
+    h.ui.windows.sizes.give(WindowId::Map, size);
     h.ui.windows.open(WindowId::Map, 0.0);
     h.frame(&state);
     let start = std::time::Instant::now();
@@ -1973,7 +1991,7 @@ fn draw_the_map_and_its_places_for_a_person_to_look_at() {
 fn draw_the_map_window_at_its_sizes_for_a_person_to_look_at() {
     use pyreal_horizon::art::AcArt as _;
     use pyreal_horizon::ui::panels::map::OVERVIEW_KEY;
-    use pyreal_horizon::ui::panels::map_size::least;
+    use pyreal_horizon::ui::panels::sizes::least;
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let (Some(dir), Some(dats)) = (env("PYREAL_UI_SHOTS"), env("PYREAL_MAP_DATS")) else {
         return;
@@ -2004,7 +2022,7 @@ fn draw_the_map_window_at_its_sizes_for_a_person_to_look_at() {
         coords: None,
         ..outside.clone()
     };
-    let (lw, lh) = least();
+    let (lw, lh) = least(WindowId::Map).expect("the Map is sized");
     let shapes = [
         ("own", None),
         ("least", Some((lw, lh))),
@@ -2035,7 +2053,7 @@ fn draw_the_map_window_at_its_sizes_for_a_person_to_look_at() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         for (shape, size) in shapes {
-            h.ui.windows.map_size.given = size;
+            h.ui.windows.sizes.give(WindowId::Map, size);
             for what in ["world", "zoomed", "regions", "admin", "dungeon"] {
                 let name = format!("size-{shape}-{scale}-{what}");
                 if !name.contains(&only) {
@@ -2653,6 +2671,38 @@ fn draw_character_select_for_a_person_to_look_at() {
     };
     settle(&mut h, &told_of);
     write(&dir.join("lobby-told-of.png"), &h, &art);
+    // What a plugin that logged the last character out left: a short notice, and the longest one
+    // under the longest name.
+    let notice = |plugin: &str, text: &str| {
+        Some(pyreal_client_contract::pregame::PluginNotice {
+            plugin: plugin.into(),
+            text: text.into(),
+        })
+    };
+    let long = "Logged out after stopping: the last of the healing kits was used in the lower \
+                halls, the corpse from the third death could not be reached, and no safe way back to town was found before the time lim\u{2026}";
+    let mut noticed = told_of.clone();
+    noticed.world_message = Some(
+        "Welcome to Frostfell.\n\nThe server restarts on Sunday at 6 PM for about ten minutes."
+            .into(),
+    );
+    for (what, left) in [
+        (
+            "short",
+            notice("Tank", "Logged out after stopping: too many deaths"),
+        ),
+        (
+            "long",
+            notice("The Wandering Hunter's Companion, Second Edition", long),
+        ),
+    ] {
+        noticed.plugin_notice = left;
+        settle(&mut h, &noticed);
+        write(&dir.join(format!("lobby-notice-{what}.png")), &h, &art);
+    }
+    noticed.plugin_notice = None;
+    settle(&mut h, &noticed);
+    write(&dir.join("lobby-notice-closed.png"), &h, &art);
     let layout = LobbyLayout::new((W as f32, H as f32), 1.0);
     for (i, what) in ["short", "long", "deleting"].into_iter().enumerate() {
         let mut h = Harness {
@@ -5833,6 +5883,185 @@ fn draw_the_inventory_with_every_pack_for_a_person_to_look_at() {
     write_part(&dir.join("packs-sort-tip.png"), &h, &art, Some(wide));
 }
 
+/// Not a claim: the Shop and the Inventory at their own sizes, at their least, wide, tall and
+/// large, at two interface scales, as `<PYREAL_UI_SHOTS>/sized-<window>-<shape>-<scale>.png`; at
+/// their least, the Shop's Sell tab and the Inventory with things picked too.
+/// `PYREAL_MAP_DATS` names the data files for the icons.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_shop_and_the_inventory_at_their_sizes_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::SlotDecoration;
+    use pyreal_horizon::art::AcArt as _;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    if let Some(dats) = std::env::var_os("PYREAL_MAP_DATS").map(std::path::PathBuf::from) {
+        let store = pyreal_dat::RetailDatStore::open_dir(&dats).expect("the data files open");
+        art.set_ac_store(Arc::new(store));
+    }
+    let icons = [0x0600_10DA, 0x0600_2025, 0x0600_2082, 0x0600_2023];
+    let names = ["Long Sword", "Ruby", "Salvaged Iron", "Emerald"];
+    let mut state = panes::sizes::carrying();
+    let decorate = |i: usize, item: &mut pyreal_horizon::ui::game::Item, name: bool| {
+        item.ac_icon = Some(icons[i % 4]);
+        item.decoration = Some(SlotDecoration {
+            icon_id: icons[i % 4],
+            ..item.decoration.unwrap_or_default()
+        });
+        if name {
+            item.name = names[i % 4].into();
+        }
+    };
+    state.pack.truncate(61);
+    for (i, item) in state.pack.iter_mut().enumerate() {
+        decorate(i, item, true);
+    }
+    for (pack, _) in &mut state.side_packs {
+        pack.ac_icon = Some(0x0600_1080);
+        pack.decoration = Some(SlotDecoration {
+            icon_id: 0x0600_1080,
+            items_capacity: 24,
+            ..SlotDecoration::default()
+        });
+    }
+    if let Some(shop) = state.shop.as_mut() {
+        for (i, r) in shop.stock.iter_mut().enumerate() {
+            r.icon = Some(pyreal_primitives::DataId(icons[i % 4]));
+            if i % 3 != 0 {
+                r.name = names[i % 4].into();
+            }
+        }
+        for (i, r) in shop.buy_list.iter_mut().enumerate() {
+            r.icon = Some(pyreal_primitives::DataId(icons[i % 4]));
+        }
+    }
+    for (id, name) in [
+        (WindowId::Inventory, "inventory"),
+        (WindowId::Vendor, "shop"),
+    ] {
+        for scale in [1.0, 1.5] {
+            let least = panes::sizes::shapes(id)[1].1;
+            for (shape, size) in panes::sizes::shapes(id)
+                .into_iter()
+                .chain([("picked", least)])
+            {
+                let mut h = Harness {
+                    ui: HorizonUi::new(
+                        Arc::clone(&art),
+                        pyreal_horizon::options::HorizonOptions {
+                            scale: Some(scale),
+                            ..Default::default()
+                        },
+                    ),
+                    list: DrawList::default(),
+                    input: InputFrame::default(),
+                    screen: (2880.0, 1620.0),
+                };
+                let mut state = state.clone();
+                state.shop = state.shop.filter(|_| id == WindowId::Vendor);
+                if let Some(shop) = state.shop.as_mut().filter(|_| shape == "picked") {
+                    shop.sell_mode = true;
+                    shop.sell_list = shop.stock[..12].to_vec();
+                    for r in &mut shop.sell_list {
+                        (r.amount, r.stack_size) = (100, 100);
+                    }
+                } else if shape == "picked" {
+                    h.ui.windows.picked = state.pack[..3].iter().map(|i| i.id).collect();
+                }
+                h.ui.windows.sizes.give(id, size);
+                h.ui.windows.open(id, 0.0);
+                settle(&mut h, &state);
+                let k = h.ui.layout_scale(h.screen);
+                let r =
+                    h.ui.windows
+                        .rects(k)
+                        .into_iter()
+                        .find(|(w, _)| *w == id)
+                        .map(|(_, r)| r)
+                        .expect("open");
+                // The pointer on the corner, whose mark is lit.
+                h.move_to(r.right() - 6.0, r.bottom() - 6.0);
+                // A row of the stock chosen: its name, cost and number.
+                if id == WindowId::Vendor {
+                    let row =
+                        pyreal_horizon::draw::Rect::new(r.x + 60.0 * k, r.y + 110.0 * k, 1.0, 1.0);
+                    panes::common::click_rect(&mut h, &state, row);
+                    h.move_to(r.right() - 6.0, r.bottom() - 6.0);
+                }
+                settle(&mut h, &state);
+                let file = dir.join(format!("sized-{name}-{shape}-{scale}.png"));
+                write_part(&file, &h, &art, Some(r));
+            }
+        }
+    }
+}
+
+/// Not a claim: each page of the windows the player sizes at its own size, its least, its widest
+/// and tall, at `PYREAL_UI_SCALE` (default 1), into `<PYREAL_UI_SHOTS>/page-<name>-<shape>.png`.
+/// `PYREAL_UI_PAGES` names the pages by the start of their names, commas between.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_sized_windows_pages_for_a_person_to_look_at() {
+    use panes::sized_pages as sized;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let env = |name: &str| std::env::var(name).ok();
+    let scale = env("PYREAL_UI_SCALE").map_or(1.0, |v| v.parse().expect("a scale"));
+    let wanted = env("PYREAL_UI_PAGES").unwrap_or_default();
+    for page in sized::pages() {
+        if !wanted.split(',').any(|w| page.name.starts_with(w)) {
+            continue;
+        }
+        for (shape, size) in sized::shapes(page.id) {
+            let mut h = sized::opened(&page, scale, size);
+            settle(&mut h, &page.state);
+            let r = sized::window(&h, page.id);
+            let file = dir.join(format!("page-{}-{shape}.png", page.name));
+            write_part(&file, &h, sized::art(), Some(r));
+        }
+    }
+}
+
+/// Not a claim: Reset Layout on the Interface page, and its question with and without windows that
+/// pop out, at `PYREAL_UI_SCALE` (default 1), into `<PYREAL_UI_SHOTS>/reset-layout-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_reset_layout_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let scale = std::env::var("PYREAL_UI_SCALE").map_or(1.0, |v| v.parse().expect("a scale"));
+    for (name, popouts, asked) in [
+        ("page", true, false),
+        ("asked", true, true),
+        ("asked-no-popouts", false, true),
+    ] {
+        let (mut h, state) = panes::reset_layout::interface_page(popouts, scale);
+        let button = panes::reset_layout::button(&h);
+        h.move_to(button.x + 10.0, button.y + 10.0);
+        settle(&mut h, &state);
+        if asked {
+            h.press();
+            h.frame(&state);
+            h.release();
+            settle(&mut h, &state);
+        }
+        let art = panes::sized_pages::art();
+        write_part(&dir.join(format!("reset-layout-{name}.png")), &h, art, None);
+    }
+}
+
 /// Not a claim: the inventory's pack column with five packs carried of seven places and of eight,
 /// and with all of the eight carried, into `<PYREAL_UI_SHOTS>/pack-places-*.png`.
 /// `PYREAL_MAP_DATS` names the data files for the icons.
@@ -8252,7 +8481,7 @@ fn draw_dungeons_for_a_person_to_look_at() {
             h.frame(&state);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        h.ui.windows.map_size.given = Some(size);
+        h.ui.windows.sizes.give(WindowId::Map, Some(size));
         h.ui.windows.open(WindowId::Map, 0.0);
         let (w, s, e, n) = floors.bounds;
         // Spoilers on, or off with the ways to the cells `PYREAL_DUNGEON_WALK` names walked.
@@ -8281,6 +8510,20 @@ fn draw_dungeons_for_a_person_to_look_at() {
                 &floors, &paint, look, None,
             ));
             let pictured = began.elapsed();
+            let (x, y) = (floors.scale().1 .0 / 2, floors.scale().1 .1 / 2);
+            let square = pyreal_horizon::ui::dungeon_paint::Square {
+                ppm: 48,
+                col: x * 8 / 1024,
+                row: y * 8 / 1024,
+            };
+            let began = std::time::Instant::now();
+            drop(pyreal_horizon::ui::dungeon_paint::close(
+                &floors, &paint, look, None, square,
+            ));
+            println!(
+                "{id} level {level}: a close square in {:?}",
+                began.elapsed()
+            );
             for _ in 0..60 {
                 let d = &mut h.ui.windows.dungeon;
                 d.sight.level = Some(level);
@@ -8316,8 +8559,11 @@ fn draw_dungeons_for_a_person_to_look_at() {
         }
         let end = if walk.is_empty() { "" } else { "-fog" };
         let settle = |h: &mut Harness, state: &GameState, name: &str, window: WindowId| {
-            for _ in 0..60 {
+            for i in 0..3000 {
                 h.frame(state);
+                if i > 60 && !h.ui.windows.dungeon.at_work() {
+                    break;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             let part =
@@ -8363,6 +8609,12 @@ fn draw_dungeons_for_a_person_to_look_at() {
         d.shows.legend = false;
         d.sight.zoom = 8.0;
         settle(&mut h, &sent_state, "near", WindowId::Map);
+        h.ui.windows.dungeon.sight.zoom = 3.0;
+        settle(&mut h, &sent_state, "nearer", WindowId::Map);
+        h.ui.windows.dungeon.shows.rotate = true;
+        sent_state.heading = 30.0;
+        settle(&mut h, &sent_state, "turned", WindowId::Map);
+        h.ui.windows.dungeon.shows.rotate = false;
         h.ui.windows.close(WindowId::Map);
         h.ui.windows.open(WindowId::DungeonAtlas, 0.0);
         settle(&mut h, &sent_state, "atlas-here", WindowId::DungeonAtlas);
@@ -8490,30 +8742,45 @@ fn time_the_dungeon_maps() {
             })
             .collect();
         println!("{one} {} rooms, spoilers {spoilers}", rooms.len());
-        let time = |h: &mut Harness,
-                    state: &mut GameState,
-                    what: &str,
-                    step: &dyn Fn(usize, &mut Harness, &mut GameState)| {
+        let mut present = pyreal_client_runtime::present::NullPresentation::new(3456, 2160);
+        let mut overlay = pyreal_horizon::draw::Overlay::default();
+        let mut time = |h: &mut Harness,
+                        state: &mut GameState,
+                        what: &str,
+                        step: &dyn Fn(usize, &mut Harness, &mut GameState)| {
             for _ in 0..40 {
                 h.frame(state);
+                overlay.compose(&mut present, &art, &h.list, false, &[]);
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+            let mut copied = 0.0f64;
             let mut took: Vec<f64> = (0..240)
                 .map(|i| {
                     step(i, h, state);
                     let began = std::time::Instant::now();
                     h.frame(state);
-                    began.elapsed().as_secs_f64() * 1000.0
+                    let laid = began.elapsed().as_secs_f64() * 1000.0;
+                    overlay.compose(&mut present, &art, &h.list, false, &[]);
+                    let all = began.elapsed().as_secs_f64() * 1000.0;
+                    copied = copied.max(all - laid);
+                    all
                 })
                 .collect();
             took.sort_by(f64::total_cmp);
+            let long = took.iter().filter(|t| **t > 8.0).count();
             println!(
-                "  {what:34} {:6.2} {:6.2} {:6.2}  {} pieces",
+                "  {what:34} {:6.2} {:6.2} {:6.2}  {long} over 8 ms, {copied:.2} composing, {} pieces",
                 took[120],
                 took[228],
                 took[239],
                 h.list.quads.len()
             );
+        };
+        // A trackpad's: a small turn, then two frames without one, in for a second and out again.
+        let scroll: &dyn Fn(usize, &mut Harness, &mut GameState) = &|i, h, _| {
+            if i % 3 == 0 {
+                h.input.wheel = if i / 60 % 2 == 0 { 0.4 } else { -0.4 };
+            }
         };
         let still: &dyn Fn(usize, &mut Harness, &mut GameState) = &|_, _, _| {};
         time(&mut h, &mut state, "no map", still);
@@ -8536,6 +8803,7 @@ fn time_the_dungeon_maps() {
             let zoom: &dyn Fn(usize, &mut Harness, &mut GameState) =
                 &|i, h, _| h.input.wheel = if i / 10 % 2 == 0 { 1.0 } else { -1.0 };
             time(&mut h, &mut state, &name("zooming"), zoom);
+            time(&mut h, &mut state, &name("scrolled"), scroll);
             for _ in 0..7 {
                 h.input.wheel = 1.0;
                 h.frame(&state);
@@ -8561,6 +8829,7 @@ fn time_the_dungeon_maps() {
                 h.ui.windows.dungeon_window.settings.shows.rotate = true;
                 h.move_to(middle.0, middle.1);
                 time(&mut h, &mut state, &name("rotated, zooming"), zoom);
+                time(&mut h, &mut state, &name("rotated, scrolled"), scroll);
                 h.move_to(5.0, 5.0);
                 time(&mut h, &mut state, &name("rotated, turning"), &|i, _, s| {
                     s.heading = i as f32 * 3.0;
@@ -8571,6 +8840,23 @@ fn time_the_dungeon_maps() {
             }
             h.ui.windows.close(id);
         }
+        // The world's map, from outdoors.
+        state.in_dungeon = false;
+        state.cell = Some(0xA9B4_0019);
+        state.here = Some((0.42, 0.33));
+        state.targets.clear();
+        h.ui.windows.open(WindowId::Map, 0.0);
+        while h.ui.windows.map_view.world_map().is_none() {
+            h.frame(&state);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.frame(&state);
+        let rects = h.ui.windows.rects(1.0);
+        let r = rects.iter().find(|(w, _)| *w == WindowId::Map);
+        let r = r.expect("the window").1;
+        h.move_to(r.x + r.w * 0.55, r.y + r.h * 0.45);
+        time(&mut h, &mut state, "world map still", still);
+        time(&mut h, &mut state, "world map scrolled", scroll);
     }
 }
 
@@ -10369,7 +10655,7 @@ fn draw_the_spellbook_school_filters_for_a_person_to_look_at() {
             .filter(|l| *l != "Void" || profile == EraId::Eor)
             .collect();
         let mut scratch = DrawList::default();
-        let heads = pyreal_horizon::ui::kit::tab_rects_for(
+        let heads = pyreal_horizon::ui::kit::tab_rects(
             &pyreal_horizon::ui::paint::Painter {
                 list: &mut scratch,
                 art: &art,
@@ -10379,7 +10665,6 @@ fn draw_the_spellbook_school_filters_for_a_person_to_look_at() {
             },
             Rect::new(body.x, body.y, body.w, 26.0 * scale),
             &labels,
-            0,
         );
         let press = |h: &mut Harness, r: Rect| {
             h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -13236,6 +13521,7 @@ fn draw_the_world_list_for_a_person_to_look_at() {
         if update {
             v.update = Some(UpdateNotice {
                 version: "0.6.0".into(),
+                ..UpdateNotice::default()
             });
         }
         let mut h = Harness::with_built_in_art();
@@ -13307,13 +13593,13 @@ fn draw_the_release_notes_for_a_person_to_look_at() {
 
 /// The world list with a newer release at 1920x1080, 1280x800, 1366x768 and 800x600 at 100%,
 /// 2880x1800 at 150% and 3840x2160 at 200%, into `<PYREAL_UI_SHOTS>/update-notice-<w>x<h>-<scale>.png`, and the
-/// top of the sign-in's column at 1920x1080 at eight moments of the notice's glow, into
-/// `update-glow-<n>.png`. `PYREAL_UI_SET=low_power` draws the glow as Low-Power Mode shows it.
+/// top of the sign-in's column at 1920x1080 at each step of an update, into
+/// `update-<step>-<n>.png`, and at eight moments of the notice's glow, into `update-glow-<n>.png`. `PYREAL_UI_SET=low_power` draws the glow as Low-Power Mode shows it.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_the_update_notice_for_a_person_to_look_at() {
     use crate::screens::play_several::{four, view};
-    use pyreal_horizon::front_door::UpdateNotice;
+    use pyreal_horizon::front_door::{UpdateNotice, UpdateStage};
     let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
         return;
     };
@@ -13328,6 +13614,7 @@ fn draw_the_update_notice_for_a_person_to_look_at() {
         let mut v = view(Vec::new(), four());
         v.update = Some(UpdateNotice {
             version: "0.6.0".into(),
+            ..UpdateNotice::default()
         });
         let mut h = Harness::with_built_in_art();
         h.screen = screen;
@@ -13356,10 +13643,36 @@ fn draw_the_update_notice_for_a_person_to_look_at() {
             &art,
         );
     }
+    let column = pyreal_horizon::draw::Rect::new(1480.0, 70.0, 420.0, 180.0);
+    let failed = UpdateStage::Failed {
+        why: "The download stopped.".into(),
+        again: true,
+    };
+    for (name, stage) in [
+        ("offered", UpdateStage::Offered),
+        ("downloading", UpdateStage::Downloading { percent: 42 }),
+        ("preparing", UpdateStage::Preparing),
+        ("stopping", UpdateStage::Stopping),
+        ("ready", UpdateStage::Ready),
+        ("failed", failed),
+    ] {
+        for version in ["0.6.0", "0.7.0 Preview 2"] {
+            let mut h = harness((1920.0, 1080.0), 1.0);
+            let art = Arc::clone(&h.ui.art);
+            if let Some(door) = &mut h.ui.front_door {
+                door.update = Some(UpdateNotice {
+                    version: version.into(),
+                    stage: stage.clone(),
+                });
+            }
+            settle(&mut h, &state);
+            let file = format!("update-{name}-{}.png", version.len());
+            write_part(&dir.join(file), &h, &art, Some(column));
+        }
+    }
     let mut h = harness((1920.0, 1080.0), 1.0);
     let art = Arc::clone(&h.ui.art);
     settle(&mut h, &state);
-    let column = pyreal_horizon::draw::Rect::new(1480.0, 70.0, 420.0, 180.0);
     for n in 0..8 {
         h.ui.time = 100.0 + f64::from(n) * 0.5;
         h.frame(&state);

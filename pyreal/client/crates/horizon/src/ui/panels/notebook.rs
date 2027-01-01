@@ -726,7 +726,9 @@ impl Windows {
         p.list.pop_clip();
         // Turning and deleting.
         let last = j.pages.iter().map(|p| p.page_number).max().unwrap_or(0);
-        let bw = 76.0 * k;
+        let del_w = 112.0 * k;
+        // Clear of Delete Page in a narrow window.
+        let bw = (76.0 * k).min((area.right() - del_w - x) / 4.0 - 4.0 * k);
         if kit::button(
             p,
             ctx,
@@ -758,7 +760,6 @@ impl Windows {
         }
         let pin = Rect::new(x + 3.0 * (bw + 4.0 * k), foot, bw, 28.0 * k);
         self.pin_button(p, ctx, pin, super::tracker::Pin::page(d), state);
-        let del_w = 112.0 * k;
         if kit::button(
             p,
             ctx,

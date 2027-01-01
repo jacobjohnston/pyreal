@@ -145,13 +145,15 @@ fn trade_row(r: &TradeRow) -> Row {
 
 /// What was done to a list's rows this frame: the row clicked, the row double-clicked and the
 /// row right-clicked, if any.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Pressed {
     clicked: Option<usize>,
     doubled: Option<usize>,
     right: Option<usize>,
     /// The row the pointer is on.
     hovered: Option<usize>,
+    /// That row's whole name, where it is cut short.
+    cut: Option<String>,
 }
 
 /// A click on a row's `item`: the examine or use cursor's target, or else the game's selection,
@@ -258,6 +260,7 @@ fn list(
         }
         if ctx.input.hover(&visible) {
             pressed.hovered = Some(i);
+            pressed.cut = (shown != row.name).then(|| row.name.clone());
         }
         if ctx.input.double_clicked(&visible) {
             pressed.doubled = Some(i);
@@ -603,6 +606,7 @@ impl Windows {
                 doubled,
                 right: examined,
                 hovered,
+                ..
             } = list(
                 p,
                 ctx,
@@ -681,13 +685,13 @@ impl Windows {
                 };
                 self.vendor_quantity = self.vendor_quantity.clamp(1, max);
                 let q = self.vendor_quantity;
-                p.text(&text, left.x, info_y, &row_name(r, q));
-                p.text(
-                    &dim,
-                    left.x,
-                    info_y + 18.0 * k,
-                    &retail::item_cost_line(row_cost(shop, r, q), held, q, currency),
-                );
+                // Clear of the number beside them.
+                let room = if max > 1 { left.w - 128.0 * k } else { left.w };
+                let name_r = Rect::new(left.x, info_y, room, p.line_height(&text));
+                self.cut_text(p, ctx, &text, name_r, &row_name(r, q));
+                let cost = retail::item_cost_line(row_cost(shop, r, q), held, q, currency);
+                let cost_r = Rect::new(left.x, info_y + 18.0 * k, room, p.line_height(&dim));
+                self.cut_text(p, ctx, &dim, cost_r, &cost);
                 if max > 1 {
                     let pick = Rect::new(left.right() - 120.0 * k, info_y, 116.0 * k, 22.0 * k);
                     let range = kit::number::Range::new(1.0, max.into(), 1.0);
@@ -735,15 +739,13 @@ impl Windows {
                 self.mule_mark_button(p, ctx, state, junk, Mark::Junk);
             }
             // The basket.
-            p.text(&dim, right.x, right.y - 20.0 * k, "Shopping list");
+            let heading_w = p.text(&dim, right.x, right.y - 20.0 * k, "Shopping list");
             let mut heading_right = right.right();
+            // The two buttons beside the heading share what it leaves in a narrow window.
+            let share = (right.w - heading_w - 16.0 * k) / 2.0;
             if shop.sells_scrolls {
-                let add = Rect::new(
-                    heading_right - 140.0 * k,
-                    right.y - 24.0 * k,
-                    140.0 * k,
-                    22.0 * k,
-                );
+                let add_w = share.min(140.0 * k);
+                let add = Rect::new(heading_right - add_w, right.y - 24.0 * k, add_w, 22.0 * k);
                 heading_right = add.x - 6.0 * k;
                 if kit::button(p, ctx, add, ADD_NEW_SPELLS, true) {
                     out.requests.extend(add_new_spells(shop));
@@ -753,7 +755,8 @@ impl Windows {
                 }
             }
             if shop.sells_components {
-                let fill = fill_components_rect(right, heading_right, k);
+                let fill_w = share.min(130.0 * k);
+                let fill = Rect::new(heading_right - fill_w, right.y - 24.0 * k, fill_w, 22.0 * k);
                 if kit::button(p, ctx, fill, FILL_COMPONENTS, true) {
                     out.requests.push(UiRequest::VendorFillComponents {
                         category: None,
@@ -786,12 +789,18 @@ impl Windows {
                     item: Some(basket[i].item),
                 });
             }
-            p.text(
-                &text,
+            if let Some(name) = pressed.cut {
+                self.tip = Some((name, Vec::new()));
+            }
+            let sum =
+                retail::transaction_line("Buying", shop.buy_items, shop.buy_transaction, currency);
+            let sum_r = Rect::new(
                 right.x,
                 right.bottom() + 8.0 * k,
-                &retail::transaction_line("Buying", shop.buy_items, shop.buy_transaction, currency),
+                right.w,
+                p.line_height(&text),
             );
+            self.cut_text(p, ctx, &text, sum_r, &sum);
             let rx = right.x;
             if kit::button(
                 p,
@@ -904,6 +913,9 @@ impl Windows {
                 });
             }
             p.text_in(&text, sum_line, Align::Left, &sum);
+            if let Some(name) = pressed.cut {
+                self.tip = Some((name, Vec::new()));
+            }
             let chosen = self
                 .basket_selected
                 .filter(|id| !selling && shop.sell_list.iter().any(|r| r.item == *id));
@@ -1115,12 +1127,6 @@ const ADD_NEW_SPELLS_TIP: &str = "Puts every scroll here with a spell you can le
 pub const FILL_COMPONENTS: &str = "Fill Components";
 const FILL_COMPONENTS_TIP: &str = "Add missing spell components and Mana Stones to your shopping \
      list up to the Wanted counts on the Spellbook's Components tab. Same as /fillcomps.";
-
-/// Where Fill Components sits over the shopping list `basket`, ending at `right`.
-#[must_use]
-pub fn fill_components_rect(basket: Rect, right: f32, k: f32) -> Rect {
-    Rect::new(right - 130.0 * k, basket.y - 24.0 * k, 130.0 * k, 22.0 * k)
-}
 
 /// What Add New Spells asks for: each new scroll on the shopping list, and a line saying how
 /// many, or that there are none.

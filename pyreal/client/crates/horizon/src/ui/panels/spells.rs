@@ -723,14 +723,10 @@ impl Windows {
         let x = pane.x + left;
         let w = pane.w - left - right;
         let buttons_y = pane.bottom() - bottom - 28.0 * k;
-        self.spell_details(
-            p,
-            ctx,
-            state,
-            (id, d),
-            Rect::new(x, pane.y + top, w, buttons_y - pane.y - top),
-            &[],
-        );
+        let r = Rect::new(x, pane.y + top, w, buttons_y - pane.y - top);
+        let mut words = self.spell_pane;
+        self.spell_details(p, ctx, state, (id, d), (r, &mut words), &[]);
+        self.spell_pane = words;
         let bw = (w - 8.0 * k) / 2.0;
         let add = Rect::new(x, buttons_y, bw, 28.0 * k);
         if std::mem::take(&mut self.focus_spell_details) {
@@ -758,14 +754,15 @@ impl Windows {
     /// A spell's details as the game's spell examination words them, in `r`: its icon and name,
     /// its school, mana, duration, range and where a recall leads, then `extra` lines, a red line when its school is
     /// untrained, its description, and the
-    /// components it burns in a row of their icons at the foot of `r`.
+    /// components it burns in a row of their icons at the foot of `r`. The words between the name
+    /// and the components scroll in `pane`.
     pub(super) fn spell_details(
         &mut self,
         p: &mut Painter<'_>,
-        ctx: &Ctx<'_>,
+        ctx: &mut Ctx<'_>,
         state: &GameState,
         (id, d): (u32, &pyreal_client_contract::view::SpellExamineView),
-        r: Rect,
+        (r, pane): (Rect, &mut super::reading_pane::ReadingPane),
         extra: &[String],
     ) {
         let k = p.scale;
@@ -793,6 +790,10 @@ impl Windows {
             p.text(&head, x + 50.0 * k, y + i as f32 * 18.0 * k, l);
         }
         y += 48.0 * k;
+        let foot = r.bottom();
+        let area = Rect::new(x, y, w, foot - 60.0 * k - y);
+        let inner = pane.begin(p, ctx, area, id);
+        y = inner.y;
         let mut lines = vec![
             words::school_name(d.school).to_owned(),
             words::mana_text(d.base_mana, d.mana_mod),
@@ -808,7 +809,7 @@ impl Windows {
         });
         lines.extend(words::range_text(d.range));
         if let Some(leads) = self.spell_lines.line(id) {
-            lines.extend(p.wrap(&dim, leads, w));
+            lines.extend(p.wrap(&dim, leads, inner.w));
         }
         lines.extend(extra.iter().cloned());
         for l in &lines {
@@ -823,14 +824,11 @@ impl Windows {
         }
         y += 8.0 * k;
         let lh = p.line_height(&name);
-        let foot = r.bottom();
-        for l in p.wrap(&name, &d.description, w) {
-            if y + lh > foot - 60.0 * k {
-                break;
-            }
+        for l in p.wrap(&name, &d.description, inner.w) {
             p.text(&name, x, y, &l);
             y += lh;
         }
+        pane.end(p, inner, y);
         // The components the spell burns, as a row of their icons centred at the foot; a
         // component's name is its icon's tip. A component with no icon is left out, as the game's
         // own examination leaves it out.
@@ -973,6 +971,7 @@ impl Windows {
             || self.dreamweave.deposit_asked
             || self.equipment_sets.delete_asked.is_some()
             || self.death_recap.asked.is_some()
+            || self.options_page.layout_reset_asked
     }
 
     /// The windows' questions, asked over everything else once the keys held back for them are
@@ -992,6 +991,7 @@ impl Windows {
         self.dreamweave_question(p, ctx, state, out);
         self.set_delete_question(p, ctx);
         self.deaths_question(p, ctx);
+        self.layout_question(p, ctx);
     }
 
     /// The question before a spell is forgotten.

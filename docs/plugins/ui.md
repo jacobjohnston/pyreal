@@ -352,6 +352,10 @@ the window is declared:
 | left out | The nodes are laid out again at the new size, as for `true`; the host keeps the size, and the plugin hears nothing. |
 | `false` | The window keeps the size its nodes ask for, and has no grip. |
 
+A double-click on the title bar or a held edge puts back the size the window's nodes ask for, and
+Reset Layout in Settings does so for all windows; a window declared `true` that the player had
+sized hears `ui.resized` with it.
+
 Either way the window is never narrower than its nodes' least width or its title's room, and a
 window shorter than its nodes scrolls.
 

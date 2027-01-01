@@ -182,7 +182,9 @@ impl Windows {
             body.h - 2.0 * pad,
         );
         let d = d.clone();
-        self.spell_details(p, ctx, state, (id, &d), r, &extra);
+        let mut pane = self.spell_info_pane;
+        self.spell_details(p, ctx, state, (id, &d), (r, &mut pane), &extra);
+        self.spell_info_pane = pane;
     }
 
     /// The vitae window: the penalty and its figures, then the game's words.

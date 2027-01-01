@@ -1444,9 +1444,9 @@ impl Hud {
             self.nameplates(p, ctx, state);
             if let Some((id, name)) = self.pointed_giver.take() {
                 if let Some(g) = self.quest_giver(state, id) {
-                    let (lines, icons) = quest_lines(g, (id, &name), state, windows);
+                    let (lines, icons, colours) = quest_lines(g, (id, &name), state, windows);
                     self.tip(name, lines);
-                    self.tip_medallions(icons);
+                    self.tip_medallions(icons, colours);
                 }
             }
             self.nav_labels(p);
@@ -1709,7 +1709,7 @@ impl Hud {
         if !open && self.layout_open {
             self.layout.revert();
             self.log.revert_places();
-            windows.map_size.revert();
+            windows.sizes.revert();
             self.rows_edit = None;
             self.action_rows_edit = None;
         }
@@ -1842,17 +1842,13 @@ impl Hud {
         self.layout_controls
             .extend([("Default", b), ("Discard", discard), ("Save", save)]);
         if kit::button(p, ctx, b, "Default", true) {
-            self.layout.reset();
-            self.log.reset_places();
-            windows.map_size.reset();
-            self.rows_edit = Some(SPELL_ROWS.0);
-            self.action_rows_edit = Some(ACTION_ROWS.0);
+            self.default_layout(windows);
         }
         if kit::button_danger(p, ctx, discard, "Discard", true) || win.closed {
             state.open = false;
         }
         // Save is lit while there is something to save.
-        let unsaved = self.layout_unsaved() || windows.map_size.unsaved();
+        let unsaved = self.layout_unsaved() || windows.sizes.unsaved();
         if kit::button_lit(p, ctx, save, "Save", unsaved, unsaved) {
             self.keep_layout(windows);
         }
@@ -1888,9 +1884,28 @@ impl Hud {
         asked.map(|n| n as usize)
     }
 
+    /// The HUD Layout window's Default: everything where and as large as it starts, until Save.
+    fn default_layout(&mut self, windows: &mut Windows) {
+        self.layout.reset();
+        self.log.reset_places();
+        windows.sizes.reset();
+        self.rows_edit = Some(SPELL_ROWS.0);
+        self.action_rows_edit = Some(ACTION_ROWS.0);
+    }
+
+    /// Settings' Reset Layout: the popped-out windows docked, all windows closed and given their
+    /// default places and sizes, and HUD Layout's Default, kept at once.
+    pub(crate) fn reset_layout(&mut self, windows: &mut Windows) {
+        windows.dock_all();
+        windows.close_all();
+        windows.default_places();
+        self.default_layout(windows);
+        self.keep_layout(windows);
+    }
+
     /// The HUD Layout window's Save: the layout as it stands is kept.
     fn keep_layout(&mut self, windows: &mut Windows) {
-        windows.map_size.save();
+        windows.sizes.save();
         if let Err(e) = self.layout.save() {
             tracing::warn!("the HUD layout was not saved: {e}");
         }
@@ -1903,6 +1918,17 @@ impl Hud {
         if let Some(n) = actions.filter(|n| *n != self.action_rows) {
             self.action_rows = n;
             self.action_rows_saved = Some(n);
+        }
+    }
+
+    /// Ask for the row counts just saved to be kept in the settings.
+    pub(crate) fn tell_rows(&mut self, out: &mut Outcome) {
+        for (key, rows) in [
+            ("spell-rows", self.rows_saved.take()),
+            ("action-rows", self.action_rows_saved.take()),
+        ] {
+            out.settings
+                .extend(rows.map(|n| (key.into(), n.to_string())));
         }
     }
 
@@ -1956,10 +1982,11 @@ impl Hud {
         });
     }
 
-    /// The medallions before the lines of the tooltip just asked for.
-    fn tip_medallions(&mut self, icons: TipMedallions) {
+    /// The medallions before the lines of the tooltip just asked for, and the lines' colours.
+    fn tip_medallions(&mut self, icons: TipMedallions, colours: Vec<u32>) {
         if let Some(t) = &mut self.tip {
             t.icons = icons;
+            t.colours = colours;
         }
     }
 
@@ -3517,18 +3544,20 @@ impl Hud {
                 .filter(|(id, _)| *id == t.id && windows.monster_weaknesses)
                 .map(|(_, w)| w.clone());
             let mut lines: Vec<String> = weak.into_iter().collect();
-            let mut icons = Vec::new();
+            let (mut icons, mut colours) = (Vec::new(), Vec::new());
             // A quest giver's, its quest.
             if let Some(g) = self.quest_giver(state, t.id) {
-                let (said, before) = quest_lines(g, (t.id, &t.name), state, windows);
+                let (said, before, own) = quest_lines(g, (t.id, &t.name), state, windows);
                 icons = vec![None; lines.len()];
                 icons.extend(before);
+                colours = vec![0; lines.len()];
+                colours.extend(own);
                 lines.extend(said);
             }
             // And its whole name, where the bar cuts it short.
             if !lines.is_empty() || shown != label {
                 self.tip(named.clone(), lines);
-                self.tip_medallions(icons);
+                self.tip_medallions(icons, colours);
             }
         }
         if let Some(loot) = loot {
@@ -5160,22 +5189,28 @@ const RADAR_EASE_SECONDS: f32 = 0.08;
 pub const NAME_CLEARANCE: f32 = 4.0;
 
 /// What the tooltip of `g`, the quest giver `id` called `name`, says and the medallion before each
-/// line: what its mark means, then its quest and what to do for it; where the server told neither,
+/// line and its colour: what its mark means, then its quest and what to do for it; where the server told neither,
 /// the quests its catalog has it give.
 fn quest_lines(
     g: &QuestGiver,
     (id, name): (pyreal_primitives::ObjectId, &str),
     state: &GameState,
     windows: &mut Windows,
-) -> (Vec<String>, TipMedallions) {
+) -> (Vec<String>, TipMedallions, Vec<u32>) {
     let told = [&g.title, &g.hint].into_iter().filter(|s| !s.is_empty());
-    let mut rows: Vec<_> = told.map(|s| (s.clone(), None)).collect();
+    let mut rows: Vec<_> = told.map(|s| (s.clone(), None, 0)).collect();
     if rows.is_empty() {
         let wcid = state.quest_giver_wcids.get(&id).copied().unwrap_or(0);
         rows = windows.dreamweave.quests_of((wcid, name), g.mark);
     }
     let sign = crate::ui::quest_marks::quest_sign(g.mark).1.to_owned();
-    std::iter::once((sign, None)).chain(rows).unzip()
+    let mut out = (vec![sign], vec![None], vec![0]);
+    for (line, medallion, colour) in rows {
+        out.0.push(line);
+        out.1.push(medallion);
+        out.2.push(colour);
+    }
+    out
 }
 
 /// The stance button: its stance's glyph before its label, on green in peace and red in a

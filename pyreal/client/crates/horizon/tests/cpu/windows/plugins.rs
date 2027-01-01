@@ -66,7 +66,7 @@ fn tree() -> UiNode {
     .expect("a valid window")
 }
 
-fn plugin(open: bool) -> PluginFrame {
+pub(crate) fn plugin(open: bool) -> PluginFrame {
     PluginFrame {
         views: vec![WindowView {
             tier: Tier::Plugin,

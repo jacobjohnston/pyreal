@@ -46,6 +46,8 @@ pub struct PluginSeat {
     /// Each plugin window's place in the window order, by `(plugin, window)`: the number its
     /// window id carries.
     keys: Vec<(String, String)>,
+    /// The places and sizes the host remembers for the plugin windows are to be forgotten.
+    pub places_forgotten: bool,
     /// What the player did on them that the presentation does not see (the pad's menu).
     inputs: Vec<Input>,
     /// The plugin bar.

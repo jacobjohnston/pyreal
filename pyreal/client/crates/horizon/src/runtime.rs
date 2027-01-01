@@ -2015,6 +2015,7 @@ impl HorizonFrontEnd {
                     options.character_backup = value == "true";
                 }
                 crate::options::RECONNECT_KEY => options.reconnect = value == "true",
+                crate::options::PREVIEW_UPDATES_KEY => options.preview_updates = value == "true",
                 "spell-dimming" => options.spell_dimming = value == "true",
                 "combat-ammo" => options.combat_ammo = value == "true",
                 crate::options::BARS_LOCKED_KEY | crate::options::SPELL_BARS_LOCKED_KEY => {
@@ -3375,6 +3376,12 @@ impl HorizonFrontEnd {
             self.ui.windows.plugins.ui.sizes(),
             self.ui.windows.plugins.bar_place(),
         )
+    }
+
+    /// Whether the player reset the layout since the last call: the host forgets the places and
+    /// sizes it remembers for the plugin windows.
+    pub fn take_plugin_places_forgotten(&mut self) -> bool {
+        std::mem::take(&mut self.ui.windows.plugins.places_forgotten)
     }
 
     /// Where plugin window `(plugin, window)` opens, where the player last left it.

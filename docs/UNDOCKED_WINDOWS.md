@@ -119,13 +119,17 @@ A window opens at the size of the docked window, title bar included,
 at the game window's layout scale, and follows when that size changes. The host
 reports each window's size in pixels and `pixels_per_unit`: its monitor's
 scale over the game window's, so a panel on a 200% monitor beside a 100% game window is drawn twice
-as many pixels wide and stands the same size to the eye. The player cannot resize them.
+as many pixels wide and stands the same size to the eye.
+
+The player resizes a window by its right edge, its bottom edge or the corner between them, if the
+panel can be resized docked (`sizes.rs`). A double-click on its title bar or a held edge puts back
+the panel's own size. Reset Layout, on Settings' Interface tab, docks and closes all the windows.
 
 ## What it does not do
 
 - The yes or no boxes a panel raises (training a skill, forgetting a spell, deleting a journal
-  page, abandoning a contract, Keep, Junk and grouping) and the key layout and key capture boxes
-  appear in the game's window.
+  page, abandoning a contract, Reset Layout, Keep, Junk and grouping) and the key layout and key
+  capture boxes appear in the game's window.
 - A mouse button cannot be bound from a popped-out Settings: that window's pointer does not reach
   the input manager.
 - A gamepad does not reach popped-out windows.

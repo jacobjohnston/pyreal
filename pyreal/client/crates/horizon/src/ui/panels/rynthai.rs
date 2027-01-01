@@ -558,6 +558,7 @@ pub(super) fn bare_window(
         minimize: false,
         pop_out: false,
         pop_out_at: None,
+        title_doubled: false,
     }
 }
 

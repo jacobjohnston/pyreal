@@ -1050,17 +1050,14 @@ impl Windows {
                 let open = self.allegiance_open.contains(&v.id);
                 p.text_in(&name, marker, Align::Centre, if open { "-" } else { "+" });
             }
-            p.text_in(
-                &name,
-                Rect::new(
-                    row.x + name_x + indent,
-                    y,
-                    row.w - 174.0 * k - name_x - indent,
-                    row.h,
-                ),
-                Align::Left,
-                &v.full_name,
+            let named = Rect::new(
+                row.x + name_x + indent,
+                y,
+                row.w - 166.0 * k - name_x - indent,
+                row.h,
             );
+            let shown = p.fit(&name, &v.full_name, named.w);
+            p.text_in(&name, named, Align::Left, &shown);
             if v.level > 0 {
                 p.text_in(&dim, level_col(row), Align::Right, &v.level.to_string());
             }

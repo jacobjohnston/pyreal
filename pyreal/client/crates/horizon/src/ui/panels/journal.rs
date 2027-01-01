@@ -994,14 +994,15 @@ impl Windows {
             y += 6.0 * k;
             rule(p, ctx, x, y, w);
             y += 10.0 * k;
+            let area = Rect::new(x, y, w, pane.bottom() - 6.0 * k - y);
+            let inner = self.contract_pane.begin(p, ctx, area, c.contract_id);
             let lh = p.line_height(&name);
-            for l in p.wrap(&name, &c.description, w) {
-                if y + lh > pane.bottom() - 6.0 * k {
-                    break;
-                }
+            let mut y = inner.y;
+            for l in p.wrap(&name, &c.description, inner.w) {
                 p.text(&name, x, y, &l);
                 y += lh;
             }
+            self.contract_pane.end(p, inner, y);
         }
         let pin = Rect::new(
             body.right() - 224.0 * k,

@@ -693,7 +693,7 @@ fn the_enlightenment_planner_shuts_on_dreamweave() {
 }
 
 /// [`character`] with auras, a Seer's among them, and augmentations.
-fn augmented() -> GameState {
+pub(crate) fn augmented() -> GameState {
     let info = pyreal_client_contract::view::CharacterInfo {
         aug_ints: [(333, 10), (335, 7), (336, 3), (218, 3), (238, 2)].into(),
         ..Default::default()

@@ -12,7 +12,7 @@ use super::common::{breaks_text_rules, click_rect};
 use crate::Harness;
 
 /// An End of Retail character in the world.
-fn in_world() -> GameState {
+pub(crate) fn in_world() -> GameState {
     let mut state = super::common::in_world();
     state.world_services.features.spell_research = false;
     state.world_services.era_ui.spell_level_eight = true;
@@ -65,7 +65,7 @@ fn spell(
     }
 }
 
-fn view() -> ScribeView {
+pub(crate) fn view() -> ScribeView {
     let mut harm = spell("Harm Other", 2, false, 0, 0, &["Ink of Conveyance"]);
     harm.parts = parts(
         "Harm Other",

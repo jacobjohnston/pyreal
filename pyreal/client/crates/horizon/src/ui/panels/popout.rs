@@ -349,6 +349,7 @@ impl Windows {
         let k = p.scale;
         let all = Rect::new(0.0, 0.0, p.screen.0, p.screen.1);
         self.tip = None;
+        self.tip_colours.clear();
         self.begin_item_hover();
         self.press_at = (ctx.input.pressed[0] || ctx.input.pressed[1]).then_some(ctx.input.mouse);
         let selected = state.target.as_ref().map(|t| t.id);
@@ -374,6 +375,7 @@ impl Windows {
         ctx.input.occluders.extend(self.pad_box);
         // The frame it has in the game's window, filling a desktop window that has none of the
         // system's.
+        self.size_popped(id, p, ctx);
         let ((w, _), _) = self.geometry_of(id);
         let title = Self::window_title(p, state, id, w * k).to_string();
         let mut frame = kit::WindowState {
@@ -422,6 +424,7 @@ impl Windows {
                     minimize: false,
                     pop_out: false,
                     pop_out_at: None,
+                    title_doubled: false,
                 }
             }
             Some((glyph, theme, size)) => {
@@ -450,9 +453,15 @@ impl Windows {
                 (0.0, 0.0),
             ),
         };
+        if win.title_doubled {
+            self.sizes.own(id);
+        }
         ctx.input.nav.rename(id.title());
         self.whole_window_drop(ctx, state, id, win.rect);
+        let first = p.list.mark();
         self.window_body(p, ctx, state, id, win.body, out);
+        self.sizes.drawn(id, &mut p.list.quads[first..]);
+        self.size_marks(id, p, ctx, win.rect, true);
         if let Some(pip) = win.pop_out_at {
             self.popout_buttons.insert(id, pip);
             if ctx.input.hover(&pip) {
@@ -468,7 +477,7 @@ impl Windows {
         if !self.draw_hover_details(p, ctx, state, out) {
             if let Some((title, lines)) = &self.tip {
                 ctx.input.tip = None;
-                kit::tooltip(p, ctx, title, lines);
+                kit::tooltip_coloured(p, ctx, title, lines, self.tip_line_colours());
             }
         }
         kit::asked_tooltip(p, ctx);

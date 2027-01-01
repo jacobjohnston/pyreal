@@ -145,6 +145,101 @@ fn a_window_declared_resizable_is_laid_out_at_the_players_size_and_its_plugin_he
     );
 }
 
+/// A double-click on a window's title or an edge gives it the size it had before it was dragged,
+/// and a plugin that declares its window resizable hears that size.
+#[test]
+fn a_double_click_on_the_title_or_an_edge_puts_back_the_windows_own_size() {
+    for resizable in [None, Some(true)] {
+        let views = [arranged(resizable)];
+        for on_title in [true, false] {
+            let mut h = Harness::new();
+            h.frame(&views);
+            h.frame(&views);
+            let own = h.rect("main");
+            let corner = (own.right() - 2.0, own.bottom() - 2.0);
+            drag(&mut h, &views, corner, (corner.0 + 70.0, corner.1 + 60.0));
+            let a = h.rect("main");
+            assert!(a.w > own.w + 60.0 && a.h > own.h + 50.0);
+            let at = if on_title {
+                (a.x + 30.0, a.y + 8.0)
+            } else {
+                (a.right() - 2.0, a.bottom() - 2.0)
+            };
+            drag(&mut h, &views, at, at);
+            assert_eq!(h.rect("main").w, a.w, "one click");
+            h.input.double = true;
+            let out = drag(&mut h, &views, at, at);
+            let b = h.rect("main");
+            assert!(
+                (b.w - own.w).abs() < 0.5 && (b.h - own.h).abs() < 0.5,
+                "{resizable:?}, title {on_title}: {b:?}, not {own:?}"
+            );
+            let heard = out.iter().any(|i| matches!(i, Input::Resize { .. }));
+            assert_eq!(heard, resizable.is_some(), "{out:?}");
+        }
+    }
+}
+
+/// [`reset_windows`](crate::PluginUi::reset_windows) gives each window its own size as it is next
+/// drawn, and forgets the place and the size kept of one not open.
+#[test]
+fn reset_windows_puts_back_every_windows_own_size() {
+    for resizable in [None, Some(true)] {
+        let views = [arranged(resizable)];
+        let mut h = Harness::new();
+        h.frame(&views);
+        h.frame(&views);
+        let own = h.rect("main");
+        let corner = (own.right() - 2.0, own.bottom() - 2.0);
+        drag(&mut h, &views, corner, (corner.0 + 70.0, corner.1 + 60.0));
+        assert!(h.rect("main").w > own.w + 60.0);
+        h.layer.ui.size_hint("test.kit", "shut", 400.0, 300.0);
+        h.layer.ui.place_hint("test.kit", "shut", 700.0, 500.0);
+        h.layer.ui.reset_windows();
+        let out = h.frame(&views);
+        let b = h.rect("main");
+        assert!((b.w - own.w).abs() < 0.5 && (b.h - own.h).abs() < 0.5);
+        assert!(h.layer.ui.sizes().is_empty(), "nothing to remember");
+        assert!(h.layer.ui.places().iter().all(|(k, _)| k.1 != "shut"));
+        let heard = out.iter().any(|i| matches!(i, Input::Resize { .. }));
+        assert_eq!(heard, resizable.is_some());
+    }
+}
+
+/// A size its plugin's window was given in an earlier session goes too, by a double-click or with
+/// every window's.
+#[test]
+fn a_size_from_an_earlier_session_gives_way_to_the_windows_own() {
+    let own = {
+        let mut h = Harness::new();
+        h.frame(&[arranged(Some(true))]);
+        h.frame(&[arranged(Some(true))]);
+        h.rect("main")
+    };
+    for double in [false, true] {
+        let mut views = [arranged(Some(true))];
+        views[0].size = Some((70, 30));
+        let mut h = Harness::new();
+        h.frame(&views);
+        h.frame(&views);
+        let was = h.rect("main");
+        assert!(was.w > own.w + 20.0, "{was:?} over {own:?}");
+        if double {
+            h.input.mouse = (was.right() - 2.0, was.bottom() - 2.0);
+            h.input.pressed[0] = true;
+            h.input.down[0] = true;
+            h.input.double = true;
+        } else {
+            h.layer.ui.reset_windows();
+        }
+        let out = h.frame(&views);
+        let told = out.iter().any(|i| matches!(i, Input::Resize { .. }));
+        assert!(told, "its plugin hears of it");
+        let now = h.rect("main");
+        assert!((now.w - own.w).abs() < 0.5 && (now.h - own.h).abs() < 0.5);
+    }
+}
+
 /// A window its plugin declares `resizable = false` keeps the size its nodes need: a drag on its
 /// edge leaves it as it was.
 #[test]

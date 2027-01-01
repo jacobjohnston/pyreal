@@ -22,7 +22,7 @@ fn all_follow_the_text_rules(t: &[String]) {
     }
 }
 
-fn rows() -> Vec<PlayerShopRow> {
+pub(crate) fn rows() -> Vec<PlayerShopRow> {
     vec![
         PlayerShopRow {
             number: 1,

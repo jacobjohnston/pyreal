@@ -121,7 +121,33 @@ const POPOUTS_NOTE: &str = "Add a title bar button to open a panel in its own de
 /// The caption of the switch that keeps each character's windows where it left them, and what it
 /// does.
 pub const REMEMBER_WINDOWS_CAPTION: &str = "Remember Window Layout";
-const REMEMBER_WINDOWS_NOTE: &str = "Save open windows, their positions and the Map's size for each character. Restore them at login. Turn this off to stop saving and restoring layouts.";
+const REMEMBER_WINDOWS_NOTE: &str = "Save open windows, their positions and their sizes for each character. Restore them at login. Turn this off to stop saving and restoring layouts.";
+
+/// The caption of the Interface page's button that resets the windows and the HUD, and what it
+/// does.
+pub const RESET_LAYOUT_CAPTION: &str = "Reset Layout";
+const RESET_LAYOUT_NOTE: &str = "Close all open windows, and reset the layout of your windows and HUD to the defaults. You will be asked to confirm.";
+const RESET_LAYOUT_IN_WORLD: &str =
+    "You can use Reset Layout after you enter the world with a character.";
+
+/// What Reset Layout's question says it will do, a list line each. Where windows pop out the first
+/// two lines speak of those as well, and the last is for the windows of running Lua scripts.
+const RESET_LAYOUT_ASKS: &str = "Resetting the layout will:";
+const RESET_CLOSES: &str =
+    "Close all open windows, including Settings. Chat windows will stay open.";
+const RESET_CLOSES_POPPED: &str = "Close all open windows, including Settings and popped-out windows. Chat windows will stay open.";
+const RESET_DOCKS: &str =
+    "Make popped-out windows open inside the game window the next time you open them.";
+const RESET_LAYOUT_STEPS: [&str; 4] = [
+    "Reset window positions and sizes to their defaults.",
+    "Reset the positions and sizes of HUD elements and chat windows to their defaults.",
+    "Turn off Always on Top for HUD elements and chat windows.",
+    "Reset the spell bar and the action bar to one row each. Spells and items in the hidden rows will be kept.",
+];
+const RESET_SHARED: &str = "All of your characters on this computer share the same chat window layout and the same number of spell bar and action bar rows. The reset will change the chat window layout and the number of rows for all of those characters.";
+const RESET_LEAVES_SCRIPTS: &str =
+    "Windows opened by Lua scripts will stay open and will not change.";
+const RESET_LAYOUT_LAST: &str = "Your current layout cannot be restored after the reset.";
 
 /// The caption of the status bar style's row, first under HUD, and what it does.
 const STATUS_STYLE_CAPTION: &str = "Status Bar Style";
@@ -165,6 +191,11 @@ pub const RECONNECT_FEATURE: &str = "reconnect";
 const RECONNECT_CAPTION: &str = "Reconnect After a Lost Connection";
 const RECONNECT_NOTE: &str =
     "Sign in again and return to your character when the connection to the server is lost, the server restarts or the computer wakes from sleep. Pyreal tries up to nine times over about ten minutes, and you can cancel at any time. You stay signed out when the server logs you off or refuses the sign-in. Turning this on takes effect the next time you sign in.";
+
+/// The caption of the preview updates' row, last under General, and what it does.
+pub const PREVIEW_UPDATES_CAPTION: &str = "Get Preview Updates";
+const PREVIEW_UPDATES_NOTE: &str =
+    "Update to preview builds as well as full releases. Previews arrive sooner and are more experimental, so some features may be unfinished or broken. After you turn this off, you stay on your current build until a newer full release comes out.";
 
 /// The caption of the Experience Tracker's row, under the HUD heading, and what it does.
 const XP_TRACKER_CAPTION: &str = "Experience Tracker";
@@ -361,6 +392,8 @@ pub struct OptionsState {
     pub character_backup: bool,
     /// Whether a lost connection is signed in to again.
     pub reconnect: bool,
+    /// Whether preview builds are offered as updates.
+    pub preview_updates: bool,
     /// Whether the Experience Tracker shows on the HUD.
     pub experience_tracker: bool,
     /// Whether item details show what is worn in the same place without Shift held.
@@ -442,6 +475,9 @@ pub struct OptionsState {
     pub inverted_camera_keys: bool,
     /// The layout whose defaults the player asked for, while the page asks whether to use them.
     pub key_layout_asked: Option<crate::options::KeyLayout>,
+    /// Reset Layout is being asked about, and was answered with Reset.
+    pub layout_reset_asked: bool,
+    pub(crate) layout_reset: bool,
     /// The log's tabs and windows as they stand.
     pub chat: crate::chat_tabs::ChatTabs,
     /// What the Chat page shows the settings of: General (`None`) or a tab, by its number.
@@ -533,9 +569,6 @@ impl Windows {
             }
         }
         let tabs = Rect::new(body.x, body.y, body.w, 26.0 * k);
-        for (label, r) in TABS.iter().zip(kit::tab_rects(p, tabs, &TABS)) {
-            self.options_page.controls.push(((*label).to_owned(), r));
-        }
         if kit::tabs_on(
             p,
             ctx,
@@ -545,6 +578,13 @@ impl Windows {
             &mut self.options_page.tab,
         ) {
             self.options_page.menu = None;
+        }
+        for (label, r) in TABS
+            .iter()
+            .zip(kit::tab_rects_shown(p, ctx.input, tabs, &TABS))
+        {
+            let shown = r.map(|r| ((*label).to_owned(), r));
+            self.options_page.controls.extend(shown);
         }
         let area = Rect::new(body.x, body.y + 36.0 * k, body.w, body.h - 40.0 * k);
         match self.options_page.tab {
@@ -2712,6 +2752,27 @@ impl Windows {
                             out,
                         );
                     }
+                    Line::PreviewUpdates => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            PREVIEW_UPDATES_CAPTION,
+                            Some(PREVIEW_UPDATES_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(PREVIEW_UPDATES_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.preview_updates)
+                        {
+                            out.settings
+                                .push((crate::options::PREVIEW_UPDATES_KEY.into(), on.to_string()));
+                        }
+                    }
                     Line::ExperienceTracker => {
                         self.caption(
                             p,
@@ -3138,6 +3199,10 @@ impl Windows {
             140.0 * k,
             30.0 * k,
         );
+        if page_tab == tab::INTERFACE {
+            let reset = defaults.offset(defaults.w + 10.0 * k, 0.0);
+            self.reset_layout_button(p, ctx, state, reset);
+        }
         if self.button(p, ctx, defaults, "Defaults", true) {
             for (name, value) in sheet::defaults(PageId::Client) {
                 if !on_camera_tab(name)
@@ -3163,6 +3228,62 @@ impl Windows {
                         .filter(|(k, _)| !kept(k)),
                 );
             }
+        }
+    }
+
+    /// The Interface page's Reset Layout, over `r`: it asks first. The layout is a character's, so
+    /// it waits for one.
+    fn reset_layout_button(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        r: Rect,
+    ) {
+        if self.button(p, ctx, r, RESET_LAYOUT_CAPTION, state.in_world) {
+            self.options_page.layout_reset_asked = true;
+        }
+        if ctx.input.hover(&r) {
+            let note = if state.in_world {
+                RESET_LAYOUT_NOTE
+            } else {
+                RESET_LAYOUT_IN_WORLD
+            };
+            self.tip = Some((RESET_LAYOUT_CAPTION.to_owned(), vec![note.to_owned()]));
+        }
+    }
+
+    /// The question before the layout is reset, which says all it will do.
+    pub(super) fn layout_question(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
+        use crate::ui::pregame::BULLET;
+        if !self.options_page.layout_reset_asked {
+            return;
+        }
+        let mut steps = match self.options_page.popouts_host {
+            true => vec![RESET_CLOSES_POPPED, RESET_DOCKS],
+            false => vec![RESET_CLOSES],
+        };
+        steps.extend(RESET_LAYOUT_STEPS);
+        let steps: Vec<String> = steps.iter().map(|s| format!("{BULLET}{s}")).collect();
+        let scripts = match self.lua.windows.is_empty() {
+            true => String::new(),
+            false => format!("{RESET_LEAVES_SCRIPTS}\n\n"),
+        };
+        let text = format!(
+            "{RESET_LAYOUT_ASKS}\n{}\n\n{scripts}{RESET_SHARED}\n\n{RESET_LAYOUT_LAST}",
+            steps.join("\n")
+        );
+        if let Some(b) = crate::ui::pregame::dialog_box(
+            p,
+            ctx,
+            RESET_LAYOUT_CAPTION,
+            &text,
+            &[RESET_LAYOUT_CAPTION, "Cancel"],
+            true,
+            0,
+        ) {
+            self.options_page.layout_reset_asked = false;
+            self.options_page.layout_reset = b == 0;
         }
     }
 
@@ -3966,6 +4087,7 @@ enum Line {
     CharacterBackup,
     /// Whether a lost connection is signed in to again.
     Reconnect,
+    PreviewUpdates,
     /// Whether item details compare with what is worn without Shift held.
     CompareWorn,
     /// Whether a skill's tooltip shows its formula.
@@ -4473,6 +4595,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::EquipmentSets,
                 Line::DeathRecap,
                 Line::LearnedSpell,
+                Line::PreviewUpdates,
                 Line::Heading(HUD_HEADING),
                 Line::StatusStyle,
                 Line::PartySize,

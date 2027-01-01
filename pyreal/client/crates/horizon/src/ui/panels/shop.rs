@@ -209,17 +209,27 @@ impl Windows {
             } else {
                 icon_r.right() + 8.0 * k
             };
-            p.text(&text, name_x, rr.y + 7.0 * k, &r.name);
-            drawn.texts.push(r.name.clone());
+            let pw = price_words(r.price, r.coin);
+            let w = p.measure(&dim, &pw);
             // A Trade Shop's listing sells whole, so it has no count left.
+            let left_n = if v.trade_shop {
+                String::new()
+            } else {
+                format!("{} left", grouped(u64::from(r.count)))
+            };
+            let room = rr.right() - w - 16.0 * k - name_x;
+            let counted = p.measure(&dim, &left_n) + 6.0 * k;
+            let name = p.fit(&text, &r.name, room - counted);
+            p.text(&text, name_x, rr.y + 7.0 * k, &name);
+            if name != r.name && ctx.input.hover(&rr) && ctx.input.hover(&area) {
+                self.tip = Some((r.name.clone(), Vec::new()));
+            }
+            drawn.texts.push(name.clone());
             if !v.trade_shop {
-                let nw = p.measure(&text, &r.name);
-                let left_n = format!("{} left", grouped(u64::from(r.count)));
+                let nw = p.measure(&text, &name);
                 p.text(&dim, name_x + 6.0 * k + nw, rr.y + 8.0 * k, &left_n);
                 drawn.texts.push(left_n);
             }
-            let pw = price_words(r.price, r.coin);
-            let w = p.measure(&dim, &pw);
             p.text(&dim, rr.right() - w - 4.0 * k, rr.y + 8.0 * k, &pw);
             drawn.texts.push(pw);
             drawn.controls.push((format!("row {}", r.name), rr));

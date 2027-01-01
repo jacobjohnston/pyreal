@@ -150,7 +150,7 @@ fn a_row_of_tabs_stands_on_a_rule_that_opens_under_the_shown_tab() {
         let mut shown = 2;
         let mut tabs = Vec::new();
         let list = drawn(&art, scale, |p| {
-            tabs = kit::tab_rects_for(p, row, &labels, shown);
+            tabs = kit::tab_rects(p, row, &labels);
             kit::tabs(p, &mut ctx, row, &labels, &mut shown);
         });
         let past = outside(&list, row);

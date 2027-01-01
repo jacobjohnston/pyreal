@@ -334,7 +334,7 @@ fn all_switches_the_levels_and_the_school_s_own_filters() {
 fn open_tab(h: &mut Harness, state: &GameState, label: &str) {
     let labels = ["War", "Life", "Item", "Creature"];
     let b = body(h);
-    let heads = pyreal_horizon::ui::kit::tab_rects_for(
+    let heads = pyreal_horizon::ui::kit::tab_rects(
         &pyreal_horizon::ui::paint::Painter {
             list: &mut pyreal_horizon::draw::DrawList::default(),
             art: &pyreal_horizon::art::Art::empty(),
@@ -344,7 +344,6 @@ fn open_tab(h: &mut Harness, state: &GameState, label: &str) {
         },
         Rect::new(b.x, b.y, b.w, 26.0),
         &labels,
-        0,
     );
     let i = labels.iter().position(|l| *l == label).unwrap();
     click(h, state, centre(heads[i]));

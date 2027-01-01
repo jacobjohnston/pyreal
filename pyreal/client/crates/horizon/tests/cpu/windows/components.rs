@@ -616,7 +616,7 @@ fn a_mana_stone_with_a_count_is_listed_with_the_box_clear_and_its_count_outlives
 }
 
 /// A caster with more components than the tab shows at once, each with both counts set.
-fn many_rows() -> GameState {
+pub(crate) fn many_rows() -> GameState {
     let mut state = caster();
     state.components[0].rows = (0..30)
         .map(|i| row(LEAD_SCARAB + i, &format!("Scarab {i}"), 3, 10))

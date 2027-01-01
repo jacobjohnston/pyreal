@@ -17,6 +17,8 @@ use pyreal_primitives::ObjectId;
 
 /// RynthAi's Active Gear and `/ra gear`.
 mod active_gear;
+/// Casts refused in words, and the one after a refused cast, for plugins and for RynthSuite.
+mod cast_refusals;
 /// The Profile file menu's Import.
 mod importing;
 /// What a plugin may write: its data folder, the client's log and its commands.
@@ -450,7 +452,7 @@ fn a_manifest_that_needs_more_than_the_host_offers_is_refused_with_the_reason() 
                 b"id = \"test.newer\"
 name = \"N\"
 version = \"1.0.0\"
-api = \"0.18\"
+api = \"0.19\"
 "
                 .to_vec(),
             ),
@@ -483,7 +485,7 @@ required = [\"overlay.world\"]
     );
     assert!(
         text.contains(
-            "test.newer was not loaded: it needs plugin API 0.18, and this host has 0.17"
+            "test.newer was not loaded: it needs plugin API 0.19, and this host has 0.18"
         ),
         "{text}"
     );
@@ -543,7 +545,7 @@ fn a_plugin_too_new_for_the_host_is_refused_for_its_version_whatever_else_its_ma
         files: [
             (
                 "plugin.toml".to_owned(),
-                b"id = \"test.newer\"\nname = \"N\"\nversion = \"1.0.0\"\napi = \"0.18\"\n\
+                b"id = \"test.newer\"\nname = \"N\"\nversion = \"1.0.0\"\napi = \"0.19\"\n\
                   future = true\n[capabilities]\nrequired = [\"telepathy\"]\n"
                     .to_vec(),
             ),
@@ -559,7 +561,7 @@ fn a_plugin_too_new_for_the_host_is_refused_for_its_version_whatever_else_its_ma
     let text = String::from_utf8(same.files["plugin.toml"].clone())
         .expect("text")
         .replace("test.newer", "test.same")
-        .replace("0.18", "0.17");
+        .replace("0.19", "0.18");
     same.files.insert("plugin.toml".into(), text.into_bytes());
     let mut h = Harness::new(vec![newer, same]);
     h.frame();
@@ -567,7 +569,7 @@ fn a_plugin_too_new_for_the_host_is_refused_for_its_version_whatever_else_its_ma
     let text = h.printed_text().join("\n");
     assert!(
         text.contains(
-            "test.newer was not loaded: it needs plugin API 0.18, and this host has 0.17"
+            "test.newer was not loaded: it needs plugin API 0.19, and this host has 0.18"
         ),
         "{text}"
     );
@@ -1250,6 +1252,49 @@ fn a_window_with_a_minimize_button_rolls_up_and_back_and_its_plugin_hears_each()
             .is_err(),
         "a window with no minimize button"
     );
+}
+
+/// The plugin windows' places and sizes are forgotten together: an open window's, which a window
+/// declared again then does not take up, and those kept for a plugin not loaded. The plugin bar's
+/// place stays.
+#[test]
+fn the_windows_places_and_sizes_are_forgotten_together() {
+    let mut h = Harness::new(vec![package(
+        "test.ui",
+        r#"
+        local function declare()
+            ui.window{ id = "main", title = "Test", resizable = true, ui.label{ text = "hi" } }
+        end
+        declare()
+        on("ui.resized", declare)
+        "#,
+        "",
+    )]);
+    h.frame();
+    let size = |h: &Harness| h.host.window("test.ui", "main").and_then(|w| w.size);
+    let place = |x: i64| Value::map().with("x", x).with("y", 9i64);
+    let resize = UiInput::Resize {
+        width: 50,
+        height: 20,
+    };
+    h.host.ui_input("test.ui", "main", resize).expect("resize");
+    h.host.remember(
+        "at/test.gone/main",
+        place(5).with("w", 400i64).with("h", 300i64),
+    );
+    h.host
+        .remember("size/test.gone/main", Value::map().with("width", 60i64));
+    h.host.remember("bar", place(7).with("w", 200i64));
+    h.frame();
+    assert_eq!(size(&h), Some((50, 20)), "declared again, the size stays");
+    h.host.forget_window_places();
+    assert_eq!(size(&h), None);
+    for plugin in ["test.ui", "test.gone"] {
+        assert_eq!(h.host.layout(&format!("size/{plugin}/main")), None);
+    }
+    assert_eq!(h.host.layout("at/test.gone/main"), None);
+    let bar = place(7).with("w", 200i64);
+    assert_eq!(h.host.layout("bar"), Some(&bar), "the bar stays");
 }
 
 /// The wheel over a canvas that takes the pointer, and a drag across it, reach its plugin at the

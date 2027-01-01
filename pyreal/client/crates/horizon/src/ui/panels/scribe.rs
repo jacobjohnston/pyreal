@@ -152,6 +152,8 @@ pub struct ScribePanel {
     /// The chosen spell's recipe name.
     pub chosen: Option<String>,
     scroll: f32,
+    /// The chosen spell's recipe.
+    pane: super::reading_pane::ReadingPane,
     /// The controls this frame by name, for tests.
     pub controls: Vec<(String, Rect)>,
     /// Every line the tab showed this frame, for tests.
@@ -166,6 +168,7 @@ impl Default for ScribePanel {
             schools: 0,
             chosen: None,
             scroll: 0.0,
+            pane: super::reading_pane::ReadingPane::default(),
             controls: Vec::new(),
             texts: Vec::new(),
         }
@@ -627,8 +630,15 @@ impl Windows {
         out.examine_spell = Some(s.spell);
         let (left, top, right, bottom) = kit::panel_inset(p);
         let x = pane.x + left;
-        let w = pane.w - left - right;
-        let mut y = pane.y + top;
+        let foot = pane.bottom() - bottom;
+        // The step running keeps the foot of the pane.
+        let busy = view.step.is_some();
+        let room = if busy { foot - 32.0 * k } else { foot };
+        let whole_w = pane.w - left - right;
+        let area = Rect::new(x, pane.y + top, whole_w, room - pane.y - top);
+        let inner_pane = self.scribe.pane.begin(p, ctx, area, &s.name);
+        let w = inner_pane.w;
+        let mut y = inner_pane.y;
         let head = TextStyle::new(Family::Body, 15.0, 0xFFFF_FFFF).edge(ctx.colours.edge());
         // The spell's picture, and its name whole beside it, on two lines where it needs them.
         let pic = Rect::new(x, y, 40.0 * k, 40.0 * k);
@@ -666,7 +676,6 @@ impl Windows {
         }
         y += 6.0 * k;
         // Next: what to do, where components come from while one is missing, and its buttons.
-        let busy = view.step.is_some();
         let (say, buttons) = next(&s);
         let inner = w - 16.0 * k;
         let said = p.wrap(&text, &say, inner);
@@ -740,7 +749,6 @@ impl Windows {
         y += box_h + 10.0 * k;
         // The steps: a status beside its title or under it where it doesn't fit, and the
         // pictures of the components it uses beside how it is done, with how many you carry.
-        let foot = pane.bottom() - bottom;
         let icon = 28.0 * k;
         for (n, (title, how, status, uses)) in steps(&s).into_iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
@@ -756,18 +764,6 @@ impl Windows {
             let ring = dim.colour(colour);
             let status_w = p.measure(&ring, &status);
             let beside = title_w + status_w + 30.0 * k <= w;
-            #[allow(clippy::cast_precision_loss)]
-            let need = 22.0 * k
-                + if beside || status.is_empty() {
-                    0.0
-                } else {
-                    15.0 * k
-                }
-                + (hows.len() as f32 * 15.0 * k).max(icon + 2.0 * k);
-            let room = if busy { foot - 32.0 * k } else { foot };
-            if y + need > room {
-                break;
-            }
             p.text(&ring, x + 2.0 * k, y + 1.0 * k, &format!("{}", n + 1));
             self.scribe_text(p, &text, x + 20.0 * k, y, &title);
             if !status.is_empty() {
@@ -795,6 +791,10 @@ impl Windows {
             }
             y += (hy - y).max(icon + 2.0 * k) + 6.0 * k;
         }
+        let mut recipe = self.scribe.pane;
+        recipe.end(p, inner_pane, y - 6.0 * k);
+        self.scribe.pane = recipe;
+        let w = whole_w;
         // The step running, with Stop.
         if let Some(step) = &view.step {
             let stop_w = kit::button_label_width(p, STOP) + 24.0 * k;

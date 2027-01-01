@@ -448,6 +448,7 @@ impl<H: Host> ClientShell<H> {
                 ui.set_items_view(pyreal_horizon::ui::panels::item_rules::ItemsView::default());
             }
             let _ = ui.take_player_shop_requests();
+            let _ = ui.take_plugin_places_forgotten();
             ui.set_player_shop(None, now);
             if !ui.take_automation_requests().is_empty() || self.automation.has_shown() {
                 self.automation = super::automation::AutomationSurface::default();
@@ -689,6 +690,9 @@ impl<H: Host> ClientShell<H> {
             })
             .collect();
         ui.set_retail_ui(&asked);
+        if ui.take_plugin_places_forgotten() {
+            host.forget_window_places();
+        }
         let (places, sizes, bar) = ui.plugin_places();
         remember_places(host, &places, &sizes, bar);
         for ((plugin, window), (x, y)) in window_places(host) {
@@ -1173,12 +1177,14 @@ mod tests {
             super::kept(&host, &key.0, &key.1),
             Some(((120.0, 80.0), Some((420.0, 260.0))))
         );
-        assert_eq!(
-            super::bar_at(&host),
-            pyreal_plugin_ui::BarPlace {
-                at: (16.0, 640.0),
-                width: Some(300.0),
-            }
-        );
+        let bar = pyreal_plugin_ui::BarPlace {
+            at: (16.0, 640.0),
+            width: Some(300.0),
+        };
+        assert_eq!(super::bar_at(&host), bar);
+        // Forgotten, as Reset Layout asks; the bar stays.
+        host.forget_window_places();
+        assert_eq!(super::kept(&host, &key.0, &key.1), None);
+        assert_eq!(super::bar_at(&host), bar);
     }
 }

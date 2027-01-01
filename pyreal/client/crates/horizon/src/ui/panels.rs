@@ -76,7 +76,6 @@ pub mod loot_editor;
 pub mod lua_window;
 pub mod map;
 pub mod map_pins;
-pub mod map_size;
 mod map_spawns;
 pub mod map_teleport;
 pub mod marks;
@@ -95,6 +94,7 @@ pub mod places;
 pub mod popout;
 pub mod ra_windows;
 mod reading;
+mod reading_pane;
 pub mod recap;
 pub mod rynth_bar;
 pub mod rynth_oracle;
@@ -109,6 +109,7 @@ pub mod servers;
 mod social;
 pub mod spell_filters;
 pub use social::ALLEGIANCE_REFRESH_SECONDS;
+pub mod sizes;
 pub mod sort;
 mod spells;
 mod split;
@@ -572,6 +573,9 @@ const SEARCH_MATCH: u32 = 0xFFF0_C860;
 /// Mule. The pack column shows them all and the main pack without scrolling.
 pub const MOST_SIDE_PACKS: usize = 8;
 
+/// The slots of a character's main pack.
+const MAIN_PACK_SLOTS: usize = 102;
+
 /// The room the inventory keeps under its grid, in layout units: the stack splitter, the count
 /// and the burden gauge.
 const FOOT_ROOM: f32 = 76.0;
@@ -911,6 +915,9 @@ pub struct Windows {
     /// How far the Spellbook's list of plugin commands is scrolled.
     plugin_commands_scroll: f32,
     actions_selected: Option<u32>,
+    /// The chosen spell's words in the Spellbook, and the spell information window's.
+    spell_pane: reading_pane::ReadingPane,
+    spell_info_pane: reading_pane::ReadingPane,
     /// The spells the character knew last frame, in the book's order, once the spellbook has come:
     /// a spell new to it opens the Spellbook on it.
     known_spells: Option<Vec<u32>>,
@@ -961,6 +968,8 @@ pub struct Windows {
     /// The Journal's chosen contract, the one whose abandoning is being asked, and the titles'
     /// scroll.
     contract_selected: Option<u32>,
+    /// The chosen contract's notes.
+    contract_pane: reading_pane::ReadingPane,
     abandon_asked: Option<(u32, String)>,
     titles_scroll: f32,
     /// The Augmentations window's tab, and how far its list is scrolled.
@@ -1033,6 +1042,8 @@ pub struct Windows {
     tip: Option<(String, Vec<String>)>,
     /// A last line for the tip, drawn in red: what the row's effect needs and lacks.
     tip_alert: Option<String>,
+    /// The colours of the tip's lines, for a tip that has as many; 0 keeps the tooltip's own.
+    tip_colours: Vec<u32>,
     /// The appraisals asked for as the pointer rests on items, for item details on hover.
     pub appraisals: crate::ui::appraisals::Appraisals,
     /// The log-in [`Self::appraisals`] belongs to, as the player description's count names it.
@@ -1280,8 +1291,8 @@ pub struct Windows {
     pub map_picture: Option<Rect>,
     /// Which part of the picture the map window shows.
     pub map_view: map::MapView,
-    /// The size the player gave the map window.
-    pub map_size: map_size::MapSize,
+    /// The sizes the player gave the windows.
+    pub sizes: sizes::Sizes,
     /// Navigate's plan waited for.
     pub navigate: crate::ui::travel::Navigate,
     /// Sense's names and what it has told.
@@ -1450,8 +1461,8 @@ impl Windows {
         match id {
             WindowId::Plugin(n) => (self.plugin_sizes.get(&n).copied().unwrap_or(size), pos),
             WindowId::Loot => (self.loot_size.unwrap_or(size), pos),
-            WindowId::Map => (self.map_size.shown(self.is_popped(id)), pos),
             WindowId::RynthAi => (self.rynthai.size.unwrap_or(size), pos),
+            id if sizes::least(id).is_some() => (self.sizes.shown(id, self.is_popped(id)), pos),
             // Beside the half moon, clear of the vitals and the chat.
             WindowId::DungeonMap if self.dungeon_window.settings.small() => {
                 (dungeon_window::SMALL, (268.0, 40.0))
@@ -1600,6 +1611,32 @@ impl Windows {
         }
     }
 
+    /// Close window `id` as the player's own press of its close button does. A plugin's window is
+    /// closed by its plugin, which hears the player's close.
+    fn close_by_player(&mut self, id: WindowId) {
+        let WindowId::Plugin(n) = id else {
+            return self.close(id);
+        };
+        if let Some(v) = self.plugins.view(n) {
+            let input = pyreal_plugin_ui::Input::Close {
+                plugin: v.plugin.clone(),
+                window: v.window.clone(),
+            };
+            self.plugins.push_input(input);
+        }
+    }
+
+    /// Close all open windows, and the lists and menus over them, as the player does.
+    pub(crate) fn close_all(&mut self) {
+        self.pending.clear();
+        self.close_menus();
+        let open = self.states.iter().filter(|(_, s)| s.open);
+        let open: Vec<WindowId> = open.map(|(id, _)| *id).collect();
+        for id in open {
+            self.close_by_player(id);
+        }
+    }
+
     pub fn toggle(&mut self, id: WindowId, now: f64) {
         if self.is_open(id) {
             if let Some(s) = self.states.get_mut(&id) {
@@ -1631,6 +1668,17 @@ impl Windows {
     #[must_use]
     pub fn tip(&self) -> Option<&(String, Vec<String>)> {
         self.tip.as_ref()
+    }
+
+    /// The colours of that tooltip's lines, in order, when it has its own; 0 keeps the tooltip's.
+    #[must_use]
+    pub fn tip_line_colours(&self) -> &[u32] {
+        let lines = self.tip.as_ref().map_or(0, |(_, l)| l.len());
+        if self.tip_colours.len() == lines {
+            &self.tip_colours
+        } else {
+            &[]
+        }
     }
 
     /// `text` at the left of `r`, cut at the end to fit, and whole in a tooltip while the pointer
@@ -1923,6 +1971,7 @@ impl Windows {
         }
         self.tip = None;
         self.tip_alert = None;
+        self.tip_colours.clear();
         self.world_teleport(ctx, state, out);
         self.item_notes.follow(p.art, state.era_id);
         self.begin_item_hover();
@@ -1964,26 +2013,10 @@ impl Windows {
                 .find(|w| self.is_open(**w) && !self.is_popped(**w))
                 .copied();
             if let Some(top) = top.filter(|w| !self.leave_page(*w)) {
-                match top {
-                    // A plugin's window is closed by its plugin, which hears the player's close.
-                    WindowId::Plugin(n) => {
-                        if let Some(v) = self.plugins.view(n) {
-                            let input = pyreal_plugin_ui::Input::Close {
-                                plugin: v.plugin.clone(),
-                                window: v.window.clone(),
-                            };
-                            self.plugins.push_input(input);
-                        }
-                    }
-                    _ => {
-                        if let Some(s) = self.states.get_mut(&top) {
-                            s.open = false;
-                        }
-                    }
-                }
+                self.close_by_player(top);
             }
         }
-        self.map_size.follow_screen(p);
+        self.follow_sizes(p);
         self.raise_pressed(ctx.input, p.scale);
         if let Some(r) = ctx.input.pad.raise.take() {
             self.raise_at(r, p.scale);
@@ -2098,8 +2131,8 @@ impl Windows {
                 WindowId::RynthOracle | WindowId::QuestTimers | WindowId::VoidTimers => {
                     self.rynth_oracle_resize(id, ctx, &s, size, (pos.0 * k, pos.1 * k), k)
                 }
-                WindowId::Map if pinned.is_none() => {
-                    self.map_resize(p, ctx, &mut s, (pos.0 * k, pos.1 * k))
+                id if sizes::least(id).is_some() && pinned.is_none() => {
+                    self.size_by_hand(id, p, ctx, &mut s, (pos.0 * k, pos.1 * k))
                 }
                 _ => size,
             };
@@ -2158,6 +2191,14 @@ impl Windows {
             if pinned.is_some() {
                 s.pos = left;
             }
+            if win.title_doubled {
+                self.sizes.own(id);
+                if let WindowId::Plugin(n) = id {
+                    if let Some(view) = self.plugins.view(n).cloned() {
+                        self.plugins.ui.own_size(p, &ctx.kit, &view);
+                    }
+                }
+            }
             // Known to the pad's focus by what the window is, whatever its title says now.
             match id {
                 WindowId::Plugin(n) => {
@@ -2208,9 +2249,9 @@ impl Windows {
                     s.grab = Some((mx - win.rect.x, my - win.rect.y));
                 }
             }
-            if id == WindowId::Map && pinned.is_none() {
-                self.map_size.drawn(&mut p.list.quads[first..]);
-                self.map_size_marks(p, ctx, win.rect);
+            if pinned.is_none() {
+                self.sizes.drawn(id, &mut p.list.quads[first..]);
+                self.size_marks(id, p, ctx, win.rect, false);
             }
             if win.pop_out {
                 self.pop_out(id);
@@ -2363,11 +2404,15 @@ impl Windows {
                     Some(alert) => {
                         let mut all = lines.clone();
                         all.push(alert.clone());
-                        let mut colours = vec![0; lines.len()];
+                        let mut colours = self.tip_line_colours().to_vec();
+                        colours.resize(lines.len(), 0);
                         colours.push(crate::ui::colours::ALERT);
                         kit::tooltip_coloured(p, ctx, title, &all, &colours);
                     }
-                    None => kit::tooltip(p, ctx, title, lines),
+                    None => {
+                        let colours = self.tip_line_colours();
+                        kit::tooltip_coloured(p, ctx, title, lines, colours);
+                    }
                 }
             }
         }
@@ -2778,16 +2823,24 @@ impl Windows {
             self.inventory_bag = 0;
         }
         let slot = 44.0 * k;
-        let gap = 6.0 * k;
-        let pitch = slot + gap;
+        let pitch = sizes::SLOT_PITCH * k;
+        let gap = pitch - slot;
         let foot_top = body.bottom() - FOOT_ROOM * k;
-        // Down to the foot, clear of the splitter; it scrolls only past the most packs carried.
-        let column = Rect::new(body.x, body.y, slot + 8.0 * k, foot_top - 4.0 * k - body.y);
         let free = state
             .side_pack_places
             .map_or(0, |c| c.saturating_sub(state.side_packs.len()));
         #[allow(clippy::cast_precision_loss)]
         let column_content = (packs.len() + free) as f32 * pitch - gap;
+        // Down to the foot, clear of the splitter; while it scrolls, its bar stands beside its
+        // tiles.
+        let scroll_bar = (kit::scrollbar_width(p).unwrap_or(4.0) + 2.0) * k;
+        let column_h = foot_top - 4.0 * k - body.y;
+        let (beside, apart) = if column_content > column_h {
+            (scroll_bar + 2.0 * k, 6.0 * k)
+        } else {
+            (8.0 * k, 14.0 * k)
+        };
+        let column = Rect::new(body.x, body.y, slot + beside, column_h);
         let column_offset = kit::scroll(p, ctx, column, column_content, &mut self.packs_scroll);
         // The clip leaves the tiles' frames, which stand a little outside them, whole.
         let margin = 4.0 * k;
@@ -2868,7 +2921,7 @@ impl Windows {
         let (items, capacity) = self.bag(state, self.inventory_bag);
         self.shown_order = items.iter().map(|i| i.id).collect();
         // The open pack's name over its grid.
-        let grid_x = column.right() + 14.0 * k;
+        let grid_x = column.right() + apart;
         let heading =
             TextStyle::new(Family::Body, 15.0, ctx.colours.heading()).edge(ctx.colours.edge());
         let open_pack = packs.get(self.inventory_bag).and_then(|(_, pack)| *pack);
@@ -2885,7 +2938,9 @@ impl Windows {
             34.0 * k,
             26.0 * k,
         );
-        let search = Rect::new(filter.x - 156.0 * k, filter.y, 150.0 * k, filter.h);
+        // A narrow window takes from the search box before the name.
+        let search_w = (body.right() - grid_x - 282.0 * k).clamp(90.0 * k, 150.0 * k);
+        let search = Rect::new(filter.x - 6.0 * k - search_w, filter.y, search_w, filter.h);
         self.filter_button(p, ctx, state, filter);
         // Keep and Junk before the search box: they mark the selection, or the group.
         let junk = Rect::new(search.x - 40.0 * k, search.y, 34.0 * k, search.h);
@@ -2922,14 +2977,19 @@ impl Windows {
             ));
         }
         let name_w = name_end - grid_x - 6.0 * k;
-        let name = p.fit(&heading, name, name_w);
-        p.text_in(
-            &heading,
-            Rect::new(grid_x, body.y, name_w, 22.0 * k),
-            Align::Left,
-            &name,
-        );
-        let cols = 8;
+        let name_r = Rect::new(grid_x, body.y, name_w, 22.0 * k);
+        self.cut_text(p, ctx, &heading, name_r, name);
+        // As many columns as fit, the scroll bar's room kept clear beside them.
+        let room = body.right() - grid_x - 2.0 * (scroll_bar - gap).max(0.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // LINT-OK: a window's columns.
+        let cols = (room / pitch).floor().max(1.0) as usize;
+        let largest = (0..packs.len())
+            .map(|i| self.bag(state, i))
+            .map(|(held, capacity)| held.len().max(capacity.unwrap_or(0) as usize))
+            .max();
+        self.sizes
+            .note_inventory(cols, largest.unwrap_or(0).max(MAIN_PACK_SLOTS));
         #[allow(clippy::cast_precision_loss)]
         let grid_w = cols as f32 * pitch;
         let x0 = grid_x + ((body.right() - grid_x) - grid_w).max(0.0) / 2.0;
@@ -3070,7 +3130,17 @@ impl Windows {
         );
         self.sort_button(p, ctx, state, sort_button);
         let count_x = grid_x;
-        let count_w = p.text(&small, count_x, foot, &count);
+        // The gauge gives way in a narrow window before the count does.
+        let gauge_w = (body.w - 330.0 * k).clamp(80.0 * k, 180.0 * k);
+        let burden_x = body.right() - gauge_w - 70.0 * k;
+        let count_end = if state.burden.is_some() {
+            burden_x - 10.0 * k
+        } else {
+            body.right() - 8.0 * k
+        };
+        let count_r = Rect::new(count_x, foot, count_end - count_x, lh);
+        let count = self.cut_text(p, ctx, &small, count_r, &count);
+        let count_w = p.measure(&small, &count);
         // An open side pack with rules says what it takes after the count; a click opens Loot
         // Sorting.
         if let Some(takes) = open_pack
@@ -3078,12 +3148,7 @@ impl Windows {
             .and_then(|pack| self.pack_takes(state, pack.id))
         {
             let x = count_x + count_w + 14.0 * k;
-            let end = if state.burden.is_some() {
-                body.right() - 260.0 * k
-            } else {
-                body.right() - 8.0 * k
-            };
-            let room = end - x;
+            let room = count_end - x;
             let text = p.fit(&small, &format!("Takes {takes}."), room);
             let r = Rect::new(x, foot, p.measure(&small, &text), lh);
             let over = ctx.input.hover(&r);
@@ -3104,12 +3169,12 @@ impl Windows {
             }
         }
         if let Some(b) = state.burden {
-            p.text(&small, body.right() - 250.0 * k, foot, "Burden");
+            p.text(&small, burden_x, foot, "Burden");
             // The gauge centred on the label's line.
             let gauge = Rect::new(
-                body.right() - 190.0 * k,
+                body.right() - 10.0 * k - gauge_w,
                 foot + (lh - 12.0 * k) / 2.0,
-                180.0 * k,
+                gauge_w,
                 12.0 * k,
             );
             kit::gauge(

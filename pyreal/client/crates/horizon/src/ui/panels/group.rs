@@ -529,16 +529,24 @@ impl Windows {
         ];
         // Keep and Junk after the others, as square buttons.
         let mark_w = 34.0 * k;
-        let room = r.right() - x - 2.0 * (mark_w + 6.0 * k);
-        let widths: Vec<f32> = buttons
+        let marks_w = 2.0 * (mark_w + 6.0 * k);
+        let mut room = r.right() - x - marks_w;
+        let mut widths: Vec<f32> = buttons
             .iter()
             .map(|(l, _)| kit::button_label_width(p, &p.fit(&label, l, 170.0 * k)) + 24.0 * k)
             .collect();
-        let total: f32 = widths.iter().sum::<f32>() + 6.0 * k * 3.0;
-        let squeeze = if total > room { room / total } else { 1.0 };
+        // In a narrow window the name to give to is cut first; then Keep and Junk are left to the
+        // pair beside the search box, which mark the group too.
+        let given = widths[1];
+        let others = widths.iter().sum::<f32>() - given + 18.0 * k;
+        let marks = room - others >= given.min(50.0 * k);
+        if !marks {
+            room += marks_w;
+        }
+        widths[1] = given.min((room - others).max(40.0 * k));
         let mut move_at = None;
         for (i, ((name, enabled), bw)) in buttons.iter().zip(&widths).enumerate() {
-            let b = Rect::new(x, r.y - 2.0 * k, bw * squeeze, 28.0 * k);
+            let b = Rect::new(x, r.y - 2.0 * k, *bw, 28.0 * k);
             let shown = p.fit(&label, name, b.w - 16.0 * k);
             let clicked = kit::button_lit(p, ctx, b, &shown, *enabled, i == 0 && self.group_menu);
             if i == 0 {
@@ -550,6 +558,7 @@ impl Windows {
                     vec!["Select a person in the world to give these to.".into()],
                 ));
             }
+            self.tip_when_cut(ctx, b, name, *enabled && shown != *name);
             if clicked {
                 match i {
                     0 => self.group_menu = !self.group_menu,
@@ -560,7 +569,8 @@ impl Windows {
             }
             x += b.w + 6.0 * k;
         }
-        for mark in [super::marks::Mark::Keep, super::marks::Mark::Junk] {
+        let marked = [super::marks::Mark::Keep, super::marks::Mark::Junk];
+        for mark in marked.into_iter().filter(|_| marks) {
             self.mark_button(
                 p,
                 ctx,

@@ -9,7 +9,7 @@ use pyreal_primitives::ObjectId;
 
 use crate::Harness;
 
-fn near_olthoi() -> GameState {
+pub(crate) fn near_olthoi() -> GameState {
     let thing = |id: u32, name: &str, dy: f32| Blip {
         id: ObjectId(id),
         dx: 0.0,

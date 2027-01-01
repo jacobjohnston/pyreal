@@ -8,6 +8,7 @@ use crate::colours::Colours;
 use crate::draw::{Argb, Rect, WHITE};
 use crate::input::InputFrame;
 use crate::paint::{Align, Painter, TextStyle};
+use crate::tab_bar;
 
 /// The per-frame context every widget is drawn with.
 #[derive(Debug)]
@@ -477,6 +478,8 @@ pub struct WindowOut {
     pub pop_out: bool,
     /// Where its Pop Out pip takes a press, if it has one.
     pub pop_out_at: Option<Rect>,
+    /// Its title bar was double-clicked, clear of the buttons there.
+    pub title_doubled: bool,
 }
 
 /// The size of the window whose body is `body` (both in layout units): the frame's insets round
@@ -849,6 +852,7 @@ pub fn window(
         closed = true;
     }
     p.fade = fade_before;
+    let mut title_doubled = false;
     // Over the window, but not a place for the pad's focus to rest: what it holds is.
     if ctx.input.hover(&rect) {
         ctx.hot = true;
@@ -857,6 +861,9 @@ pub fn window(
         if ctx.input.pressed[0] && header.contains(ctx.input.mouse.0, ctx.input.mouse.1) && !on_pip
         {
             state.grab = Some((ctx.input.mouse.0 - x, ctx.input.mouse.1 - y));
+            let on_button = (!state.no_close && ctx.input.hover(&close))
+                || (state.minimize && ctx.input.hover(&minimize_at));
+            title_doubled = ctx.input.double && !on_button;
         }
         if ctx.input.pressed[0] || ctx.input.pressed[1] {
             ctx.input.captured = true;
@@ -884,6 +891,7 @@ pub fn window(
         minimize,
         pop_out,
         pop_out_at,
+        title_doubled,
     }
 }
 
@@ -1170,41 +1178,10 @@ fn plain_face(
     }
 }
 
-/// A row of tabs over `r`; `selected` follows a click. Returns whether it changed.
-/// Where [`tabs`] draws each tab.
-#[must_use]
-pub fn tab_rects(p: &Painter<'_>, r: Rect, labels: &[&str]) -> Vec<Rect> {
-    let k = p.scale;
-    let style =
-        TextStyle::new(Family::Body, 12.0, p.art.palette().label).edge(p.art.palette().edge);
-    let mut x = r.x;
-    labels
-        .iter()
-        .map(|l| {
-            let w = (p.measure(&style, l) + 34.0 * k).max(70.0 * k);
-            let tr = Rect::new(x, r.y, w, r.h);
-            x += w;
-            tr
-        })
-        .collect()
-}
-
-/// Each tab's width in a row of tabs over `r`, `selected` the one shown: each as wide as its name
-/// needs, unless they do not fit, when the selected keeps its width and the others share the rest.
-/// A filled row shares `r` as [`filled_widths`] does.
-fn tab_widths(p: &Painter<'_>, r: Rect, labels: &[&str], selected: usize, fill: bool) -> Vec<f32> {
-    tab_widths_marked(p, r, labels, selected, fill, 0.0)
-}
-
-/// [`tab_widths`] with `room` more beside each name for its mark.
-fn tab_widths_marked(
-    p: &Painter<'_>,
-    r: Rect,
-    labels: &[&str],
-    selected: usize,
-    fill: bool,
-    room: f32,
-) -> Vec<f32> {
+/// Each tab's width in a row of tabs over `r`: as wide as its name needs, with `room` more for its
+/// mark. A filled row shares `r` as [`filled_widths`] does. Tabs wider than the row together
+/// scroll ([`crate::tab_bar`]).
+fn tab_widths(p: &Painter<'_>, r: Rect, labels: &[&str], fill: bool, room: f32) -> Vec<f32> {
     let k = p.scale;
     let style =
         TextStyle::new(Family::Body, 12.0, p.art.palette().label).edge(p.art.palette().edge);
@@ -1216,26 +1193,14 @@ fn tab_widths_marked(
                 .map(|l| p.measure(&style, l) + room + 16.0 * k),
         );
     }
-    let mut widths: Vec<f32> = labels
+    labels
         .iter()
         .map(|l| (p.measure(&style, l) + room + 34.0 * k).max(70.0 * k))
-        .collect();
-    #[allow(clippy::cast_precision_loss)]
-    let overlap = 4.0 * k * (labels.len().saturating_sub(1)) as f32;
-    let total: f32 = widths.iter().sum::<f32>() - overlap;
-    if total > r.w && labels.len() > 1 {
-        let keep = widths.get(selected).copied().unwrap_or(0.0).min(r.w * 0.5);
-        #[allow(clippy::cast_precision_loss)]
-        let rest = ((r.w + overlap - keep) / (labels.len() - 1) as f32).max(28.0 * k);
-        for (i, w) in widths.iter_mut().enumerate() {
-            *w = if i == selected { keep } else { rest };
-        }
-    }
-    widths
+        .collect()
 }
 
 /// Tabs sharing `row` alike while every name fits its share, else each its name's `needs` and the
-/// rest shared alike; all made smaller alike where even the names do not fit.
+/// rest shared alike. A lone tab is never wider than the row.
 fn filled_widths(row: f32, needs: impl Iterator<Item = f32>) -> Vec<f32> {
     let needs: Vec<f32> = needs.collect();
     #[allow(clippy::cast_precision_loss)]
@@ -1247,36 +1212,47 @@ fn filled_widths(row: f32, needs: impl Iterator<Item = f32>) -> Vec<f32> {
     } else if total <= row {
         let more = (row - total) / n;
         needs.iter().map(|w| w + more).collect()
+    } else if needs.len() == 1 {
+        vec![row]
     } else {
-        needs.iter().map(|w| w * row / total).collect()
+        needs
     }
 }
 
-/// Where [`tabs_filling`] draws each tab across `r`.
+/// Where [`tabs_filling`] draws each tab across `r`, a row that is not scrolled.
 #[must_use]
 pub fn filled_tab_rects(p: &Painter<'_>, r: Rect, labels: &[&str]) -> Vec<Rect> {
-    let k = p.scale;
-    let mut x = r.x;
-    tab_widths(p, r, labels, 0, true)
-        .into_iter()
-        .map(|w| {
-            let tr = Rect::new(x, r.y, w, r.h);
-            x += w - 4.0 * k;
-            tr
-        })
+    rects_from(r, &tab_widths(p, r, labels, true, 0.0), p.scale)
+}
+
+/// Where [`tabs`] draws each tab over `r`, a row that is not scrolled.
+#[must_use]
+pub fn tab_rects(p: &Painter<'_>, r: Rect, labels: &[&str]) -> Vec<Rect> {
+    rects_from(r, &tab_widths(p, r, labels, false, 0.0), p.scale)
+}
+
+/// Where [`tabs`], drawn over `r` this frame, drew each tab that shows, scrolled as it was.
+#[must_use]
+pub fn tab_rects_shown(
+    p: &Painter<'_>,
+    input: &InputFrame,
+    r: Rect,
+    labels: &[&str],
+) -> Vec<Option<Rect>> {
+    let widths = tab_widths(p, r, labels, false, 0.0);
+    let laid = tab_bar::stands(input, r, labels, &widths, p.scale);
+    (0..labels.len())
+        .map(|i| laid.tab(r, &widths, i, p.scale).intersect(&laid.view))
         .collect()
 }
 
-/// Where [`tabs`] draws each tab when `selected` is shown.
-#[must_use]
-pub fn tab_rects_for(p: &Painter<'_>, r: Rect, labels: &[&str], selected: usize) -> Vec<Rect> {
-    let k = p.scale;
+fn rects_from(r: Rect, widths: &[f32], k: f32) -> Vec<Rect> {
     let mut x = r.x;
-    tab_widths(p, r, labels, selected, false)
-        .into_iter()
+    widths
+        .iter()
         .map(|w| {
-            let tr = Rect::new(x, r.y, w, r.h);
-            x += w - 4.0 * k;
+            let tr = Rect::new(x, r.y, *w, r.h);
+            x += w - tab_bar::OVERLAP * k;
             tr
         })
         .collect()
@@ -1287,6 +1263,7 @@ const TAB_RULE: Argb = 0xFFC8_A862;
 /// The dark line under it, as the frame's bevels have.
 const TAB_RULE_SHADE: Argb = 0xFF5A_4020;
 
+/// A row of tabs over `r`; `selected` follows a click. Returns whether it changed.
 pub fn tabs(
     p: &mut Painter<'_>,
     ctx: &mut Ctx<'_>,
@@ -1537,10 +1514,18 @@ fn tabs_sized_marked(
     } else {
         0.0
     };
-    let widths = tab_widths_marked(p, r, labels, *selected, fill, room);
-    let mut x = r.x;
+    let widths = tab_widths(p, r, labels, fill, room);
+    let laid = tab_bar::scroll(p, ctx, r, labels, &widths, *selected, stepped);
+    if laid.scrolls {
+        p.list.push_clip(laid.view);
+    }
+    let mut end = r.x;
     for (i, label) in labels.iter().enumerate() {
-        let tr = Rect::new(x, r.y, widths[i], r.h);
+        let tr = laid.tab(r, &widths, i, k);
+        end = tr.right();
+        if laid.scrolls && tr.intersect(&laid.view).is_none() {
+            continue;
+        }
         let on = i == *selected;
         // Not a place for the pad's focus to rest where the shoulder buttons turn the tabs.
         let over = if stepped {
@@ -1576,21 +1561,26 @@ fn tabs_sized_marked(
             *selected = i;
             changed = true;
         }
-        x += widths[i] - 4.0 * k;
+    }
+    if laid.scrolls {
+        p.list.pop_clip();
+        end = r.right();
     }
     // A lone shown tab (one being dragged) stands on nothing.
     if labels.len() > 1 || *selected >= labels.len() {
-        let at = widths
-            .iter()
-            .take(*selected)
-            .map(|w| w - 4.0 * k)
-            .sum::<f32>();
-        let shown = widths
-            .get(*selected)
-            .map(|w| Rect::new(r.x + at, r.y, *w, r.h));
+        // What shows of the tab: one scrolled out of sight leaves the rule whole.
+        let shown = (*selected < widths.len())
+            .then(|| laid.tab(r, &widths, *selected, k))
+            .and_then(|t| {
+                if laid.scrolls {
+                    t.intersect(&laid.view)
+                } else {
+                    Some(t)
+                }
+            });
         // Across the page the row heads, else under the tabs: a filled row's last tab ends short
         // of `r` by the tabs' overlap.
-        let (from, to) = page.map_or((r.x, if fill { x + 4.0 * k } else { r.right() }), |g| {
+        let (from, to) = page.map_or((r.x, if fill { end } else { r.right() }), |g| {
             (g.x, g.right())
         });
         tab_rule(p, Rect::new(from, r.y, to - from, r.h), shown);
@@ -4590,7 +4580,7 @@ mod tests {
                 selected,
                 &mut |_, i, r, _| marks.push((i, r)),
             );
-            let tabs = tab_rects_for(&p, row, &labels, *selected);
+            let tabs = tab_rects(&p, row, &labels);
             input.next_frame();
             (marks, tabs)
         };

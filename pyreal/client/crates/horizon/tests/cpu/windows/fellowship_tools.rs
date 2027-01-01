@@ -14,7 +14,7 @@ use crate::Harness;
 
 const ME: ObjectId = ObjectId(0x5000_0001);
 
-fn on(server: Option<&str>) -> GameState {
+pub(crate) fn on(server: Option<&str>) -> GameState {
     GameState {
         in_world: true,
         connected: true,
@@ -29,7 +29,7 @@ fn on(server: Option<&str>) -> GameState {
 
 /// A sharing fellowship of `count` led by `leader`, each with the share `count` gives on the
 /// server.
-fn fellowship(state: &GameState, count: u32, leader: ObjectId) -> FellowshipView {
+pub(crate) fn fellowship(state: &GameState, count: u32, leader: ObjectId) -> FellowshipView {
     let rules = state.server_facts().fellowship;
     let share = f64::from(rules.even_share(count as usize));
     #[allow(clippy::cast_possible_truncation)]
