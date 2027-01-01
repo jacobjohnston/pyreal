@@ -290,6 +290,69 @@ fn a_page_number_that_names_no_page_opens_the_overview() {
     assert_eq!(native::PAGES[native::MODS_PAGE], "Mods");
 }
 
+/// The Server page open, and the middle of button `i` of its guides and news.
+fn the_server_page() -> (Harness, GameState, impl Fn(usize) -> (f32, f32)) {
+    let state = on(Some("dreamweave"));
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.dreamweave.page = native::SERVER_PAGE;
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    for _ in 0..3 {
+        h.frame(&state);
+    }
+    let k = h.ui.layout_scale(h.screen);
+    let r =
+        h.ui.windows
+            .rects(k)
+            .into_iter()
+            .find(|(id, _)| *id == WindowId::DreamWeave)
+            .map(|(_, r)| r)
+            .expect("the DreamWeave window is open");
+    #[allow(clippy::cast_precision_loss)]
+    let at = move |i: usize| (r.x + (105.0 + 171.0 * i as f32) * k, r.y + 195.0 * k);
+    (h, state, at)
+}
+
+#[test]
+fn the_server_page_opens_dreamweave_s_guides_and_patch_notes() {
+    use pyreal_client_contract::UiRequest;
+    use pyreal_horizon::ui::panels::dreamweave::server::GUIDES;
+    let (mut h, state, at) = the_server_page();
+    for (i, (label, url, says)) in GUIDES.into_iter().enumerate() {
+        let (x, y) = at(i);
+        h.move_to(x, y);
+        h.frame(&state);
+        let tip = h.ui.windows.tip().cloned();
+        assert_eq!(tip, Some((label.to_owned(), vec![says.to_owned()])));
+        h.press();
+        let mut asked = h.frame(&state).requests;
+        h.release();
+        asked.extend(h.frame(&state).requests);
+        let link = UiRequest::ChatLinkClicked(url.to_owned());
+        assert!(asked.contains(&link), "{label}: {asked:?}");
+    }
+}
+
+/// An instrument: the Server page's links with a tooltip, into
+/// `<PYREAL_UI_SHOTS>/dreamweave-server-links.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_server_page_s_links_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let (mut h, state, at) = the_server_page();
+    let art = h.ui.art.clone();
+    let (x, y) = at(2);
+    h.move_to(x, y);
+    for _ in 0..60 {
+        h.frame(&state);
+    }
+    crate::ui_shots::write(&dir.join("dreamweave-server-links.png"), &h, &art);
+}
+
 #[test]
 fn the_quest_tracker_is_subscribed_once_in_the_world_and_its_feed_read() {
     use pyreal_client_model::server_feed::FeedMessage;
@@ -309,9 +372,9 @@ fn the_quest_tracker_is_subscribed_once_in_the_world_and_its_feed_read() {
                 }),
         );
     }
-    // The tracker at version 10, then the route feed, once.
+    // The tracker at version 11, then the route feed, once.
     assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0], [0x0C, 0, 0x57, 0x44, 10, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(sent[0], [0x0C, 0, 0x57, 0x44, 11, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(sent[1], [0x14, 0, 0x57, 0x44, 1, 0, 0, 0, 0, 0, 0, 0]);
     // A tracked quest, version 6, no steps, no pin, no sub-steps.
     let mut quest = vec![1u8, 0, 0xFF, 0, 0, 0, 0, 0];
@@ -1205,7 +1268,7 @@ fn find_quests_by_experience() -> (crate::Harness, GameState, pyreal_horizon::dr
     h.ui.windows.open(WindowId::DreamWeave, 0.0);
     share_quests(&mut h.ui.windows.dreamweave.quests);
     let dw = &mut h.ui.windows.dreamweave;
-    (dw.page, dw.quest_view, dw.find_filter) = (native::QUESTS_PAGE, 2, 2);
+    (dw.page, dw.quest_view, dw.find_filter) = (native::QUESTS_PAGE, 2, 4);
     (dw.find_sort, dw.find_descending) = (1, true);
     for _ in 0..400 {
         h.ui.windows.dreamweave.wanted.clear();
@@ -1305,6 +1368,182 @@ fn draw_find_quests_by_experience_for_a_person_to_look_at() {
     crate::ui_shots::write(&dir.join("dreamweave-find-xp.png"), &h, &art);
     if reward_tip(&mut h, &state, r).is_some() {
         crate::ui_shots::write(&dir.join("dreamweave-find-xp-tip.png"), &h, &art);
+    }
+}
+
+/// Point at the top row of the quest list showing and give its tooltip.
+fn row_tip(
+    h: &mut crate::Harness,
+    state: &GameState,
+    r: pyreal_horizon::draw::Rect,
+    y: f32,
+) -> (String, Vec<String>) {
+    let k = h.ui.layout_scale(h.screen);
+    h.move_to(r.x + 150.0 * k, r.y + y * k);
+    h.frame(state);
+    h.frame(state);
+    h.ui.windows.tip().cloned().expect("a tip over the row")
+}
+
+#[test]
+fn pointing_at_a_quest_tells_its_reward_types_and_whether_it_repeats() {
+    use pyreal_horizon::ui::panels::dreamweave::quests::{Log, LogEntry};
+    let (mut h, state, r) = find_quests_by_experience();
+    h.ui.windows.dreamweave.quests.catalog.entries[3].categories = 1 | 1 << 20;
+    let (title, says) = row_tip(&mut h, &state, r, 240.0);
+    assert_eq!(title, "Frozen Fury");
+    assert!(says.iter().any(|l| l == "One-time quest"), "{says:?}");
+    let types = "Reward types: Weapons (Heavy), Progress (XP)";
+    assert!(says.iter().any(|l| l == types), "{says:?}");
+    let colours = h.ui.windows.tip_line_colours().to_vec();
+    // The quest log's rows tell the same, by the catalog.
+    let dw = &mut h.ui.windows.dreamweave;
+    dw.quest_view = 1;
+    dw.quests.log = Some(Log {
+        pages: 1,
+        entries: vec![LogEntry {
+            id: "frozen fury".into(),
+            title: "Frozen Fury".into(),
+            ..LogEntry::default()
+        }],
+        ..Log::default()
+    });
+    let (_, log_says) = row_tip(&mut h, &state, r, 175.0);
+    assert_eq!(log_says, says);
+    assert_eq!(h.ui.windows.tip_line_colours(), colours);
+    assert!(colours.iter().any(|c| *c != 0));
+}
+
+#[test]
+fn a_quest_s_tooltip_is_green_when_ready_yellow_when_waiting_and_red_out_of_level() {
+    const GREEN: u32 = 0xFF9F_E08A;
+    const YELLOW: u32 = 0xFFFF_CF6A;
+    const RED: u32 = 0xFFE8_8A7A;
+    let (mut h, mut state, r) = find_quests_by_experience();
+    state.wall = 1_798_800_000;
+    let mut colours = |h: &mut crate::Harness, level: u32| {
+        state.level = level;
+        let (_, says) = row_tip(h, &state, r, 240.0);
+        let all = h.ui.windows.tip_line_colours().to_vec();
+        assert_eq!(all.len(), says.len());
+        let of = |start: &str| {
+            says.iter()
+                .position(|l| l.starts_with(start))
+                .map(|i| all[i])
+        };
+        let standing = ["Available", "Ready in", "Opens at", "Not open"];
+        (of("Levels"), standing.into_iter().find_map(of))
+    };
+    // Frozen Fury, levels 250 and up, best at 270.
+    assert_eq!(colours(&mut h, 344), (Some(GREEN), Some(GREEN)));
+    assert_eq!(colours(&mut h, 260), (Some(YELLOW), Some(GREEN)));
+    let set = |h: &mut crate::Harness,
+               f: fn(&mut pyreal_horizon::ui::panels::dreamweave::quests::Status)| {
+        let s = h.ui.windows.dreamweave.quests.catalog.status[3].as_mut();
+        f(s.expect("a standing"));
+    };
+    set(&mut h, |s| s.eligible = false);
+    assert_eq!(colours(&mut h, 100), (Some(RED), Some(RED)));
+    set(&mut h, |s| {
+        (s.eligible, s.cooldown, s.group) = (true, true, 2);
+        s.available_at = 1_798_800_600;
+    });
+    assert_eq!(colours(&mut h, 344), (Some(GREEN), Some(YELLOW)));
+    set(&mut h, |s| (s.cooldown, s.locked) = (false, true));
+    assert_eq!(colours(&mut h, 344), (Some(GREEN), Some(RED)));
+}
+
+/// An instrument: Find Quests of a tracker at version 11, by each of its choices, into
+/// `<PYREAL_UI_SHOTS>/dreamweave-find-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_find_quests_by_what_they_pay_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::panels::dreamweave::quests::{Amounts, Status};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let (mut h, mut state, r) = find_quests_by_experience();
+    state.wall = 1_798_800_000;
+    let wall = u32::try_from(state.wall).expect("a time");
+    let art = h.ui.art.clone();
+    let q = &mut h.ui.windows.dreamweave.quests;
+    q.version = 11;
+    for (i, s) in q.catalog.status.iter_mut().flatten().enumerate() {
+        *s = Status {
+            group: 2,
+            cooldown: i == 1 || i == 2,
+            available_at: if i == 1 { wall + 1_500 } else { wall + 260_000 },
+            completed_at: wall - 90_000 * u32::try_from(i + 1).expect("a few"),
+            ..*s
+        };
+    }
+    q.catalog.amounts = [
+        (2_400_000_000, 1_500, 0),
+        (924_927_474, 0, 125_000),
+        (30_000_000, 250, 0),
+    ]
+    .map(|(xp, luminance, notes)| {
+        Some(Amounts {
+            xp,
+            luminance,
+            notes,
+            stamps: 1,
+            up_to: [notes > 0, false, false],
+        })
+    })
+    .to_vec();
+    q.stamps = Some(pyreal_horizon::ui::panels::dreamweave::quests::Stamps {
+        account: 300,
+        high_water: 300,
+        enabled: true,
+        rows: [100, 250, 500]
+            .map(
+                |threshold| pyreal_horizon::ui::panels::dreamweave::quests::StampRow {
+                    threshold,
+                    gem: true,
+                    reached: threshold <= 300,
+                    ..Default::default()
+                },
+            )
+            .to_vec(),
+        ..Default::default()
+    });
+    for (name, filter, sort) in [("pays", 4, 2), ("cooldown", 3, 0), ("ready", 2, 1)] {
+        let dw = &mut h.ui.windows.dreamweave;
+        (dw.find_filter, dw.find_sort, dw.find_chosen) = (filter, sort, Some(1));
+        h.frame(&state);
+        h.frame(&state);
+        crate::ui_shots::write(&dir.join(format!("dreamweave-find-{name}.png")), &h, &art);
+    }
+    let dw = &mut h.ui.windows.dreamweave;
+    (dw.find_filter, dw.find_sort) = (4, 1);
+    for (e, mask) in dw
+        .quests
+        .catalog
+        .entries
+        .iter_mut()
+        .zip([1 << 20, 1 << 20 | 0x3f])
+    {
+        e.categories = mask;
+    }
+    dw.quests.catalog.entries[1].season = Some(Some((1_790_830_800, 1_800_000_000)));
+    let last = &mut dw.quests.catalog;
+    last.entries[2].levels = (400, 420, 0);
+    last.entries[2].requires = vec!["a thread pulled loose".into()];
+    if let Some(s) = &mut last.status[2] {
+        (s.cooldown, s.eligible, s.locked, s.completed_at) = (false, false, true, 0);
+    }
+    for (name, y) in [("ready", 280.0), ("waiting", 320.0), ("shut", 360.0)] {
+        for _ in 0..60 {
+            row_tip(&mut h, &state, r, y);
+        }
+        crate::ui_shots::write(
+            &dir.join(format!("dreamweave-find-tip-{name}.png")),
+            &h,
+            &art,
+        );
     }
 }
 

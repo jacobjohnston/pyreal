@@ -11,14 +11,20 @@ pub mod mule_page;
 pub mod pins_page;
 
 use super::bank::Takes;
-use super::{abilities, boards, catalog, guide, quests, server, web, xp_bonus, DreamWeave};
+use super::quests::CatalogEntry;
+use super::{
+    abilities, boards, catalog, guide, quest_find, quests, server, web, xp_bonus, DreamWeave,
+};
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::game::GameState;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
+use crate::ui::panels::monsters_tab::ago;
 use crate::ui::quiet::Ask;
 use crate::ui::Outcome;
+use mule_page::RED;
+use pyreal_client_contract::journal::short_time;
 
 /// The pages, in their tabs' order.
 pub const PAGES: [&str; 9] = [
@@ -61,6 +67,7 @@ pub const QUEST_VIEWS: [&str; 7] = [
     "Kill Tasks",
 ];
 pub const DAILIES_VIEW: usize = 3;
+pub const STAMPS_VIEW: usize = 4;
 pub const PINS_VIEW: usize = 5;
 pub const KILL_TASKS_VIEW: usize = 6;
 pub const ABILITIES_PAGE: usize = 2;
@@ -75,7 +82,10 @@ pub const SERVER_PAGE: usize = 8;
 pub const AMOUNT_FIELD: u32 = 0x0D57_0001;
 pub const TO_FIELD: u32 = 0x0D57_0002;
 
-const GREEN: u32 = 0xFF9F_E08A;
+/// The Journal's colours for a timer that is ready and one still running.
+const GREEN: u32 = crate::ui::panels::notebook::READY_COLOUR;
+const YELLOW: u32 = crate::ui::panels::notebook::RUNNING_COLOUR;
+const GREY: u32 = 0xFFA0_A0A0;
 const GOLD: u32 = 0xFFFF_CF6A;
 const BLUE: u32 = 0xFF6A_A8E8;
 
@@ -167,6 +177,7 @@ impl DreamWeave {
             Ask::MuleLog => "Reading your mule's activity".to_owned(),
             Ask::MuleSalvage => "Reading your mule's setting".to_owned(),
             Ask::MuleStatus => "Reading your mule's level".to_owned(),
+            Ask::MuleRole | Ask::MuleElement => "Reading how your mule can fight".to_owned(),
             Ask::MuleSearch => "Searching the mules".to_owned(),
             Ask::MarketSearch => "Searching the in-game market".to_owned(),
             Ask::MarketVault => "Loading items from your mule".to_owned(),
@@ -312,6 +323,7 @@ impl DreamWeave {
     pub fn refresh_shown(&mut self) {
         if self.page == MULE_PAGE && matches!(self.mule.view, 4 | 5) {
             self.mule.status_live = false;
+            self.mule.style.again();
         }
         // An ability new to the trainers shows after a Refresh, once a login: the list is long.
         if self.page == ABILITIES_PAGE && !self.catalog.tokens_read {
@@ -1058,7 +1070,18 @@ impl DreamWeave {
             views = &QUEST_VIEWS[..KILL_TASKS_VIEW];
             self.quest_view = self.quest_view.min(PINS_VIEW);
         }
-        kit::inner_tabs_on(p, ctx, tabs, page, views, &mut self.quest_view);
+        // The stamps' tab counts what waits to be claimed.
+        let waiting: usize = self
+            .quests
+            .stamps
+            .as_ref()
+            .map_or(0, |s| s.waiting().iter().sum());
+        let stamps = format!("{} ({waiting})", QUEST_VIEWS[STAMPS_VIEW]);
+        let mut labels = views.to_vec();
+        if waiting > 0 {
+            labels[STAMPS_VIEW] = &stamps;
+        }
+        kit::inner_tabs_on(p, ctx, tabs, page, &labels, &mut self.quest_view);
         if self.quest_view != before {
             self.quest_scroll = 0.0;
             if self.quest_view == 1 {
@@ -1549,6 +1572,18 @@ impl DreamWeave {
         if let Some(i) = self.list_rows(p, ctx, list, &rows, self.log_chosen, st) {
             self.log_chosen = Some(i);
         }
+        // The catalog knows more of each, once it has come.
+        let known = |dw: &Self, i: usize| {
+            let id = &log.entries.get(i)?.id;
+            let all = &dw.quests.catalog.entries;
+            let at = all.iter().position(|e| e.id.eq_ignore_ascii_case(id))?;
+            Some(dw.quest_lines(at, pg.state).0)
+        };
+        if let Some(i) = self.row_over {
+            if let Some(lines) = known(self, i) {
+                self.coloured_tip(&log.entries[i].title, lines);
+            }
+        }
         // The quest chosen.
         let x = list.right() + 14.0 * k;
         let w = r.right() - x;
@@ -1559,27 +1594,36 @@ impl DreamWeave {
         let mut y = r.y;
         self.linked_line(p, ctx, &st.head, x, y, 22.0 * k, &e.title, out);
         y += 26.0 * k;
-        let (state, _, _) = log_state(&e, &self.quests, pg.state.wall);
-        for line in [
-            format!(
-                "{} quest, {}",
-                e.kind.word(),
-                levels(e.levels.0, e.levels.1)
+        let (state, _, colour) = log_state(&e, &self.quests, pg.state.wall);
+        let own = vec![
+            (
+                format!(
+                    "{} quest, {}",
+                    e.kind.word(),
+                    levels(e.levels.0, e.levels.1)
+                ),
+                0,
             ),
-            state,
+            (state, colour),
             if e.exclusive {
-                "Exclusive: it cannot be done beside certain others.".to_owned()
+                (
+                    "Exclusive: it cannot be done beside certain others.".to_owned(),
+                    0,
+                )
             } else {
-                String::new()
+                (String::new(), 0)
             },
             if e.max_solves {
-                "You have done it as often as it allows.".to_owned()
+                ("You have done it as often as it allows.".to_owned(), GREY)
             } else {
-                String::new()
+                (String::new(), 0)
             },
-        ] {
+        ];
+        let lines = self.log_chosen.and_then(|i| known(self, i)).unwrap_or(own);
+        for (line, colour) in lines {
             if !line.is_empty() {
-                let n = self.linked_text(p, ctx, &st.text, x, y, w, 17.0 * k, &line, out);
+                let style = in_colour(&st.text, colour);
+                let n = self.linked_text(p, ctx, &style, x, y, w, 17.0 * k, &line, out);
                 #[allow(clippy::cast_precision_loss)]
                 {
                     y += 17.0 * k * n as f32;
@@ -1603,6 +1647,131 @@ impl DreamWeave {
         }
     }
 
+    /// Ask for the tooltip `title` with `lines`, each in its own colour (0 for the tooltip's).
+    fn coloured_tip(&mut self, title: &str, lines: Vec<(String, u32)>) {
+        let (lines, colours) = lines.into_iter().unzip();
+        self.tip = Some((title.to_owned(), lines));
+        self.tip_colours = colours;
+    }
+
+    /// The standing `s` in the quest `e`, with the time a cooldown has left and the level one waits
+    /// for.
+    fn standing_now(
+        &self,
+        s: Option<quests::Status>,
+        e: &CatalogEntry,
+        state: &GameState,
+    ) -> String {
+        let words = status_words(s, 0.0).0;
+        let Some(s) = s else {
+            return words.to_owned();
+        };
+        let waits = !s.tracked && !s.started && !s.complete && s.group != 3 && !s.out_of_season;
+        if waits && s.cooldown {
+            if let Some(left) = self.quests.until(s.available_at, state.wall) {
+                #[allow(clippy::cast_precision_loss)] // LINT-OK: seconds of a cooldown.
+                return format!("Ready in {}", short_time(left as f64));
+            }
+        } else if waits && !s.locked && state.level > 0 && state.level < u32::from(e.levels.0) {
+            return format!("Opens at level {}", e.levels.0);
+        } else if waits && s.eligible && !s.locked && s.group == 2 {
+            return "Ready again".to_owned();
+        }
+        words.to_owned()
+    }
+
+    /// What is known of the catalog's quest at `i`, a line each with its own colour (0 for none),
+    /// and which line is its rewards: green what is open to the player, yellow what time will open
+    /// and red what they do not meet.
+    fn quest_lines(&self, i: usize, state: &GameState) -> (Vec<(String, u32)>, usize) {
+        let c = &self.quests.catalog;
+        let e = &c.entries[i];
+        let s = c.status.get(i).copied().flatten();
+        let span = quests::level_span(state.xp_next, state.xp_capped);
+        // A quest with no best level says only its range.
+        let range = levels(e.levels.0, e.levels.2);
+        let says = if e.levels.1 == 0 {
+            format!("Levels {range}")
+        } else {
+            let best = best_levels((e.levels.1, e.recommended_to));
+            format!("Levels {range}, best at {best}")
+        };
+        let mut lines = vec![(says, level_colour(e, state.level))];
+        if let Some(often) = s.and_then(|s| quest_find::repeats(s.kind)) {
+            lines.push((often.to_owned(), 0));
+        }
+        if !e.giver.is_empty() {
+            lines.push((format!("Given by {}", e.giver), 0));
+        }
+        lines.push(if s.is_some() {
+            (self.standing_now(s, e, state), standing_colour(s))
+        } else {
+            ("Its standing is being read.".to_owned(), GREY)
+        });
+        if let Some(at) = s.map(|s| i64::from(s.completed_at)).filter(|at| *at > 0) {
+            let since = self.quests.server_now(state.wall) - at;
+            let since = u64::try_from(since).unwrap_or(0);
+            lines.push((format!("Last completed {}.", ago(since)), 0));
+        }
+        let rewards_at = lines.len();
+        if !e.rewards.is_empty() {
+            let shown: Vec<String> = e
+                .rewards
+                .iter()
+                .map(|l| quests::reward_text(l, span))
+                .collect();
+            lines.push((format!("Rewards: {}", shown.join(", ")), 0));
+        }
+        if let Some(types) = quest_find::reward_types(e.categories) {
+            lines.push((format!("Reward types: {types}"), 0));
+        }
+        lines.extend(quest_find::reward_notes(e).map(|n| (n, 0)));
+        if let Some(pays) = c.pay(i).and_then(|a| quest_find::pays(&a)) {
+            lines.push((format!("Pays this character: {pays}"), 0));
+        }
+        if !e.requires.is_empty() {
+            // Each is a quest's id: its title where the catalog has it.
+            let named: Vec<&str> = e
+                .requires
+                .iter()
+                .map(|id| {
+                    let other = c.entries.iter().find(|o| o.id.eq_ignore_ascii_case(id));
+                    other.map_or(id.as_str(), |o| o.title.as_str())
+                })
+                .collect();
+            // Red while one of them is still to be done.
+            let colour = match s {
+                Some(s) if s.locked && !s.complete => RED,
+                Some(_) => GREEN,
+                None => 0,
+            };
+            lines.push((format!("Comes after: {}", named.join(", ")), colour));
+        }
+        if s.is_some_and(|s| s.locked && !s.complete) {
+            let first = quest_find::starts_with(c, i);
+            if let Some(first) =
+                first.filter(|f| !e.requires.iter().any(|r| r.eq_ignore_ascii_case(&f.id)))
+            {
+                lines.push((format!("Start with: {}", first.title), GREEN));
+            }
+        }
+        if let Some(window) = e.season {
+            let closed = s.is_some_and(|s| s.out_of_season);
+            let now = self.quests.server_now(state.wall);
+            let colour = if closed { YELLOW } else { GREEN };
+            lines.push((quest_find::season(window, closed, now), colour));
+        }
+        if e.exclusive {
+            let says = "Exclusive: it cannot be done beside certain others.";
+            lines.push((says.to_owned(), 0));
+        }
+        if s.is_some_and(|s| s.max_solves) {
+            let says = "You have done it as often as it allows.";
+            lines.push((says.to_owned(), GREY));
+        }
+        (lines, rewards_at)
+    }
+
     fn find_view(
         &mut self,
         p: &mut Painter<'_>,
@@ -1614,19 +1783,19 @@ impl DreamWeave {
     ) {
         let k = p.scale;
         let lw = 300.0 * k;
-        let filters = ["Can Do Now", "Started", "All"];
         if let Some(i) = kit::radios(
             p,
             ctx,
-            Rect::new(r.x, r.y, r.w * 0.7, 22.0 * k),
-            &filters,
+            Rect::new(r.x, r.y, r.w, 22.0 * k),
+            &quest_find::FILTERS,
             Some(self.find_filter),
         ) {
             self.find_filter = i;
             self.find_chosen = None;
             self.quest_scroll = 0.0;
         }
-        // The order: by level or by experience, lowest or highest first.
+        // The order: by level or by what the quests pay, lowest or highest first. Those on cooldown
+        // come by how soon they are ready.
         let sy = r.y + 28.0 * k;
         p.text_in(
             &st.dim,
@@ -1634,35 +1803,48 @@ impl DreamWeave {
             Align::Left,
             "Sort By",
         );
-        let by = ["LVL", "XP"];
-        for (i, label) in by.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let b = Rect::new(r.x + 60.0 * k + 58.0 * k * i as f32, sy, 52.0 * k, 24.0 * k);
-            if kit::button_lit(p, ctx, b, label, true, self.find_sort == i) {
+        let paid = self.quests.version >= quests::AMOUNTS;
+        let soonest = self.find_filter == quest_find::ON_COOLDOWN;
+        let most = if paid {
+            quest_find::ORDERS.len()
+        } else {
+            quest_find::PLAIN
+        };
+        self.find_sort = self.find_sort.min(most - 1);
+        let order = self.find_sort;
+        let mut bx = r.x + 60.0 * k;
+        for (i, (label, says)) in quest_find::ORDERS.iter().enumerate().take(most) {
+            let b = Rect::new(bx, sy, if i < 3 { 52.0 } else { 78.0 } * k, 24.0 * k);
+            bx = b.right() + 6.0 * k;
+            if kit::button_lit(p, ctx, b, label, !soonest, !soonest && order == i) {
                 self.find_sort = i;
+                // What pays most comes first.
+                self.find_descending = i != quest_find::BY_LEVEL;
                 self.quest_scroll = 0.0;
             }
             if ctx.over(&b) {
-                let says = if i == 0 {
-                    "Sort by Level"
+                let tip = if soonest {
+                    vec!["Quests on cooldown are listed by how soon they are ready.".to_owned()]
                 } else {
-                    "Sort by Experience"
+                    Vec::new()
                 };
-                self.tip = Some((says.to_owned(), Vec::new()));
+                self.tip = Some(((*says).to_owned(), tip));
             }
         }
         // The order: an arrow up for lowest first, down for highest first.
-        let dir = Rect::new(r.x + 60.0 * k + 116.0 * k, sy, 38.0 * k, 24.0 * k);
-        if kit::button(p, ctx, dir, "", true) {
-            self.find_descending = !self.find_descending;
-            self.quest_scroll = 0.0;
+        let dir = Rect::new(bx, sy, 38.0 * k, 24.0 * k);
+        if !soonest {
+            if kit::button(p, ctx, dir, "", true) {
+                self.find_descending = !self.find_descending;
+                self.quest_scroll = 0.0;
+            }
+            sort_glyph(
+                p,
+                Rect::new(dir.x + 10.0 * k, dir.y + 4.0 * k, 18.0 * k, 16.0 * k),
+                self.find_descending,
+            );
         }
-        sort_glyph(
-            p,
-            Rect::new(dir.x + 10.0 * k, dir.y + 4.0 * k, 18.0 * k, 16.0 * k),
-            self.find_descending,
-        );
-        if ctx.over(&dir) {
+        if !soonest && ctx.over(&dir) {
             let says = if self.find_descending {
                 "Highest First"
             } else {
@@ -1694,55 +1876,37 @@ impl DreamWeave {
             }
             return;
         }
+        let standing_of = |i: usize| c.status.get(i).copied().flatten();
         let mut shown: Vec<usize> = (0..c.entries.len())
-            .filter(|i| {
-                let s = c.status.get(*i).copied().flatten();
-                match self.find_filter {
-                    0 => s.is_some_and(|s| {
-                        s.eligible
-                            && !s.locked
-                            && !s.out_of_season
-                            && !s.started
-                            && !s.cooldown
-                            && s.group != 3
-                    }),
-                    1 => s.is_some_and(|s| s.started && !s.complete),
-                    _ => true,
-                }
-            })
+            .filter(|i| quest_find::fits(self.find_filter, standing_of(*i)))
             .collect();
-        // A quest with no level or experience to go by stays at the end either way.
         let span = quests::level_span(pg.state.xp_next, pg.state.xp_capped);
-        let key = |i: &usize| {
-            let e = &c.entries[*i];
-            if self.find_sort == 0 {
-                (
-                    e.levels.0 == 0 && e.levels.1 == 0,
-                    u64::from(e.levels.0) << 16 | u64::from(e.levels.1),
-                )
-            } else {
-                let xp = e.experience(span);
-                (xp == 0, xp)
-            }
-        };
-        shown.sort_by(|a, b| {
-            let (ka, kb) = (key(a), key(b));
-            ka.0.cmp(&kb.0).then(if self.find_descending {
-                kb.1.cmp(&ka.1)
-            } else {
-                ka.1.cmp(&kb.1)
-            })
-        });
+        if soonest {
+            shown.sort_by_key(|i| standing_of(*i).map_or(0, |s| s.available_at));
+        } else {
+            // A quest with nothing to go by stays at the end either way.
+            shown.sort_by_cached_key(|i| {
+                let v = quest_find::key(order, &c.entries[*i], c.pay(*i), span);
+                let by = if self.find_descending {
+                    u64::MAX - v
+                } else {
+                    v
+                };
+                (v == 0, by)
+            });
+        }
         let rows: Vec<(String, String, String, Mark, u32)> = shown
             .iter()
             .map(|i| {
                 let e = &c.entries[*i];
                 let s = c.status.get(*i).copied().flatten();
-                let (state, m, colour) = status_words(s, ctx.time);
+                let (_, m, colour) = status_words(s, ctx.time);
+                let paid = c.pay(*i).filter(|_| !soonest);
+                let paid = paid.and_then(|a| quest_find::amount(order, &a));
                 (
                     e.title.clone(),
-                    state.to_owned(),
-                    levels(e.levels.0, e.levels.2),
+                    self.standing_now(s, e, pg.state),
+                    paid.unwrap_or_else(|| levels(e.levels.0, e.levels.2)),
                     m,
                     colour,
                 )
@@ -1753,6 +1917,9 @@ impl DreamWeave {
             .and_then(|c| shown.iter().position(|i| *i == c));
         if let Some(i) = self.list_rows(p, ctx, list, &rows, chosen, st) {
             self.find_chosen = shown.get(i).copied();
+        }
+        if let Some(i) = self.row_over.and_then(|i| shown.get(i)) {
+            self.coloured_tip(&c.entries[*i].title, self.quest_lines(*i, pg.state).0);
         }
         let x = list.right() + 14.0 * k;
         let w = r.right() - x;
@@ -1770,48 +1937,10 @@ impl DreamWeave {
         let mut y = list.y;
         self.linked_line(p, ctx, &st.head, x, y, 22.0 * k, &e.title, out);
         y += 26.0 * k;
-        // A quest with no best level says only its range.
-        let range = levels(e.levels.0, e.levels.2);
-        let mut lines = vec![if e.levels.1 == 0 {
-            format!("Levels {range}")
-        } else {
-            let best = best_levels((e.levels.1, e.recommended_to));
-            format!("Levels {range}, best at {best}")
-        }];
-        if !e.giver.is_empty() {
-            lines.push(format!("Given by {}", e.giver));
-        }
-        lines.push(if s.is_some() {
-            status_words(s, 0.0).0.to_owned()
-        } else {
-            "Its standing is being read.".to_owned()
-        });
-        let rewards_at = lines.len();
-        if !e.rewards.is_empty() {
-            let shown: Vec<String> = e
-                .rewards
-                .iter()
-                .map(|l| quests::reward_text(l, span))
-                .collect();
-            lines.push(format!("Rewards: {}", shown.join(", ")));
-        }
-        if !e.requires.is_empty() {
-            // Each is a quest's id: its title where the catalog has it.
-            let named: Vec<&str> = e
-                .requires
-                .iter()
-                .map(|id| {
-                    let other = c.entries.iter().find(|o| o.id.eq_ignore_ascii_case(id));
-                    other.map_or(id.as_str(), |o| o.title.as_str())
-                })
-                .collect();
-            lines.push(format!("Comes after: {}", named.join(", ")));
-        }
-        if e.season.is_some() {
-            lines.push("Seasonal: open only while its event is on.".to_owned());
-        }
-        for (i, line) in lines.iter().enumerate() {
-            let n = self.linked_text(p, ctx, &st.text, x, y, w, 17.0 * k, line, out);
+        let (lines, rewards_at) = self.quest_lines(i, pg.state);
+        for (i, (line, colour)) in lines.iter().enumerate() {
+            let style = in_colour(&st.text, *colour);
+            let n = self.linked_text(p, ctx, &style, x, y, w, 17.0 * k, line, out);
             #[allow(clippy::cast_precision_loss)]
             let h = 17.0 * k * n as f32;
             if i == rewards_at && ctx.over(&Rect::new(x, y, w, h)) && self.tip.is_none() {
@@ -2158,6 +2287,7 @@ impl DreamWeave {
         let bar = scroll_room(p, inner, content);
         p.list.push_clip(inner);
         let mut got = None;
+        self.row_over = None;
         for (i, (title, state, kind, m, colour)) in rows.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             let y = inner.y - offset + row_h * i as f32;
@@ -2172,6 +2302,9 @@ impl DreamWeave {
             }
             if ctx.input.clicked(&row) && ctx.over(&inner) {
                 got = Some(i);
+            }
+            if ctx.over_quiet(&row) && ctx.over(&inner) {
+                self.row_over = Some(i);
             }
             mark(
                 p,
@@ -2564,6 +2697,21 @@ impl DreamWeave {
                 }
             }
         }
+        // Then its guides and news, which ask first as the wiki does.
+        let row = Rect::new(row.x, row.bottom() + 8.0 * k, row.w, row.h);
+        for (i, (label, url, says)) in server::GUIDES.into_iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let b = Rect::new(row.x + (bw + 8.0 * k) * i as f32, row.y, bw, row.h);
+            if kit::button(p, ctx, b, label, true) {
+                out.requests
+                    .push(pyreal_client_contract::UiRequest::ChatLinkClicked(
+                        url.to_owned(),
+                    ));
+            }
+            if ctx.over(&b) {
+                self.tip = Some((label.to_owned(), vec![says.to_owned()]));
+            }
+        }
         if !self.web_status.is_empty() {
             p.text(&st.dim, r.x, row.bottom() + 6.0 * k, &self.web_status);
         }
@@ -2741,25 +2889,25 @@ fn log_state(e: &quests::LogEntry, q: &quests::Quests, wall: u64) -> (String, Ma
             Some(s) => (
                 format!("Again in {}", span(s)),
                 Mark::Piece("status.vitae"),
-                0xFFA0_A0A0,
+                YELLOW,
             ),
-            None if e.cooldown => ("Ready again".to_owned(), Mark::Piece("marker.town"), BLUE),
-            None => ("Done".to_owned(), Mark::Piece("control.check"), 0xFFA0_A0A0),
+            None if e.cooldown => ("Ready again".to_owned(), Mark::Piece("marker.town"), GREEN),
+            None => ("Done".to_owned(), Mark::Piece("control.check"), GREY),
         };
     }
     if e.tracked {
-        return ("Tracked".to_owned(), Mark::Piece("focus.pointer"), GOLD);
+        return ("Tracked".to_owned(), Mark::Piece("focus.pointer"), BLUE);
     }
     if e.started {
-        return ("In progress".to_owned(), Mark::Piece("menu.journal"), GREEN);
+        return ("In progress".to_owned(), Mark::Piece("menu.journal"), BLUE);
     }
     if e.eligible {
-        return ("Available".to_owned(), Mark::Piece("marker.town"), BLUE);
+        return ("Available".to_owned(), Mark::Piece("marker.town"), GREEN);
     }
     (
         "Not open to you yet".to_owned(),
         Mark::Piece("control.box"),
-        0xFFA0_A0A0,
+        RED,
     )
 }
 
@@ -2768,43 +2916,71 @@ pub(super) fn standing(s: Option<quests::Status>) -> &'static str {
     status_words(s, 0.0).0
 }
 
+/// The colour of the standing `s`: blue under way, green ready, yellow where time will open it,
+/// red where the character does not meet what it asks, grey done or being read.
+pub(super) fn standing_colour(s: Option<quests::Status>) -> u32 {
+    match s {
+        None => GREY,
+        Some(s) if s.tracked => BLUE,
+        Some(s) if s.complete || s.group == 3 => GREY,
+        Some(s) if s.started => BLUE,
+        Some(s) if s.out_of_season || s.cooldown => YELLOW,
+        Some(s) if s.locked || !s.eligible => RED,
+        Some(_) => GREEN,
+    }
+}
+
+/// The colour of a quest's levels for a character of `level`: red outside them, yellow under the
+/// best ones.
+fn level_colour(e: &CatalogEntry, level: u32) -> u32 {
+    let (lo, best, hi) = e.levels;
+    if level == 0 {
+        0
+    } else if level < u32::from(lo) || (hi > 0 && level > u32::from(hi)) {
+        RED
+    } else if level < u32::from(best) {
+        YELLOW
+    } else {
+        GREEN
+    }
+}
+
+/// `style` in `colour`, or as it is for 0.
+fn in_colour(style: &TextStyle, colour: u32) -> TextStyle {
+    let mut style = *style;
+    if colour != 0 {
+        style.colour = colour;
+    }
+    style
+}
+
 /// A catalog quest's standing in words, its mark and its colour; the busy mark at `time` while
 /// it is read.
 fn status_words(s: Option<quests::Status>, time: f64) -> (&'static str, Mark, u32) {
+    let colour = standing_colour(s);
     let Some(s) = s else {
-        return ("Reading", Mark::Busy(time), 0xFFA0_A0A0);
+        return ("Reading", Mark::Busy(time), colour);
     };
-    if s.tracked {
-        return ("Tracked", Mark::Piece("focus.pointer"), GOLD);
-    }
-    if s.complete || s.group == 3 {
-        return ("Done", Mark::Piece("control.check"), 0xFFA0_A0A0);
-    }
-    if s.started {
-        return ("In progress", Mark::Piece("menu.journal"), GREEN);
-    }
-    if s.out_of_season {
-        return ("Out of season", Mark::Piece("status.vitae"), 0xFFA0_A0A0);
-    }
-    if s.locked || !s.eligible {
-        return (
-            "Not open to you yet",
-            Mark::Piece("control.box"),
-            0xFFA0_A0A0,
-        );
-    }
-    if s.cooldown {
-        return (
-            "Waiting to be done again",
-            Mark::Piece("status.vitae"),
-            0xFFA0_A0A0,
-        );
-    }
-    ("Available", Mark::Piece("marker.town"), BLUE)
+    let (words, mark) = if s.tracked {
+        ("Tracked", "focus.pointer")
+    } else if s.complete || s.group == 3 {
+        ("Done", "control.check")
+    } else if s.started {
+        ("In progress", "menu.journal")
+    } else if s.out_of_season {
+        ("Out of season", "status.vitae")
+    } else if s.cooldown {
+        ("Waiting to be done again", "status.vitae")
+    } else if s.locked || !s.eligible {
+        ("Not open to you yet", "control.box")
+    } else {
+        ("Available", "marker.town")
+    };
+    (words, Mark::Piece(mark), colour)
 }
 
 /// A large amount in a few characters: "3.05M", "392B".
-fn short(v: u64) -> String {
+pub(super) fn short(v: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let f = v as f64;
     match f {

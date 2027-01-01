@@ -33,7 +33,7 @@ pub const SHARE_FIELD: u32 = 0x0D57_0006;
 /// How long the access list stays fresh before the Sharing view reads it again, in seconds.
 const ACCESS_FRESH: f64 = 120.0;
 
-pub(super) const RED: u32 = 0xFFE8_8A7A;
+pub(crate) const RED: u32 = 0xFFE8_8A7A;
 
 /// When the mule's storage last showed what it holds, `ago` seconds back.
 #[must_use]

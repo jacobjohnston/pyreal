@@ -24,11 +24,13 @@ pub const NAV_REQUEST: u32 = 0x4457_0014;
 pub const NAV_ROUTE: u32 = 0x4457_0015;
 
 /// The highest version of the tracker's messages read here.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 /// From this version a Random is answered with an [`Offer`] and tracks nothing by itself.
 pub const OFFERS: u32 = 9;
 /// From this version a step's parts can be chosen among.
 pub const PARTS: u32 = 10;
+/// From this version the server says what each quest pays ([`Amounts`]) and when it was last done.
+pub const AMOUNTS: u32 = 11;
 
 /// Requests the server takes in [`LIMIT_SECONDS`]; more are dropped unanswered.
 pub const LIMIT: usize = 8;
@@ -51,6 +53,7 @@ pub mod op {
     pub const STATUS: u8 = 10;
     /// The part of an any-order step to do next, its `page` as a part's mark has it.
     pub const CHOOSE_PART: u8 = 12;
+    pub const AMOUNTS: u8 = 13;
 }
 
 /// The `page` that names part `part` of step `step`.
@@ -719,6 +722,25 @@ pub fn earned_told(e: &Earned, catalog: &Catalog) -> String {
     }
 }
 
+/// Portal gems, crates and Drift Packs counted, in words; `None` for none.
+fn reward_words([gems, crates, packs]: [usize; 3]) -> Option<String> {
+    let parts: Vec<String> = [
+        (gems, "portal gem"),
+        (crates, "crate"),
+        (packs, "Drift Pack"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, name)| format!("{n} {name}{}", if n == 1 { "" } else { "s" }))
+    .collect();
+    let (last, rest) = parts.split_last()?;
+    Some(if rest.is_empty() {
+        last.clone()
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    })
+}
+
 impl Stamps {
     /// A stamp just earned: the character's count rises by one, the account's is the line's,
     /// and the rungs the account's best has reached are marked.
@@ -749,7 +771,14 @@ impl Stamps {
     /// Portal gems, crates and Drift Packs earned and not yet claimed.
     #[must_use]
     pub fn waiting(&self) -> [usize; 3] {
-        let count = |f: &dyn Fn(&StampRow) -> bool| self.rows.iter().filter(|r| f(r)).count();
+        self.waiting_past(0)
+    }
+
+    /// [`Self::waiting`] on the rungs past `best` alone.
+    fn waiting_past(&self, best: u32) -> [usize; 3] {
+        let past = |r: &&StampRow| self.enabled && r.threshold > best;
+        let count =
+            |f: &dyn Fn(&StampRow) -> bool| self.rows.iter().filter(past).filter(|r| f(r)).count();
         [
             count(&|r| self.gem_waits(r)),
             count(&|r| r.crate_due && r.reached && !r.crate_claimed),
@@ -757,25 +786,17 @@ impl Stamps {
         ]
     }
 
+    /// What waits on the rungs reached since the count was `best`, in words; `None` with no count
+    /// before, as at sign-in.
+    #[must_use]
+    pub fn newly_waiting(&self, best: Option<u32>) -> Option<String> {
+        reward_words(self.waiting_past(best?))
+    }
+
     /// [`Self::waiting`] in words: "2 portal gems, 1 crate and 1 Drift Pack".
     #[must_use]
     pub fn waiting_words(&self) -> Option<String> {
-        let [gems, crates, packs] = self.waiting();
-        let parts: Vec<String> = [
-            (gems, "portal gem"),
-            (crates, "crate"),
-            (packs, "Drift Pack"),
-        ]
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, name)| format!("{n} {name}{}", if n == 1 { "" } else { "s" }))
-        .collect();
-        let (last, rest) = parts.split_last()?;
-        Some(if rest.is_empty() {
-            last.clone()
-        } else {
-            format!("{} and {last}", rest.join(", "))
-        })
+        reward_words(self.waiting())
     }
 
     /// How far from the last rung reached to the next one the account's best has come, 0 to 1,
@@ -862,6 +883,22 @@ pub fn rewards(label: &str) -> Vec<Reward> {
         .collect()
 }
 
+/// What the server says beside a catalog quest's reward lines.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RewardNote {
+    #[default]
+    Listed,
+    /// They hold by chance, differ from player to player, or are not all of it.
+    Some {
+        chance: bool,
+        varies: bool,
+        partial: bool,
+    },
+    /// The server is still working them out.
+    Pending,
+    Unlisted,
+}
+
 /// A quest of the catalog: every quest DreamWeave has a guide for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CatalogEntry {
@@ -877,6 +914,9 @@ pub struct CatalogEntry {
     /// The weenie class of who gives it; 0 for none.
     pub giver_wcid: u32,
     pub rewards: Vec<String>,
+    pub reward_note: RewardNote,
+    /// The kinds of reward it has, a bit each ([`super::quest_find::reward_types`]).
+    pub categories: u32,
     pub requires: Vec<String>,
     /// Seasonal, with its window when it has one.
     pub season: Option<Option<(u32, u32)>>,
@@ -894,9 +934,19 @@ fn catalog_entry(e: &mut Reader<'_>, version: u32) -> Result<CatalogEntry, Error
     c.id = e.str()?;
     c.title = e.str()?;
     c.giver = e.str()?;
-    let _status = e.u8()?;
-    let _flags = e.u8()?;
-    let _categories = e.u32()?;
+    let status = e.u8()?;
+    let f = e.u8()?;
+    c.reward_note = match status {
+        0 => RewardNote::Pending,
+        1 if f & 7 == 0 => RewardNote::Listed,
+        1 => RewardNote::Some {
+            chance: f & 1 != 0,
+            varies: f & 2 != 0,
+            partial: f & 4 != 0,
+        },
+        _ => RewardNote::Unlisted,
+    };
+    c.categories = e.u32()?;
     let n = e.u8()?;
     for _ in 0..n {
         let line = e.str()?;
@@ -1130,6 +1180,20 @@ pub struct Status {
     /// 0 in progress, 1 not started, 2 repeatable, 3 complete.
     pub group: u8,
     pub available_at: u32,
+    /// When it was last completed, on the server's clock; 0 when never or not known.
+    pub completed_at: u32,
+}
+
+/// What a catalog quest pays this character, each at most that much where its `up_to` says so.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Amounts {
+    pub xp: u64,
+    pub luminance: u32,
+    /// The pyreals its trade notes are worth.
+    pub notes: u32,
+    pub stamps: u8,
+    /// Of the experience, the luminance and the notes.
+    pub up_to: [bool; 3],
 }
 
 impl Status {
@@ -1177,6 +1241,12 @@ pub enum Update {
     },
     KillTasks(kill_tasks::Rows),
     Offer(Offer),
+    Amounts {
+        hash: [u8; 8],
+        first: u16,
+        total: u16,
+        records: Vec<Amounts>,
+    },
 }
 
 /// A `0x4457000D` body: its version, the server's time and what it says.
@@ -1205,6 +1275,7 @@ pub fn decode(body: &[u8]) -> Result<(u32, u32, Update), Error> {
         5..=7 => 3,
         8 => 8,
         9 => OFFERS,
+        10 => AMOUNTS,
         _ => return Err(Error::Kind),
     };
     if version < needs {
@@ -1279,6 +1350,32 @@ pub fn decode(body: &[u8]) -> Result<(u32, u32, Update), Error> {
         }
         8 => Update::KillTasks(kill_tasks::read(&mut r, count)?),
         9 => Update::Offer(offer(&mut r)?),
+        10 => {
+            let hash = r.hash()?;
+            let (first, total) = (r.u16()?, r.u16()?);
+            let len = usize::from(r.u8()?);
+            if len < 18 {
+                return Err(Error::Entry);
+            }
+            let mut records = Vec::with_capacity(count);
+            for _ in 0..count {
+                let mut s = Reader::new(r.bytes(len)?);
+                let f = s.u8()?;
+                records.push(Amounts {
+                    stamps: s.u8()?,
+                    xp: u64::from(s.u32()?) | u64::from(s.u32()?) << 32,
+                    luminance: s.u32()?,
+                    notes: s.u32()?,
+                    up_to: [f & 1 != 0, f & 2 != 0, f & 4 != 0],
+                });
+            }
+            Update::Amounts {
+                hash,
+                first,
+                total,
+                records,
+            }
+        }
         _ => {
             let hash = r.hash()?;
             let (first, total) = (r.u16()?, r.u16()?);
@@ -1303,6 +1400,11 @@ pub fn decode(body: &[u8]) -> Result<(u32, u32, Update), Error> {
                     kind: Kind::of(g & 3),
                     group: (g >> 2) & 3,
                     available_at: s.u32()?,
+                    completed_at: if version >= AMOUNTS && len >= 10 {
+                        s.u32()?
+                    } else {
+                        0
+                    },
                 });
             }
             Update::Status {
@@ -1581,7 +1683,7 @@ pub fn request(op: u8, page: u16, id: &str, hash: Option<[u8; 8]>) -> Vec<u8> {
     b.extend(page.to_le_bytes());
     b.extend(u16::try_from(id.len()).unwrap_or(0).to_le_bytes());
     b.extend(id);
-    if matches!(op, op::CATALOG | op::STATUS) {
+    if matches!(op, op::CATALOG | op::STATUS | op::AMOUNTS) {
         b.extend(hash.unwrap_or([0; 8]));
     }
     message(REQUEST, &b)
@@ -1605,6 +1707,10 @@ pub struct Catalog {
     pub announced: Option<[u8; 8]>,
     /// Each quest's standing, by its place in [`Self::entries`].
     pub status: Vec<Option<Status>>,
+    /// What each quest pays, by its place in [`Self::entries`]; empty until the server has said.
+    pub amounts: Vec<Option<Amounts>>,
+    /// The character's level [`Self::amounts`] was asked at, while it still stands.
+    amounts_at: Option<u32>,
 }
 
 impl Catalog {
@@ -1638,6 +1744,8 @@ impl Catalog {
             self.held = Some(hash);
             self.entries = all.into_iter().map(|(_, e)| e).collect();
             self.status = vec![None; self.entries.len()];
+            self.amounts.clear();
+            self.amounts_at = None;
             self.raw = raw;
             self.entry_version = version;
         }
@@ -1660,6 +1768,8 @@ impl Catalog {
         }
         self.held = Some(hash);
         self.status = vec![None; entries.len()];
+        self.amounts.clear();
+        self.amounts_at = None;
         self.entries = entries;
         self.raw = raw;
         self.entry_version = version;
@@ -1696,10 +1806,53 @@ impl Catalog {
         }
         for (i, s) in records.iter().enumerate() {
             if let Some(slot) = self.status.get_mut(usize::from(first) + i) {
+                // What is left to earn changes as a quest is done or opens again.
+                if slot.is_some_and(|was| {
+                    (was.complete, was.cooldown, was.completed_at)
+                        != (s.complete, s.cooldown, s.completed_at)
+                }) {
+                    self.amounts_at = None;
+                }
                 *slot = Some(*s);
             }
         }
         true
+    }
+
+    /// Whether what each quest pays a character of `level` is to be asked for; it is then held to
+    /// be asked.
+    pub fn ask_amounts(&mut self, level: u32) -> bool {
+        if self.held.is_none() || self.amounts_at == Some(level) {
+            return false;
+        }
+        self.amounts_at = Some(level);
+        true
+    }
+
+    /// The ask for [`Self::amounts`] did not go, or was never answered: it is made again.
+    pub fn amounts_again(&mut self) {
+        self.amounts_at = None;
+    }
+
+    fn pays(&mut self, hash: [u8; 8], first: u16, total: u16, records: &[Amounts]) {
+        if self.held != Some(hash) || usize::from(total) != self.entries.len() {
+            return;
+        }
+        self.amounts.resize(self.entries.len(), None);
+        for (slot, a) in self
+            .amounts
+            .iter_mut()
+            .skip(usize::from(first))
+            .zip(records)
+        {
+            *slot = Some(*a);
+        }
+    }
+
+    /// What the quest at `i` pays, once the server has said.
+    #[must_use]
+    pub fn pay(&self, i: usize) -> Option<Amounts> {
+        self.amounts.get(i).copied().flatten()
     }
 }
 
@@ -1715,6 +1868,10 @@ pub struct Quests {
     pub tracked: Option<Tracked>,
     pub log: Option<Log>,
     pub stamps: Option<Stamps>,
+    /// The account's best count of stamps the server last told, to tell a rung just reached.
+    stamps_best: Option<u32>,
+    /// The rewards of rungs just reached, in words, until their notice is given.
+    pub stamps_due: Option<String>,
     /// Quests begun this session, newest last.
     pub started: Vec<Started>,
     pub kill_tasks: KillTasks,
@@ -1797,7 +1954,13 @@ impl Quests {
                     self.started.remove(0);
                 }
             }
-            Update::Stamps(s) => self.stamps = Some(s),
+            Update::Stamps(s) => {
+                self.stamps_due = s.newly_waiting(self.stamps_best).or(self.stamps_due.take());
+                if s.enabled {
+                    self.stamps_best = Some(s.high_water);
+                }
+                self.stamps = Some(s);
+            }
             Update::KillTasks(rows) => self.kill_tasks.hear(now, rows),
             Update::Offer(o) => {
                 // An update is only for the offer still up.
@@ -1824,6 +1987,12 @@ impl Quests {
             } => {
                 self.catalog.status(hash, first, total, &records);
             }
+            Update::Amounts {
+                hash,
+                first,
+                total,
+                records,
+            } => self.catalog.pays(hash, first, total, &records),
         }
         true
     }
@@ -2169,7 +2338,7 @@ pub(crate) mod tests {
             panic!("kept")
         };
         assert!(t.pin.is_none() && t.has_quest);
-        assert_eq!(decode(&header(11, 0, 0).0), Err(Error::Version));
+        assert_eq!(decode(&header(12, 0, 0).0), Err(Error::Version));
         assert_eq!(decode(&[6, 0, 0, 0, 0]), Err(Error::TooShort));
         assert_eq!(
             decode(&header(2, 5, 0).0),
@@ -2536,7 +2705,7 @@ pub(crate) mod tests {
 
     #[test]
     fn requests_are_framed_as_the_server_reads_them_and_kept_under_its_limit() {
-        assert_eq!(subscribe(), [0x0C, 0, 0x57, 0x44, 10, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(subscribe(), [0x0C, 0, 0x57, 0x44, 11, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(
             request(op::DONE, 0, "", None)[4..],
             [1, 0, 0, 0, 5, 0, 0, 0, 0, 0]
@@ -2828,5 +2997,96 @@ pub(crate) mod tests {
         assert_eq!(s.waiting(), [1, 0, 0]);
         s.earned(&e(100, false));
         assert_eq!((s.own, s.account, s.high_water), (186, 100, 100));
+    }
+    /// A tracker at version 11 holding a catalog of two quests, and the catalog's hash.
+    fn with_two() -> (Quests, [u8; 8]) {
+        let entry = |id: &str| {
+            let e = W::default().u8(0).u8(1).u16(10).u16(20).u16(30).u32(7);
+            let e = e.s(id).s(id).s("Giver").u8(1).u8(0).u32(0).u8(0);
+            W::default().block(e.u8(0).u8(0)).0
+        };
+        let raw = [entry("alpha"), entry("beta")].concat();
+        let hash = catalog_hash(&raw);
+        let mut q = Quests {
+            subscribed: true,
+            ..Quests::default()
+        };
+        let chunk = header(11, 6, 2).bytes(&hash).u16(0).u16(1).u16(2);
+        assert!(q.hear(UPDATE, &chunk.bytes(&raw).0, 0));
+        assert_eq!(q.catalog.held, Some(hash));
+        (q, hash)
+    }
+
+    #[test]
+    fn version_11_says_when_a_quest_was_done_and_what_each_pays() {
+        let (mut q, hash) = with_two();
+        // A record longer than is known here is stepped over by its length.
+        let status = |done: u32| {
+            let rows = header(11, 7, 2).bytes(&hash).u16(0).u16(2).u8(12);
+            let rows = rows.u8(16).u8(2 | (2 << 2)).u32(0).u32(done).u16(9);
+            rows.u8(16).u8(1 | (1 << 2)).u32(0).u32(0).u16(9).0
+        };
+        assert!(q.hear(UPDATE, &status(1_000), 0));
+        let at = |q: &Quests, i: usize| q.catalog.status[i].map(|s| s.completed_at);
+        assert_eq!((at(&q, 0), at(&q, 1)), (Some(1_000), Some(0)));
+        // What each pays is asked for once a level, and again once a quest is done.
+        assert!(q.catalog.ask_amounts(80));
+        assert!(!q.catalog.ask_amounts(80));
+        assert!(q.catalog.ask_amounts(81));
+        q.hear(UPDATE, &status(1_000), 0);
+        assert!(!q.catalog.ask_amounts(81));
+        q.hear(UPDATE, &status(2_000), 0);
+        assert!(q.catalog.ask_amounts(81));
+        let pays = header(11, 10, 2).bytes(&hash).u16(0).u16(2).u8(19);
+        let pays = pays.u8(1).u8(2).u32(5).u32(1).u32(1_500).u32(250_000).u8(0);
+        let pays = pays.u8(4).u8(0).u32(0).u32(0).u32(0).u32(7).u8(0).0;
+        assert!(q.hear(UPDATE, &pays, 0));
+        assert_eq!(
+            q.catalog.pay(0),
+            Some(Amounts {
+                xp: (1 << 32) + 5,
+                luminance: 1_500,
+                notes: 250_000,
+                stamps: 2,
+                up_to: [true, false, false],
+            })
+        );
+        assert_eq!(
+            q.catalog.pay(1).map(|a| a.up_to),
+            Some([false, false, true])
+        );
+        // A version before it has no such message.
+        let mut old = pays;
+        old[0] = 10;
+        assert_eq!(decode(&old), Err(Error::Kind));
+        let ask = request(op::AMOUNTS, 0, "", Some(hash));
+        assert!(ask.ends_with(&hash), "the ask names the catalog");
+    }
+
+    #[test]
+    fn a_stamp_milestone_just_reached_gives_one_notice_of_its_rewards() {
+        let mut q = Quests {
+            subscribed: true,
+            ..Quests::default()
+        };
+        let feed = |best: u32| {
+            let rung = |t: u32| {
+                let f = 1 | if best >= t { 2 } else { 0 };
+                W::default().u32(t).u8(f).s("Portal gem")
+            };
+            let s = header(6, 4, 2).u32(best).u32(best).u32(best).u8(1);
+            s.block(rung(100)).block(rung(250)).0
+        };
+        // What already waits at sign-in has no notice.
+        q.hear(UPDATE, &feed(120), 0);
+        assert_eq!(q.stamps_due, None);
+        // The chat line moves the count first; the rung still counts as just reached.
+        let line = "You've earned a quest stamp: Kiree. (Account total: 250)";
+        let e = earned_line(line).expect("an earned stamp");
+        q.stamps.as_mut().expect("the stamps").earned(&e);
+        q.hear(UPDATE, &feed(250), 0);
+        assert_eq!(q.stamps_due.take().as_deref(), Some("1 portal gem"));
+        q.hear(UPDATE, &feed(251), 0);
+        assert_eq!(q.stamps_due, None);
     }
 }

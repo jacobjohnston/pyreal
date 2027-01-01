@@ -239,4 +239,7 @@ fn a_mark_with_no_quest_named_lists_the_giver_s_quests() {
             before(QuestMark::Available)
         ]
     );
+    // And in its standing's colour: blue under way, green ready.
+    let colours = h.ui.hud.shown_tip_colours();
+    assert_eq!(colours, [0, 0xFF6A_A8E8, 0xFF9F_E08A]);
 }

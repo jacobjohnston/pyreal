@@ -300,6 +300,27 @@ fn the_answer_fills_the_rows_and_ready_now_lists_what_can_be_done() {
 }
 
 #[test]
+fn a_row_above_the_character_s_level_says_so_in_red_in_its_tooltip() {
+    let mut state = on(Some("dreamweave"));
+    state.level = 1;
+    let mut h = Harness::with_built_in_art();
+    open_on_dailies(&mut h, &state);
+    let parts = h.ui.windows.dailies_parts();
+    let low = parts.iter().find(|(n, _)| n.contains(": Level "));
+    let r = low.expect("a row above level 1").1;
+    h.move_to(r.x + 40.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.frame(&state);
+    let (_, says) = h.ui.windows.tip().expect("the row's tooltip");
+    let at = says
+        .iter()
+        .position(|l| l.starts_with("Your character is below level"));
+    let colours = h.ui.windows.tip_line_colours();
+    assert_eq!(colours[at.expect("the warning")], 0xFFE8_8A7A);
+    assert_eq!(colours.iter().filter(|c| **c != 0).count(), 1);
+}
+
+#[test]
 fn a_row_s_place_sets_the_waypoint_and_a_hub_row_s_button_recalls_there() {
     let state = on(Some("dreamweave"));
     let mut h = Harness::with_built_in_art();

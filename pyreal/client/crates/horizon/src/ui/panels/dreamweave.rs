@@ -23,8 +23,10 @@ pub mod market;
 pub mod market_item;
 pub mod mule;
 pub mod mule_marks;
+pub mod mule_style;
 pub mod native;
 pub mod pins;
+pub mod quest_find;
 pub mod quests;
 pub mod server;
 pub mod web;
@@ -85,6 +87,10 @@ pub(super) fn account_storage(
     (m.open.as_deref().is_some_and(|o| ours(state, o)) && m.open_id == Some(vendor.0))
         .then_some(vendor)
 }
+
+/// A quest giver's line: a quest with its standing, the medallion that stands for it and whether
+/// that is dim, and the line's colour (0 for the tooltip's).
+pub type GivenLine = (String, Option<(QuestMark, bool)>, u32);
 
 impl DreamWeave {
     /// What an item let go on the window does: a mule takes it the way its shop does.
@@ -303,6 +309,8 @@ pub struct DreamWeave {
     teleporting: bool,
     /// The tooltip the window asks for this frame.
     pub tip: Option<(String, Vec<String>)>,
+    /// The tooltip's lines' own colours, where they have any (0 for the tooltip's).
+    tip_colours: Vec<u32>,
     /// Where the Forms view shows the mule's body this frame: the place, the draw list's mark
     /// there, the mule when it stands near, and the key its look is kept under.
     pub mule_figure: Option<(
@@ -339,7 +347,11 @@ pub struct DreamWeave {
     pub deposit_asked: bool,
     /// Where the Overview's button for the offline bonus is, from the last frame.
     pub bonus_button: Rect,
-    /// Find Quests' order: by level (0) or experience (1), and whether high comes first.
+    /// When what the quests pay was last asked for.
+    amounts_asked: Option<f64>,
+    /// The row of a quest list the pointer is over.
+    row_over: Option<usize>,
+    /// Find Quests' order, of [`quest_find::ORDERS`], and whether high comes first.
     pub find_sort: usize,
     pub find_descending: bool,
     /// The window was open last frame, and a vendor's.
@@ -631,14 +643,32 @@ impl DreamWeave {
         }
     }
 
+    /// What each quest pays a character of `level` is asked for while Find Quests sorts by it, and
+    /// again once it has changed.
+    pub fn want_amounts(&mut self, level: u32, now: f64, out: &mut Outcome) {
+        let sorted = self.page == native::QUESTS_PAGE
+            && self.quest_view == 2
+            && self.find_sort != quest_find::BY_LEVEL;
+        let tried = self.amounts_asked.is_some_and(|t| now - t < 6.0);
+        if !sorted || tried || self.quests.version < quests::AMOUNTS {
+            return;
+        }
+        let c = &mut self.quests.catalog;
+        if self.amounts_asked.is_some() && c.amounts.is_empty() {
+            c.amounts_again();
+        }
+        if c.ask_amounts(level) {
+            self.amounts_asked = Some(now);
+            if !self.quest_request(quests::op::AMOUNTS, 0, "", now, out) {
+                self.quests.catalog.amounts_again();
+            }
+        }
+    }
+
     /// The quests the person of weenie class `wcid` called `name` gives, a line each with the
-    /// player's standing in it and the medallion that stands for it, dim where there is nothing
+    /// player's standing in it, the medallion that stands for it, dim where there is nothing
     /// to do now: those that fit `mark` first, and no more than a few.
-    pub fn quests_of(
-        &mut self,
-        (wcid, name): (u32, &str),
-        mark: QuestMark,
-    ) -> Vec<(String, Option<(QuestMark, bool)>)> {
+    pub fn quests_of(&mut self, (wcid, name): (u32, &str), mark: QuestMark) -> Vec<GivenLine> {
         self.giver_pointed = true;
         let fits = |s: Option<quests::Status>| {
             s.is_some_and(|s| match mark {
@@ -659,12 +689,13 @@ impl DreamWeave {
                 Some(s) => (
                     format!("{}: {}", e.title, native::standing(Some(*s))),
                     Some(s.medallion()),
+                    native::standing_colour(Some(*s)),
                 ),
-                None => (e.title.clone(), None),
+                None => (e.title.clone(), None, 0),
             })
             .collect();
         if more > 0 {
-            lines.push((format!("Plus {more} more"), None));
+            lines.push((format!("Plus {more} more"), None, 0));
         }
         lines
     }
@@ -1019,6 +1050,15 @@ impl Windows {
         if std::mem::take(&mut dw.mule.levelled) && watched {
             dw.want(Ask::MuleStatus);
         }
+        // The Fighting view shows what the mule's look lets it be, once its status names it.
+        let fighting = open && dw.on_fighting_view();
+        if fighting && dw.mule.status_live && dw.mule.look_known() {
+            let form = dw.mule.worn_form().unwrap_or_default().to_owned();
+            if dw.mule.style.ask(&form) {
+                dw.want(Ask::MuleRole);
+                dw.want(Ask::MuleElement);
+            }
+        }
         // An effigy used, here or from the pack: the form the mule took is read back.
         if !dw.reading(Ask::MuleStatus) && dw.mule.read_back(now) {
             dw.want(Ask::MuleStatus);
@@ -1139,9 +1179,16 @@ impl Windows {
             }
         }
         let pointed = std::mem::take(&mut dw.giver_pointed);
-        if pointed || (open && dw.page == native::QUESTS_PAGE && dw.quest_view == 2) {
+        if pointed || (open && dw.page == native::QUESTS_PAGE && matches!(dw.quest_view, 1 | 2)) {
             dw.want_catalog(now, out);
+            dw.want_amounts(state.level, now, out);
         }
+        // The rewards of a stamp milestone just reached.
+        if let Some(what) = dw.quests.stamps_due.take() {
+            let text = format!("You can claim {what} from Deed-Counter Watari Jun.");
+            self.tracker.notice(text, now);
+        }
+        let dw = &mut self.dreamweave;
         // A log that comes in pages has the next asked for as each arrives.
         if let Some(next) = dw.quests.log_next_page().filter(|n| *n != dw.log_page) {
             if dw.quest_request(quests::op::LOG, next, "", now, out) {
@@ -1292,8 +1339,10 @@ impl Windows {
         if let Some(area) = self.dreamweave.native(p, ctx, body, page, out) {
             self.mods_page(p, ctx, state, area, out);
         }
+        let colours = std::mem::take(&mut self.dreamweave.tip_colours);
         if let Some(t) = self.dreamweave.tip.take() {
             self.tip = Some(t);
+            self.tip_colours = colours;
         }
         if std::mem::take(&mut self.dreamweave.dailies_refresh) {
             self.refresh_dailies(ctx.time, state);
@@ -1737,6 +1786,33 @@ mod tests {
         );
         assert!(super::secret(&on("dreamweave"), &line(0, &text)));
         assert!(!super::secret(&on("levistras"), &line(0, &text)));
+    }
+
+    #[test]
+    fn what_quests_pay_is_asked_for_only_while_find_quests_sorts_by_it() {
+        use super::quests::{op, request};
+        let mut dw = DreamWeave::default();
+        dw.quests.subscribed = true;
+        dw.quests.version = 11;
+        let held = Some([7; 8]);
+        dw.quests.catalog.held = held;
+        (dw.page, dw.quest_view) = (super::native::QUESTS_PAGE, 2);
+        let asks = |dw: &mut DreamWeave, now: f64| {
+            let mut out = Outcome::default();
+            dw.want_amounts(80, now, &mut out);
+            out.requests
+        };
+        assert!(asks(&mut dw, 1.0).is_empty(), "sorted by level");
+        dw.find_sort = 2;
+        let ask = UiRequest::DreamWeaveMessage(request(op::AMOUNTS, 0, "", held));
+        assert_eq!(asks(&mut dw, 2.0), std::slice::from_ref(&ask));
+        assert!(asks(&mut dw, 3.0).is_empty(), "the answer is waited for");
+        assert_eq!(asks(&mut dw, 9.0), [ask], "never answered");
+        dw.quests.catalog.amounts = vec![None];
+        assert!(asks(&mut dw, 20.0).is_empty(), "answered");
+        dw.quests.version = 10;
+        dw.quests.catalog.amounts_again();
+        assert!(asks(&mut dw, 30.0).is_empty(), "a server before version 11");
     }
 
     #[test]
