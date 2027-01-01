@@ -735,8 +735,7 @@ impl Pen<'_, '_, '_, '_> {
         };
 
         self.ui.p.list.push_clip(r);
-        let mut turned = dv::Turned::default();
-        dv::picture(self.ui.p, self.g.dungeon, &scene, &mut turned);
+        dv::picture(self.ui.p, self.g.dungeon, &scene);
         let stair = dv::stairs(&scene);
         self.trail(&view, &crumbs);
         let place = dungeon_marks::draw(

@@ -8,8 +8,7 @@ use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::panels::map::{
     map_pixel, LEAST_ZOOM, MAP_SIZE, MARKERS, OVERVIEW_KEY, SET_WAYPOINT, WHOLE,
 };
-use pyreal_horizon::ui::panels::map_size::least;
-use pyreal_horizon::ui::panels::{places, WindowId};
+use pyreal_horizon::ui::panels::{places, sizes, WindowId};
 use pyreal_horizon::ui::HorizonUi;
 
 use super::common::in_world;
@@ -17,6 +16,11 @@ use crate::Harness;
 
 /// A screen that offers both scales and has room for every shape at them.
 const SCREEN: (f32, f32) = (2880.0, 1620.0);
+
+/// The smallest the Map goes.
+fn least() -> (f32, f32) {
+    sizes::least(WindowId::Map).expect("the Map is sized")
+}
 
 /// The window's own size, its smallest, wide and short, and narrow and tall.
 fn shapes() -> [Option<(f32, f32)>; 4] {
@@ -44,7 +48,7 @@ fn opened(state: &GameState, scale: f32, size: Option<(f32, f32)>) -> Harness {
         },
     );
     h.frame(state);
-    h.ui.windows.map_size.given = size;
+    h.ui.windows.sizes.give(WindowId::Map, size);
     h.ui.windows.open(WindowId::Map, -1.0);
     for _ in 0..3 {
         h.frame(state);
@@ -54,7 +58,7 @@ fn opened(state: &GameState, scale: f32, size: Option<(f32, f32)>) -> Harness {
 
 /// The open Map drawn at `size`.
 fn sized(h: &mut Harness, state: &GameState, size: Option<(f32, f32)>) {
-    h.ui.windows.map_size.given = size;
+    h.ui.windows.sizes.give(WindowId::Map, size);
     h.frame(state);
     h.frame(state);
 }
@@ -332,7 +336,7 @@ fn a_place_and_the_point_it_is_drawn_at_are_each_other_s_at_every_shape_and_zoom
             let north = view.on_screen(area, map_pixel(52.2, 33.8));
             let east = view.on_screen(area, map_pixel(42.2, 43.8));
             assert!(near(at.1 - north.1, east.0 - at.0, 0.05), "{size:?} {zoom}");
-            // The player's arrow points at the place.
+            // The player's arrow stands on the place.
             let you = view.you_mark.expect("the arrow");
             assert!(near(you.x + you.w / 2.0, at.0, 0.5), "{size:?} {zoom}");
             // The place under the pointer is the one a right click acts on, or a pin's close by.
@@ -437,7 +441,9 @@ fn the_size_is_kept_and_one_too_large_for_the_screen_is_brought_in() {
     let dir = scratch("kept");
     let state = state();
     let mut h = session(&dir, &state, (1920.0, 1080.0));
-    h.ui.windows.map_size.given = Some((1800.0, 1000.0));
+    h.ui.windows
+        .sizes
+        .give(WindowId::Map, Some((1800.0, 1000.0)));
     h.frame(&state);
     h.ui.windows.keep_places_now();
     let file = dir.join(places::file_name(&state.address, &state.name));
@@ -466,7 +472,7 @@ fn hud_layout_s_default_gives_the_map_its_own_size_which_discard_undoes_and_save
     let mut h = session(&dir, &state, (1920.0, 1080.0));
     let ((own_w, own_h), _) = WindowId::Map.geometry();
     for (button, after) in [("Discard", (700.0, 500.0)), ("Save", (own_w, own_h))] {
-        h.ui.windows.map_size.given = Some((700.0, 500.0));
+        h.ui.windows.sizes.give(WindowId::Map, Some((700.0, 500.0)));
         // Clear of the HUD Layout window.
         let mut map = h.ui.windows.state(WindowId::Map);
         map.pos = Some((0.0, 100.0));

@@ -12,8 +12,8 @@
 //!
 //! Every quad is drawn on whole pixels. A picture drawn larger or smaller than its own texels is
 //! drawn from a copy made at the size it is drawn ([`crate::resample`]), texel for texel, rather
-//! than stretched on the device; the copies are made a few at a time and let go of when they go
-//! unused.
+//! than stretched on the device; the copies are made a few at a time, a large one off the frame,
+//! and let go of when they go unused.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -23,7 +23,7 @@ use pyreal_client_contract::overlay::{
 };
 use pyreal_primitives::{TextureData, TextureFormat, Viewport};
 
-use crate::art::{Art, TexId};
+use crate::art::{Art, Image, TexId};
 
 /// An axis-aligned rectangle in pixels: left, top, width, height.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -561,6 +561,22 @@ impl DrawList {
         });
     }
 
+    /// As [`Self::image_turned`], cut at the innermost clip as [`Self::image`] is.
+    pub fn image_turned_clipped(
+        &mut self,
+        tex: TexId,
+        src: Rect,
+        dst: Rect,
+        colour: Argb,
+        turn: f32,
+    ) {
+        let before = self.quads.len();
+        self.image_turned(tex, src, dst, colour, turn);
+        if let Some(q) = self.quads.get_mut(before) {
+            (q.clip, q.stretched) = (self.clips.last().copied(), true);
+        }
+    }
+
     /// As [`Self::image`], stretched on the device rather than made at its drawn size.
     pub fn image_stretched(&mut self, tex: TexId, src: Rect, dst: Rect, colour: Argb) {
         let before = self.quads.len();
@@ -647,6 +663,9 @@ fn made_key(base: u64, generation: u64, n: u64) -> u64 {
 /// device.
 pub const MADE_PER_FRAME: u64 = 150_000;
 
+/// A picture of more pixels than this is made at its drawn size off the frame, one at a time.
+pub const MADE_ASIDE: u64 = MADE_PER_FRAME;
+
 /// How many frames a picture made at its drawn size is kept unused before it is let go.
 pub const MADE_KEPT: u64 = 600;
 
@@ -687,6 +706,8 @@ pub struct Overlay {
     /// The pictures last frame drew at a size not yet made: one drawn at the same size again is
     /// made, and one whose size changes every frame (a window growing as it opens) is not.
     asked: HashMap<MadeFrom, u64>,
+    /// The large one being made off the frame.
+    aside: Option<(MadeFrom, std::thread::JoinHandle<Image>)>,
     /// How many frames have been composed.
     frame: u64,
     /// How many pixels of pictures one frame makes at most ([`MADE_PER_FRAME`]).
@@ -743,6 +764,7 @@ impl Overlay {
             made: HashMap::new(),
             made_count: 0,
             asked: HashMap::new(),
+            aside: None,
             frame: 0,
             made_per_frame: MADE_PER_FRAME,
             stats: OverlayStats::default(),
@@ -802,6 +824,12 @@ impl Overlay {
                 }
                 keep
             });
+            self.aside.take_if(|(from, _)| from.tex == id);
+        }
+        if let Some((from, job)) = self.aside.take_if(|(_, job)| job.is_finished()) {
+            if let Ok(picture) = job.join() {
+                self.keep_made(sink, from, picture);
+            }
         }
         let size = sink.size();
         self.items.clear();
@@ -961,10 +989,31 @@ impl Overlay {
         if !asked_before || *spent >= self.made_per_frame {
             return None;
         }
+        let large = u64::from(size.0) * u64::from(size.1);
+        if large > MADE_ASIDE {
+            if self.aside.is_none() {
+                let (pixels, src) = (art.pixels(id)?, q.src);
+                let job = std::thread::Builder::new()
+                    .name("picture at its size".to_owned())
+                    .spawn(move || crate::resample::resample_pixels(&pixels, src, size));
+                self.aside = job.ok().map(|job| (from, job));
+            }
+            return None;
+        }
         self.asked.remove(&from);
         let pixels = art.pixels(id)?;
         let picture = crate::resample::resample_pixels(&pixels, q.src, size);
-        *spent += u64::from(size.0) * u64::from(size.1);
+        *spent += large;
+        self.keep_made(sink, from, picture).map(|t| (t, size))
+    }
+
+    /// `picture`, made `from` one at its drawn size, uploaded and kept.
+    fn keep_made<S: TextureSink + ?Sized>(
+        &mut self,
+        sink: &mut S,
+        from: MadeFrom,
+        picture: Image,
+    ) -> Option<OverlayTexture> {
         let key = OverlayTexture {
             space: OverlaySpace::Local,
             key: made_key(self.base, self.generation, self.made_count),
@@ -986,10 +1035,10 @@ impl Overlay {
             from,
             Made {
                 texture,
-                used: frame,
+                used: self.frame,
             },
         );
-        texture.map(|t| (t, size))
+        texture
     }
 
     /// Let go of the pictures made at their drawn size that no frame has drawn for a while.
@@ -1055,6 +1104,7 @@ impl Overlay {
             }
         }
         self.asked.clear();
+        self.aside = None;
         self.generation += 1;
         self.items.clear();
     }
@@ -1364,6 +1414,45 @@ mod tests {
         let (from_one, from_four) = (made(one), made(four));
         assert_eq!(from_one.format, TextureFormat::Bgra8);
         assert_eq!(from_one.levels, from_four.levels);
+    }
+
+    /// A large picture is stretched while it is made off the frame, then drawn from what was made;
+    /// one let go of meanwhile is not kept.
+    #[test]
+    fn a_large_picture_is_made_at_its_size_off_the_frame() {
+        let art = Art::empty();
+        let id = art.add_image(crate::art::Image::solid(40, 30, [9, 90, 200, 255]));
+        let mut list = DrawList::default();
+        let (src, dst) = (
+            Rect::new(0.0, 0.0, 40.0, 30.0),
+            Rect::new(0.0, 0.0, 600.0, 450.0),
+        );
+        list.image(id, src, dst, WHITE);
+        let mut sink = Sink::default();
+        let mut overlay = Overlay::new(0x1100_0000_0000_0000);
+        for _ in 0..2 {
+            overlay.compose(&mut sink, &art, &list, None, &[]);
+            assert_eq!(overlay.made_kept(), 0);
+        }
+        for _ in 0..2000 {
+            overlay.compose(&mut sink, &art, &list, None, &[]);
+            if overlay.made_kept() > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(overlay.made_kept(), 1);
+        let made = sink.uploads.last().expect("what was made");
+        assert_eq!((made.width, made.height), (600, 450));
+
+        let mut overlay = Overlay::new(0x1100_0000_0000_0000);
+        for _ in 0..2 {
+            overlay.compose(&mut sink, &art, &list, None, &[]);
+        }
+        assert!(overlay.aside.is_some());
+        art.forget_image(id);
+        overlay.compose(&mut sink, &art, &DrawList::default(), None, &[]);
+        assert!(overlay.aside.is_none() && overlay.made_kept() == 0);
     }
 
     /// A ground inside the one its surface began with (a list's well) is part of that surface and

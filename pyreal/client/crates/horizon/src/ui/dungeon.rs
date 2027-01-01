@@ -26,7 +26,7 @@ pub(super) const FLAT_UP: f32 = 0.98;
 /// How far apart in height two cells' floors stand to be on different levels, in metres.
 const LEVEL_GAP: f32 = 4.0;
 /// The most pixels a metre the picture is drawn at, and the most pixels to its side.
-const MOST_PER_METRE: f32 = 6.0;
+pub(super) const MOST_PER_METRE: f32 = 6.0;
 const MOST_SIDE: f32 = 1600.0;
 /// The rock drawn past the floors on each side, in metres.
 const MARGIN: f32 = 8.0;
@@ -75,6 +75,7 @@ struct Quick {
     tiles: OnceLock<Tiles>,
     /// The ways out of each cell.
     ways: OnceLock<HashMap<u16, Vec<Doorway>>>,
+    boxes: OnceLock<Vec<(u16, [f32; 4])>>,
 }
 
 /// The side of a tile, in metres.
@@ -297,6 +298,12 @@ impl Floors {
         self.tris
             .iter()
             .map(|t| (t.pts, t.z[0].min(t.z[1]).min(t.z[2]), t.cell, t.ramp))
+    }
+
+    /// The box round each room in landblock metres: west, south, east and north.
+    pub(super) fn room_boxes(&self) -> &[(u16, [f32; 4])] {
+        let boxes = &self.quick.boxes;
+        boxes.get_or_init(|| super::dungeon_paint::boxes(self))
     }
 
     /// The part of the landblock read: its lowest cell, the same from whichever cell it is read.
@@ -1071,8 +1078,6 @@ pub struct DungeonMap {
     pub legend_at: Option<crate::draw::Rect>,
     /// Where the pointer was while it drags the Map's picture.
     pub drag: Option<(f32, f32)>,
-    /// The Map's picture turned to the player's heading.
-    pub turned: super::dungeon_view::Turned,
     /// The Dungeon tab's controls drawn this frame by name, and the route's steps drawn by
     /// number and where, for tests.
     pub controls: Vec<(&'static str, crate::draw::Rect)>,
@@ -1095,7 +1100,9 @@ pub struct DungeonMap {
     painted: Vec<(Sheet, u64, Arc<Painted>)>,
     painting: Option<(Sheet, std::thread::JoinHandle<Painted>)>,
     /// The picture being put together from one.
-    picturing: Option<(Shown, std::thread::JoinHandle<Image>)>,
+    picturing: Option<(Shown, std::thread::JoinHandle<Vec<Image>>)>,
+    /// The squares of them painted closer.
+    close: super::dungeon_close::Close,
     serial: u64,
     /// What the pictures' keys start with, where not the dungeon stood in.
     keys: &'static str,
@@ -1103,6 +1110,27 @@ pub struct DungeonMap {
     pub spoilers: bool,
     /// What is explored of the part read, once so many cells are walked.
     seen: Option<((u16, u16), usize, Arc<Seen>)>,
+}
+
+/// How many times a picture is halved for a map that draws it smaller.
+const HALVED: usize = 2;
+
+/// How many times smaller a picture halved `n` times is.
+fn by_half(n: usize) -> f32 {
+    if n > 1 {
+        4.0
+    } else {
+        2.0
+    }
+}
+
+/// The key of the picture under `key` halved `n` times.
+fn sized(key: &str, n: usize) -> String {
+    if n == 0 {
+        key.to_owned()
+    } else {
+        format!("{key}.half{n}")
+    }
 }
 
 /// How many pictures are kept: the Map's, the Dungeon Map's, the radar's and one changing.
@@ -1121,6 +1149,7 @@ impl DungeonMap {
     ) {
         use crate::art::AcArt as _;
         self.load_for(dir, who);
+        self.close.rest(art);
         let listed = super::dungeon_marks::listed(state);
         if !listed {
             self.met.load(state, dir);
@@ -1226,7 +1255,7 @@ impl DungeonMap {
     /// Whether a drawing or a picture is still being made off the frame.
     #[must_use]
     pub const fn at_work(&self) -> bool {
-        self.painting.is_some() || self.picturing.is_some()
+        self.painting.is_some() || self.picturing.is_some() || self.close.at_work()
     }
 
     /// The rooms walked through in landblock `block`.
@@ -1347,6 +1376,12 @@ impl DungeonMap {
         art: &crate::art::Art,
         look: Look,
     ) -> Option<crate::art::Sprite> {
+        let key = self.picture_key(art, look)?;
+        art.cached(&key, || None)
+    }
+
+    /// The key [`Self::picture_sprite`]'s picture is kept under.
+    fn picture_key(&mut self, art: &crate::art::Art, look: Look) -> Option<String> {
         let floors = Arc::clone(self.floors.as_ref()?);
         let seen = self.seen(&floors);
         if self
@@ -1355,17 +1390,21 @@ impl DungeonMap {
             .is_some_and(|(_, job)| job.is_finished())
         {
             if let Some((of, job)) = self.picturing.take() {
-                if let Ok(image) = job.join() {
+                if let Ok(sizes) = job.join() {
                     // The one before it of the same view is done with, or the oldest.
                     let before = self.drawn.iter().position(|(_, was)| same_view(was, &of));
                     let before = before.or((self.drawn.len() >= KEPT).then_some(0));
                     if let Some(before) = before {
                         let (key, _) = self.drawn.remove(before);
-                        art.let_go(&key);
+                        for n in 0..=HALVED {
+                            art.let_go(&sized(&key, n));
+                        }
                     }
                     self.serial += 1;
                     let key = format!("dungeon.picture.{}{}", self.keys, self.serial);
-                    art.cached(&key, || Some(image));
+                    for (n, image) in (0..).zip(sizes) {
+                        art.cached(&sized(&key, n), || Some(image));
+                    }
                     self.drawn.push((key, of));
                 }
             }
@@ -1380,16 +1419,81 @@ impl DungeonMap {
             let job = std::thread::Builder::new()
                 .name("dungeon picture".to_owned())
                 .spawn(move || {
-                    super::dungeon_paint::picture(&floors, &painted, look, seen.as_deref())
+                    let whole =
+                        super::dungeon_paint::picture(&floors, &painted, look, seen.as_deref());
+                    let mut sizes = vec![whole];
+                    for n in 0..HALVED {
+                        sizes.push(super::dungeon_paint::halved(&sizes[n]));
+                    }
+                    sizes
                 });
             match job {
                 Ok(job) => self.picturing = Some((wanted, job)),
                 Err(e) => tracing::warn!("the dungeon picture's thread did not start: {e}"),
             }
         }
-        let at = at?;
-        let (key, _) = self.drawn.get(at)?;
-        art.cached(key, || None)
+        Some(self.drawn.get(at?)?.0.clone())
+    }
+
+    /// [`Self::picture_sprite`] drawn `shrunk` times smaller than it is, from a copy less than
+    /// twice as large as that: a map's size changes as it zooms, so the device scales it.
+    pub fn picture_shrunk(
+        &mut self,
+        art: &crate::art::Art,
+        look: Look,
+        shrunk: f32,
+    ) -> Option<crate::art::Sprite> {
+        let key = self.picture_key(art, look)?;
+        let whole = art.cached(&key, || None)?;
+        let Some(n) = (1..=HALVED).rev().find(|n| shrunk >= by_half(*n)) else {
+            return Some(whole);
+        };
+        let small = art.cached(&sized(&key, n), || None)?;
+        let by = by_half(n);
+        // An odd picture's half has part of a pixel to spare.
+        let src = crate::draw::Rect::new(0.0, 0.0, whole.src.w / by, whole.src.h / by);
+        Some(crate::art::Sprite { src, ..small })
+    }
+
+    /// What a map of `look` is drawn of where `view` shows it on `area`: each picture, and the part
+    /// of the floors it covers in metres from their north-west corner.
+    pub(super) fn pieces(
+        &mut self,
+        art: &crate::art::Art,
+        look: Look,
+        view: &super::dungeon_view::View,
+        area: crate::draw::Rect,
+    ) -> Vec<(crate::art::Sprite, crate::draw::Rect)> {
+        use crate::draw::Rect;
+        let Some(floors) = self.floors.clone() else {
+            return Vec::new();
+        };
+        let (ppm, (w, h)) = floors.scale();
+        let whole = self.picture_shrunk(art, look, ppm / view.scale);
+        let seen = self.seen(&floors);
+        let painted = self.painting_of(&floors, look.level, seen.as_ref());
+        let from = super::dungeon_close::From {
+            floors: &floors,
+            look,
+            seen: seen.as_ref(),
+            painted: painted.as_ref().filter(|p| p.0).map(|p| &p.1 .1),
+            keys: self.keys,
+        };
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: pixels.
+        let all = Rect::new(0.0, 0.0, w as f32 / ppm, h as f32 / ppm);
+        let Some(close) = self.close.pieces(art, from, view, area) else {
+            return whole.map(|s| (s, all)).into_iter().collect();
+        };
+        let part = |r: Rect| {
+            let (sprite, r) = (whole?, r.intersect(&all)?);
+            let (x, y) = (sprite.src.w / all.w, sprite.src.h / all.h);
+            let src = Rect::new(r.x * x, r.y * y, r.w * x, r.h * y);
+            Some((crate::art::Sprite { src, ..sprite }, r))
+        };
+        close
+            .into_iter()
+            .filter_map(|(sprite, r)| sprite.map_or_else(|| part(r), |s| Some((s, r))))
+            .collect()
     }
 
     fn load_for(&mut self, dir: Option<&std::path::Path>, who: &str) {
@@ -1589,6 +1693,37 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         panic!("the picture was not painted");
+    }
+
+    #[test]
+    fn a_map_that_draws_the_picture_smaller_has_it_halved_and_lets_every_size_go() {
+        let art = crate::art::Art::new(Arc::new(crate::pieces::Pieces::built_in()));
+        let look = Look {
+            level: 0,
+            all_levels: false,
+        };
+        let mut map = DungeonMap {
+            floors: Some(Arc::new(stacked())),
+            ..DungeonMap::default()
+        };
+        map.walked.insert(1, BTreeSet::from([0x100]));
+        painted(&mut map, &art, look);
+        let held = |map: &mut DungeonMap, shrunk: f32| {
+            let s = map.picture_shrunk(&art, look, shrunk).expect("painted");
+            (s.tex, art.image(s.tex).expect("its pixels").width, s.src.w)
+        };
+        let whole = held(&mut map, 0.2);
+        assert_eq!(held(&mut map, 1.9), whole);
+        let (half, quarter) = (held(&mut map, 2.0), held(&mut map, 9.0));
+        assert_eq!(half.1, whole.1.div_ceil(2));
+        assert_eq!(quarter.1, half.1.div_ceil(2));
+        assert_eq!((half.2 * 2.0, quarter.2 * 4.0), (whole.2, whole.2));
+        // More of it explored, it is drawn anew.
+        map.walked.insert(1, BTreeSet::from([0x100, 0x101]));
+        painted(&mut map, &art, look);
+        for (tex, ..) in [whole, half, quarter] {
+            assert!(art.image(tex).is_none(), "the one before is let go");
+        }
     }
 
     /// A hall of two cells, a corridor off it and a room past that, all in a row.

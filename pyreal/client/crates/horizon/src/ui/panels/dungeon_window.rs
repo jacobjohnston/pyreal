@@ -25,7 +25,7 @@ use super::{WindowId, Windows};
 use crate::draw::Rect;
 use crate::ui::awareness as aw;
 use crate::ui::dungeon;
-use crate::ui::dungeon_view::{Shows, Sight, Turned, View};
+use crate::ui::dungeon_view::{Shows, Sight, View};
 use crate::ui::game::GameState;
 use crate::ui::input::vk;
 use crate::ui::kit::Ctx;
@@ -168,7 +168,6 @@ pub struct DungeonWindow {
     /// The steps there were when one was asked for, to select the new one.
     awaiting: Option<Vec<u64>>,
     said: Option<(String, f64)>,
-    turned: Turned,
     /// The legend's box as last drawn, which the map under it leaves the pointer to.
     legend_at: Option<Rect>,
     /// The map's view as last drawn, for tests.

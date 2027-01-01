@@ -939,3 +939,44 @@ fn the_map_s_dungeon_tab_offers_an_administrator_teleport_here() {
         assert!(h.ui.windows.dungeon.menu.is_none(), "a choice closes it");
     }
 }
+
+/// A picture made at each size a map zooms to held the frame up for a quarter of a second.
+#[test]
+fn zooming_makes_no_picture_at_the_size_it_is_drawn() {
+    let state = in_the_dungeon();
+    let (mut h, _) = opened_with(&state, NavView::default());
+    for rotate in [false, true] {
+        h.ui.windows.dungeon_window.settings.shows.rotate = rotate;
+        let frame = |h: &mut Harness, turned: f32| {
+            h.input.wheel = turned;
+            h.frame(&state);
+        };
+        let map = find(&h, "map").expect("the map");
+        h.move_to(map.x + map.w / 2.0, map.y + map.h / 2.0);
+        frame(&mut h, 0.0);
+        while h.ui.windows.dungeon.at_work() {
+            frame(&mut h, 0.0);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        frame(&mut h, 0.0);
+        let zoom = h.ui.windows.dungeon_window.sight.zoom;
+        // A trackpad's: a small turn, then frames without one.
+        for i in 0..45 {
+            frame(&mut h, if i % 3 == 0 { 0.2 } else { 0.0 });
+            let over = |q: &&pyreal_horizon::draw::Quad| {
+                let met = q.dst.intersect(&map);
+                q.tex.is_some() && met.is_some_and(|m| m.w * m.h > map.w * map.h / 12.0)
+            };
+            let whole: Vec<_> = h.list.quads.iter().filter(over).collect();
+            assert!(!whole.is_empty(), "the floors are drawn");
+            assert!(whole.iter().all(|q| q.stretched), "turned: {rotate}");
+            let cut = |c: pyreal_horizon::draw::Rect| c.w <= map.w + 1.0 && c.h <= map.h + 1.0;
+            let turned = |q: &&&pyreal_horizon::draw::Quad| q.turn != 0.0;
+            assert!(
+                whole.iter().filter(turned).all(|q| q.clip.is_some_and(cut)),
+                "no wider than the map"
+            );
+        }
+        assert!(h.ui.windows.dungeon_window.sight.zoom > zoom);
+    }
+}

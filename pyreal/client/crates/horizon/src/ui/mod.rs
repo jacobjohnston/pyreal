@@ -21,6 +21,7 @@ pub mod creation;
 pub mod death_recap;
 pub mod discovery;
 pub mod dungeon;
+mod dungeon_close;
 pub mod dungeon_lookup;
 pub mod dungeon_marks;
 pub mod dungeon_met;
@@ -1243,6 +1244,7 @@ impl HorizonUi {
                 self.windows.options_page.assess_looted = self.options.assess_looted;
                 self.windows.options_page.character_backup = self.options.character_backup;
                 self.windows.options_page.reconnect = self.options.reconnect;
+                self.windows.options_page.preview_updates = self.options.preview_updates;
                 self.windows.compare_worn = self.options.compare_worn;
                 self.hud.keep_spells_lit = !self.options.spell_dimming;
                 self.windows.options_page.spell_dimming = self.options.spell_dimming;
@@ -1365,12 +1367,7 @@ impl HorizonUi {
                 ctx.input.occluders.truncate(windows_only);
                 self.hud.cover_drops(&mut ctx);
                 self.hud.layout_overlay(&mut p, &mut ctx, &mut self.windows);
-                if let Some(n) = self.hud.rows_saved.take() {
-                    out.settings.push(("spell-rows".into(), n.to_string()));
-                }
-                if let Some(n) = self.hud.action_rows_saved.take() {
-                    out.settings.push(("action-rows".into(), n.to_string()));
-                }
+                self.hud.tell_rows(&mut out);
                 self.windows.party_bars = !self.hud.retail_hidden.contains("party");
                 self.windows
                     .frame_windows(&mut p, &mut ctx, state, &mut out);
@@ -1530,6 +1527,10 @@ impl HorizonUi {
                 self.windows
                     .options_questions(&mut p, &mut ctx, state, &mut out);
                 self.windows.questions(&mut p, &mut ctx, state, &mut out);
+                if std::mem::take(&mut self.windows.options_page.layout_reset) {
+                    self.hud.reset_layout(&mut self.windows);
+                    self.hud.tell_rows(&mut out);
+                }
                 self.windows.keep_question(&mut p, &mut ctx);
                 self.windows.button_question(&mut p, &mut ctx, &mut out);
                 self.windows.group_question(&mut p, &mut ctx, &mut out);

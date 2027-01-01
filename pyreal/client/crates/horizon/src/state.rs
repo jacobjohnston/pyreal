@@ -354,6 +354,7 @@ pub fn snapshot<S: Shell>(
         sigil_slots: cx.hud().view(cx.objects()).aetheria_slots(),
         local_time: local_clock(cx.hud().view(cx.objects()).utc_offset_secs()),
         world_message: world_message(pregame),
+        plugin_notice: pregame.plugin_notice.clone(),
         targeting: cx.target_mode() != pyreal_client_runtime::interaction::TargetMode::None,
         armed: (cx.target_mode() != pyreal_client_runtime::interaction::TargetMode::None)
             .then(|| cx.objects().world.targeting_object)
@@ -409,6 +410,9 @@ pub fn snapshot<S: Shell>(
     if let Some(e) = &g.explore {
         g.era_id = e.era;
         g.coords = e.map_at;
+        g.heading = cx
+            .viewer_position()
+            .map_or(0.0, |at| pyreal_animation::frame::get_heading(&at.frame));
     }
     chat_entry_state(cx, &mut g);
     if !g.in_world {

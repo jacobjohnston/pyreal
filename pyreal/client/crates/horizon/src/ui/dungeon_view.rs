@@ -273,136 +273,27 @@ impl Scene<'_> {
     }
 }
 
-/// The turned picture a map keeps: what it was turned from, and its key with the art.
-#[derive(Debug, Default)]
-pub struct Turned {
-    kept: Option<(String, (u32, [i64; 6]))>,
-}
-
-impl Turned {
-    /// Gives the turned picture back to the art.
-    pub fn let_go(&mut self, art: &crate::art::Art) {
-        if let Some((key, _)) = self.kept.take() {
-            art.let_go(&key);
-        }
-    }
-}
-
 /// The floors of `scene`, the level shown whole and the others behind it, turned where the view
 /// turns.
-pub fn picture(
-    p: &mut Painter<'_>,
-    dungeon: &mut DungeonMap,
-    scene: &Scene<'_>,
-    turned: &mut Turned,
-) {
+pub fn picture(p: &mut Painter<'_>, dungeon: &mut DungeonMap, scene: &Scene<'_>) {
     let look = Look {
         level: scene.level,
         all_levels: scene.shows.all_levels,
     };
-    let Some(sprite) = dungeon.picture_sprite(p.art, look) else {
-        return;
-    };
-    let floors = scene.floors;
     let view = &scene.view;
-    if view.heading == 0.0 {
-        turned.let_go(p.art);
-        let (ppm, (w, h)) = floors.scale();
-        let corner = view.on(floors.origin());
-        #[allow(clippy::cast_precision_loss)] // LINT-OK: pixels.
-        let size = (w as f32 / ppm * view.scale, h as f32 / ppm * view.scale);
-        p.sprite(
-            &sprite,
-            Rect::new(corner.0, corner.1, size.0, size.1),
-            WHITE,
-        );
-        return;
-    }
-    // A turned picture can't be clipped, so the part the map shows is drawn already turned; a
-    // large map's at fewer pixels than its layout units, as it is drawn again with each turn.
-    let area = scene.area;
-    let units = area.w * area.h / (p.scale * p.scale);
-    let k = p.scale * (units / TURNED_MOST).max(1.0).sqrt();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: hundreds.
-    let size = (
-        (area.w / k).round().max(1.0) as usize,
-        (area.h / k).round().max(1.0) as usize,
-    );
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // LINT-OK: small.
-    let of = (
-        sprite.tex,
-        [
-            (view.centre.0 * 4.0).round() as i64,
-            (view.centre.1 * 4.0).round() as i64,
-            view.heading.round() as i64,
-            (view.scale / k * 20.0).round() as i64,
-            size.0 as i64,
-            size.1 as i64,
-        ],
-    );
-    if turned.kept.as_ref().is_none_or(|(_, was)| *was != of) {
-        turned.let_go(p.art);
-        let words: Vec<String> = of.1.iter().map(ToString::to_string).collect();
-        turned.kept = Some((format!("dungeon.turned.{}.{}", of.0, words.join(".")), of));
-    }
-    let Some((key, _)) = &turned.kept else { return };
-    let art = p.art;
-    let small = View::new(
-        view.centre,
-        view.scale / k,
-        (area.w / k / 2.0, area.h / k / 2.0),
-        view.heading,
-    );
-    if let Some(sprite) = art.cached(key, || {
-        let from = art.image(sprite.tex)?;
-        Some(turn(floors, &from, &small, size))
-    }) {
-        p.sprite(&sprite, area, WHITE);
-    }
-}
-
-/// The most pixels a turned picture has.
-const TURNED_MOST: f32 = 400_000.0;
-
-/// The part of the dungeon's picture `from` that `view` shows on `size` pixels.
-fn turn(
-    floors: &Floors,
-    from: &crate::art::Image,
-    view: &View,
-    (w, h): (usize, usize),
-) -> crate::art::Image {
-    let (ppm, _) = floors.scale();
-    let origin = floors.origin();
-    let (iw, ih) = (from.width as usize, from.height as usize);
-    let mut bgra = vec![0u8; w * h * 4];
-    // From one pixel of a row to the next, in the picture's.
-    let first = view.under((0.5, 0.5));
-    let next = view.under((1.5, 0.5));
-    let along = ((next.0 - first.0) * ppm, (first.1 - next.1) * ppm);
-    for row in 0..h {
-        #[allow(clippy::cast_precision_loss)] // LINT-OK: hundreds of pixels.
-        let (x, y) = view.under((0.5, row as f32 + 0.5));
-        let start = ((x - origin.0) * ppm, (origin.1 - y) * ppm);
-        for col in 0..w {
-            #[allow(clippy::cast_precision_loss)] // LINT-OK: hundreds of pixels.
-            let past = col as f32;
-            let (fx, fy) = (start.0 + along.0 * past, start.1 + along.1 * past);
-            if fx < 0.0 || fy < 0.0 {
-                continue;
-            }
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: pixels.
-            let (ix, iy) = (fx as usize, fy as usize);
-            if ix >= iw || iy >= ih {
-                continue;
-            }
-            let (src, dst) = ((iy * iw + ix) * 4, (row * w + col) * 4);
-            bgra[dst..dst + 4].copy_from_slice(&from.bgra[src..src + 4]);
+    let origin = scene.floors.origin();
+    for (sprite, r) in dungeon.pieces(p.art, look, view, scene.area) {
+        let at = |x: f32, y: f32| view.on((origin.0 + x, origin.1 - y));
+        if view.heading == 0.0 {
+            let (from, to) = (at(r.x, r.y), at(r.right(), r.bottom()));
+            let dst = Rect::new(from.0, from.1, to.0 - from.0, to.1 - from.1);
+            p.sprite_stretched(&sprite, dst, WHITE);
+        } else {
+            let (x, y) = at(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            let (w, h) = (r.w * view.scale, r.h * view.scale);
+            let dst = Rect::new(x - w / 2.0, y - h / 2.0, w, h);
+            p.sprite_turned_clipped(&sprite, dst, WHITE, -view.heading.to_radians());
         }
-    }
-    crate::art::Image {
-        width: u32::try_from(w).unwrap_or(0),
-        height: u32::try_from(h).unwrap_or(0),
-        bgra,
     }
 }
 

@@ -584,6 +584,9 @@ pub struct Painted {
     alpha: Vec<u8>,
     /// The room each pixel is in, or none.
     cell: Vec<u16>,
+    /// The run of stairs each pixel is on, counted from 1, and how low and high each run goes.
+    run: Vec<u16>,
+    runs: Vec<(f32, f32)>,
 }
 
 impl std::fmt::Debug for Painted {
@@ -855,13 +858,129 @@ const NOWHERE: Spot = Spot {
 #[must_use]
 #[allow(clippy::cast_precision_loss)] // LINT-OK: pixels.
 pub fn paint(floors: &Floors, level: usize, seen: Option<&Seen>) -> Painted {
-    let (ppm, (fw, fh)) = floors.scale();
-    let ss = if fw * fh * 4 <= MOST_SMOOTHED { 2 } else { 1 };
+    let (ppm, (w, h)) = floors.scale();
+    let out = Page {
+        w,
+        h,
+        ppm,
+        corner: floors.origin(),
+    };
+    paint_on(floors, level, seen, out, 1.0 / ppm, None)
+}
+
+/// A square of a level's picture painted closer than the whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Square {
+    /// Pixels a metre.
+    pub ppm: u16,
+    pub col: usize,
+    pub row: usize,
+}
+
+impl Square {
+    /// A square's side in pixels.
+    pub const SIDE: usize = 1024;
+
+    /// A square's side in metres.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // LINT-OK: 1024.
+    pub fn metres(self) -> f32 {
+        Self::SIDE as f32 / f32::from(self.ppm)
+    }
+
+    /// Its north-west corner on `floors`, in landblock metres.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // LINT-OK: dozens.
+    pub fn corner(self, floors: &Floors) -> At {
+        let (x, y) = floors.origin();
+        let side = self.metres();
+        (x + self.col as f32 * side, y - self.row as f32 * side)
+    }
+}
+
+/// How far round a square what is painted in it may come from, in metres: the rock past a wall, and
+/// the fog in it.
+pub(super) const ROUND: f32 = 12.0;
+
+/// The square `at` of the picture `look` draws, as `whole`, the level painted whole, has its stairs;
+/// none where nothing is in it.
+#[must_use]
+pub fn close(
+    floors: &Floors,
+    whole_level: &Painted,
+    look: Look,
+    seen: Option<&Seen>,
+    at: Square,
+) -> Option<Image> {
+    let ppm = f32::from(at.ppm);
+    let round = whole(ROUND * ppm);
+    let side = Square::SIDE + 2 * round;
+    let (x, y) = at.corner(floors);
+    let page = Page {
+        w: side,
+        h: side,
+        ppm,
+        corner: (x - ROUND, y + ROUND),
+    };
+    let line = 1.0 / ppm.min(super::dungeon::MOST_PER_METRE);
+    let painted = paint_on(
+        floors,
+        look.level,
+        seen,
+        page,
+        line,
+        Some((floors, whole_level)),
+    );
+    let wide = picture_on(floors, &painted, look, seen, page);
+    let mut bgra = Vec::with_capacity(Square::SIDE * Square::SIDE * 4);
+    for row in wide.bgra.chunks(side * 4).skip(round).take(Square::SIDE) {
+        bgra.extend_from_slice(&row[round * 4..(round + Square::SIDE) * 4]);
+    }
+    let drawn = bgra.as_chunks::<4>().0.iter().any(|px| px[3] > 0);
+    let side = u32::try_from(Square::SIDE).unwrap_or(0);
+    drawn.then_some(Image {
+        width: side,
+        height: side,
+        bgra,
+    })
+}
+
+/// The box round each room's ground in landblock metres: west, south, east and north.
+pub(super) fn boxes(floors: &Floors) -> Vec<(u16, [f32; 4])> {
+    let mut all: BTreeMap<u16, [f32; 4]> = BTreeMap::new();
+    let mut take = |cell: u16, (x, y): At| {
+        let b = all.entry(cell).or_insert([x, y, x, y]);
+        *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    };
+    for (pts, _, cell, _) in floors.walked_on() {
+        pts.into_iter().for_each(|p| take(cell, p));
+    }
+    for g in &floors.rooms.ground {
+        g.pts.iter().for_each(|p| take(g.cell, (p.x, p.y)));
+    }
+    all.into_iter().collect()
+}
+
+/// [`paint`] on the page `out`, its lines as wide as a pixel of `line` metres, with the stairs of
+/// the whole level as `of` has them where `out` is a part of it.
+#[allow(clippy::cast_precision_loss)] // LINT-OK: pixels.
+fn paint_on(
+    floors: &Floors,
+    level: usize,
+    seen: Option<&Seen>,
+    out: Page,
+    line: f32,
+    of: Option<(&Floors, &Painted)>,
+) -> Painted {
+    let (ppm, fw, fh) = (out.ppm, out.w, out.h);
+    // Closer than the whole is, a pixel is fine enough as it is.
+    let smoothed = fw * fh * 4 <= MOST_SMOOTHED && ppm <= super::dungeon::MOST_PER_METRE;
+    let ss = if smoothed { 2 } else { 1 };
     let page = Page {
         w: fw * ss,
         h: fh * ss,
         ppm: ppm * ss as f32,
-        corner: floors.origin(),
+        corner: out.corner,
     };
     let (w, h) = (page.w, page.h);
     let known = |cell: u16| seen.is_none_or(|s| s.rooms.contains(&cell));
@@ -934,10 +1053,12 @@ pub fn paint(floors: &Floors, level: usize, seen: Option<&Seen>) -> Painted {
     let shade = page.blurred(&full, whole(0.35 * page.ppm).max(1));
     let (low, high) = floors
         .walked_on()
-        .filter(|t| own(t.2))
+        .filter(|t| floors.floor_level(t.2) == Some(level))
         .fold((f32::MAX, f32::MIN), |(l, h), t| (l.min(t.1), h.max(t.1)));
     let (middle, range) = ((low + high) / 2.0, (high - low).max(12.0));
-    let climbs = climbs(page, &spots);
+    let (climbs, run, runs) = climbs(page, &spots, of);
+    // How many pixels away a step or a ledge is told by.
+    let reach = whole((0.5 * line * page.ppm).round()).max(1);
     let uneven = Uneven::new();
     let off = whole(0.75 * page.ppm);
     let mut px: Vec<Rgb> = vec![[0.0; 3]; w * h];
@@ -967,14 +1088,15 @@ pub fn paint(floors: &Floors, level: usize, seen: Option<&Seen>) -> Painted {
                             .filter(|t| t.cell != 0)
                             .map_or(0.0, |t| t.z - s.z)
                     };
-                    let (dx, dy) = (next(i + 1), next(i + w));
-                    let (gx, gy) = (dx * page.ppm, dy * page.ppm);
+                    let (dx, dy) = (next(i + reach), next(i + w * reach));
+                    let per = page.ppm / reach as f32;
+                    let (gx, gy) = (dx * per, dy * per);
                     let steep = hypotf(gx, gy);
                     let mut tread = false;
                     if s.ramp && steep < 4.0 {
                         lit *= 1.0 + (0.16 * (gx + gy)).clamp(-0.2, 0.2);
                         let part = (s.z / TREAD).rem_euclid(1.0);
-                        tread = part < (0.66 * steep * ss as f32 / (page.ppm * TREAD)).min(0.4);
+                        tread = part < (0.66 * steep * line / TREAD).min(0.4);
                     }
                     let mut c = s.color.map(|v| f32::from(v) * lit);
                     if tread {
@@ -991,18 +1113,20 @@ pub fn paint(floors: &Floors, level: usize, seen: Option<&Seen>) -> Painted {
                     let d = outside[i];
                     let mut c = mix(ROCK, DEEP, smoothstep(0.0, ROCK_ENDS, d));
                     for (far, strength) in RINGS {
-                        let line = 1.0 - (d - far - 0.25 * n).abs() / (0.16 + 0.4 / page.ppm);
-                        c = mix(c, RING, strength * line.max(0.0));
+                        let ring = 1.0
+                            - (d - far - 0.25 * n).abs()
+                                / (0.16 + 0.4 * (0.5 * line).max(1.0 / page.ppm));
+                        c = mix(c, RING, strength * ring.max(0.0));
                     }
                     let even = smoothstep(ROCK_ENDS, 0.0, d);
                     c.map(|v| v * (1.0 + 0.09 * n * even))
                 };
                 let edge = if mask[i] { inside[i] } else { outside[i] };
-                let wide = 0.62 / ppm;
+                let wide = 0.62 * line;
                 c = mix(c, EDGE, 1.0 - smoothstep(wide, wide + 0.9 / page.ppm, edge));
                 if mask[i] {
-                    let line = |v: f32| (v - (v / GRID_METRES).round() * GRID_METRES).abs();
-                    if line(at.0).min(line(at.1)) * page.ppm < ss as f32 * 0.5 {
+                    let off = |v: f32| (v - (v / GRID_METRES).round() * GRID_METRES).abs();
+                    if off(at.0).min(off(at.1)) < 0.5 * line {
                         c = mix(c, GRID, 0.1);
                     }
                 }
@@ -1015,11 +1139,14 @@ pub fn paint(floors: &Floors, level: usize, seen: Option<&Seen>) -> Painted {
     }
     // Back to the picture's own size.
     let share = 1.0 / (ss * ss) as f32;
+    let page_out = out;
     let mut out = Painted {
         size: (fw, fh),
         rgb: Vec::with_capacity(fw * fh),
         alpha: Vec::with_capacity(fw * fh),
         cell: Vec::with_capacity(fw * fh),
+        run: Vec::with_capacity(fw * fh),
+        runs,
     };
     for y in 0..fh {
         for x in 0..fw {
@@ -1035,17 +1162,12 @@ pub fn paint(floors: &Floors, level: usize, seen: Option<&Seen>) -> Painted {
             let i = y * ss * w + x * ss;
             out.rgb.push(c.map(byte));
             out.cell.push(if mask[i] { spots[i].cell } else { 0 });
+            out.run.push(run[i]);
             let clear = smoothstep(ROCK_ENDS, ROCK_ENDS - 3.0, outside[i]);
             out.alpha.push(byte(255.0 * clear));
         }
     }
-    let page = Page {
-        w: fw,
-        h: fh,
-        ppm,
-        corner: floors.origin(),
-    };
-    out.fade(page, &uneven, own, |cell| match beyond.get(&cell) {
+    out.fade(page_out, &uneven, own, |cell| match beyond.get(&cell) {
         Some(true) => ABOVE,
         Some(false) => BELOW,
         None => MIST,
@@ -1053,9 +1175,17 @@ pub fn paint(floors: &Floors, level: usize, seen: Option<&Seen>) -> Painted {
     out
 }
 
-/// How light each pixel of a stair is, from its foot up to its top; 1 off the stairs.
-fn climbs(page: Page, spots: &[Spot]) -> Vec<f32> {
+/// How light each pixel of a stair is, from its foot up to its top, 1 off the stairs; the run of
+/// stairs each is on, counted from 1, and how low and high each run goes: as `of` has it where it
+/// goes on past the page.
+fn climbs(
+    page: Page,
+    spots: &[Spot],
+    of: Option<(&Floors, &Painted)>,
+) -> (Vec<f32>, Vec<u16>, Vec<(f32, f32)>) {
     let n = spots.len();
+    let mut on = vec![0u16; n];
+    let mut runs = Vec::new();
     let mut light = vec![1.0f32; n];
     let mut done = vec![false; n];
     let mut run = Vec::new();
@@ -1079,17 +1209,41 @@ fn climbs(page: Page, spots: &[Spot]) -> Vec<f32> {
                 }
             }
         }
+        if let Some((a, b)) = of.and_then(|(floors, whole)| whole.run_under(floors, page, &run)) {
+            (low, high) = (low.min(a), high.max(b));
+        }
+        runs.push((low, high));
+        let number = u16::try_from(runs.len()).unwrap_or(0);
         // A slope in a cave floor is no stair: the less it climbs the less it is shaded.
         let strength = smoothstep(0.5, 2.5, high - low);
         for i in &run {
             let up = (spots[*i].z - low) / (high - low).max(0.01);
             light[*i] = 1.0 + strength * (0.62 * up - 0.38);
+            on[*i] = number;
         }
     }
-    light
+    (light, on, runs)
 }
 
 impl Painted {
+    /// How low and high the run of stairs goes that most of `pixels` of `page`, a part of it painted
+    /// closer, are on.
+    fn run_under(&self, floors: &Floors, page: Page, pixels: &[usize]) -> Option<(f32, f32)> {
+        let (ppm, _) = floors.scale();
+        let origin = floors.origin();
+        let mut count: BTreeMap<u16, usize> = BTreeMap::new();
+        for i in pixels {
+            let (x, y) = page.at(i % page.w, i / page.w);
+            let (x, y) = (whole((x - origin.0) * ppm), whole((origin.1 - y) * ppm));
+            let number = self.run.get(y * self.size.0 + x).filter(|n| **n > 0);
+            if let Some(number) = number.filter(|_| x < self.size.0) {
+                *count.entry(*number).or_default() += 1;
+            }
+        }
+        let (number, _) = count.into_iter().max_by_key(|(_, n)| *n)?;
+        self.runs.get(usize::from(number) - 1).copied()
+    }
+
     /// Fades the rooms that are not the level's `own` a little way past their doorways into the
     /// color `toward` gives them, fog or the light above or the dark below, and the rock beside
     /// them away.
@@ -1210,19 +1364,29 @@ fn thing(page: Page, t: &Thing, mask: &[bool], px: &mut [Rgb]) {
 /// `painted` with the other levels `look` shows faint in the rock, what `seen` holds of them.
 #[must_use]
 pub fn picture(floors: &Floors, painted: &Painted, look: Look, seen: Option<&Seen>) -> Image {
-    let (w, h) = painted.size;
-    let mut bgra = Vec::with_capacity(w * h * 4);
-    for (c, a) in painted.rgb.iter().zip(&painted.alpha) {
-        bgra.extend([c[2], c[1], c[0], *a]);
-    }
-    // The other levels, nearer ones over farther.
-    let (ppm, _) = floors.scale();
+    let (ppm, (w, h)) = floors.scale();
     let page = Page {
         w,
         h,
         ppm,
         corner: floors.origin(),
     };
+    picture_on(floors, painted, look, seen, page)
+}
+
+fn picture_on(
+    floors: &Floors,
+    painted: &Painted,
+    look: Look,
+    seen: Option<&Seen>,
+    page: Page,
+) -> Image {
+    let (w, h) = painted.size;
+    let mut bgra = Vec::with_capacity(w * h * 4);
+    for (c, a) in painted.rgb.iter().zip(&painted.alpha) {
+        bgra.extend([c[2], c[1], c[0], *a]);
+    }
+    // The other levels, nearer ones over farther.
     let mut behind = vec![0u8; w * h];
     for (pts, _, cell, _) in floors.walked_on() {
         let g = floors.level_of(cell, 0.0).abs_diff(look.level);
@@ -1250,6 +1414,40 @@ pub fn picture(floors: &Floors, painted: &Painted, look: Look, seen: Option<&See
     Image {
         width: u32::try_from(w).unwrap_or(0),
         height: u32::try_from(h).unwrap_or(0),
+        bgra,
+    }
+}
+
+/// `of` at half its size, the last row and column of an odd one repeated.
+#[must_use]
+pub fn halved(of: &Image) -> Image {
+    let (w, h) = (of.width as usize, of.height as usize);
+    let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
+    let mut bgra = Vec::with_capacity(hw * hh * 4);
+    for (x, y) in (0..hh).flat_map(|y| (0..hw).map(move |x| (x * 2, y * 2))) {
+        let (right, below) = ((x + 1).min(w - 1), (y + 1).min(h - 1));
+        // Each color counts as far as it shows.
+        let mut sum = [0u32; 4];
+        for i in [y * w + x, y * w + right, below * w + x, below * w + right] {
+            let px = &of.bgra[i * 4..i * 4 + 4];
+            let a = u32::from(px[3]);
+            for (s, v) in sum.iter_mut().zip(&px[..3]) {
+                *s += u32::from(*v) * a;
+            }
+            sum[3] += a;
+        }
+        let a = sum[3];
+        let share = |v: u32, of: u32| u8::try_from((v + of / 2) / of.max(1)).unwrap_or(255);
+        bgra.extend([
+            share(sum[0], a),
+            share(sum[1], a),
+            share(sum[2], a),
+            share(a, 4),
+        ]);
+    }
+    Image {
+        width: u32::try_from(hw).unwrap_or(0),
+        height: u32::try_from(hh).unwrap_or(0),
         bgra,
     }
 }
@@ -1284,5 +1482,73 @@ mod tests {
         painted.rgb.fill([0, 0, 0]);
         assert_eq!(light, middle(&painted));
         assert!(light[3] > 0, "the level over it shows");
+    }
+
+    #[test]
+    fn a_picture_halved_keeps_its_colors_at_a_clear_edge_and_its_last_odd_column() {
+        let (red, clear, blue) = ([0, 0, 200, 255], [0u8; 4], [200, 0, 0, 255]);
+        let rows = [[red, clear, blue], [red, clear, blue]];
+        let of = Image {
+            width: 3,
+            height: 2,
+            bgra: rows.as_flattened().as_flattened().to_vec(),
+        };
+        let half = halved(&of);
+        assert_eq!((half.width, half.height), (2, 1));
+        assert_eq!(half.bgra, [0, 0, 200, 128, 200, 0, 0, 255]);
+    }
+
+    /// A square painted closer, brought back to the whole picture's size, is that part of it: its
+    /// fog, its lines and the level behind it too.
+    #[test]
+    fn a_square_painted_closer_is_the_same_part_of_the_picture() {
+        let floors = Floors::of_rooms(
+            1,
+            &[
+                (0x100, (0.0, 0.0, 60.0, 20.0), 0.0),
+                (0x101, (60.0, 5.0, 130.0, 12.0), 0.0),
+                (0x102, (20.0, -40.0, 30.0, 60.0), 10.0),
+            ],
+        );
+        let look = Look {
+            level: 0,
+            all_levels: false,
+        };
+        let seen = Seen {
+            rooms: BTreeSet::from([0x100, 0x102]),
+            past: BTreeSet::from([0x101]),
+        };
+        for seen in [None, Some(&seen)] {
+            let painted = paint(&floors, 0, seen);
+            let whole = picture(&floors, &painted, look, seen);
+            let at = Square {
+                ppm: 12,
+                col: 0,
+                row: 0,
+            };
+            let close = halved(&close(&floors, &painted, look, seen, at).expect("something in it"));
+            let (wide, side) = (whole.width as usize, close.width as usize);
+            let (mut apart, mut worst, mut drawn) = (0.0f64, 0.0f64, 0u32);
+            for (x, y) in (0..side).flat_map(|y| (0..side).map(move |x| (x, y))) {
+                let of = |i: &Image, n: usize| {
+                    let px = &i.bgra[n * 4..n * 4 + 4];
+                    [0, 1, 2].map(|k| f64::from(px[k]) * f64::from(px[3]) / 255.0)
+                };
+                let (a, b) = (of(&whole, y * wide + x), of(&close, y * side + x));
+                let d = (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max);
+                apart += d;
+                worst = worst.max(d);
+                drawn += u32::from(close.bgra[(y * side + x) * 4 + 3] > 0);
+            }
+            let apart = apart / f64::from(drawn);
+            assert!(apart < 1.5, "{apart} apart, {worst} at most, {drawn} drawn");
+        }
+        let past = Square {
+            ppm: 48,
+            col: 6,
+            row: 4,
+        };
+        let painted = paint(&floors, 0, None);
+        assert!(close(&floors, &painted, look, None, past).is_none());
     }
 }

@@ -65,6 +65,8 @@ const TILE: f32 = pyreal_scene::world_map::TILE as f32;
 const FINE: u32 = pyreal_scene::world_map::FINE as u32;
 /// How far past its own size a picture is drawn before a larger one takes over.
 const STRETCH: f32 = 1.3;
+/// How long the picture stands still before it is drawn from copies made at its size, in seconds.
+const STILL: f64 = 0.4;
 /// How long a tile no view needs is kept, in seconds.
 const TILE_KEPT: f64 = 30.0;
 
@@ -854,6 +856,8 @@ pub struct MapView {
     page_pointed: Option<((f64, f64), String)>,
     /// The tiles drawn, and when a view last needed each.
     tiles: HashMap<Tile, f64>,
+    /// The part each view last showed, by where it stands, and when that last changed.
+    shown_in: Vec<(Rect, Rect, f64)>,
     /// The places, once read, and what from: the era, and the world's own document by address.
     places: Option<(PlacesFrom, Arc<Vec<Place>>)>,
     /// The world the picture is drawn from.
@@ -888,6 +892,7 @@ impl Default for MapView {
             menu_rows: Vec::new(),
             page_pointed: None,
             tiles: HashMap::new(),
+            shown_in: Vec::new(),
             places: None,
             world: MapWorld::default(),
         }
@@ -1129,6 +1134,28 @@ impl MapView {
         }
     }
 
+    /// Whether the view over `area` has shown `shown` for a moment, rather than being zoomed or
+    /// moved: a copy made at each size on the way holds the frame up.
+    fn still(&mut self, time: f64, area: Rect, shown: Rect) -> bool {
+        /// The Map's view, the Navigation window's, and where each was before it was moved.
+        const VIEWS: usize = 4;
+        match self.shown_in.iter_mut().find(|v| v.0 == area) {
+            Some(v) => {
+                if v.1 != shown {
+                    (v.1, v.2) = (shown, time);
+                }
+                time - v.2 >= STILL
+            }
+            None => {
+                if self.shown_in.len() >= VIEWS {
+                    self.shown_in.remove(0);
+                }
+                self.shown_in.push((area, shown, f64::NEG_INFINITY));
+                true
+            }
+        }
+    }
+
     /// The part `shown` of the picture, in its pixels, drawn over `area`: the picture of the
     /// whole, or its tiles where it is drawn larger than that has pixels for, over the sea. The
     /// Map draws its view through it, and the Navigation window its map.
@@ -1138,6 +1165,14 @@ impl MapView {
         let close = magnified * MAP_SIZE > OVERVIEW * STRETCH;
         self.keep_picture(p.art);
         let overview = p.art.lookup(OVERVIEW_KEY).flatten();
+        let still = self.still(time, area, shown);
+        let draw = |p: &mut Painter<'_>, s: &Sprite, dst: Rect| {
+            if still {
+                p.sprite(s, dst, WHITE);
+            } else {
+                p.sprite_stretched(s, dst, WHITE);
+            }
+        };
         // One sea under it all and past the picture's edges: the picture is clear over the open sea.
         let [r, g, b] = pyreal_scene::world_map::sea_colour();
         p.fill(area, u32::from_be_bytes([0xFF, r, g, b]));
@@ -1156,7 +1191,7 @@ impl MapView {
                 let k = whole.src.w / drawn.w;
                 let (x, y) = (part.x - drawn.x, part.y - drawn.y);
                 let src = Rect::new(x * k, y * k, part.w * k, part.h * k);
-                p.sprite(&Sprite { src, ..*whole }, on_screen(part), WHITE);
+                draw(p, &Sprite { src, ..*whole }, on_screen(part));
             }
         };
         if !close {
@@ -1206,7 +1241,7 @@ impl MapView {
                 part.w * fine,
                 part.h * fine,
             );
-            p.sprite(&Sprite { src, ..tile }, on_screen(part), WHITE);
+            draw(p, &Sprite { src, ..tile }, on_screen(part));
         }
         if overview.is_some() {
             picture_grid(p, area, shown, Some(times));
@@ -2060,7 +2095,7 @@ impl Windows {
             p.list.pop_clip();
         }
         if let Some((n, e)) = state.coords {
-            self.map_player(p, area, (n, e));
+            self.map_player(p, area, (n, e), state.heading);
         }
         self.map_explore_go(ctx, state, (area, k), clicked.is_some(), out);
         self.map_grid_labels(p, area);
@@ -2711,9 +2746,7 @@ impl Windows {
             pointer: free.then_some(mouse),
         };
         p.list.push_clip(area);
-        let mut turned = std::mem::take(&mut self.dungeon.turned);
-        dv::picture(p, &mut self.dungeon, &scene, &mut turned);
-        self.dungeon.turned = turned;
+        dv::picture(p, &mut self.dungeon, &scene);
         let stair = dv::stairs(&scene);
         let lie = dv::corpse_spots(&floors, &self.waypoints.corpse);
         let (named, live) = dv::marks(p, &scene, state, self.options_page.awareness, &lie);
@@ -2771,7 +2804,6 @@ impl Windows {
         }
         if kit::button_lit(p, ctx, turn, "", true, shows.rotate) {
             self.dungeon.shows.rotate = !shows.rotate;
-            self.dungeon.turned.let_go(p.art);
         }
         kit::glyph_label(p, ctx, turn, glyphs::TURN, "", true, shows.rotate);
         if ctx.input.hover(&turn) {
@@ -3552,8 +3584,8 @@ impl Windows {
     }
 
     /// Where the player is, when that is in view: the radar's arrow tinted green in a white edge,
-    /// for everyone, pointing straight down with its tip on the very place.
-    fn map_player(&mut self, p: &mut Painter<'_>, area: Rect, at: (f32, f32)) {
+    /// for everyone, its middle on the very place and turned to `heading`, in degrees from north.
+    fn map_player(&mut self, p: &mut Painter<'_>, area: Rect, at: (f32, f32), heading: f32) {
         self.map_view.you_mark = None;
         let (x, y) = map_pixel(f64::from(at.0), f64::from(at.1));
         if !self.map_view.shown().contains(x, y) {
@@ -3570,19 +3602,17 @@ impl Windows {
             Some((piece, made?))
         });
         if let Some((piece, arrow)) = edged {
-            // Its tip at the top, turned half round about its middle to the foot; the edge's
-            // margin round it.
+            // Its tip at the top, which is north; the edge's margin round it.
             let k = tall / piece.src.h.max(1.0);
-            let margin = (arrow.src.h - piece.src.h) / 2.0 * k;
             let (w, h) = (arrow.src.w * k, arrow.src.h * k);
-            let dst = Rect::new(px - w / 2.0, py + margin - h, w, h);
-            p.sprite_turned(&arrow, dst, WHITE, std::f32::consts::PI);
+            let dst = Rect::new(px - w / 2.0, py - h / 2.0, w, h);
+            p.sprite_turned(&arrow, dst, WHITE, heading.to_radians());
             self.map_view.you_mark = Some(dst);
         } else if let Some(arrow) = p.art.cached(YOU_KEY, || Some(arrow_image(YOU_FILL))) {
-            #[allow(clippy::cast_precision_loss)]
-            let tip = ARROW[0].1 / ARROW_SIDE as f32 * tall;
-            let dst = Rect::new(px - tall / 2.0, py - tip, tall, tall);
-            p.sprite(&arrow, dst, WHITE);
+            // The drawn one points down.
+            let dst = Rect::new(px - tall / 2.0, py - tall / 2.0, tall, tall);
+            let turn = (heading + 180.0).to_radians();
+            p.sprite_turned(&arrow, dst, WHITE, turn);
             self.map_view.you_mark = Some(dst);
         }
     }

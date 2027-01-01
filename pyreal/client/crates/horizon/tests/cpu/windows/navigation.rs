@@ -1368,7 +1368,7 @@ fn in_a_dungeon_the_map_draws_the_player_s_level_under_the_route_the_others_fain
         h.frame(&state);
     }
     // The dungeon's picture is drawn, fitted to the steps on the player's level.
-    assert!(h.ui.windows.dungeon.pictures() > pictures);
+    assert!(settled(&mut h, &state) > pictures);
     assert!(across(&h) >= 40.0 && across(&h) < 80.0, "{}", across(&h));
     assert!(!h
         .ui

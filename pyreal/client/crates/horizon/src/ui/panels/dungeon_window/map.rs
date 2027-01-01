@@ -133,9 +133,7 @@ impl Windows {
         self.dungeon_window.view = Some(at);
 
         ui.p.list.push_clip(area);
-        let mut turned = std::mem::take(&mut self.dungeon_window.turned);
-        dv::picture(ui.p, &mut self.dungeon, &scene, &mut turned);
-        self.dungeon_window.turned = turned;
+        dv::picture(ui.p, &mut self.dungeon, &scene);
         let stair = dv::stairs(&scene);
         let lie = dv::corpse_spots(floors, &self.waypoints.corpse);
         let (named, live) = dv::marks(ui.p, &scene, state, self.options_page.awareness, &lie);

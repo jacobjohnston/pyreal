@@ -661,22 +661,27 @@ fn arrow_quad(h: &Harness) -> Option<pyreal_horizon::draw::Quad> {
 }
 
 /// A player, an administrator and Exploration Mode all have the radar's arrow tinted green,
-/// pointing straight down with its tip on the place whichever way they face.
+/// its middle on the place and turned the way they face.
 #[test]
-fn everyone_s_arrow_is_the_radar_s_in_green_pointing_straight_down_at_the_place() {
+fn everyone_s_arrow_is_the_radar_s_in_green_on_the_place_and_turns_the_way_they_face() {
     let art = built_in();
     let mut state = player();
     state.coords = Some((42.2, 33.8));
-    state.heading = 90.0;
     let (mut h, area) = opened(&art, &state);
-    for state in [state.clone(), administrator_at(&state), exploring()] {
+    for (mut state, heading) in [
+        (state.clone(), 90.0_f32),
+        (state.clone(), 225.0),
+        (administrator_at(&state), 0.0),
+        (exploring(), 300.0),
+    ] {
+        state.heading = heading;
         h.ui.windows.open(WindowId::Map, 0.0);
         h.frame(&state);
         h.frame(&state);
         let q = arrow_quad(&h).expect("the arrow");
         assert!(
-            (q.turn - std::f32::consts::PI).abs() < 1e-6,
-            "turned half round, not with the heading: {}",
+            (q.turn - heading.to_radians()).abs() < 1e-6,
+            "turned with the heading, {heading}: {}",
             q.turn
         );
         let (ns, ew) = state.coords.expect("a place");
@@ -686,7 +691,7 @@ fn everyone_s_arrow_is_the_radar_s_in_green_pointing_straight_down_at_the_place(
                 .on_screen(area, map_pixel(f64::from(ns), f64::from(ew)));
         let picture = art.image(q.tex.expect("a picture")).expect("its pixels");
         let (w, ht) = (picture.width, picture.height);
-        // Turned half round, its tip is at the picture's top: first its white edge, then green.
+        // Its tip is at the picture's top, which is north unturned: first its white edge, then green.
         let at = |y: u32| picture.pixel(w / 2, y);
         let white = |[b, g, r, a]: [u8; 4]| a > 64 && b > 200 && g > 200 && r > 200;
         let edge = (0..ht)
@@ -695,13 +700,10 @@ fn everyone_s_arrow_is_the_radar_s_in_green_pointing_straight_down_at_the_place(
         let green = |[b, g, r, a]: [u8; 4]| a > 128 && g > r.saturating_add(40) && g > b;
         let tip = (0..ht).find(|&y| green(at(y))).expect("the green arrow");
         assert!(tip > edge, "the edge is outside the arrow");
-        // The green tip stands on the place.
-        #[allow(clippy::cast_precision_loss)]
-        let k = q.dst.h / ht as f32;
-        #[allow(clippy::cast_precision_loss)]
-        let on = (q.dst.x + q.dst.w / 2.0, q.dst.bottom() - tip as f32 * k);
+        // It turns about its middle, which stands on the place.
+        let on = (q.dst.x + q.dst.w / 2.0, q.dst.y + q.dst.h / 2.0);
         assert!(
-            (on.0 - place.0).abs() < 0.1 && (on.1 - place.1).abs() < 2.5 * k,
+            (on.0 - place.0).abs() < 0.1 && (on.1 - place.1).abs() < 0.1,
             "{on:?} {place:?}"
         );
         assert!(q.dst.h > q.dst.w, "the radar's arrow, taller than wide");

@@ -119,6 +119,12 @@ impl Painter<'_> {
         self.list.image_turned(s.tex, s.src, dst, c, turn);
     }
 
+    /// As [`Self::sprite_turned`], cut at the clip.
+    pub fn sprite_turned_clipped(&mut self, s: &Sprite, dst: Rect, colour: Argb, turn: f32) {
+        let c = self.a(colour);
+        self.list.image_turned_clipped(s.tex, s.src, dst, c, turn);
+    }
+
     /// The interface's own piece `name`, sharp enough for the current scale.
     #[must_use]
     pub fn piece(&self, name: &str) -> Option<Sprite> {

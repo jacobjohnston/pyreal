@@ -17,7 +17,7 @@ use crate::draw::Rect;
 use crate::ui::dungeon::{self, Floors};
 use crate::ui::dungeon_lookup::{unnamed, Entry, Lookup};
 use crate::ui::dungeon_marks;
-use crate::ui::dungeon_view::{self as dv, Scene, Shows, Sight, Turned, View};
+use crate::ui::dungeon_view::{self as dv, Scene, Shows, Sight, View};
 use crate::ui::game::GameState;
 use crate::ui::kit::Ctx;
 use crate::ui::paint::Painter;
@@ -102,7 +102,6 @@ pub struct DungeonAtlas {
     part: Option<(u16, u16)>,
     /// Where the pointer was while it drags the map, and whether it has moved.
     drag: Option<((f32, f32), bool)>,
-    turned: Turned,
     legend_at: Option<Rect>,
     /// The controls drawn this frame by name and the lines of text shown, for tests.
     pub controls: Vec<(String, Rect)>,
@@ -125,7 +124,6 @@ impl Default for DungeonAtlas {
             path: None,
             part: None,
             drag: None,
-            turned: Turned::default(),
             legend_at: None,
             controls: Vec::new(),
             texts: Vec::new(),
@@ -551,7 +549,7 @@ impl Windows {
             pointer: free.then_some(mouse),
         };
         ui.p.list.push_clip(area);
-        dv::picture(ui.p, &mut a.lookup.map, &scene, &mut a.turned);
+        dv::picture(ui.p, &mut a.lookup.map, &scene);
         let stair = dv::stairs(&scene);
         let (named, live) = if player.is_some() {
             dv::marks(ui.p, &scene, state, radar, &[])
