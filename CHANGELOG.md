@@ -7,6 +7,49 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.6.6-preview.1] - 2027-01-01
+
+### Added
+
+- Pyreal can now download and install new versions. When a new version is out, select Update on the sign-in screen, then select Restart when the new version is ready. Your settings and your own files in the Pyreal folder are kept. If the new version does not start, Pyreal goes back to the version you had. You have to download and install Pyreal 0.6.6 Preview 1 yourself, because Pyreal 0.6.5 and older cannot install updates. When Pyreal cannot replace its own files, such as when you run Pyreal from the Mac disk image, the sign-in screen shows Download instead of Update, and Download opens the download page.
+- Get Preview Updates is a new setting on the Interface tab of Settings. Turn on the setting to be offered preview builds as well as full releases. Preview builds come out before full releases and are more experimental, so some features may be unfinished or broken. The setting is off by default. If you downloaded a preview build yourself, you still have to turn on the setting to be offered the next preview build.
+- You can resize the Inventory and the Shop. Drag the left, right or bottom edge, or a lower corner. A larger Inventory shows more columns and rows, up to the whole of your largest pack, and a larger Shop shows more of its lists and longer names.
+- You can resize the Spellbook, the Journal, Social, Allegiance, Trade, Examine, Augmentations, Report a Bug and the Player Shop in the same way. You can make Settings taller or shorter, but not wider. A larger window shows more rows and longer names. Pyreal remembers the size of each window for each character.
+- You can resize the Map, and the windows named above, while they are popped out into their own desktop windows. Drag the right edge, the bottom edge or the corner between those edges. Settings still keeps its width.
+- Double-click a window's title bar, or an edge you can drag, to reset the window to its default size. Plugin windows can be reset the same way.
+- Reset Layout is a new button on the Interface tab of Settings. It closes all open windows except chat windows. Windows that were popped out will open inside the game window the next time you open them. It also resets the positions and sizes of windows, HUD elements and chat windows to their defaults, turns off Always on Top for HUD elements and chat windows, and resets the spell bar and the action bar to one row each. Spells and items in the hidden rows are kept. The chat window layout and the number of bar rows change for all of your characters on this computer. Pyreal lists these changes and asks you to confirm before resetting the layout.
+- When a window is too narrow to show all of its tabs, you can scroll the row of tabs. Click the arrow at either end of the row, or turn the mouse wheel over the tabs.
+- Long spell descriptions, contract notes, Research steps and creature records can now be scrolled. The end of a long text used to be cut off.
+- Some item names are too long to fit on the Shop's shopping list, the Shop's Sell list or a Player Shop's list. Point at a shortened name to read the full name.
+- Pyreal runs plugins made for version 0.18 of the plugin API. When one of these plugins logs your character out, the plugin can show a short notice that gives the reason. The notice appears under the plugin's name at the top of the Announcements on the character screen. The notice stays until you select Dismiss or enter the world with a character.
+- On DreamWeave, the Fighting view of the Mule page has new Role and Element lists for your mule. Each list shows only the choices your mule's current look allows. Your mule changes to the new role or element the next time you summon the mule.
+- On DreamWeave, Find Quests can sort quests by how much experience, how much luminance, how many quest stamps or how many trade notes each quest pays your character.
+- On DreamWeave, Find Quests has two new lists. Ready Again shows the quests you have done before and can do again now. On Cooldown shows the quests you have to wait to do again, with the shortest wait first. A quest on cooldown shows the time left to wait. Find Quests also shows the level at which a quest opens to you and when you last completed a quest.
+- On DreamWeave, pointing at a quest in Find Quests or the Quest Log now shows whether you can repeat the quest, what types of reward the quest gives and when a seasonal quest is open. For a locked quest, the tooltip also names the first quest to do to unlock the locked quest. Green text means ready or met. Yellow text means you have to wait, or that you can do the quest but are below the best level for the quest. Red text means you do not meet a requirement yet.
+- On DreamWeave, the Quest Stamps tab of the DreamWeave window shows how many rewards are waiting for you to claim. A notice appears when you have earned enough quest stamps for a new reward.
+- On DreamWeave, select Show More under the market's listings to load the next page of listings.
+- On DreamWeave, Navigate can use a Stamped Lifestone Gem or a Stamped Allegiance Mansion Gem that you carry. Navigate learns where the mansion gem takes you the first time you use the gem.
+- On DreamWeave, the Server page has new buttons for DreamWeave's guides, the What's New page and the patch notes. The pages open in your browser.
+
+### Changed
+
+- Your arrow on the World tab of the Map now points the way your character faces. The arrow used to point straight down at all times.
+- Stop Macro When Low On Ammunition no longer stops the macro while Enable Missile Crafting is on and you carry bundles that can be made into more ammunition.
+- On DreamWeave, the Activity card shows which champion of a Champion Rush is being fought and how many champions there are. The card also shows how many allegiance event rewards you have received today and, when you have received all of them, how long until you can receive another.
+- The Windows and Linux downloads now unpack into a folder named Pyreal. The folder's name no longer includes the version number.
+
+### Fixed
+
+- When the server refuses a plugin's spell by sending only a message, Pyreal now tells the plugin that the spell failed and passes on the message.
+- When the server takes a while to refuse a plugin's spell, such as when the target has moved out of range, Pyreal now holds the plugin's next spell until the server is ready. The change does not affect RynthSuite.
+- When a monster resists a debuff or the server refuses the debuff, Auto-Combat now keeps your casting weapon in hand and casts the debuff again. Auto-Combat used to switch back to your main weapon at once and fight that monster without the debuff.
+- When you have more than one Pyreal open, Report a Bug no longer mistakes the other open Pyreal for one that crashed, and no longer adds the other Pyreal's log to the report.
+- On DreamWeave, Auto Target no longer selects your allegiance's Avatar.
+- On DreamWeave, the Dailies view now shows the correct wait for the Allegiance Blessing, which is 20 hours after you last received the blessing.
+- On DreamWeave, the Activity card no longer asks you to claim a reward after an event that gives you no reward.
+- The dungeon maps and the World map no longer stutter when you zoom in and out.
+- The dungeon maps stay sharp when you zoom in close.
+
 ## [0.6.5] - 2026-12-31
 
 ### Added
@@ -3292,7 +3335,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.5...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.6-preview.1...HEAD
+[0.6.6-preview.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.6-preview.1
 [0.6.5]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.5
 [0.6.4]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.4
 [0.6.3]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.3

@@ -62,6 +62,8 @@ members = [
     "pyreal/client/crates/rynthai-panel",
     # What the client knows before it connects: worlds, accounts, data sets and the launch plan.
     "pyreal/client/crates/launch",
+    # Updating an installed client in place.
+    "pyreal/client/crates/updater",
     # Test support only: the behaviour scenarios. Nothing in any crate's `src/` or in `tools/`
     # depends on it, and it is a member so that `cargo check --workspace --all-targets` covers it.
     "pyreal/testkit",
@@ -84,7 +86,7 @@ exclude = ["third_party/wgpu-hal"]
 
 [workspace.package]
 # Pyreal's release version, which every crate carries (RELEASING.md).
-version = "0.6.5"
+version = "0.6.6-preview.1"
 edition = "2021"
 rust-version = "1.98"
 license = "MIT"
@@ -135,6 +137,7 @@ pyreal-testkit = { path = "pyreal/testkit" }
 pyreal-text = { path = "core/text" }
 pyreal-transport = { path = "core/transport" }
 pyreal-wire1999 = { path = "core/wire1999" }
+pyreal-updater = { path = "pyreal/client/crates/updater" }
 pyreal-ui-kit = { path = "pyreal/client/crates/ui-kit" }
 pyreal-rynth-oracle = { path = "pyreal/client/crates/rynth-oracle" }
 pyreal-rynthai-panel = { path = "pyreal/client/crates/rynthai-panel" }
@@ -171,6 +174,8 @@ serde_json = "1"
 # Legacy SHA512 account password hashes.
 sha2 = "0.10"
 ring = "0.17"
+# The ML-DSA signatures of releases. Its Windows assembly comes ready made, so no NASM is needed.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 # A packed art pack's records in layout 2.
 zstd = { version = "0.13", default-features = false }
 # Configuration consumers retain ordered table keys through their preserve_order feature.

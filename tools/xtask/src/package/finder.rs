@@ -18,8 +18,6 @@ pub fn background_name(tiff: &[u8]) -> String {
 }
 /// The window's settings file.
 pub const DS_STORE: &str = ".DS_Store";
-/// Every `.DS_Store` written here is this long, so a placeholder can reserve its room.
-pub const DS_STORE_LEN: usize = 4 + SPACE;
 
 /// The window's content size in points, the picture's 1x size.
 pub const WIDTH: u32 = 640;
@@ -121,6 +119,12 @@ pub fn ds_store(
         records.push(Record::new(hidden, b"Iloc", Value::Blob(iloc(HIDDEN_AT))));
     }
     store(&mut records)
+}
+
+/// Settings that set nothing, as long as the real ones: macOS deletes a `.DS_Store` it cannot
+/// read, so the placeholder is one it can.
+pub fn placeholder() -> Result<Vec<u8>, String> {
+    store(&mut [])
 }
 
 /// An icon's place: its centre, then the Finder's fixed trailer.

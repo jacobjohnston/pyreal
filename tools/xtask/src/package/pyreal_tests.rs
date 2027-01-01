@@ -45,10 +45,11 @@ fn release_files_are_named_for_version_and_platform_and_read_back() {
         assert_eq!(guard::name_finding(&name), None, "{name}");
     }
     assert_eq!(pyreal::classify("SHA256SUMS", V), Ok(Asset::Index));
+    assert_eq!(pyreal::classify("SHA256SUMS.sig", V), Ok(Asset::Index));
     assert!(pyreal::classify("latest.json", V).is_err());
     assert!(pyreal::classify("Dereth-0.2.0-macos-aarch64.app.tar.gz", V).is_err());
-    assert_eq!(pyreal::archive_root(target(MAC_ARM), V), "Pyreal.app");
-    assert_eq!(pyreal::archive_root(target(LINUX), V), "pyreal-0.2.0");
+    assert_eq!(pyreal::archive_root(target(MAC_ARM)), "Pyreal.app");
+    assert_eq!(pyreal::archive_root(target(LINUX)), "Pyreal");
 }
 
 /// Every package holds the client and the notices, the Mac bundle its plist too; the base pack only
@@ -219,7 +220,7 @@ fn a_written_windows_zip_reads_back_and_passes_the_scan() {
             executable: n.ends_with(".exe"),
         })
         .collect();
-    let root = pyreal::archive_root(w, V);
+    let root = pyreal::archive_root(w);
     let bytes = archive::zip_bytes(&root, &members, 1_700_000_000).expect("zip");
     let entries = archive::relative_to_root(archive::zip_entries(&bytes).expect("reads"), &root);
     assert_eq!(
@@ -529,12 +530,86 @@ fn the_disk_image_opens_in_the_laid_out_window() {
         .arg(&mount)
         .status();
     assert_eq!(findings, Vec::<String>::new());
-    assert_eq!(settings.len(), finder::DS_STORE_LEN);
+    assert_eq!(settings.len(), finder::placeholder().unwrap().len());
     assert_eq!(&settings[..8], b"\0\0\0\x01Bud1");
     let has = |needle: &[u8]| settings.windows(needle.len()).any(|w| w == needle);
     let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_be_bytes).collect() };
     assert!(has(&utf16("Pyreal.app")) && has(&utf16("Applications")));
     assert!(has(b"backgroundImageAlias") && has(b"/.background/background-"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An image that lost its settings is laid out again, and given up on after the last try.
+#[test]
+fn a_disk_image_without_its_settings_is_laid_out_again() {
+    use super::dmg::{until_held, LAYOUT_TRIES};
+    let mut tries = 0;
+    let second = until_held(|| {
+        tries += 1;
+        Ok(tries == 2)
+    });
+    assert_eq!((second, tries), (Ok(()), 2));
+    tries = 0;
+    let never = until_held(|| {
+        tries += 1;
+        Ok(false)
+    });
+    assert!(never.is_err() && tries == LAYOUT_TRIES);
+}
+
+/// The settings are read off an image that has them, and are none on one that does not.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_disk_image_s_settings_are_looked_for_on_the_image() {
+    use super::{dmg, finder};
+    let dir = std::env::temp_dir().join(format!("xtask-dmg-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for settings in [None, Some(finder::placeholder().unwrap())] {
+        let folder = dir.join(if settings.is_some() {
+            "with"
+        } else {
+            "without"
+        });
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a"), b"a").unwrap();
+        let image = folder.with_extension("dmg").display().to_string();
+        let hdiutil = |args: &[&str]| {
+            let status = std::process::Command::new("hdiutil").args(args).status();
+            assert!(status.unwrap().success(), "{args:?}");
+        };
+        let from = folder.display().to_string();
+        dmg::create_image(&[
+            "create",
+            "-srcfolder",
+            &from,
+            "-fs",
+            "HFS+",
+            "-format",
+            "UDRW",
+            "-size",
+            "4m",
+            "-ov",
+            &image,
+        ])
+        .unwrap();
+        if let Some(bytes) = &settings {
+            let mount = dir.join("mount");
+            std::fs::create_dir_all(&mount).unwrap();
+            let at = mount.display().to_string();
+            hdiutil(&[
+                "attach",
+                "-nobrowse",
+                "-noautoopen",
+                "-mountpoint",
+                &at,
+                &image,
+            ]);
+            std::fs::write(mount.join(finder::DS_STORE), bytes).unwrap();
+            hdiutil(&["detach", "-force", &at]);
+        }
+        let found = dmg::settings_on(&dir.join("scratch"), &image).unwrap();
+        assert!(found == settings, "{image}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -150,7 +150,7 @@ pub fn make(
         .map_err(|e| format!("{}: {e}", pictures.display()))?;
     // Room for the settings, written once the image's file ids exist.
     let settings = folder.join(finder::DS_STORE);
-    std::fs::write(&settings, vec![0u8; finder::DS_STORE_LEN])
+    std::fs::write(&settings, finder::placeholder()?)
         .map_err(|e| format!("{}: {e}", settings.display()))?;
     if out.exists() {
         std::fs::remove_file(out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -173,29 +173,24 @@ pub fn make(
         "-ov",
         &writable_s,
     ];
-    // hdiutil sometimes finds the new image busy on a shared machine; a second try clears it.
-    let mut made = Err(String::new());
-    for _ in 0..3 {
-        made = run("hdiutil", &create);
-        if made.is_ok() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_secs(5));
-    }
-    made?;
-    lay_out(scratch, &writable_s, app, &picture)?;
-    run(
-        "hdiutil",
-        &[
-            "convert",
-            &writable_s,
-            "-format",
-            "UDZO",
-            "-ov",
-            "-o",
-            &out_s,
-        ],
-    )?;
+    create_image(&create)?;
+    // A release once came out without its settings file, so the finished image is looked at.
+    until_held(|| {
+        let written = lay_out(scratch, &writable_s, app, &picture)?;
+        run(
+            "hdiutil",
+            &[
+                "convert",
+                &writable_s,
+                "-format",
+                "UDZO",
+                "-ov",
+                "-o",
+                &out_s,
+            ],
+        )?;
+        Ok(settings_on(scratch, &out_s)?.as_deref() == Some(&written[..]))
+    })?;
     std::fs::remove_file(&writable).map_err(|e| format!("{writable_s}: {e}"))?;
     if let Some(id) = identity {
         let mut args = vec!["--force", "--sign", id];
@@ -225,8 +220,68 @@ pub fn make(
     Ok(())
 }
 
-/// Write the window's settings onto the writable image `image`, mounted under `scratch`.
-fn lay_out(scratch: &Path, image: &str, app: &str, picture: &str) -> Result<(), String> {
+/// Make an image with hdiutil's `create` arguments. It sometimes finds the new image busy on a
+/// shared machine; a second try clears it.
+pub(super) fn create_image(create: &[&str]) -> Result<(), String> {
+    let mut made = Err(String::new());
+    for _ in 0..3 {
+        made = run("hdiutil", create);
+        if made.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+    made
+}
+
+/// How many times an image is laid out before its settings are given up on.
+pub(super) const LAYOUT_TRIES: usize = 3;
+
+/// Lay the image out with `lay` until it says the image holds its settings.
+pub(super) fn until_held(mut lay: impl FnMut() -> Result<bool, String>) -> Result<(), String> {
+    for attempt in 1..=LAYOUT_TRIES {
+        if lay()? {
+            return Ok(());
+        }
+        println!("the window's settings are not on the disk image (try {attempt})");
+    }
+    Err(format!(
+        "the disk image lost its window's settings {LAYOUT_TRIES} times"
+    ))
+}
+
+/// The window's settings on the disk image `image`, mounted read-only under `scratch`; none when
+/// it has no such file.
+pub(super) fn settings_on(scratch: &Path, image: &str) -> Result<Option<Vec<u8>>, String> {
+    let mount = scratch.join("dmg-settings");
+    std::fs::create_dir_all(&mount).map_err(|e| format!("{}: {e}", mount.display()))?;
+    let mount_s = mount.display().to_string();
+    run(
+        "hdiutil",
+        &[
+            "attach",
+            "-readonly",
+            "-nobrowse",
+            "-noautoopen",
+            "-noverify",
+            "-mountpoint",
+            &mount_s,
+            image,
+        ],
+    )?;
+    let path = mount.join(finder::DS_STORE);
+    let read = match std::fs::read(&path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    };
+    run("hdiutil", &["detach", &mount_s, "-force"])?;
+    read
+}
+
+/// Write the window's settings onto the writable image `image`, mounted under `scratch`, and give
+/// them back.
+fn lay_out(scratch: &Path, image: &str, app: &str, picture: &str) -> Result<Vec<u8>, String> {
     let mount = scratch.join("dmg-layout");
     std::fs::create_dir_all(&mount).map_err(|e| format!("{}: {e}", mount.display()))?;
     let mount_s = mount.display().to_string();
@@ -245,11 +300,13 @@ fn lay_out(scratch: &Path, image: &str, app: &str, picture: &str) -> Result<(), 
     )?;
     let written = finder::ds_store(VOLUME, &mount, app, APPLICATIONS, picture).and_then(|bytes| {
         let path = mount.join(finder::DS_STORE);
-        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+        std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(bytes)
     });
     let detached = run("hdiutil", &["detach", &mount_s, "-force"]);
-    written?;
-    detached
+    let bytes = written?;
+    detached?;
+    Ok(bytes)
 }
 
 /// Submit `file` and wait; anything but Accepted prints Apple's log and fails.
