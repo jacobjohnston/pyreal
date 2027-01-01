@@ -138,7 +138,11 @@ fn a_run_that_fails_keeps_its_crash_log_in_the_named_settings_folder() {
     let logs: Vec<PathBuf> = std::fs::read_dir(settings.join("crash-logs"))
         .map(|d| d.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
-    assert_eq!(logs.len(), 1, "one log, in the named folder: {logs:?}");
+    assert_eq!(
+        logs.len(),
+        1,
+        "one log, in the named folder, its last lines in it: {logs:?}"
+    );
     let text = std::fs::read_to_string(&logs[0]).expect("the log reads");
     assert!(text.contains("[START]"), "{text}");
     assert!(

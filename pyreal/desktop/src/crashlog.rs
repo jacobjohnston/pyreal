@@ -19,6 +19,10 @@
 //! with no `EXIT` or `PANIC` is a run that ended without a word
 //! ([`silent_ends`](crate::crashlog::silent_ends)), told of once.
 //!
+//! A run also writes its last log lines beside its crash log as it goes
+//! ([`last_lines_paths`](crate::folders::last_lines_paths)). They stay only when it is killed or
+//! panics, and Report a Bug sends their end with the crash log.
+//!
 //! The third state is the point. On a machine where several clients run at once, an external
 //! process kill and a self-inflicted
 //! failure are **indistinguishable from the exit code alone** -- both are 1 -- and only a record
@@ -225,6 +229,10 @@ pub fn finished<P: Product>(code: i32, detail: &str) {
     // This run's end is recorded either way, so its lock goes.
     if let Some(p) = path::<P>() {
         let _ = std::fs::remove_file(lock_path(&p));
+        // A clean end needs no last lines, and an error's are in its `LOG` record.
+        for lines in crate::folders::last_lines_paths(&p) {
+            let _ = std::fs::remove_file(lines);
+        }
     }
     if code == 0 && !PANICKED.load(Ordering::SeqCst) {
         if let Some(p) = path::<P>() {

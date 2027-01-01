@@ -316,9 +316,15 @@ pub fn crash_log_dir(dir_name: &str) -> Option<PathBuf> {
     default_settings_dir(dir_name).map(|dir| dir.join(CRASH_LOG_DIR_NAME))
 }
 
+/// The files a run's last log lines are kept in beside its crash log `log`, the older first.
+#[must_use]
+pub fn last_lines_paths(log: &Path) -> [PathBuf; 2] {
+    ["lines1", "lines"].map(|x| log.with_extension(x))
+}
+
 /// Remove all but the newest `keep` crash logs of the binary `binary` (`<binary>-*.log`) in `dir`,
 /// newest by modification time, and return how many were removed. Nothing else in `dir` is
-/// touched, and a file that cannot be read or removed is left where it is: this runs at start-up
+/// touched but a removed log's last lines, and a file that cannot be read or removed is left where it is: this runs at start-up
 /// and must never stop a run.
 pub fn prune_crash_logs(dir: &Path, binary: &str, keep: usize) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -342,7 +348,12 @@ pub fn prune_crash_logs(dir: &Path, binary: &str, keep: usize) -> usize {
     logs.sort_by(|a, b| b.cmp(a));
     logs.iter()
         .skip(keep)
-        .filter(|(_, path)| std::fs::remove_file(path).is_ok())
+        .filter(|(_, path)| {
+            for lines in last_lines_paths(path) {
+                let _ = std::fs::remove_file(lines);
+            }
+            std::fs::remove_file(path).is_ok()
+        })
         .count()
 }
 
@@ -888,6 +899,12 @@ mod tests {
             f.set_modified(base + std::time::Duration::from_secs(100 - n))
                 .expect("a settable time");
         }
+        // A removed log's last lines go with it, a kept one's stay.
+        for n in [1000, 1024] {
+            for lines in last_lines_paths(&dir.join(format!("pyreal-{n}.log"))) {
+                put(&lines, b"a line");
+            }
+        }
         put(&dir.join("notes.txt"), b"not a log");
         // Another product's log in the same folder is that product's to prune.
         put(&dir.join("other-product-1.log"), b"[START]");
@@ -902,6 +919,7 @@ mod tests {
         let mut want: Vec<String> = (0..20u64)
             .map(|n| format!("pyreal-{}.log", 1000 + n))
             .collect();
+        want.extend(["lines", "lines1"].map(|x| format!("pyreal-1000.{x}")));
         want.push("notes.txt".to_owned());
         want.push("other-product-1.log".to_owned());
         want.sort();

@@ -1,6 +1,6 @@
 //! The log's last lines. The binary's log subscriber pushes each finished line into
 //! [`RECENT`](crate::bug_report::ring::RECENT) (with its UTC time, at the log's own filter), and a
-//! bug report reads them back. Nothing is written to disk.
+//! bug report reads them back. Nothing here is written to disk.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;

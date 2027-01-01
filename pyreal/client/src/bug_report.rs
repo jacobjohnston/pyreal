@@ -707,6 +707,30 @@ fn tail(text: &str, max: usize) -> &str {
     rest.find('\n').map_or(rest, |n| &rest[n + 1..])
 }
 
+/// The most of an earlier run's last log lines sent with its crash log, bytes.
+const LAST_LINES_MAX: usize = 128 * 1024;
+
+/// The crash log at `path`, then the end of that run's log where the run left it.
+fn crash_text(path: &Path) -> Option<String> {
+    let read = |p: &Path| {
+        let bytes = std::fs::read(p).ok()?;
+        Some(String::from_utf8_lossy(&bytes).replace('\0', ""))
+    };
+    let mut text = read(path)?;
+    let lines: String = pyreal_desktop::folders::last_lines_paths(path)
+        .iter()
+        .filter_map(|p| read(p))
+        .collect();
+    if !lines.is_empty() {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str("\nthe end of that run's log:\n");
+        text.push_str(tail(&lines, LAST_LINES_MAX));
+    }
+    Some(text)
+}
+
 /// The start-up header's lines under a line saying where they come from.
 fn pinned_header(header: &[String]) -> String {
     let mut text = "the start of this run's log:\n".to_owned();
@@ -1122,9 +1146,8 @@ impl BugReports {
         let crash = if draft.crash_log {
             self.crash
                 .as_ref()
-                .and_then(|c| std::fs::read(&c.path).ok())
-                .map(|bytes| {
-                    let text = String::from_utf8_lossy(&bytes).replace('\0', "");
+                .and_then(|c| crash_text(&c.path))
+                .map(|text| {
                     let text = s.scrub(tail(&text, PartKind::Crash.max_bytes()));
                     tail(&text, PartKind::Crash.max_bytes()).to_owned()
                 })
@@ -1335,6 +1358,27 @@ mod tests {
             newest_crash_log(&d, found.modified).is_none(),
             "none newer than the last report"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_run_s_last_lines_follow_its_crash_log() {
+        let d = scratch("last-lines");
+        let log = d.join("pyreal-111.log");
+        std::fs::write(&log, "[START] unix=1 pid=111\n").expect("written");
+        assert_eq!(
+            crash_text(&log).as_deref(),
+            Some("[START] unix=1 pid=111\n")
+        );
+        let [aside, now] = pyreal_desktop::folders::last_lines_paths(&log);
+        std::fs::write(aside, "one\n").expect("written");
+        std::fs::write(now, "two\n").expect("written");
+        assert_eq!(
+            crash_text(&log).as_deref(),
+            Some("[START] unix=1 pid=111\n\nthe end of that run's log:\none\ntwo\n")
+        );
+        let found = newest_crash_log(&d, 0).expect("one");
+        assert_eq!(found.path, log, "the last lines are no crash log");
         let _ = std::fs::remove_dir_all(&d);
     }
 

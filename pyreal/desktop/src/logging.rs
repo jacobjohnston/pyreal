@@ -37,9 +37,14 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 /// The most bytes the log file takes before it is moved aside.
 pub const FILE_CAP_BYTES: u64 = 32 << 20;
 
+/// The most bytes of a run's last lines each of its two files takes.
+const LAST_LINES_CAP_BYTES: u64 = 256 << 10;
+
 /// The log file, held to a size. Other clients may add to it and move it aside too.
 struct LogFile {
     path: std::path::PathBuf,
+    /// Where a full file is moved.
+    aside: std::path::PathBuf,
     cap: u64,
     file: std::fs::File,
 }
@@ -47,8 +52,22 @@ struct LogFile {
 impl LogFile {
     /// Open (or create) the file at `path` to add to.
     fn open(path: std::path::PathBuf, cap: u64) -> std::io::Result<Self> {
+        let aside = path.with_extension("1.log");
+        Self::open_with(path, aside, cap)
+    }
+
+    fn open_with(
+        path: std::path::PathBuf,
+        aside: std::path::PathBuf,
+        cap: u64,
+    ) -> std::io::Result<Self> {
         let file = Self::append(&path)?;
-        Ok(Self { path, cap, file })
+        Ok(Self {
+            path,
+            aside,
+            cap,
+            file,
+        })
     }
 
     fn append(path: &std::path::Path) -> std::io::Result<std::fs::File> {
@@ -67,7 +86,7 @@ impl LogFile {
         // aside still reads as full here.
         if full(self.file.metadata()?.len()) {
             if std::fs::metadata(&self.path).is_ok_and(|m| full(m.len())) {
-                std::fs::rename(&self.path, self.path.with_extension("1.log"))?;
+                std::fs::rename(&self.path, &self.aside)?;
             }
             self.file = Self::append(&self.path)?;
         }
@@ -246,6 +265,15 @@ pub fn install<P: Product>(cfg: &Config) -> Guard {
         }
     }
     let files: Vec<_> = sinks.iter().map(|f| f.path.clone()).collect();
+    // This run's last lines beside its crash log, for a report made after a run that ended badly.
+    if let Some(log) = crate::crashlog::path::<P>() {
+        let [aside, now] = crate::folders::last_lines_paths(&log);
+        for old in [&aside, &now] {
+            let _ = std::fs::remove_file(old);
+        }
+        // Where it won't open, a report goes without it.
+        sinks.extend(LogFile::open_with(now, aside, LAST_LINES_CAP_BYTES).ok());
+    }
     let file = (!sinks.is_empty()).then(|| {
         tracing_subscriber::fmt::layer()
             .compact()
