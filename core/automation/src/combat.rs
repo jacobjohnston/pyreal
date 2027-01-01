@@ -1195,6 +1195,8 @@ enum DebuffMiss {
     Resisted,
     Fizzled,
     Refused,
+    /// The character was too busy, in a debuff swap.
+    Busy,
     /// The metres to the monster.
     OutOfRange(f32),
 }
@@ -5373,6 +5375,10 @@ impl State {
                 Duration::ZERO,
                 format!("{spell} on {name} fizzled. Casting it again."),
             ),
+            DebuffMiss::Busy => (
+                Duration::ZERO,
+                format!("You were too busy to cast {spell} on {name}. Casting it again."),
+            ),
             DebuffMiss::Refused => (
                 DEBUFF_RETRY,
                 format!("{spell} on {name} failed. Casting it again in 5 seconds."),
@@ -5452,12 +5458,15 @@ impl State {
         self.given_up.keys().any(|(m, _)| *m == id)
     }
 
-    /// The monster a debuff is still flying to, its line not in yet.
+    /// The monster a debuff is still flying to, its line not in yet. In a debuff swap any debuff's
+    /// line is waited for, as a resist after the weapon went back gets no second swap.
     fn debuff_in_flight(&self, now: Duration) -> Option<u32> {
         let (id, d) = self.last_debuff?;
         let cast = self.debuff_casts.get(&(id, d))?;
-        (cast.flies(d) && cast.untold.is_some_and(|t| now < t) && !self.dead.contains(&id))
-            .then_some(id)
+        ((cast.flies(d) || self.detour.wants_caster())
+            && cast.untold.is_some_and(|t| now < t)
+            && !self.dead.contains(&id))
+        .then_some(id)
     }
 
     /// An attack or a walk to `id` failed for a reason of its own: after a few in a row it is
@@ -8025,6 +8034,16 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             );
             return Step::Working;
         }
+        // As RynthAi, the caster stays in hand while a debuff waits to be cast again.
+        if s.detour.wants_caster()
+            && !short
+            && s.debuffs_due(&m, &rule, &field, c, now + DEBUFF_RETRY, damage)
+                .iter()
+                .any(|(d, _)| s.retry.contains(&(m.id, *d)))
+        {
+            s.say(format!("Waiting to debuff {} again.", m.name), false);
+            return Step::Working;
+        }
         // Nothing left to debuff: the detour's weapon goes back.
         s.detour.back(now);
         let held = field.held().cloned();
@@ -8573,13 +8592,18 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     .map_or(("the monster".to_owned(), f32::MAX), |m| {
                         (m.name.clone(), m.distance)
                     });
+                // As RynthAi, one refused as too busy is a try of its own in a debuff swap.
+                let busy = s.detour.wants_caster()
+                    && (answer.code() == Some(crate::activity::TOO_BUSY)
+                        || matches!(answer, Answer::Failed(why) if why == "busy"));
                 let why = match answer.code() {
+                    _ if busy => DebuffMiss::Busy,
                     Some(crate::activity::FIZZLED) => DebuffMiss::Fizzled,
                     Some(OUT_OF_RANGE) => DebuffMiss::OutOfRange(metres),
                     _ => DebuffMiss::Refused,
                 };
                 let fizzled = matches!(why, DebuffMiss::Fizzled);
-                if (answer.is_soft() && !fizzled) || answer.code() == Some(NO_COMPONENTS) {
+                if (answer.is_soft() && !fizzled && !busy) || answer.code() == Some(NO_COMPONENTS) {
                     s.debuffed
                         .entry(target)
                         .or_default()

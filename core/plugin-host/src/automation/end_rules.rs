@@ -289,6 +289,8 @@ pub struct Facts {
     pub kits: Option<u32>,
     /// The launcher in hand's kind of ammunition, and how many of it are carried.
     pub ammo: Option<(u32, u32)>,
+    /// The bundles carried make more of it, so it isn't low yet.
+    pub ammo_makes: bool,
     pub vitae: Option<u32>,
     pub route_done: Option<bool>,
 }
@@ -396,7 +398,7 @@ impl EndWatch {
                 rules.ammo,
                 f.ammo.map(|(_, n)| {
                     (
-                        n <= rules.ammo.at,
+                        n <= rules.ammo.at && !f.ammo_makes,
                         format!("Low ammunition ({n} remaining)"),
                     )
                 }),

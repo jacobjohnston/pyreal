@@ -2409,7 +2409,7 @@ impl Native {
         {
             return;
         }
-        let facts = self.end_facts(frame, explored_now);
+        let facts = self.end_facts(frame, explored_now, &rules);
         match self.end_watch.look(&rules, seen.now, &facts) {
             Ended::No => {}
             Ended::Note(line) => self.world.told.push(line),
@@ -2429,7 +2429,12 @@ impl Native {
     }
 
     /// What the stops of Pyreal's own look at.
-    fn end_facts(&self, frame: &HookFrame<'_>, explored_now: bool) -> end_rules::Facts {
+    fn end_facts(
+        &self,
+        frame: &HookFrame<'_>,
+        explored_now: bool,
+        rules: &end_rules::EndRules,
+    ) -> end_rules::Facts {
         let obs = &self.world.obs;
         let burden = frame
             .world
@@ -2451,6 +2456,9 @@ impl Native {
             let count = f.ammo.iter().filter(|a| a.kind == kind).map(|a| a.count);
             Some((kind, count.sum()))
         });
+        let ammo_makes = rules.ammo.on
+            && ammo.is_some_and(|(_, n)| n <= rules.ammo.at)
+            && self.combat.ammo_from_bundles(obs, self.clock.now());
         // The dungeon hunt, the patrol and a walk of theirs lay one route after another.
         let own_route = self.engine.is_on(BotFeature::CombatRoute)
             && !self.dun_explore.is_active()
@@ -2462,6 +2470,7 @@ impl Native {
             burden,
             kits,
             ammo,
+            ammo_makes,
             vitae: Some(obs.vitae),
             route_done: Some(explored_now || (own_route && self.hunt.route_finished())),
         }

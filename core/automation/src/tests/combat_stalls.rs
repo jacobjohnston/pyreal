@@ -2289,6 +2289,42 @@ fn the_line_for_a_bow_with_nothing_to_shoot_says_crafting_will_try() {
 }
 
 #[test]
+fn bundles_make_ammunition_only_with_crafting_on_and_bundles_for_the_launcher_in_hand() {
+    use crate::Clock;
+    let makes = |bundles, change: fn(&mut Fight)| {
+        let mut f = fletcher(Vec::new(), bundles);
+        if bundles == 0 {
+            f.field.fletching.clear();
+        }
+        change(&mut f);
+        f.set();
+        f.handle.ammo_from_bundles(&f.world.obs, f.clock.now())
+    };
+    assert!(makes(3, |_| {}));
+    assert!(!makes(0, |_| {}), "no bundles");
+    assert!(
+        !makes(3, |f| f.field.fletching.truncate(1)),
+        "heads without shafts"
+    );
+    assert!(
+        !makes(3, |f| f
+            .field
+            .weapons
+            .iter_mut()
+            .for_each(|w| w.held = false)),
+        "no launcher in hand"
+    );
+    assert!(
+        !makes(3, |f| {
+            let mut s = f.handle.settings();
+            s.ammo.craft = false;
+            f.handle.set_settings(s);
+        }),
+        "crafting is off"
+    );
+}
+
+#[test]
 fn make_ammo_now_with_auto_combat_off_tops_off_once_nothing_is_near() {
     use crate::sample_combat::FLETCHED;
     use crate::Clock;

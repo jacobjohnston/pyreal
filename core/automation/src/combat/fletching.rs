@@ -2084,6 +2084,19 @@ impl super::CombatHandle {
         st.ammo_ask_make(&scene)
     }
 
+    /// Whether the pack's bundles make ammunition for the launcher in hand with Enable Missile
+    /// Crafting on, by the same rules as Make ammo when low.
+    #[must_use]
+    pub fn ammo_from_bundles(&self, world: &Observation, now: Duration) -> bool {
+        let mut st = self.s.borrow_mut();
+        let s = st.settings.ammo.clone();
+        if !s.craft {
+            return false;
+        }
+        let scene = st.ammo_scene(world, now);
+        !scene.quiver && st.fletcher.look(&scene, &s, "").combines > 0
+    }
+
     /// `/ra ammo stop` and the Stop button. The line to say, empty where the top-off's summary
     /// line says it.
     #[must_use]

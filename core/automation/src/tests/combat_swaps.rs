@@ -1,6 +1,7 @@
 //! RynthAi's weapon swaps over the sample fight: Fast Weapon Swap's way through peace, Swap to a
 //! wand for debuffs with Skip Swaps Under Attack, and Weapon Swaps Per Minute.
 
+use pyreal_plugin_api::combat::{CombatEvent, Side};
 use pyreal_plugin_api::{BotFeature, DamageType};
 
 use crate::character::Stance;
@@ -705,4 +706,93 @@ fn a_weapon_and_ammunition_of_no_known_damage_are_read_before_a_rules_damage_typ
         "{:?}",
         g.commands()
     );
+}
+
+/// A sword fight whose rule casts Imperil, then a Vulnerability, up to its second debuff cast.
+fn to_the_second_debuff(set: impl FnOnce(&mut Fight)) -> Fight {
+    let mut f = debuffer(|s| {
+        let mut r = MonsterRule {
+            name: "Drudge Skulker".into(),
+            priority: 1,
+            ..MonsterRule::default()
+        };
+        r.debuffs = vec![Debuff::Imperil, Debuff::Vulnerability];
+        s.rules = MonsterRules::new(vec![r]);
+    });
+    on(&mut f);
+    casts_reach(&mut f, 1);
+    set(&mut f);
+    casts_reach(&mut f, 2);
+    f
+}
+
+fn casts(f: &Fight) -> usize {
+    let is_cast = |c: &&Command| matches!(c, Command::Cast { .. });
+    f.commands().iter().filter(is_cast).count()
+}
+
+fn casts_reach(f: &mut Fight, n: usize) {
+    for _ in 0..400 {
+        if casts(f) >= n {
+            return;
+        }
+        f.run(1);
+    }
+    panic!("{n} casts never went out: {:?}", f.commands());
+}
+
+/// The casts before the sword came back, and whether the fight then went on with it.
+fn casts_then_sword(f: &Fight) -> (usize, bool) {
+    let cmds = f.commands();
+    let back = cmds.iter().position(|c| *c == Command::Wield(SWORD));
+    let back = back.expect("the sword comes back");
+    let before = cmds[..back].iter();
+    (
+        before.filter(|c| matches!(c, Command::Cast { .. })).count(),
+        cmds[back..]
+            .iter()
+            .any(|c| matches!(c, Command::Attack { .. })),
+    )
+}
+
+#[test]
+fn a_debuff_refused_in_a_debuff_swap_is_cast_again_before_the_weapon_goes_back() {
+    for why in ["failed (0x001D)", "busy", "failed (0x0550)"] {
+        let mut f = to_the_second_debuff(|f| f.refuse_debuffs = vec![why.to_owned()].into());
+        f.run(600);
+        assert_eq!(casts_then_sword(&f), (3, true), "{why}: {:?}", f.commands());
+        assert_eq!(casts(&f), 3, "{why}");
+    }
+}
+
+#[test]
+fn a_debuff_refused_as_too_busy_three_times_lets_the_weapon_go_back() {
+    let busy = vec!["failed (0x001D)".to_owned(); 20];
+    let mut f = to_the_second_debuff(|f| f.refuse_debuffs = busy.into());
+    f.run(600);
+    assert_eq!(casts_then_sword(&f), (4, true), "{:?}", f.commands());
+    assert!(logged(&f, "Giving up on Fire Vulnerability"));
+}
+
+#[test]
+fn a_resist_told_after_the_cast_was_answered_is_cast_again_in_the_same_debuff_swap() {
+    let mut f = to_the_second_debuff(|f| f.untold = true);
+    f.run(3);
+    f.event(CombatEvent::Resisted {
+        side: Side::Dealt,
+        other: Some(1),
+        name: "Drudge Skulker".into(),
+    });
+    f.untold = false;
+    f.run(600);
+    assert_eq!(casts_then_sword(&f), (3, true), "{:?}", f.commands());
+}
+
+#[test]
+fn a_debuff_no_line_tells_of_holds_the_weapon_back_three_seconds() {
+    let mut f = to_the_second_debuff(|f| f.untold = true);
+    f.after(2.0);
+    assert_eq!(count(&f.commands(), &Command::Wield(SWORD)), 0);
+    f.run(100);
+    assert_eq!(casts_then_sword(&f), (2, true), "{:?}", f.commands());
 }

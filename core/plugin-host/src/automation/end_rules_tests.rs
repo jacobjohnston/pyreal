@@ -148,6 +148,25 @@ fn ammunition_must_stay_low_and_another_launcher_starts_over() {
 }
 
 #[test]
+fn ammunition_is_not_low_while_the_bundles_carried_make_more() {
+    let mut rules = EndRules::default();
+    rules.ammo.on = true;
+    let f = |n, ammo_makes| Facts {
+        ammo: Some((1, n)),
+        ammo_makes,
+        ..Facts::default()
+    };
+    let mut w = EndWatch::default();
+    // Low from the start with bundles, the run still stops once they are used up.
+    assert!((0..100).all(|t| w.look(&rules, f64::from(t), &f(0, true)) == Ended::No));
+    assert_eq!(w.look(&rules, 100.0, &f(40, false)), Ended::No);
+    assert!(matches!(
+        w.look(&rules, 115.0, &f(40, false)),
+        Ended::Stop(..)
+    ));
+}
+
+#[test]
 fn a_finished_route_stops_the_run_in_the_frame_it_ends() {
     let mut rules = EndRules::default();
     rules.route.on = true;
