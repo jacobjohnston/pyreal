@@ -4104,3 +4104,173 @@ fn the_next_corpse_opens_once_the_character_stands_again_after_a_pickup() {
     assert!(waited >= super::PICKUP_RETURN, "{waited:?}");
     assert!(waited < super::PICKUP_RETURN * 3, "{waited:?}");
 }
+
+/// A glyph the first rule sells, stacking to a hundred. A wider Keep rule matches it too.
+fn sell(id: u32, name: &str, container: u32) -> Thing {
+    let mut t = judged(
+        thing(id, name, container),
+        Verdict::Sell,
+        "Untrained glyphs",
+    );
+    t.class = 7;
+    t.max_stack = 100;
+    if let Some(j) = t.judged.as_mut() {
+        j.kept_by = Some(crate::inventory::KeptBy {
+            rule: "Every other glyph".to_owned(),
+            how: crate::inventory::KeepMatch::Matches,
+        });
+    }
+    t
+}
+
+/// A looter with Mark Sell Loot As Junk `on`, over a corpse of `spoils` and a pack of `had`, and
+/// its notes of what to mark.
+fn marking(
+    on: bool,
+    had: Vec<Thing>,
+    spoils: Vec<Thing>,
+) -> (Errands, super::sell_marks::SellMarksShared) {
+    let mut inv = inventory(20);
+    for t in had {
+        put(&mut inv, t);
+    }
+    add_corpse(&mut inv, corpse(CORPSE, "Corpse of Drudge", 5.0), spoils);
+    let loot = super::RynthLoot::new(RynthSettings {
+        mark_sell_junk: on,
+        ..RynthSettings::default()
+    });
+    let marks = loot.sell_marks_shared();
+    let mut e = Errands::looter(loot, inv);
+    e.switch(BotFeature::Loot, true).expect("allowed");
+    (e, marks)
+}
+
+fn to_mark(e: &Errands, marks: &super::sell_marks::SellMarksShared) -> Vec<u32> {
+    let now = crate::Clock::now(&*e.clock);
+    marks.lock().unwrap().arrived(&e.inv, now)
+}
+
+#[test]
+fn sell_loot_is_marked_junk_once_and_only_with_the_setting_on() {
+    for on in [true, false] {
+        let (mut e, marks) = marking(
+            on,
+            Vec::new(),
+            vec![
+                sell(SWORD, "Glyph of Shield", CORPSE),
+                keep(RING, "Ring", CORPSE),
+            ],
+        );
+        e.run(60);
+        assert_eq!(taken(&e).len(), 2);
+        let want = if on { vec![SWORD] } else { Vec::new() };
+        assert_eq!(to_mark(&e, &marks), want, "{on}");
+        assert!(to_mark(&e, &marks).is_empty(), "each pickup marks once");
+        assert!(!marks.lock().unwrap().waits());
+    }
+}
+
+/// The mark the player took off a stack stays off when more join it.
+#[test]
+fn a_joined_stack_is_marked_by_the_same_sell_rule_alone_and_never_again() {
+    let glyph = "Glyph of Shield";
+    let run = |had: Thing| {
+        let (mut e, marks) = marking(true, vec![had], vec![sell(SWORD, glyph, CORPSE)]);
+        e.run(60);
+        assert_eq!(taken(&e), [SWORD]);
+        assert_eq!(e.inv.items[&CLOAK].stack, 2, "joined");
+        (to_mark(&e, &marks), e, marks)
+    };
+    let (marked, mut e, marks) = run(sell(CLOAK, glyph, ME));
+    assert_eq!(marked, [CLOAK]);
+    add_corpse(
+        &mut e.inv,
+        corpse(SECOND, "Corpse of Mite", 5.0),
+        vec![sell(RING, glyph, SECOND)],
+    );
+    e.run(60);
+    assert_eq!(e.inv.items[&CLOAK].stack, 3, "joined");
+    assert!(to_mark(&e, &marks).is_empty(), "the player took it off");
+
+    let mut other = sell(CLOAK, glyph, ME);
+    other.judged = Some(Judgement::new(Verdict::Sell, Some("Another".into())));
+    assert!(run(other).0.is_empty(), "another Sell rule's");
+    let mut kept = sell(CLOAK, glyph, ME);
+    kept.mark = Some(Mark::Keep);
+    assert!(run(kept).0.is_empty(), "marked Keep");
+}
+
+/// The Junk mark on a carried item, which its kind on a corpse shows too, leaves the next ones
+/// only with the setting off.
+#[test]
+fn a_junk_mark_does_not_leave_what_a_sell_rule_takes_with_the_setting_on() {
+    let junk = |mut t: Thing| {
+        t.mark = Some(Mark::Junk);
+        t
+    };
+    for on in [true, false] {
+        let (mut e, marks) = marking(
+            on,
+            vec![junk(sell(CLOAK, "Glyph of Shield", ME))],
+            vec![
+                junk(sell(SWORD, "Glyph of Shield", CORPSE)),
+                junk(keep(RING, "Ring", CORPSE)),
+            ],
+        );
+        e.run(60);
+        let want = if on { vec![SWORD] } else { Vec::new() };
+        assert_eq!(taken(&e), want, "{on}");
+        assert!(
+            to_mark(&e, &marks).is_empty(),
+            "the stack is marked already"
+        );
+    }
+}
+
+#[test]
+fn a_rare_a_refused_pickup_and_one_that_never_comes_are_not_marked() {
+    let mut rare = sell(SWORD, "Rare", CORPSE);
+    rare.never_sell = Some(NeverSell::Rare);
+    let (mut e, marks) = marking(true, Vec::new(), vec![rare]);
+    e.run(60);
+    assert_eq!(taken(&e), [SWORD]);
+    assert!(to_mark(&e, &marks).is_empty(), "a rare");
+
+    let (mut e, marks) = marking(
+        true,
+        Vec::new(),
+        vec![sell(SWORD, "Glyph of Shield", CORPSE)],
+    );
+    e.refuse = vec![(SWORD, "It is stuck.".to_owned())];
+    e.run(200);
+    assert!(to_mark(&e, &marks).is_empty(), "refused");
+    assert!(!marks.lock().unwrap().waits());
+}
+
+/// One that reaches the pack after its corpse is gone is marked all the same.
+#[test]
+fn a_sell_pickup_that_arrives_after_its_corpse_closed_is_marked() {
+    let glyph = sell(SWORD, "Glyph of Shield", CORPSE);
+    let (mut e, marks) = marking(true, Vec::new(), vec![glyph.clone()]);
+    e.silent.push(SWORD);
+    for _ in 0..60 {
+        if !taken(&e).is_empty() {
+            break;
+        }
+        e.run(1);
+    }
+    assert_eq!(taken(&e), [SWORD]);
+    e.inv.containers.clear();
+    e.inv.items.remove(&SWORD);
+    e.run(5);
+    assert!(to_mark(&e, &marks).is_empty(), "not here yet");
+    put(
+        &mut e.inv,
+        Thing {
+            container: ME,
+            ..glyph
+        },
+    );
+    e.run(5);
+    assert_eq!(to_mark(&e, &marks), [SWORD]);
+}

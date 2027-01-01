@@ -347,6 +347,15 @@ impl Windows {
     /// one (with the inventory shut or open).
     pub(super) fn follow_auto_loot(&mut self, state: &GameState, out: &mut Outcome) {
         use pyreal_plugin_api::BotFeature;
+        if !self.to_junk.is_empty() {
+            let ids = std::mem::take(&mut self.to_junk);
+            let unmarked: Vec<Item> = super::marks::carried(state)
+                .filter(|it| ids.contains(&it.id.0) && self.marks.get(it).is_none())
+                .cloned()
+                .collect();
+            self.marks
+                .set_all(&unmarked, Some(super::marks::Mark::Junk));
+        }
         let marks: std::collections::BTreeMap<u32, super::marks::Mark> =
             super::marks::carried(state)
                 .filter_map(|it| self.marks.get(it).map(|m| (it.id.0, m)))

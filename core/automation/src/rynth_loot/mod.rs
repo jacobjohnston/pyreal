@@ -25,6 +25,7 @@ pub mod per_day;
 mod pickup;
 mod salvage;
 mod scrolls;
+pub mod sell_marks;
 mod settings;
 mod take;
 
@@ -119,6 +120,8 @@ struct Job {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Keep,
+    /// Taken by a Sell rule, to be marked Junk.
+    Sell,
     Salvage,
     /// A scroll taken to learn its spell.
     Learn(u32),
@@ -138,7 +141,7 @@ impl Kind {
     /// The rule's action as RynthAi's lines name it: `Looted [Keep] Pyreal`.
     fn label(&self) -> &'static str {
         match self {
-            Self::Keep | Self::Recover => "Keep",
+            Self::Keep | Self::Sell | Self::Recover => "Keep",
             Self::Salvage => "Salvage",
             Self::Learn(_) | Self::Read => "Read",
             Self::Count(_) | Self::PerDay(..) => "KeepUpTo",
@@ -373,6 +376,8 @@ pub struct RynthLoot {
     /// in milliseconds since 1970 UTC at the last look.
     per_day: per_day::PerDayShared,
     wall_ms: u64,
+    /// The pickups to be marked Junk, shared with the host.
+    sell_marks: sell_marks::SellMarksShared,
     /// The Chat Messages lines since the controller last asked.
     routine: Vec<(crate::activity::Routine, String)>,
     /// A look over the packs for salvage by command.
@@ -476,6 +481,12 @@ impl RynthLoot {
     #[must_use]
     pub fn per_day_shared(&self) -> per_day::PerDayShared {
         self.per_day.clone()
+    }
+
+    /// The pickups to be marked Junk, which the host hands to the interface.
+    #[must_use]
+    pub fn sell_marks_shared(&self) -> sell_marks::SellMarksShared {
+        self.sell_marks.clone()
     }
 
     /// Set while RynthSort's Auto-sort has the packs.
@@ -687,6 +698,19 @@ impl RynthLoot {
         })
     }
 
+    /// The pickup of `t` is sent: one by a Sell rule is noted for its Junk mark.
+    fn note_sell_mark(&self, inv: &Inventory, t: &Thing, onto: Option<u32>, now: Duration) {
+        if let Ok(mut marks) = self.sell_marks.lock() {
+            marks.sent(t, onto.and_then(|id| inv.items.get(&id)), now);
+        }
+    }
+
+    fn forget_sell_mark(&self, id: u32) {
+        if let Ok(mut marks) = self.sell_marks.lock() {
+            marks.forget(id);
+        }
+    }
+
     fn say_once(&mut self, line: String) {
         if self.said.insert(line.clone()) {
             self.notes.push(line);
@@ -695,6 +719,7 @@ impl RynthLoot {
 
     fn leave(&mut self, thing: &Thing, container: &str, because: &str) {
         self.salvager.forget_unarrived(thing.id);
+        self.forget_sell_mark(thing.id);
         self.left.insert(thing.id, because.to_owned());
         if let Some(claim) = self.claim.as_mut() {
             claim.crowded = true;

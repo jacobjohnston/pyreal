@@ -1056,24 +1056,31 @@ impl Looting {
                 .get(&(w.pwd.wcid, name.clone()))
                 .copied()
         };
+        let left = format!("You marked a {name} you carry Junk, so items like it are left.");
+        // Mark Sell Loot As Junk: a Sell rule still takes what is like a Junk item.
+        let mut junked = false;
         let line = match own {
             Some(Mark::Keep) => Some("You marked it Keep, so it is taken.".to_owned()),
             Some(Mark::Junk) => Some("You marked it Junk, so it is left.".to_owned()),
-            None => kind().map(|m| match m {
-                Mark::Keep => {
-                    format!("You marked a {name} you carry Keep, so items like it are taken.")
+            None => match kind() {
+                Some(Mark::Keep) => Some(format!(
+                    "You marked a {name} you carry Keep, so items like it are taken."
+                )),
+                Some(Mark::Junk) => {
+                    junked = settings.mark_sell_junk && !settings.rares_mode;
+                    (!junked).then(|| left.clone())
                 }
-                Mark::Junk => {
-                    format!("You marked a {name} you carry Junk, so items like it are left.")
-                }
-            }),
+                None => None,
+            },
         };
         if let Some(line) = line {
             lines.push(line);
             return lines;
         }
         // The Items list's stones are the looter's where it names any, tapping off too.
-        let stone = if named.is_empty() {
+        let stone = if junked {
+            false
+        } else if named.is_empty() {
             settings.mana_tapping && pyreal_automation::is_mana_stone(&name)
         } else {
             name.to_ascii_lowercase().starts_with("eternal mana")
@@ -1085,7 +1092,7 @@ impl Looting {
             );
             return lines;
         }
-        if settings.read_unknown_scrolls && learn_of(frame, &w.pwd).is_some() {
+        if !junked && settings.read_unknown_scrolls && learn_of(frame, &w.pwd).is_some() {
             lines.push("It teaches a spell you can learn, so one copy is taken.".to_owned());
             return lines;
         }
@@ -1099,7 +1106,11 @@ impl Looting {
         let ch = self.matcher_character(frame);
         let viii = Self::viii_needs(frame);
         let Some((file, profile)) = &self.profile else {
-            lines.push("No loot profile is loaded, so only rares and marks are taken.".to_owned());
+            lines.push(if junked {
+                left
+            } else {
+                "No loot profile is loaded, so only rares and marks are taken.".to_owned()
+            });
             return lines;
         };
         let mut ch = ch;
@@ -1113,6 +1124,15 @@ impl Looting {
             }
         }
         let why = profile.explain_rynth(world, &ch, item);
+        let sells = match why.decided {
+            Decided::Rule(i) => profile.rules[i].action == LootAction::Sell,
+            Decided::Appraise => true,
+            Decided::Nothing => false,
+        };
+        if junked && !sells {
+            lines.push(left);
+            return lines;
+        }
         // How many are carried towards a Keep # rule that is at its count.
         let full = match why.decided {
             Decided::Rule(i) => match (profile.rules[i].action, profile.rules[i].per_day) {
@@ -1779,7 +1799,8 @@ mod tests {
         assert_eq!(found, [2]);
     }
 
-    /// `/ra loot why` and chest pickup read conflicting marks on carried copies alike: Junk wins.
+    /// `/ra loot why` and chest pickup read conflicting marks on carried copies alike: Junk wins,
+    /// except over a Sell rule with Mark Sell Loot As Junk on.
     #[test]
     fn loot_why_agrees_with_pickup_and_junk_wins_when_carried_marks_conflict() {
         use super::{Container, HookFrame, Looting, Mark, RynthSettings, Source};
@@ -1825,19 +1846,35 @@ mod tests {
         );
         let table = CommandInterp::new();
         let frame = HookFrame::new(&Pack, &world, &table, 1.0, 1.0, &[], &[]);
-        let settings = RynthSettings {
+        let settings = |mark_sell_junk| RynthSettings {
             loot_like_kept: true,
             pickup_chests: true,
+            mark_sell_junk,
             ..Default::default()
         };
-        let mut mismatches = Vec::new();
-        for (low, high) in [
+        // A rule for the opals by its action, 1 to keep and 3 to sell, and Mark Sell Loot As Junk.
+        let cases = [
+            (None, false),
+            (Some(3), false),
+            (Some(3), true),
+            (Some(1), true),
+        ];
+        let marks = [
             (Mark::Keep, Mark::Keep),
             (Mark::Junk, Mark::Junk),
             (Mark::Keep, Mark::Junk),
             (Mark::Junk, Mark::Keep),
-        ] {
+        ];
+        let mut mismatches = Vec::new();
+        for ((rule, on), (low, high)) in cases.into_iter().flat_map(|c| marks.map(|m| (c, m))) {
+            let settings = settings(on);
             let mut loot = Looting::new();
+            if let Some(action) = rule {
+                let text =
+                    format!("UTL\r\n1\r\n1\r\nOpals\r\n\r\n0;{action};1\r\n9\r\n^Opal$\r\n1\r\n");
+                loot.set_profile("Opals.utl", Some(&text));
+                assert!(loot.profile_error.is_none(), "{:?}", loot.profile_error);
+            }
             loot.set_marks([(3, low), (4, high)].into_iter().collect());
             let why = loot.why(&frame, &settings, &[], ObjectId(5)).join(" ");
             let mut chest_loot = loot.for_pickup();
@@ -1873,12 +1910,18 @@ mod tests {
                 other => panic!("unexpected pickup step: {other:?}"),
             };
             let junk = low == Mark::Junk || high == Mark::Junk;
+            let sold = junk && on && rule == Some(3);
             assert_eq!(
                 action,
-                if junk { "left" } else { "taken" },
-                "{low:?} {high:?}"
+                if junk && !sold { "left" } else { "taken" },
+                "{low:?} {high:?} {rule:?} {on}"
             );
-            if !why.contains(&format!("are {action}")) {
+            let told = if sold {
+                "(Sell) takes it.".to_owned()
+            } else {
+                format!("are {action}")
+            };
+            if !why.contains(&told) {
                 mismatches.push((low, high, action, why));
             }
         }

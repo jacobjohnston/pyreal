@@ -6,6 +6,7 @@ use std::time::Duration;
 use pyreal_plugin_api::AutoDomain;
 
 use super::claim::RESERVE;
+use super::sell_marks::sold;
 use super::{Kind, RynthLoot, Sent, Taking, Waiting};
 use crate::action::ActionKind;
 use crate::activity::Step;
@@ -144,6 +145,15 @@ impl RynthLoot {
         }
         match t.mark {
             Some(Mark::Keep) => return Decision::Take(Kind::Keep),
+            // Mark Sell Loot As Junk: what it marked does not leave the next ones like it.
+            Some(Mark::Junk) if self.settings.mark_sell_junk && !self.settings.rares_mode => {
+                return match t.verdict() {
+                    None => Decision::NotJudged,
+                    Some(Verdict::Appraise) => Decision::NeedsId,
+                    Some(Verdict::Sell) if sold(t) => Decision::Take(Kind::Sell),
+                    Some(_) => Decision::Leave,
+                };
+            }
             Some(Mark::Junk) => return Decision::Leave,
             None => {}
         }
@@ -180,6 +190,7 @@ impl RynthLoot {
         };
         match j.verdict {
             Verdict::Appraise => Decision::NeedsId,
+            Verdict::Sell if self.settings.mark_sell_junk && sold(t) => Decision::Take(Kind::Sell),
             Verdict::Keep | Verdict::Sell => Decision::Take(Kind::Keep),
             Verdict::Read => Decision::Take(Kind::Read),
             Verdict::Salvage => {
@@ -528,6 +539,13 @@ impl RynthLoot {
         if kind == Kind::Salvage && pack.is_some() {
             self.salvager.noted(id, &t.name, now);
         }
+        if kind == Kind::Sell {
+            let onto = match command {
+                Command::Join { target, .. } => Some(target),
+                _ => None,
+            };
+            self.note_sell_mark(inv, t, onto, now);
+        }
         // Noted as it goes, so it holds the stone's place even if its arrival is never seen.
         if kind == Kind::Tap {
             self.mana.sent(id, now);
@@ -596,7 +614,7 @@ impl RynthLoot {
                 }
             }
             Kind::Tap => self.mana.looted(taking.item, now),
-            Kind::Keep | Kind::Recover => {}
+            Kind::Keep | Kind::Sell | Kind::Recover => {}
         }
     }
 
@@ -640,6 +658,7 @@ impl RynthLoot {
         // A refusal, unlike no answer, means it is not on its way.
         if !why.is_empty() {
             self.salvager.forget_unarrived(taking.item);
+            self.forget_sell_mark(taking.item);
         }
         let name = self.claim_name();
         if let Some(claim) = self.claim.as_mut() {

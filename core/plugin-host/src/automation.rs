@@ -1308,6 +1308,10 @@ pub struct Native {
     /// revision last saved, once a character is in the world.
     per_day: pyreal_automation::rynth_loot::per_day::PerDayShared,
     per_day_file: Option<(std::path::PathBuf, u64)>,
+    /// What Sell rules picked up, shared with the looter, and what has arrived to be marked Junk,
+    /// by id.
+    sell_marks: pyreal_automation::rynth_loot::sell_marks::SellMarksShared,
+    to_junk: Vec<u32>,
     /// VTank's LootFellowCorpses and LootAllCorpses as a meta last set them, which together
     /// make the looter's Loot From.
     vtank_loot_from: (Option<bool>, Option<bool>),
@@ -1708,6 +1712,7 @@ impl Native {
         let chest_shown = rynth.chest_shown();
         let salvage_shown = rynth.salvage_shown();
         let per_day = rynth.per_day_shared();
+        let sell_marks = rynth.sell_marks_shared();
         let sort = rynth_sort::RynthSort::new(files.as_ref(), character, rynth.cram_aside());
         engine.add(Box::new(rynth));
         // Auto-Sell keeps its settings at their defaults; an older file's are passed over.
@@ -1874,6 +1879,8 @@ impl Native {
             salvage_shown,
             per_day,
             per_day_file: None,
+            sell_marks,
+            to_junk: Vec::new(),
             vtank_loot_from: (None, None),
             anim_stuck: pyreal_automation::anim_stuck::AnimStuckWatch::default(),
             vendoring,
@@ -3284,6 +3291,29 @@ impl Native {
         self.keep_per_day();
     }
 
+    /// Mark Sell Loot As Junk: what has arrived goes to the interface. A chest looted with Auto-Loot
+    /// off is waited for with a look of its own.
+    fn sell_marks_step(&mut self, frame: &HookFrame<'_>) {
+        if !self.sell_marks.lock().is_ok_and(|m| m.waits()) {
+            return;
+        }
+        let inv = match self.world.obs.inventory.clone() {
+            Some(inv) => inv,
+            None => {
+                let due = |t: f64| frame.local_time - t >= REBUILD || frame.local_time < t;
+                if !self.stocked.is_none_or(due) && self.looting.backlog == 0 {
+                    return;
+                }
+                self.stocked = Some(frame.local_time);
+                Arc::new(self.looting.build(frame))
+            }
+        };
+        let now = self.clock.now();
+        if let Ok(mut marks) = self.sell_marks.lock() {
+            self.to_junk.extend(marks.arrived(&inv, now));
+        }
+    }
+
     /// Keep # per day's counts written when they changed.
     fn keep_per_day(&mut self) {
         let Ok(s) = self.per_day.lock() else {
@@ -3427,6 +3457,12 @@ impl Native {
         self.rynth_sort.set_marks(&marks);
         self.looting.set_marks(marks);
         self.stocked = None;
+    }
+
+    /// The items to mark Junk since the last call: what a Sell rule picked up, with Mark Sell Loot
+    /// As Junk on.
+    pub fn take_to_junk(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.to_junk)
     }
 
     /// Whether Auto-Loot asked for the main pack to be tidied since the last call.
@@ -3991,6 +4027,7 @@ impl Native {
             self.player_cast_at = Some(frame.local_time);
         }
         self.observe(frame);
+        self.sell_marks_step(frame);
         self.stance_hold.step(
             frame.local_time,
             frame.view.combat_mode(),

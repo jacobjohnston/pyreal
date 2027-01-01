@@ -1391,6 +1391,9 @@ pub static KNOBS: &[Knob] = &[
     rynth_knob!("rynth.loot_like_kept", "rynth_loot_like_kept", |r| yes(
         r.loot_like_kept
     )),
+    rynth_knob!("rynth.mark_sell_junk", "rynth_mark_sell_junk", |r| yes(
+        r.mark_sell_junk
+    )),
     // AutoVendor.
     flags!("vendor.enabled", Vendor, vendor.enabled),
     flags!("vendor.test_mode", Vendor, vendor.test_mode),

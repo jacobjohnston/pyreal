@@ -387,7 +387,8 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // its About, Guide and Ask tabs. The 5 of Crafting, RynthSort's 10, Global Inventory's 2
     // and Chat Translate's 21 were in those plugins' own windows. RynthVision's 15 are its own
     // window's, with Show Terrain Passability taken out of Navigation for them. The 2 of the
-    // Day/Night Timer are Pyreal's, for RynthSuite's rows of its size and its window.
+    // Day/Night Timer are Pyreal's, for RynthSuite's rows of its size and its window. The 5 of the
+    // RynthCore Bar are its toolbar's 4 and Pyreal's switch. Mark Sell Loot As Junk is Pyreal's own.
     assert_eq!(
         rows,
         362 + 14 + 5 + 4 + 1 + 1 + 1 + 1 - 101
@@ -411,6 +412,8 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
             + 38
             + 14
             + 2
+            + 5
+            + 1
     );
     let sections: usize = tabs
         .iter()
@@ -424,10 +427,11 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // Less the 11 sections left with no row; RynthAi's Monster Locations, Chat Messages, Heal
     // Others, the Buff Bot, Debuff While Armed and Use When Passing came after, and Pyreal's Void
     // Magic Debuffs, RynthOracle's ten and the 17 of Crafting, RynthSort, Global
-    // Inventory and Chat Translate, then RynthVision's 4 and the Day/Night Timer's.
+    // Inventory and Chat Translate, then RynthVision's 4, the Day/Night Timer's and the
+    // RynthCore Bar's.
     assert_eq!(
         sections,
-        65 + 4 - 11 + 2 + 1 + 1 + 1 + 1 + 1 + 10 + 17 + 4 + 1
+        65 + 4 - 11 + 2 + 1 + 1 + 1 + 1 + 1 + 10 + 17 + 4 + 1 + 1
     );
     // Ids are unique, and every row a condition names is there.
     let mut ids: Vec<&str> = rynth_settings::setting_rows().map(|(_, r)| r.id).collect();

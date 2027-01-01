@@ -2917,6 +2917,11 @@ impl HorizonFrontEnd {
         self.ui.windows.sorter.note_moved(items, now);
     }
 
+    /// Items Auto-Loot picked up by a Sell rule: marked Junk where they have no mark.
+    pub fn mark_junk(&mut self, items: &[u32]) {
+        self.ui.windows.to_junk.extend(items);
+    }
+
     /// Tidy the main pack as its Tidy button does, for Auto-Loot.
     pub fn ask_tidy(&mut self) {
         self.ui.windows.auto_tidy = true;

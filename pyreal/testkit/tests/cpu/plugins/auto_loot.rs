@@ -218,6 +218,58 @@ fn auto_loot_takes_its_own_kill_by_the_profile_and_the_keep_marks_through_the_cl
     dir.cleanup().expect("cleaned up");
 }
 
+/// Mark Sell Loot As Junk: the Sell rule's item is handed over to be marked, the Keep rule's not,
+/// and once marked, the next of its kind is still taken.
+#[test]
+fn auto_loot_hands_over_what_a_sell_rule_took_and_goes_on_taking_its_kind() {
+    let (mut run, mut dir) = rig(
+        "auto-loot-mark-sell",
+        &[
+            (
+                "auto-loot.toml",
+                "profile = \"Loot.utl\"\nrynth_mark_sell_junk = true\n",
+            ),
+            ("Loot.utl", &profile()),
+        ],
+        vec![
+            creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01)),
+            creature(0x8000_0502, "Drudge Slinker", (0.0, 0.01)),
+        ],
+    );
+    switch(&mut run, BotFeature::Loot);
+    let bracelet = |id, corpse| {
+        let mut t = item(id, "Gold Bracelet", corpse, 1500, item_type::JEWELRY);
+        t.class = 0x0703;
+        t
+    };
+    fight(&mut run, 20);
+    kill(&mut run, 0x8000_0501);
+    run.remove(0x8000_0501);
+    let c = 0x8000_0601;
+    run.spawn(vec![
+        corpse_of(c, "Drudge Skulker", (0.0, 0.01)),
+        bracelet(0x8000_0703, c),
+        item(0x8000_0702, "Diamond Ring", c, 9000, item_type::JEWELRY),
+    ]);
+    run.advance(15.0);
+    assert!(in_pack(&run, 0x8000_0702) && in_pack(&run, 0x8000_0703));
+    assert_eq!(run.host().take_automation_junk(), [0x8000_0703]);
+    run.host()
+        .set_automation_marks(BTreeMap::from([(0x8000_0703, Mark::Junk)]));
+    fight(&mut run, 20);
+    kill(&mut run, 0x8000_0502);
+    run.remove(0x8000_0502);
+    let c = 0x8000_0602;
+    run.spawn(vec![
+        corpse_of(c, "Drudge Slinker", (0.0, 0.01)),
+        bracelet(0x8000_0704, c),
+    ]);
+    run.advance(15.0);
+    assert!(in_pack(&run, 0x8000_0704), "{:#?}", picked(&run));
+    assert_eq!(run.host().take_automation_junk(), [0x8000_0704]);
+    dir.cleanup().expect("cleaned up");
+}
+
 #[test]
 fn auto_loot_leaves_items_like_a_keep_item_to_the_profile_while_loot_items_marked_keep_is_off() {
     let opal = item(

@@ -207,6 +207,13 @@ impl RynthLoot {
                 return None;
             }
         };
+        if kind == Kind::Sell {
+            let onto = match command {
+                Command::Join { target, .. } => Some(target),
+                _ => None,
+            };
+            self.note_sell_mark(inv, t, onto, now);
+        }
         let what = format!("picking up the {} from the ground", t.name);
         self.ground.target = Some(Target {
             taking: Taking {
@@ -237,6 +244,7 @@ impl RynthLoot {
             return;
         }
         if let Some(target) = self.ground.target.take() {
+            self.forget_sell_mark(target.taking.item);
             self.ground.pass_over(target.taking.item, now + FAILED);
         }
     }

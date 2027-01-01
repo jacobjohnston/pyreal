@@ -596,6 +596,10 @@ impl<H: Host> ClientShell<H> {
                 host.set_automation_marks(marks);
             }
         }
+        let junk = host.take_automation_junk();
+        if !junk.is_empty() {
+            ui.mark_junk(&junk);
+        }
         if host.take_automation_tidy() {
             ui.ask_tidy();
         }

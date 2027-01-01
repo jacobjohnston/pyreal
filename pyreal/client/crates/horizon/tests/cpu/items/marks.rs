@@ -1252,3 +1252,25 @@ fn the_marks_reach_automation_with_auto_loot_and_auto_sell_off() {
         [(SWORD.0, Mark::Keep), (BAG.0, Mark::Junk)]
     );
 }
+
+/// Mark Sell Loot As Junk: what Auto-Loot hands over is marked where it has no mark, and
+/// automation is told.
+#[test]
+fn what_auto_loot_sells_is_marked_junk_and_a_keep_mark_stays() {
+    let state = carrying();
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions::default());
+    h.frame(&state);
+    h.ui.windows
+        .marks
+        .set(&held(&state, SWORD), Some(Mark::Keep));
+    h.ui.windows.to_junk = vec![SWORD.0, BAG.0, 0x7FFF_0001];
+    h.frame(&state);
+    assert_eq!(mark_of(&h, &state, SWORD), Some(Mark::Keep));
+    assert_eq!(mark_of(&h, &state, BAG), Some(Mark::Junk));
+    assert!(h.ui.windows.to_junk.is_empty());
+    assert_eq!(h.ui.windows.automation_marks.1.len(), 2);
+    // Taken off, it stays off.
+    h.ui.windows.marks.set(&held(&state, BAG), None);
+    h.frame(&state);
+    assert_eq!(mark_of(&h, &state, BAG), None);
+}

@@ -170,7 +170,8 @@ impl Native {
                 looting.set_like_kept(settings.loot_like_kept);
                 self.pickup.run = Some(Run {
                     core: ChestPickup::new(&settings, id, self.clock.now())
-                        .counting(self.per_day.clone(), self.engine.wall().unix_ms),
+                        .counting(self.per_day.clone(), self.engine.wall().unix_ms)
+                        .marking(self.sell_marks.clone()),
                     looting,
                     waiting: None,
                     answer: None,

@@ -1259,6 +1259,15 @@ impl PluginHost {
             .is_some_and(automation::Native::take_tidy)
     }
 
+    /// The items Auto-Loot picked up by a Sell rule to be marked Junk since the last call, by id.
+    pub fn take_automation_junk(&mut self) -> Vec<u32> {
+        self.shared
+            .automation
+            .as_mut()
+            .map(automation::Native::take_to_junk)
+            .unwrap_or_default()
+    }
+
     /// The player changed Auto-Combat's rules in the Automation window.
     pub fn set_combat_rules(&mut self, rules: pyreal_automation::MonsterRules) {
         if let Some(n) = self.shared.automation.as_mut() {

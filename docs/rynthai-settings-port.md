@@ -2,11 +2,11 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing. Stable releases, built without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).
 
-431 of 431 settings are ported; 0 are not.
+437 of 437 settings are ported; 0 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
-| Interface | 17 | 17 |
+| Interface | 22 | 22 |
 | Game Client | 1 | 1 |
 | Hotkeys | 1 | 1 |
 | General | 45 | 45 |
@@ -16,7 +16,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Ranges | 7 | 7 |
 | Navigation | 46 | 46 |
 | Buffing | 47 | 47 |
-| Looting | 42 | 42 |
+| Looting | 43 | 43 |
 | Inventory | 16 | 16 |
 | Vendoring | 15 | 15 |
 | Crafting | 5 | 5 |
@@ -38,7 +38,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Combat Text | 3 | 3 |
 | Diagnostics | 3 | 3 |
 
-## Interface (17 of 17 ported)
+## Interface (22 of 22 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -56,6 +56,11 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Your Vitals: Lock your vitals plate | On/off, default on | yes | the HUD Layout window. Off opens Pyreal's HUD Layout window, where every HUD element can be moved. On saves the layout and closes it. |
 | Day/Night Timer: Show the Day/Night Timer | On/off, default off | yes | the Day/Night timer on the HUD. Drag the timer to move it. Ctrl and the mouse wheel change its size, and a right-click hides it. Each character keeps its own place for it. |
 | Day/Night Timer: Dark Box Behind the Timer | On/off, default off | yes | the Day/Night timer's dark box |
+| RynthCore Bar: Show the RynthCore Bar | On/off, default off | yes | the RynthCore bar on the HUD. Drag the bar by its grip to move it. The arrow beside the grip folds it. Each character keeps its own place for it. |
+| RynthCore Bar: Bar Size | Choice of 60%, 70%, 80%, 90%, 100%, 110%, 120%, 130%, 140%, 150%, 160%, 170%, 180%, 190%, 200%, default 100% | yes | the bar's size in the HUD layout. Kept with the bar's place in the HUD layout. |
+| RynthCore Bar: Bar Layout | Choice of Horizontal, Vertical, default Horizontal | yes | the bar's direction |
+| RynthCore Bar: Bar Rows | Choice of 1, 2, 3, 4, 5, 6, default 1 | yes | the bar's rows |
+| RynthCore Bar: Icons Per Row | Choice of 30 choices, default No limit | yes | the most icons in a row of the bar |
 | Window Layout: Remember Window Layout | On/off, default on | yes | the Settings window's Interface page: Remember Window Layout. Kept on this PC. Popped-out windows and the RynthAi dashboard keep their own places. |
 | Window Layout: Reset This Character's Layout | Button "Reset..." | yes | opens the HUD Layout window. Opens Pyreal's HUD Layout window: Default there puts the HUD back, then Save. |
 | Window Layout: Bring Windows Back | Button "Bring here" | yes | docks every popped-out panel. Docks every popped-out panel back into the game window. |
@@ -373,7 +378,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Buff Bot: Allowed Characters | Text, default empty | yes | Buff Bot (buffbot.allow) |
 | Buff Bot: Buffs to Cast | Text, default empty | yes | Buff Bot (buffbot.buffs). Cast the highest level of each spell your character knows. |
 
-## Looting (42 of 42 ported)
+## Looting (43 of 43 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -396,6 +401,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Looter: Mana Stones To Keep | Whole number 0 to 999, default 5 | yes | The Rynth looter (rynth.mana_stones_keep) |
 | Looter: Drain With Macro Off | On/off, default on | yes | The Rynth looter (rynth.mana_tap_macro_off). RynthAi's Mana tap with macro off. Its refill of worn gear is Pyreal's Recharge Items. |
 | Looter: Loot Items Marked Keep | On/off, default off | yes | The Rynth looter (rynth.loot_like_kept) |
+| Looter: Mark Sell Loot As Junk | On/off, default off | yes | The Rynth looter (rynth.mark_sell_junk) |
 | Looter: Why Not Looted | Button "Why Not Looted?" | yes | sends the Rynth looter a command |
 | Looter: Stack Now | Button "Stack Now" | yes | sends the Rynth looter a command |
 | Looter: Cram Now | Button "Cram Now" | yes | sends the Rynth looter a command |

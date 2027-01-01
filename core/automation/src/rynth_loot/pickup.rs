@@ -73,6 +73,13 @@ impl ChestPickup {
         self
     }
 
+    /// With what its Sell rules pick up noted in `marks`, for its Junk mark.
+    #[must_use]
+    pub fn marking(mut self, marks: super::sell_marks::SellMarksShared) -> Self {
+        self.looter.sell_marks = marks;
+        self
+    }
+
     /// The chest being looted.
     #[must_use]
     pub const fn chest(&self) -> u32 {

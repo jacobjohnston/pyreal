@@ -10,7 +10,9 @@
 use pyreal_plugin_api::BotFeature;
 use pyreal_rynthai_panel::Setting;
 
-use super::bind::{Bind, Client, Code, HuntField, LandField, LootField, MarkField, Press};
+use super::bind::{
+    BarField, Bind, Client, Code, HuntField, LandField, LootField, MarkField, Press,
+};
 use super::crafting::CraftField;
 use super::inventory::RecordField;
 use super::oracle::{OracleField, OraclePress};
@@ -214,6 +216,11 @@ pub static PORTS: &[Port] = &[
     port("interface/your-vitals/lock-your-vitals-plate", Bind::Client(Client::HudLock), "Off opens Pyreal's HUD Layout window, where every HUD element can be moved. On saves the layout and closes it."),
     port("interface/day-night-timer/show-the-day-night-timer", Bind::Client(Client::DayNight), "Drag the timer to move it. Ctrl and the mouse wheel change its size, and a right-click hides it. Each character keeps its own place for it."),
     port("interface/day-night-timer/dark-box", Bind::Client(Client::DayNightBox), ""),
+    port("interface/rynthcore-bar/show-the-rynthcore-bar", Bind::Client(Client::Bar(BarField::Shown)), "Drag the bar by its grip to move it. The arrow beside the grip folds it. Each character keeps its own place for it."),
+    port("interface/rynthcore-bar/bar-size", Bind::Client(Client::Bar(BarField::Size)), "Kept with the bar's place in the HUD layout."),
+    port("interface/rynthcore-bar/bar-layout", Bind::Client(Client::Bar(BarField::Layout)), ""),
+    port("interface/rynthcore-bar/bar-rows", Bind::Client(Client::Bar(BarField::Rows)), ""),
+    port("interface/rynthcore-bar/icons-per-row", Bind::Client(Client::Bar(BarField::PerRow)), ""),
     port("interface/window-layout/reset-this-character-s-layout", Bind::Open(WindowId::Layout), "Opens Pyreal's HUD Layout window: Default there puts the HUD back, then Save.").caption("HUD Layout..."),
     port("interface/window-layout/remember-open-windows-and-positions", Bind::Client(Client::RememberWindows), "Kept on this PC. Popped-out windows and the RynthAi dashboard keep their own places."),
     port("interface/window-layout/bring-windows-back", Bind::Press(Press::DockAll), "Docks every popped-out panel back into the game window."),
@@ -688,6 +695,7 @@ pub static PORTS: &[Port] = &[
     rynth("looting/looter/mana-stones-to-keep", "rynth.mana_stones_keep", Code::Num, ""),
     rynth("looting/looter/drain-with-macro-off", "rynth.mana_tap_macro_off", Code::Flag, "RynthAi's Mana tap with macro off. Its refill of worn gear is Pyreal's Recharge Items."),
     rynth("looting/looter/loot-items-marked-keep", "rynth.loot_like_kept", Code::Flag, ""),
+    rynth("looting/looter/mark-sell-loot-as-junk", "rynth.mark_sell_junk", Code::Flag, ""),
     rynth_press("looting/looter/why-not-looted", Press::Word(&["loot", "why"]), ""),
     rynth_press("looting/looter/stack-now", Press::Word(&["autostack"]), ""),
     rynth_press("looting/looter/cram-now", Press::Word(&["autocram"]), ""),

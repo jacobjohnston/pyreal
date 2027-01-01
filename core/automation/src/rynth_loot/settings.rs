@@ -125,6 +125,10 @@ pub struct RynthSettings {
     /// `rynth_loot_like_kept` (Loot Items Marked Keep), Pyreal's own: a Keep mark on a carried
     /// item takes others of its class and name, ahead of the profile. Off by default.
     pub loot_like_kept: bool,
+    /// `rynth_mark_sell_junk` (Mark Sell Loot As Junk), Pyreal's own: what a Sell rule picks up is
+    /// marked Junk, and a Junk mark on a carried item does not leave others a Sell rule takes. Off
+    /// by default.
+    pub mark_sell_junk: bool,
 }
 
 impl Default for RynthSettings {
@@ -169,12 +173,13 @@ impl Default for RynthSettings {
             pickup_chests: true,
             pickup_leave_open: true,
             loot_like_kept: false,
+            mark_sell_junk: false,
         }
     }
 }
 
 /// Every key [`RynthSettings::set`] takes.
-pub const KEYS: [&str; 39] = [
+pub const KEYS: [&str; 40] = [
     "rynth_loot_from",
     "rynth_only_rare_corpses",
     "rynth_own_corpse",
@@ -214,6 +219,7 @@ pub const KEYS: [&str; 39] = [
     "rynth_pickup_chests",
     "rynth_pickup_leave_open",
     "rynth_loot_like_kept",
+    "rynth_mark_sell_junk",
 ];
 
 impl RynthSettings {
@@ -306,6 +312,7 @@ impl RynthSettings {
             "rynth_pickup_chests" => self.pickup_chests = flag()?,
             "rynth_pickup_leave_open" => self.pickup_leave_open = flag()?,
             "rynth_loot_like_kept" => self.loot_like_kept = flag()?,
+            "rynth_mark_sell_junk" => self.mark_sell_junk = flag()?,
             _ => return Err(format!("Auto-Loot has no setting {key}.")),
         }
         Ok(())
