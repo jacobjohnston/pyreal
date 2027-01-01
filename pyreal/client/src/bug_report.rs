@@ -653,7 +653,8 @@ struct CrashLog {
     modified: u64,
 }
 
-/// The newest `pyreal-<pid>.log` in `dir` written after `after`, not this run's.
+/// The newest `pyreal-<pid>.log` in `dir` written after `after`, not this run's or another running
+/// client's.
 fn newest_crash_log(dir: &Path, after: u64) -> Option<CrashLog> {
     let mine = format!("pyreal-{}.log", std::process::id());
     std::fs::read_dir(dir)
@@ -673,7 +674,7 @@ fn newest_crash_log(dir: &Path, after: u64) -> Option<CrashLog> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()?
                 .as_secs();
-            (modified > after).then(|| CrashLog {
+            (modified > after && !pyreal_desktop::crashlog::running(&e.path())).then(|| CrashLog {
                 path: e.path(),
                 modified,
             })
@@ -1358,6 +1359,11 @@ mod tests {
             newest_crash_log(&d, found.modified).is_none(),
             "none newer than the last report"
         );
+        let lock = std::fs::File::create(d.join("pyreal-111.lock")).expect("made");
+        lock.lock().expect("locked");
+        assert!(newest_crash_log(&d, 0).is_none(), "its run is still going");
+        drop(lock);
+        assert!(newest_crash_log(&d, 0).is_some(), "its run was killed");
         let _ = std::fs::remove_dir_all(&d);
     }
 

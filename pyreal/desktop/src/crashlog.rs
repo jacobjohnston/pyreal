@@ -68,6 +68,22 @@ fn lock_path(log: &Path) -> PathBuf {
     log.with_extension("lock")
 }
 
+/// Whether nothing holds `lock`.
+fn is_free(lock: &Path) -> bool {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock)
+        .is_ok_and(|f| f.try_lock().is_ok())
+}
+
+/// Whether the run that writes `log` is still going.
+#[must_use]
+pub fn running(log: &Path) -> bool {
+    let lock = lock_path(log);
+    lock.exists() && !is_free(&lock)
+}
+
 /// The last `STAGE` record's text in a log.
 fn last_stage(text: &str) -> Option<String> {
     let mut lines = text.lines();
@@ -95,12 +111,7 @@ pub fn silent_ends_in(dir: &Path, mine: &Path) -> Vec<SilentEnd> {
     locks.sort();
     let mut found = Vec::new();
     for lock in locks {
-        let free = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&lock)
-            .is_ok_and(|f| f.try_lock().is_ok());
-        if !free {
+        if !is_free(&lock) {
             continue;
         }
         let log = lock.with_extension("log");
