@@ -67,6 +67,8 @@ pub struct HorizonOptions {
     pub character_backup: bool,
     /// A lost connection is signed in to again, back to the character.
     pub reconnect: bool,
+    /// Preview builds are offered as updates, as well as full releases.
+    pub preview_updates: bool,
     /// A spell bar slot dims when its spell lacks a component or its target is out of range.
     pub spell_dimming: bool,
     /// The ammunition slot shows over the stance button in the missile stance.
@@ -197,6 +199,7 @@ impl Default for HorizonOptions {
             assess_looted: true,
             character_backup: true,
             reconnect: true,
+            preview_updates: false,
             spell_dimming: true,
             combat_ammo: true,
             bars_locked: false,
@@ -408,6 +411,7 @@ impl HorizonOptions {
                 "assess-looted" => o.assess_looted = parse_switch(value),
                 CHARACTER_BACKUP_KEY => o.character_backup = parse_switch(value),
                 RECONNECT_KEY => o.reconnect = parse_switch(value),
+                PREVIEW_UPDATES_KEY => o.preview_updates = parse_switch(value),
                 "spell-dimming" => o.spell_dimming = parse_switch(value),
                 "combat-ammo" => o.combat_ammo = parse_switch(value),
                 BARS_LOCKED_KEY | SPELL_BARS_LOCKED_KEY => o.bars_locked = parse_switch(value),
@@ -573,6 +577,7 @@ assess-on-hover={}
 assess-looted={}
 {CHARACTER_BACKUP_KEY}={}
 {RECONNECT_KEY}={}
+{PREVIEW_UPDATES_KEY}={}
 spell-dimming={}
 combat-ammo={}
 {BARS_LOCKED_KEY}={}
@@ -633,6 +638,7 @@ key-layout={}
             self.assess_looted,
             self.character_backup,
             self.reconnect,
+            self.preview_updates,
             self.spell_dimming,
             self.combat_ammo,
             self.bars_locked,
@@ -932,6 +938,9 @@ pub const CHARACTER_BACKUP_KEY: &str = "character-backup";
 /// The Reconnect After a Lost Connection switch's key.
 pub const RECONNECT_KEY: &str = "reconnect";
 
+/// The Get Preview Updates switch's key.
+pub const PREVIEW_UPDATES_KEY: &str = "preview-updates";
+
 /// The Lock Bars switch's key.
 pub const BARS_LOCKED_KEY: &str = "bars-locked";
 
@@ -949,7 +958,7 @@ pub const RYNTHSORT_BAGS_KEY: &str = "rynthsort-bags";
 
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 36] = [
+pub const INTERFACE_KEYS: [&str; 37] = [
     "scale",
     CURSOR_SIZE_KEY,
     "colour-scheme",
@@ -959,6 +968,7 @@ pub const INTERFACE_KEYS: [&str; 36] = [
     "assess-looted",
     CHARACTER_BACKUP_KEY,
     RECONNECT_KEY,
+    PREVIEW_UPDATES_KEY,
     crate::ui::panels::xp_tracker::ON_KEY,
     crate::ui::panels::xp_tracker::HIDDEN_KEY,
     "compare-worn",
@@ -1191,6 +1201,15 @@ mod tests {
         let off = HorizonOptions::parse("reconnect=false\n");
         assert!(!off.reconnect);
         assert!(!HorizonOptions::parse(&off.to_text()).reconnect);
+    }
+
+    #[test]
+    fn preview_updates_start_off_and_saved_on_stay_on() {
+        assert!(!HorizonOptions::default().preview_updates);
+        assert!(INTERFACE_KEYS.contains(&PREVIEW_UPDATES_KEY));
+        let on = HorizonOptions::parse("preview-updates=true\n");
+        assert!(on.preview_updates);
+        assert!(HorizonOptions::parse(&on.to_text()).preview_updates);
     }
 
     #[test]

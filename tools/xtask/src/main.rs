@@ -593,6 +593,7 @@ const SMOKE_CRATES: &[&str] = &[
     "pyreal-input",
     "pyreal-launch",
     "pyreal-primitives",
+    "pyreal-updater",
 ];
 
 /// `cargo <argv>` of `ci smoke`: the tests of [`SMOKE_CRATES`], run on past a failure.

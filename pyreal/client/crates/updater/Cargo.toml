@@ -1,0 +1,40 @@
+[package]
+name = "pyreal-updater"
+description = "Updates an installed Pyreal in place: the release downloaded, its signature checked, and its files swapped for the old ones once Pyreal has closed."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+# Test targets are declared explicitly, so a stray tests/*.rs cannot become one silently.
+autotests = false
+
+[dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+# The release's signature and its files' checksums.
+aws-lc-rs.workspace = true
+sha2.workspace = true
+# The Windows zip and the Linux tarball.
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+flate2.workspace = true
+# What the swap has to do, kept between the client and the program that does it.
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Two app bundles exchanged in one step.
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+# Signs the tests' own releases.
+aws-lc-rs.workspace = true
+
+[lints]
+workspace = true
+
+# A program that is its own stand-in for the client, so it reads its own arguments.
+[[test]]
+name = "whole"
+path = "tests/whole/main.rs"
+harness = false

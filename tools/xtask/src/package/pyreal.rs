@@ -229,6 +229,13 @@ pub const SOURCE_URL_ENV: &str = "PYREAL_BUILD_SOURCE_URL";
 /// The website's copy of the latest `release.json`, which the client's update check reads first.
 pub const UPDATE_URL_ENV: &str = "PYREAL_BUILD_UPDATE_URL";
 
+/// Where the website keeps each release's files, which the client updates itself from first.
+pub const DOWNLOADS_URL_ENV: &str = "PYREAL_BUILD_DOWNLOADS_URL";
+
+/// The fingerprint of the key releases are signed with. A client built without it does not update
+/// itself.
+pub const UPDATE_KEY_ENV: &str = "PYREAL_BUILD_UPDATE_KEY";
+
 /// The macOS bundle's name.
 pub const APP: &str = "Pyreal.app";
 
@@ -299,10 +306,11 @@ pub fn release_file_name(target: Target, version: &str) -> String {
     }
 }
 
-/// The one top-level folder of the release file's archive.
-pub fn archive_root(target: Target, version: &str) -> String {
+/// The one top-level folder of the release file's archive. It names no version, because the client
+/// in it updates itself.
+pub fn archive_root(target: Target) -> String {
     match target.os {
-        Os::Windows | Os::Linux => format!("pyreal-{version}"),
+        Os::Windows | Os::Linux => "Pyreal".to_owned(),
         Os::Mac => APP.to_owned(),
     }
 }
@@ -382,7 +390,13 @@ pub enum Asset {
 }
 
 /// The index files.
-const INDEX_FILES: &[&str] = &["SHA256SUMS", "release.json", "MANIFEST.txt"];
+const INDEX_FILES: &[&str] = &[
+    "SHA256SUMS",
+    // The Release workflow's signature of it (the updater's `release-key` example).
+    "SHA256SUMS.sig",
+    "release.json",
+    "MANIFEST.txt",
+];
 
 /// Classify a file of the release folder, or refuse it: the folder holds this version's release
 /// files and their manifest parts, and the index.
@@ -646,6 +660,8 @@ pub fn build_env(ws: &Path, facts: &BuildFacts, target: Target) -> Vec<(String, 
         ("PYREAL_BUILD_TARGET".to_owned(), target.triple.to_owned()),
         (SOURCE_URL_ENV.to_owned(), facts.source_url.clone()),
         (UPDATE_URL_ENV.to_owned(), facts.update_url.clone()),
+        (DOWNLOADS_URL_ENV.to_owned(), facts.downloads_url.clone()),
+        (UPDATE_KEY_ENV.to_owned(), facts.update_key.clone()),
         ("LUAU_CXXFLAGS".to_owned(), LUAU_RELEASE_FLAGS.to_owned()),
     ];
     if target.os == Os::Mac {
@@ -776,7 +792,7 @@ impl Job<'_> {
         }
         let notices = self.notices()?;
         let t = self.target;
-        let root = archive_root(t, self.version);
+        let root = archive_root(t);
         let tree = self.stage.join("tree").join(&root);
         fresh_dir(&tree)?;
         if t.os == Os::Mac {
@@ -996,7 +1012,7 @@ impl Job<'_> {
                 archive::tar_gz_bytes(root, &members, self.facts.epoch)?
             };
             write(&path, &bytes)?;
-            check_archive(&path, t, self.version)?;
+            check_archive(&path, t)?;
             bytes
         };
         println!(
@@ -1109,8 +1125,8 @@ fn set_executable(path: &Path) -> Result<(), String> {
 }
 
 /// The deny scan of a written release file.
-pub(crate) fn check_archive(path: &Path, target: Target, version: &str) -> Result<(), String> {
-    let entries: Vec<Entry> = archive::archive_entries(path, &archive_root(target, version))?;
+pub(crate) fn check_archive(path: &Path, target: Target) -> Result<(), String> {
+    let entries: Vec<Entry> = archive::archive_entries(path, &archive_root(target))?;
     let (required, optional) = contents(target);
     let findings = guard::scan_tree(&entries, &required, &optional, FILE_CAP, TOTAL_CAP);
     if findings.is_empty() {
@@ -1187,7 +1203,7 @@ pub(crate) fn write_index(dir: &Path, version: &str, facts: &BuildFacts) -> Resu
         if name.ends_with(".dmg") {
             check_disk_image(dir, name, *t)?;
         } else {
-            check_archive(&dir.join(name), *t, version)?;
+            check_archive(&dir.join(name), *t)?;
         }
     }
     let mut manifest = format!(

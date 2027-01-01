@@ -116,7 +116,33 @@ impl DatsMark {
 /// A newer Pyreal the host found, shown on the world list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UpdateNotice {
+    /// As the player reads it: `0.7.0`, or `0.7.0 Preview 2`.
     pub version: String,
+    pub stage: UpdateStage,
+}
+
+/// How far the update to a newer release is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateStage {
+    /// This copy is not updated in place: its button opens the download page.
+    #[default]
+    Page,
+    /// It can be downloaded and installed here.
+    Offered,
+    Downloading {
+        percent: u8,
+    },
+    /// Being checked and unpacked.
+    Preparing,
+    /// The player's Cancel is being followed.
+    Stopping,
+    /// A restart installs it.
+    Ready,
+    /// Why it did not work, and whether trying again here may.
+    Failed {
+        why: String,
+        again: bool,
+    },
 }
 
 /// A release and what it changed.
@@ -278,6 +304,11 @@ pub enum FrontDoorRequest {
     EndExplore,
     /// Open the website's download page in the browser.
     OpenUpdate,
+    /// Download the newer release and make it ready.
+    InstallUpdate,
+    CancelUpdate,
+    /// Close, install the update that is ready and open again.
+    RestartToUpdate,
     /// Read the releases' notes for the Release Notes window.
     ReadReleaseNotes,
     /// Open Pyreal's website in the browser.

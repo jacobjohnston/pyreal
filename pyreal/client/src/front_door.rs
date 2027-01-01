@@ -85,6 +85,11 @@ pub struct FrontDoor {
     preparing: bool,
     /// Whether a newer Pyreal is out, and whether the player lets the client check.
     updates: crate::update_check::UpdateCheck,
+    /// Installs the newer release, in a build that can; the switches this client was started with,
+    /// and how many steps it has taken.
+    updater: Option<pyreal_updater::Updater>,
+    start_args: Vec<String>,
+    steps: u32,
     /// What the releases changed, for the Release Notes window.
     release_notes: crate::release_notes::ReleaseNotes,
     /// Play Several: the characters waiting for their worlds' rules or their turn to start.
@@ -228,6 +233,9 @@ impl FrontDoor {
                 crate::update_check::SOURCE_URL,
                 crate::update_check::VERSION,
             ),
+            updater: None,
+            start_args: Vec::new(),
+            steps: 0,
             release_notes: crate::release_notes::ReleaseNotes::new(crate::update_check::VERSION),
             several: crate::several::Several::default(),
             spawner: None,
@@ -247,6 +255,12 @@ impl FrontDoor {
             me.save();
         }
         me
+    }
+
+    /// Install newer releases with `updater`, starting the new client with this one's `args`.
+    pub fn set_updater(&mut self, updater: pyreal_updater::Updater, args: Vec<String>) {
+        self.updater = Some(updater);
+        self.start_args = args;
     }
 
     fn save(&self) {
@@ -436,7 +450,10 @@ impl FrontDoor {
                 .or_else(|| self.preparing.then(|| PREPARING_SHADERS.to_owned())),
             can_browse: cfg!(any(target_os = "macos", windows)),
             directory: self.directory.view(&self.state.worlds, now()),
-            update: self.updates.notice(),
+            update: self
+                .updates
+                .notice()
+                .map(|r| crate::updates::notice(r, self.updater.as_ref())),
             release_notes: self.release_notes.view(),
             characters: self.character_rows(),
             several: SeveralView {
@@ -514,8 +531,19 @@ impl FrontDoor {
         self.follow_several(&running, at);
         self.follow_clients(app);
         self.directory.poll();
+        if let Some(h) = app.shell().horizon() {
+            self.updates.set_previews(h.ui.options.preview_updates);
+        }
         self.updates.start();
         self.updates.poll();
+        self.steps = self.steps.saturating_add(1);
+        if let Some(u) = &mut self.updater {
+            u.poll();
+            // Frames have been drawn by now.
+            if self.steps == 10 {
+                u.started();
+            }
+        }
         self.release_notes.poll();
         self.collect_pings();
         // Read at once, so Holtburg stands behind the world list.
@@ -698,6 +726,22 @@ impl FrontDoor {
                 if !pyreal_client_runtime::app::open_in_browser(crate::release_notes::DOWNLOAD_PAGE)
                 {
                     return Err("The download page could not be opened.".to_owned());
+                }
+            }
+            FrontDoorRequest::InstallUpdate => {
+                if let (Some(u), Some(r)) = (&mut self.updater, self.updates.notice()) {
+                    u.begin(&r.version);
+                }
+            }
+            FrontDoorRequest::CancelUpdate => {
+                if let Some(u) = &mut self.updater {
+                    u.cancel();
+                }
+            }
+            FrontDoorRequest::RestartToUpdate => {
+                if let Some(u) = &mut self.updater {
+                    u.restart(&self.start_args)?;
+                    app.quit_game();
                 }
             }
             FrontDoorRequest::ReadReleaseNotes => self.release_notes.read(),

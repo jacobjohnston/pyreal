@@ -15,6 +15,22 @@ version numbers.
 - A patch version (0.1.1) only fixes things.
 - A pre-release carries a suffix (`0.2.0-rc.1`) and is published as a GitHub pre-release.
   A preview is the pre-release whose suffix is `-preview.N` (`0.5.0-preview.2`).
+- Between releases the version ends in `dev`, so a test build never carries a release's number. It
+  is never tagged, and the Release workflow refuses it.
+
+Each of these is newer than the one above it, to the client's update check too:
+
+| Version | When |
+|---|---|
+| `0.6.5` | the last release |
+| `0.6.6-dev` | from right after that release |
+| `0.6.6-preview.1` | the first preview |
+| `0.6.6-preview.1.dev` | from right after that preview |
+| `0.6.6-preview.2` | the second preview |
+| `0.6.6` | the release |
+
+The `dev` version after a release is the next patch's. When the next release turns out to be a minor
+one, its first preview or the release itself moves to that number (`0.7.0-preview.1`).
 
 ### RynthSuite's unported rows
 
@@ -83,9 +99,12 @@ names. The tag is the version with a `v` in front: `v0.1.0`.
    git push https://github.com/jacobjohnston/pyreal.git main v0.2.0
    ```
 
+8. Set the next `dev` version in `Cargo.toml` on the private `main` (`0.2.1-dev`, or
+   `0.2.0-preview.1.dev` after a preview), run `cargo check` and commit both files.
+
 The Release workflow then:
 
-- checks that the tag matches the version in `Cargo.toml`;
+- checks that the tag matches the version in `Cargo.toml`, and that it is no `dev` version;
 - runs the checks from `ci.yml` (the table below);
 - builds the base art pack from the commit `base-pack.toml` pins, fetched from the
   `dereth-enhanced-environment` repository with its LFS files;
@@ -94,21 +113,23 @@ The Release workflow then:
   starts each packaged client once (`--version`). A preview is built with `rynth-unported` and a
   stable release without it (see above). The packages build
   while the checks run;
-- once the checks and every package pass, publishes a GitHub Release named `Pyreal 0.2.0` with every file, `SHA256SUMS`, `MANIFEST.txt`,
+- once the checks and every package pass, publishes a GitHub Release named `Pyreal 0.2.0` with every file, `SHA256SUMS` and its
+  signature `SHA256SUMS.sig` (see Signing updates), `MANIFEST.txt`,
   `release.json`, and the version's CHANGELOG.md section as its notes.
 
 Each client checks for a newer release every time it opens. It reads the website's copy of
 the latest index, https://pyrealclient.app/release.json, named by `PYREAL_BUILD_UPDATE_URL`. When
 the site does not answer with a Pyreal index, it reads `release.json` from `releases/latest/download/`
 in the repository its build names (`PYREAL_BUILD_SOURCE_URL`). It reads the `product`, `version`,
-`tag` and `prerelease` fields, so those stay in the index. Its Download button always opens the
-site's downloads. Clients before 0.6.0 open the page the site's copy names as `page`, so that field
+`tag` and `prerelease` fields, so those stay in the index. Where the client can't update itself, its
+Download button opens the site's downloads. Clients before 0.6.0 open the page the site's copy names as `page`, so that field
 stays too. A client built with neither URL never checks.
 
 The website's build copies the latest GitHub Release's `release.json` into the site and adds
 `page`, so the site's copy changes when the site is deployed for a release. GitHub's latest
-release is never a pre-release, the site's build refuses one, and a stable client is never told
-of one. Clients 0.2.0 and older read only GitHub's copy, so every release keeps publishing
+release is never a pre-release, the site's build refuses one, and a client is told of one only when
+Get Preview Updates is on in its Settings. It then also reads the repository's ten newest releases
+from GitHub and offers the newest by version, so previews need nothing of the website. Clients 0.2.0 and older read only GitHub's copy, so every release keeps publishing
 `release.json`.
 
 To see the notice from a checkout, build with an older `PYREAL_CHECK_AS_VERSION`, such as `0.1.1`,
@@ -116,6 +137,32 @@ and `PYREAL_BUILD_UPDATE_URL=https://pyrealclient.app/release.json`, or
 `PYREAL_BUILD_SOURCE_URL=https://github.com/jacobjohnston/pyreal` for GitHub's copy.
 `PYREAL_BUILD_UPDATE_URL` can also name a local file served with `python3 -m http.server`. The
 latest answer is kept in `update-check.json` in the settings folder and shown until the next read finishes.
+
+## Signing updates
+
+A client updates itself from `PYREAL_BUILD_DOWNLOADS_URL` or the repository's release, and installs
+only files whose checksums are signed with the release key. The `pyreal-updater` crate says how the
+files are checked, swapped and put back. The key is made once, on the developer's own computer:
+
+```bash
+cargo run -p pyreal-updater --example release-key -- new ~/pyreal-release-key.txt
+```
+
+It writes the secret to the file and prints the key's fingerprint. The key is for ML-DSA-65, the
+signature NIST recommends against quantum computers.
+
+- The secret goes into the public repository's `release` environment as `PYREAL_RELEASE_KEY`,
+  and a copy is kept offline. Clients accept no other key, so if it is lost, players install one
+  release by hand.
+- The fingerprint goes into `PYREAL_BUILD_UPDATE_KEY` in `release.yml`. While that is empty nothing
+  is signed, and the clients built then open the download page.
+
+The first release with a key is still installed by hand. The one after it is the first a client
+installs itself.
+
+To try an update from a checkout, serve a folder holding `v<version>/` with the release's files with
+`python3 -m http.server`, and build with `PYREAL_BUILD_DOWNLOADS_URL=http://127.0.0.1:<port>`,
+`PYREAL_BUILD_UPDATE_URL` and a `PYREAL_BUILD_UPDATE_KEY` of your own.
 
 ## What runs where
 

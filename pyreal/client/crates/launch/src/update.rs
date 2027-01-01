@@ -24,6 +24,71 @@ pub fn release_json_url(source: &str) -> String {
     )
 }
 
+/// The most of the repository's list of releases that is read, their notes with them.
+pub const MAX_LIST_BYTES: usize = 2 << 20;
+
+/// The address of the newest releases of the repository at `source`, previews among them; none
+/// for a repository that is not on GitHub.
+#[must_use]
+pub fn releases_url(source: &str) -> Option<String> {
+    let repo = source
+        .trim_end_matches('/')
+        .strip_prefix("https://github.com/")?;
+    Some(format!(
+        "https://api.github.com/repos/{repo}/releases?per_page=10"
+    ))
+}
+
+/// The newest release in the list at [`releases_url`], a full one or a pre-release.
+///
+/// # Errors
+/// Text that is not such a list, or one with no release of a SemVer version.
+pub fn parse_newest(bytes: &[u8], source: &str) -> Result<Release, String> {
+    #[derive(Deserialize)]
+    struct Listed {
+        tag_name: String,
+        #[serde(default)]
+        prerelease: bool,
+        #[serde(default)]
+        draft: bool,
+    }
+    let list: Vec<Listed> =
+        serde_json::from_slice(bytes).map_err(|e| format!("not a list of releases: {e}"))?;
+    let mut newest: Option<(PluginVersion, Release)> = None;
+    for r in list.into_iter().filter(|r| !r.draft) {
+        let Some(version) = r.tag_name.strip_prefix('v') else {
+            continue;
+        };
+        let Some(parsed) = PluginVersion::parse(version) else {
+            continue;
+        };
+        if newest.as_ref().is_none_or(|(n, _)| parsed.is_newer_than(n)) {
+            let release = Release {
+                version: version.to_owned(),
+                url: format!(
+                    "{}/releases/tag/{}",
+                    source.trim_end_matches('/'),
+                    r.tag_name
+                ),
+                prerelease: r.prerelease || !parsed.pre().is_empty(),
+            };
+            newest = Some((parsed, release));
+        }
+    }
+    newest
+        .map(|(_, r)| r)
+        .ok_or_else(|| "no release in the list".to_owned())
+}
+
+/// `version` as the player reads it: `0.7.0-preview.2` as `0.7.0 Preview 2`.
+#[must_use]
+pub fn shown(version: &str) -> String {
+    match version.split_once("-preview.") {
+        Some((of, n)) => format!("{of} Preview {n}"),
+        None => version.to_owned(),
+    }
+}
+
 /// A place the latest release is read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Feed {
@@ -158,17 +223,17 @@ fn origin(url: &str) -> &str {
     url[host..].find('/').map_or(url, |i| &url[..host + i])
 }
 
-/// Whether `latest` is offered to a build of version `current`: strictly newer, and no
-/// pre-release to a stable build.
+/// Whether `latest` is offered to a build of version `current`: strictly newer, and a pre-release
+/// only to a player who asked for `previews`.
 #[must_use]
-pub fn is_offered(latest: &Release, current: &str) -> bool {
+pub fn is_offered(latest: &Release, current: &str, previews: bool) -> bool {
     let (Some(new), Some(now)) = (
         PluginVersion::parse(&latest.version),
         PluginVersion::parse(current),
     ) else {
         return false;
     };
-    if (latest.prerelease || !new.pre().is_empty()) && now.pre().is_empty() {
+    if (latest.prerelease || !new.pre().is_empty()) && !previews {
         return false;
     }
     new.is_newer_than(&now)
@@ -180,13 +245,23 @@ pub fn is_offered(latest: &Release, current: &str) -> bool {
 pub struct UpdateCache {
     /// The latest release as last read.
     pub latest: Option<Release>,
+    /// The newest release of either kind, as last read for a player who gets previews.
+    #[serde(default)]
+    pub newest: Option<Release>,
 }
 
 impl UpdateCache {
-    /// The release to tell a build of version `current` about, when it is offered.
+    /// The release to tell a build of version `current` about, when one is offered: the newer of
+    /// the two with `previews`, else the latest full release.
     #[must_use]
-    pub fn notice(&self, current: &str) -> Option<&Release> {
-        self.latest.as_ref().filter(|r| is_offered(r, current))
+    pub fn notice(&self, current: &str, previews: bool) -> Option<&Release> {
+        let offered = |r: &&Release| is_offered(r, current, previews);
+        let latest = self.latest.as_ref().filter(offered);
+        let newest = self.newest.as_ref().filter(|_| previews).filter(offered);
+        match (latest, newest) {
+            (Some(l), Some(n)) if is_offered(n, &l.version, true) => Some(n),
+            (l, n) => l.or(n),
+        }
     }
 
     /// The answer kept in `dir`, or none when there is no readable one.
@@ -227,34 +302,140 @@ mod tests {
 
     #[test]
     fn versions_compare_by_semver() {
-        assert!(is_offered(&release("0.1.10"), "0.1.9"));
-        assert!(is_offered(&release("0.2.0"), "0.1.99"));
-        assert!(is_offered(&release("1.0.0"), "0.9.9"));
+        assert!(is_offered(&release("0.1.10"), "0.1.9", false));
+        assert!(is_offered(&release("0.2.0"), "0.1.99", false));
+        assert!(is_offered(&release("1.0.0"), "0.9.9", false));
         assert!(
-            !is_offered(&release("0.1.2"), "0.1.2"),
+            !is_offered(&release("0.1.2"), "0.1.2", false),
             "equal says nothing"
         );
         assert!(
-            !is_offered(&release("0.1.1"), "0.1.2"),
+            !is_offered(&release("0.1.1"), "0.1.2", false),
             "older says nothing"
         );
-        assert!(!is_offered(&release("0.1.9"), "0.1.10"));
-        assert!(!is_offered(&release("nonsense"), "0.1.2"));
-        assert!(!is_offered(&release("0.1.3"), "dev"));
+        assert!(!is_offered(&release("0.1.9"), "0.1.10", false));
+        assert!(!is_offered(&release("nonsense"), "0.1.2", false));
+        assert!(!is_offered(&release("0.1.3"), "dev", false));
+    }
+
+    #[test]
+    fn a_build_between_releases_is_newer_than_the_last_and_older_than_the_next() {
+        let order = [
+            "0.6.5",
+            "0.6.6-dev",
+            "0.6.6-preview.1",
+            "0.6.6-preview.1.dev",
+            "0.6.6-preview.2",
+            "0.6.6-preview.10",
+            "0.6.6",
+        ];
+        for (i, new) in order.iter().enumerate() {
+            for (j, now) in order.iter().enumerate() {
+                assert_eq!(
+                    is_offered(&release(new), now, true),
+                    i > j,
+                    "{new} to {now}"
+                );
+            }
+        }
+        // Without previews only the full release is offered, to each of them.
+        for now in &order[..6] {
+            assert!(is_offered(&release("0.6.6"), now, false), "{now}");
+        }
     }
 
     #[test]
     fn a_pre_release_never_prompts_a_stable_build() {
-        assert!(!is_offered(&release("0.2.0-rc.1"), "0.1.2"));
+        assert!(!is_offered(&release("0.2.0-rc.1"), "0.1.2", false));
         let flagged = Release {
             prerelease: true,
             ..release("0.2.0")
         };
-        assert!(!is_offered(&flagged, "0.1.2"));
-        // A pre-release build hears of the release it leads to, and of later pre-releases.
-        assert!(is_offered(&release("0.2.0"), "0.2.0-rc.1"));
-        assert!(is_offered(&release("0.2.0-rc.2"), "0.2.0-rc.1"));
-        assert!(!is_offered(&release("0.2.0-rc.1"), "0.2.0-rc.1"));
+        assert!(!is_offered(&flagged, "0.1.2", false));
+        // A pre-release build hears of the release it leads to, and with previews on of later
+        // pre-releases.
+        assert!(is_offered(&release("0.2.0"), "0.2.0-rc.1", false));
+        assert!(!is_offered(&release("0.2.0-rc.2"), "0.2.0-rc.1", false));
+        assert!(is_offered(&release("0.2.0-rc.2"), "0.2.0-rc.1", true));
+        assert!(!is_offered(&release("0.2.0-rc.1"), "0.2.0-rc.1", true));
+    }
+
+    #[test]
+    fn previews_are_offered_only_to_those_who_ask_and_give_way_to_the_release() {
+        let cache = |latest: &str, newest: &str| UpdateCache {
+            latest: Some(release(latest)),
+            newest: Some(release(newest)),
+        };
+        for (latest, newest, current, previews, want) in [
+            ("0.6.5", "0.7.0-preview.1", "0.6.5", false, None),
+            (
+                "0.6.5",
+                "0.7.0-preview.1",
+                "0.6.5",
+                true,
+                Some("0.7.0-preview.1"),
+            ),
+            (
+                "0.6.6",
+                "0.7.0-preview.1",
+                "0.6.5",
+                true,
+                Some("0.7.0-preview.1"),
+            ),
+            ("0.6.6", "0.7.0-preview.1", "0.6.5", false, Some("0.6.6")),
+            ("0.6.6", "0.7.0-preview.2", "0.7.0-preview.1", false, None),
+            (
+                "0.7.0",
+                "0.7.0-preview.2",
+                "0.7.0-preview.1",
+                false,
+                Some("0.7.0"),
+            ),
+            // The list was read before the release came out.
+            (
+                "0.7.0",
+                "0.7.0-preview.2",
+                "0.7.0-preview.1",
+                true,
+                Some("0.7.0"),
+            ),
+            ("0.7.0", "0.7.0", "0.7.0", true, None),
+        ] {
+            assert_eq!(
+                cache(latest, newest)
+                    .notice(current, previews)
+                    .map(|r| r.version.as_str()),
+                want,
+                "{latest}, {newest} for {current}, previews {previews}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_newest_of_the_repository_s_releases_is_by_version() {
+        let list = br#"[
+            {"tag_name":"v0.6.7","prerelease":false,"body":"x"},
+            {"tag_name":"v0.8.0-preview.1","prerelease":true,"draft":true},
+            {"tag_name":"v0.7.0-preview.10","prerelease":true},
+            {"tag_name":"v0.7.0-preview.9","prerelease":true},
+            {"tag_name":"archive/x"}]"#;
+        let r = parse_newest(list, REPO).unwrap();
+        assert_eq!(r.version, "0.7.0-preview.10");
+        assert!(r.prerelease);
+        assert!(parse_newest(b"[]", REPO).is_err());
+        assert!(parse_newest(br#"{"message":"rate limited"}"#, REPO).is_err());
+        assert_eq!(
+            releases_url(&format!("{REPO}/")).as_deref(),
+            Some("https://api.github.com/repos/jacobjohnston/pyreal/releases?per_page=10")
+        );
+        assert_eq!(releases_url("https://example.com/x/y"), None);
+    }
+
+    #[test]
+    fn a_preview_is_named_in_words() {
+        assert_eq!(shown("0.7.0-preview.2"), "0.7.0 Preview 2");
+        assert_eq!(shown("0.7.0"), "0.7.0");
+        assert_eq!(shown("0.7.0-rc.1"), "0.7.0-rc.1");
     }
 
     #[test]
@@ -354,10 +535,14 @@ mod tests {
     fn the_notice_names_the_newer_release() {
         let c = UpdateCache {
             latest: Some(release("0.1.3")),
+            newest: None,
         };
-        assert_eq!(c.notice("0.1.2").map(|r| r.version.as_str()), Some("0.1.3"));
-        assert!(c.notice("0.1.3").is_none());
-        assert!(UpdateCache::default().notice("0.1.2").is_none());
+        assert_eq!(
+            c.notice("0.1.2", false).map(|r| r.version.as_str()),
+            Some("0.1.3")
+        );
+        assert!(c.notice("0.1.3", false).is_none());
+        assert!(UpdateCache::default().notice("0.1.2", false).is_none());
     }
 
     #[test]
@@ -367,6 +552,7 @@ mod tests {
         assert_eq!(UpdateCache::load(&dir), UpdateCache::default());
         let c = UpdateCache {
             latest: Some(release("0.1.3")),
+            newest: None,
         };
         c.save(&dir).unwrap();
         assert_eq!(UpdateCache::load(&dir), c);

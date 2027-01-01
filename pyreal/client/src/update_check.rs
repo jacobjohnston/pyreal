@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use pyreal_horizon::front_door::UpdateNotice;
 use pyreal_launch::update::{self, Feed, Release, UpdateCache};
 
 /// The website's copy of the latest `release.json`, as a release build names it; none in a
@@ -44,6 +43,11 @@ pub struct UpdateCheck {
     reading: Option<mpsc::Receiver<Result<Release, String>>>,
     /// Whether this run has checked.
     asked: bool,
+    /// Whether the player gets preview builds too, and where the repository lists them.
+    previews: bool,
+    list: Option<(String, String)>,
+    reading_list: Option<mpsc::Receiver<Result<Release, String>>>,
+    asked_list: bool,
 }
 
 impl UpdateCheck {
@@ -58,12 +62,47 @@ impl UpdateCheck {
             cache: UpdateCache::load(dir),
             reading: None,
             asked: false,
+            previews: false,
+            list: source.and_then(|s| Some((update::releases_url(s)?, s.to_owned()))),
+            reading_list: None,
+            asked_list: false,
         }
+    }
+
+    /// Tell the player of preview builds too, or only of full releases.
+    pub fn set_previews(&mut self, on: bool) {
+        self.previews = on;
     }
 
     /// Check once this run.
     pub fn start(&mut self) {
         self.start_using(|url| download(url, update::MAX_RELEASE_BYTES));
+        self.start_list_using(|url| download(url, update::MAX_LIST_BYTES));
+    }
+
+    /// Read the repository's list once this run, when the player gets previews, with `fetch`
+    /// reading an address on the reading thread.
+    fn start_list_using(
+        &mut self,
+        fetch: impl FnOnce(&str) -> Result<Vec<u8>, String> + Send + 'static,
+    ) {
+        if !self.previews || self.asked_list {
+            return;
+        }
+        let Some((url, source)) = self.list.clone() else {
+            return;
+        };
+        self.asked_list = true;
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("preview-check".into())
+            .spawn(move || {
+                let _ = tx.send(fetch(&url).and_then(|b| update::parse_newest(&b, &source)));
+            });
+        match spawned {
+            Ok(_) => self.reading_list = Some(rx),
+            Err(e) => tracing::info!("the preview check did not start: {e}"),
+        }
     }
 
     /// [`Self::start`], with `fetch` reading an address on the reading thread.
@@ -102,34 +141,33 @@ impl UpdateCheck {
 
     /// Take in a read that finished.
     pub fn poll(&mut self) {
-        let Some(rx) = &self.reading else {
-            return;
-        };
-        let got = match rx.try_recv() {
-            Ok(got) => got,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("the read stopped".to_owned()),
-        };
-        self.reading = None;
-        match got {
-            Ok(release) => {
+        match finished(&mut self.reading) {
+            Some(Ok(release)) => {
                 tracing::info!("the latest Pyreal release is {}", release.version);
                 self.cache.latest = Some(release);
                 self.save();
             }
-            Err(e) => tracing::info!("the update check found nothing: {e}"),
+            Some(Err(e)) => tracing::info!("the update check found nothing: {e}"),
+            None => {}
+        }
+        match finished(&mut self.reading_list) {
+            Some(Ok(release)) => {
+                tracing::info!("the newest Pyreal build is {}", release.version);
+                self.cache.newest = Some(release);
+                self.save();
+            }
+            Some(Err(e)) => tracing::info!("the preview check found nothing: {e}"),
+            None => {}
         }
     }
 
     /// The newer release to tell the player about.
     #[must_use]
-    pub fn notice(&self) -> Option<UpdateNotice> {
+    pub fn notice(&self) -> Option<&Release> {
         if self.feeds.is_empty() {
             return None;
         }
-        self.cache.notice(&self.current).map(|r| UpdateNotice {
-            version: r.version.clone(),
-        })
+        self.cache.notice(&self.current, self.previews)
     }
 
     fn save(&self) {
@@ -151,10 +189,23 @@ impl UpdateCheck {
     }
 }
 
-/// The bytes at `url`, at most `limit`, over https all the way: a plain GET naming only Pyreal and
-/// its version.
+/// What the read `rx` takes in came to, once it is done; it is dropped then.
+fn finished(
+    rx: &mut Option<mpsc::Receiver<Result<Release, String>>>,
+) -> Option<Result<Release, String>> {
+    let got = match rx.as_ref()?.try_recv() {
+        Ok(got) => got,
+        Err(mpsc::TryRecvError::Empty) => return None,
+        Err(mpsc::TryRecvError::Disconnected) => Err("the read stopped".to_owned()),
+    };
+    *rx = None;
+    Some(got)
+}
+
+/// The bytes at `url`, at most `limit`, over https all the way but from this computer, which a test
+/// build's release is served on: a plain GET naming only Pyreal and its version.
 pub(crate) fn download(url: &str, limit: usize) -> Result<Vec<u8>, String> {
-    read(url, limit, true)
+    read(url, limit, !url.starts_with("http://127.0.0.1:"))
 }
 
 /// [`download`], over plain http too for the tests' own server.
@@ -251,6 +302,33 @@ mod tests {
         third.wait();
         assert_eq!(third.notice().unwrap().version, "0.1.5");
         assert_eq!(reads.load(Ordering::SeqCst), 3);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The list of previews is read only once the player asks for them, and then a preview is
+    /// offered; turned off again it is not.
+    #[test]
+    fn previews_are_looked_for_once_the_player_asks() {
+        let d = tmp("previews");
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut check = UpdateCheck::open(&d, Some(SITE), Some(REPO), "0.6.5");
+        check.start_list_using(|_| panic!("read unasked"));
+        check.start_using(answer("0.6.5", &reads));
+        check.wait();
+        assert!(check.notice().is_none());
+        check.set_previews(true);
+        check.start_list_using(|url| {
+            assert!(url.starts_with("https://api.github.com/repos/"), "{url}");
+            Ok(br#"[{"tag_name":"v0.7.0-preview.1","prerelease":true}]"#.to_vec())
+        });
+        while check.reading_list.is_some() {
+            check.poll();
+            std::thread::yield_now();
+        }
+        check.start_list_using(|_| panic!("read twice in a run"));
+        assert_eq!(check.notice().unwrap().version, "0.7.0-preview.1");
+        check.set_previews(false);
+        assert!(check.notice().is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -413,9 +491,11 @@ mod tests {
     }
 
     #[test]
-    fn the_real_read_refuses_plain_http() {
+    fn the_real_read_refuses_plain_http_but_from_this_computer() {
         let base = serve(&[("/release.json", 200, "{}")]);
-        assert!(download(&format!("{base}/release.json"), 1024).is_err());
+        assert!(download(&format!("{base}/release.json"), 1024).is_ok());
+        let named = base.replace("127.0.0.1", "localhost");
+        assert!(download(&format!("{named}/release.json"), 1024).is_err());
     }
 
     #[test]

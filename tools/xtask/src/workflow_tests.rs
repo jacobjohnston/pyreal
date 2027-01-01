@@ -97,6 +97,39 @@ fn only_a_preview_is_packaged_with_rynth_unported() {
         .contains("cargo xtask package pyreal --base-pack $pack --out out/release $unported"));
 }
 
+/// **A tag never releases a `dev` version**, the one builds carry between releases.
+#[test]
+fn a_version_between_releases_is_not_released() {
+    let release = read(".github/workflows/release.yml");
+    let version = job(&release, "version");
+    assert!(
+        version.contains("if ($env:GITHUB_REF_TYPE -eq 'tag' -and $version -match '[-.]dev$') {\n")
+    );
+}
+
+/// **A release a client can install is signed before it is published**, by the key the clients
+/// of the same run are built with.
+#[test]
+fn the_checksums_are_signed_before_the_release_is_published() {
+    let release = read(".github/workflows/release.yml");
+    let publish = job(&release, "release");
+    let at = |what: &str| publish.find(what).unwrap_or_else(|| panic!("no {what}"));
+    let (index, sign, out) = (
+        at("- name: Write the index"),
+        at("- name: Sign the checksums"),
+        at("- name: Publish"),
+    );
+    assert!(index < sign && sign < out);
+    let step = &publish[sign..out];
+    assert!(step.contains("if: env.PYREAL_BUILD_UPDATE_KEY != ''"));
+    assert!(step.contains("PYREAL_RELEASE_KEY: ${{ secrets.PYREAL_RELEASE_KEY }}"));
+    assert!(step.contains("--example release-key -- sign $dir"));
+    assert!(publish.contains("environment: release"));
+    // One key for the clients and the signature.
+    assert_eq!(release.matches("PYREAL_BUILD_UPDATE_KEY:").count(), 1);
+    assert!(release.find("PYREAL_BUILD_UPDATE_KEY:") < release.find("\njobs:"));
+}
+
 /// **Nothing is published until the checks pass**, while the packages build alongside them.
 #[test]
 fn the_publish_waits_for_the_checks_and_the_packages_do_not() {

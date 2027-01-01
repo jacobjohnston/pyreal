@@ -532,6 +532,8 @@ fn the_commit_time_is_written_in_utc() {
         epoch: 1_700_000_000,
         source_url: String::new(),
         update_url: String::new(),
+        downloads_url: String::new(),
+        update_key: String::new(),
     };
     assert_eq!(facts.iso_time(), "2023-11-14T22:13:20Z");
 }

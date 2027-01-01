@@ -49,6 +49,16 @@ fn main() -> std::process::ExitCode {
         print!("{}", pyreal_client::version_text());
         return std::process::ExitCode::SUCCESS;
     }
+    // The new version's part of an update: the files swapped and the client started.
+    if let [finish, plan] = argv.as_slice() {
+        if finish == pyreal_updater::FINISH_ARG {
+            return if pyreal_updater::swap::finish(std::path::Path::new(plan)) {
+                std::process::ExitCode::SUCCESS
+            } else {
+                std::process::ExitCode::FAILURE
+            };
+        }
+    }
     // Before anything else, so that a failure inside argument parsing is recorded too.
     crashlog::install::<Pyreal>();
     // A panic is caught here only to show it; the hook has already logged it.
@@ -86,6 +96,8 @@ pub fn run_from(mut argv: Vec<String>) -> Result<(), String> {
     // A join link the system started the app with adds its world to the list.
     let join = pyreal_launch::join::from_args(&argv).map(str::to_owned);
     argv.retain(|a| Some(a) != join.as_ref());
+    // Before any file the client came with is read.
+    let updater = pyreal_client::updates::open().map(|u| (u, argv.clone()));
     let replay = input_replay::Replay::load(&mut argv)?;
     let live = input_live::LiveInput::load(&mut argv)?;
     // The log's writer is held to the end of the run, and drained when it goes.
@@ -97,7 +109,7 @@ pub fn run_from(mut argv: Vec<String>) -> Result<(), String> {
             end.log.display()
         );
     }
-    let ran = run_with(cfg, replay, live, join);
+    let ran = run_with(cfg, replay, live, join, updater);
     // A device loss logged its events with its report.
     #[cfg(gpu)]
     if ran.is_err() && pyreal_scene::gpu::device_lost().is_none() {
@@ -128,6 +140,7 @@ fn run_with(
     replay: Option<input_replay::Replay>,
     live: Option<input_live::LiveInput>,
     join: Option<String>,
+    updater: Option<(pyreal_updater::Updater, Vec<String>)>,
 ) -> Result<(), String> {
     // Started with no server, the windowed client opens to the screens before any world, as a
     // headless run does with `--front-door`; the data files are the ones last chosen there.
@@ -202,6 +215,9 @@ fn run_with(
         );
         if let Some(link) = &join {
             door.add_join_link(link);
+        }
+        if let Some((updater, args)) = updater {
+            door.set_updater(updater, args);
         }
         if let Some(play) = play_as.clone() {
             door.play_as(play);
@@ -583,6 +599,7 @@ fn run_with(
     _replay: Option<input_replay::Replay>,
     _live: Option<input_live::LiveInput>,
     _join: Option<String>,
+    _updater: Option<(pyreal_updater::Updater, Vec<String>)>,
 ) -> Result<(), String> {
     Err("pyreal needs a graphics backend: build with --features wgpu".into())
 }

@@ -9,7 +9,7 @@
 //! host and its engines (`pyreal-plugin-api`, `pyreal-plugin-host`, `pyreal-plugin-lua`,
 //! `pyreal-plugin-wasm`), the game data plugins read (`pyreal-dat`) and the player's settings the
 //! plugin host follows (`pyreal-client-contract`), what it knows before it connects
-//! (`pyreal-launch`), the status ping that names a world's era (`pyreal-transport`), the
+//! (`pyreal-launch`), the updates it installs (`pyreal-updater`), the status ping that names a world's era (`pyreal-transport`), the
 //! automation log files a bug report reads (`pyreal-automation`), the icons it makes for scripts'
 //! windows (`pyreal-ui-logic`), RynthOracle's wiki and quest list reads (`pyreal-rynth-oracle`)
 //! and the screens before the world it fills (`pyreal-horizon`).
@@ -49,6 +49,7 @@ pub mod several;
 pub mod world_directory;
 // Whether a newer Pyreal is out, read off the frame thread once a day.
 pub mod update_check;
+pub mod updates;
 // The Release Notes window's text, read off the frame thread when it opens.
 pub mod release_notes;
 // Report a Bug: the report made, scrubbed, sent or saved.

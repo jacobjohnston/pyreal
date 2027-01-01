@@ -79,6 +79,8 @@ pyreal-client-contract.workspace = true
 # What the client knows before it connects: the player's worlds, accounts and data sets, and the
 # launch plan a session starts from (`src/front_door.rs`).
 pyreal-launch.workspace = true
+# Installing a newer release over this one.
+pyreal-updater.workspace = true
 # The screens before the world, which the front door fills and reads.
 pyreal-horizon.workspace = true
 pyreal-rynth-oracle.workspace = true

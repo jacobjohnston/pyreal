@@ -20,6 +20,9 @@ concurrency:
 env:
   # The base art pack's source, which base-pack.toml pins by commit.
   PACK_REPOSITORY: https://github.com/jacobjohnston/dereth-enhanced-environment.git
+  # The fingerprint of the key SHA256SUMS is signed with (RELEASING.md, Signing updates). While it
+  # is empty nothing is signed, and the clients built here open the download page to update.
+  PYREAL_BUILD_UPDATE_KEY: '073f6d05a218d1b083180dbd5f1fb79cb83b1f2ed79b2f3776a3cc0ed48c7e77'
 
 jobs:
   # The tag must name the version in Cargo.toml, so a release's files carry the number it is
@@ -46,6 +49,10 @@ jobs:
           $version = $found.Matches[0].Groups[1].Value
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
             Write-Error "the tag $env:GITHUB_REF_NAME does not match Cargo.toml's version $version (expected v$version)"
+            exit 1
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $version -match '[-.]dev$') {
+            Write-Error "$version is a version between releases, which is never released (RELEASING.md, Versions)"
             exit 1
           }
           "version=$version" >> $env:GITHUB_OUTPUT
@@ -195,6 +202,8 @@ jobs:
       PYREAL_BUILD_SOURCE_URL: https://github.com/jacobjohnston/pyreal
       # The website's copy of the latest release.json, which the update check reads first.
       PYREAL_BUILD_UPDATE_URL: https://pyrealclient.app/release.json
+      # The website's copies of the releases' files, which a client updates itself from first.
+      PYREAL_BUILD_DOWNLOADS_URL: https://dl.pyrealclient.app
       # The bug report service Report a Bug sends to; a build without it can't send reports.
       PYREAL_BUILD_REPORT_URL: https://report.pyrealclient.app
     steps:
@@ -378,6 +387,8 @@ jobs:
     needs: [version, checks, package]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    # Holds the key the checksums are signed with.
+    environment: release
     timeout-minutes: 30
     permissions:
       contents: write
@@ -408,6 +419,14 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'release'
           cargo xtask package pyreal --gather $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Sign the checksums
+        if: env.PYREAL_BUILD_UPDATE_KEY != ''
+        env:
+          PYREAL_RELEASE_KEY: ${{ secrets.PYREAL_RELEASE_KEY }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'release'
+          cargo run --locked -p pyreal-updater --example release-key -- sign $dir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: The release notes
         run: |

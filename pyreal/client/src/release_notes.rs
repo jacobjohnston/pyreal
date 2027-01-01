@@ -96,7 +96,7 @@ impl ReleaseNotes {
                 url: String::new(),
                 prerelease: false,
             };
-            is_offered(&latest, &self.current).then_some(latest.version)
+            is_offered(&latest, &self.current, false).then_some(latest.version)
         });
         self.releases = versions
             .into_iter()

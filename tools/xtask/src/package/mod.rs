@@ -47,6 +47,10 @@ pub struct BuildFacts {
     /// The website's `release.json` the client checks first ([`pyreal::UPDATE_URL_ENV`]); empty
     /// when the environment names none.
     pub update_url: String,
+    /// Where the client downloads its updates from, and the key they are signed with; empty when
+    /// not named.
+    pub downloads_url: String,
+    pub update_key: String,
 }
 
 impl BuildFacts {
@@ -110,15 +114,19 @@ pub fn build_facts(ws: &Path, allow_dirty: bool) -> Result<BuildFacts, String> {
         Ok(u) if !u.trim().is_empty() => u.trim().trim_end_matches('/').to_owned(),
         _ => String::new(),
     };
-    let update_url = std::env::var(pyreal::UPDATE_URL_ENV)
-        .map(|u| u.trim().to_owned())
-        .unwrap_or_default();
+    let named = |env: &str| {
+        std::env::var(env)
+            .map(|u| u.trim().to_owned())
+            .unwrap_or_default()
+    };
     Ok(BuildFacts {
         commit,
         hash,
         epoch,
         source_url,
-        update_url,
+        update_url: named(pyreal::UPDATE_URL_ENV),
+        downloads_url: named(pyreal::DOWNLOADS_URL_ENV),
+        update_key: named(pyreal::UPDATE_KEY_ENV),
     })
 }
 

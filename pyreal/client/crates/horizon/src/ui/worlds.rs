@@ -12,7 +12,7 @@ use crate::art::Family;
 use crate::draw::Rect;
 use crate::front_door::{
     CharacterRow, DatsFolder, DatsMark, DatsView, FrontDoorRequest, FrontDoorView, KeptAccount,
-    ListedRow, UpdateNotice, WorldRow,
+    ListedRow, UpdateNotice, UpdateStage, WorldRow,
 };
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
@@ -2089,8 +2089,105 @@ const NOTICE_GAP: f32 = 30.0;
 pub const NOTICE_ICON: &str = "icon.update";
 const NOTICE_ICON_SIDE: f32 = 28.0;
 
-/// The newer release's notice's contents across `r`, over its border of light: its icon, what is
-/// out, and its Download button.
+/// What the notice says above its bar or on its lines, its button's label, tip and request.
+struct NoticeFace {
+    says: String,
+    /// What it says where that is too long for a line: a shorter line, or two.
+    narrow: String,
+    button: Option<(&'static str, String, FrontDoorRequest)>,
+    /// How full the bar is, while there is one.
+    bar: Option<f32>,
+    /// Whether the button is the green one.
+    go: bool,
+}
+
+impl NoticeFace {
+    fn of(u: &UpdateNotice) -> Self {
+        let v = &u.version;
+        let out = format!("Pyreal {v} is available.");
+        let narrow = match &u.stage {
+            UpdateStage::Page | UpdateStage::Offered => format!("Pyreal {v}\nis available."),
+            UpdateStage::Ready => format!("Pyreal {v}\nis ready."),
+            UpdateStage::Downloading { .. } => format!("Downloading {v}"),
+            UpdateStage::Preparing => format!("Preparing {v}"),
+            UpdateStage::Stopping | UpdateStage::Failed { .. } => String::new(),
+        };
+        let face = |says, label, tip: &str, asks, go| Self {
+            says,
+            narrow: narrow.clone(),
+            button: Some((label, tip.to_owned(), asks)),
+            bar: None,
+            go,
+        };
+        match &u.stage {
+            UpdateStage::Page => face(
+                out,
+                "Download",
+                "Opens the release page in your browser.",
+                FrontDoorRequest::OpenUpdate,
+                true,
+            ),
+            UpdateStage::Offered => face(
+                out,
+                "Update",
+                "Downloads the update. Restart Pyreal to install it.",
+                FrontDoorRequest::InstallUpdate,
+                true,
+            ),
+            UpdateStage::Downloading { percent } => Self {
+                bar: Some(f32::from(*percent) / 100.0),
+                ..face(
+                    format!("Downloading Pyreal {v}"),
+                    "Cancel",
+                    "Stops the download.",
+                    FrontDoorRequest::CancelUpdate,
+                    false,
+                )
+            },
+            UpdateStage::Preparing => Self {
+                bar: Some(1.0),
+                ..face(
+                    format!("Preparing Pyreal {v}"),
+                    "Cancel",
+                    "Stops the update.",
+                    FrontDoorRequest::CancelUpdate,
+                    false,
+                )
+            },
+            UpdateStage::Stopping => Self {
+                says: "Stopping the update...".to_owned(),
+                narrow: String::new(),
+                button: None,
+                bar: None,
+                go: false,
+            },
+            UpdateStage::Ready => face(
+                format!("Pyreal {v} is ready."),
+                "Restart",
+                "Closes Pyreal, installs the update and opens it again.",
+                FrontDoorRequest::RestartToUpdate,
+                true,
+            ),
+            UpdateStage::Failed { why, again: true } => face(
+                "The update failed.".to_owned(),
+                "Try Again",
+                why,
+                FrontDoorRequest::InstallUpdate,
+                true,
+            ),
+            UpdateStage::Failed { why, again: false } => face(
+                "The update failed.".to_owned(),
+                "Download",
+                &format!("{why} You can download it from the website instead."),
+                FrontDoorRequest::OpenUpdate,
+                true,
+            ),
+        }
+    }
+}
+
+/// The newer release's notice's contents across `r`, over its border of light: its icon, how far
+/// the update is, and its button.
 fn update_notice(
     p: &mut Painter<'_>,
     ctx: &mut Ctx<'_>,
@@ -2100,7 +2197,7 @@ fn update_notice(
     requests: &mut Vec<FrontDoorRequest>,
 ) {
     let k = p.scale;
-    let open = notice_button(p, r);
+    let face = NoticeFace::of(u);
     let side = NOTICE_ICON_SIDE * k;
     let mut x = r.x + 10.0 * k;
     if let Some(icon) = p.piece(NOTICE_ICON) {
@@ -2111,34 +2208,59 @@ fn update_notice(
         );
         x += side + 8.0 * k;
     }
+    let button = face
+        .button
+        .map(|(label, tip, asks)| (notice_button(p, r, label), label, tip, asks));
+    let end = button.as_ref().map_or(r.right() - 14.0 * k, |b| b.0.x);
     let style = TextStyle::new(Family::Body, 14.0, ctx.colours.heading()).edge(0xFF00_0000);
-    let room = open.x - x - 4.0 * k;
-    let whole = format!("Pyreal {} is available.", u.version);
-    // Too long for one line, it breaks after the version.
-    let lines = if p.measure(&style, &whole) <= room {
-        vec![whole]
+    let room = end - x - 4.0 * k;
+    let lines: Vec<&str> = if p.measure(&style, &face.says) <= room || face.narrow.is_empty() {
+        vec![&face.says]
     } else {
-        vec![format!("Pyreal {}", u.version), "is available.".to_owned()]
+        face.narrow.lines().collect()
     };
     let line_h = p.line_height(&style);
+    let bar_h = if face.bar.is_some() { 12.0 * k } else { 0.0 };
     #[allow(clippy::cast_precision_loss)]
-    let mut y = r.y + (r.h - line_h * lines.len() as f32) / 2.0;
+    let mut y = r.y + (r.h - line_h * lines.len() as f32 - bar_h) / 2.0;
     for line in &lines {
         p.text(&style, x, y, line);
         y += line_h;
     }
-    if kit::button_go(p, ctx, open, "Download", !modal) {
-        requests.push(FrontDoorRequest::OpenUpdate);
+    if let Some(full) = face.bar {
+        let track = Rect::new(x, y + 4.0 * k, room - 8.0 * k, 6.0 * k);
+        p.fill(track, 0xC010_1820);
+        p.fill(
+            Rect::new(track.x, track.y, track.w * full, track.h),
+            0xFFE0_B050,
+        );
     }
-    if !modal && ctx.input.hover(&open) {
-        ctx.tip("Opens the release page in your browser.", Vec::new());
+    let Some((at, label, tip, asks)) = button else {
+        return;
+    };
+    let pressed = if face.go {
+        kit::button_go(p, ctx, at, label, !modal)
+    } else {
+        kit::button(p, ctx, at, label, !modal)
+    };
+    if pressed {
+        requests.push(asks);
+    }
+    // Why it failed shows wherever the pointer is on the notice.
+    let over = if matches!(u.stage, UpdateStage::Failed { .. }) {
+        r
+    } else {
+        at
+    };
+    if !modal && ctx.input.hover(&over) {
+        ctx.tip(tip, Vec::new());
     }
 }
 
-/// The notice's Download button in `r`, at its right end.
-fn notice_button(p: &Painter<'_>, r: Rect) -> Rect {
+/// The notice's button in `r`, at its right end, as wide as `label` needs.
+fn notice_button(p: &Painter<'_>, r: Rect, label: &str) -> Rect {
     let k = p.scale;
-    let (w, h) = (kit::button_label_width(p, "Download") + 32.0 * k, 30.0 * k);
+    let (w, h) = (kit::button_label_width(p, label) + 32.0 * k, 30.0 * k);
     Rect::new(r.right() - 14.0 * k - w, r.y + (r.h - h) / 2.0, w, h)
 }
 
@@ -2765,6 +2887,22 @@ mod update_notice_tests {
         signing_in: bool,
         click: Option<(f32, f32)>,
     ) -> (Vec<FrontDoorRequest>, Worlds, ListLayout) {
+        let update = update.map(|v| UpdateNotice {
+            version: v.into(),
+            stage: UpdateStage::Page,
+        });
+        frame_at(art, screen, k, update, signing_in, click)
+    }
+
+    /// [`frame`] with the whole notice given.
+    fn frame_at(
+        art: &crate::art::Art,
+        screen: (f32, f32),
+        k: f32,
+        update: Option<UpdateNotice>,
+        signing_in: bool,
+        click: Option<(f32, f32)>,
+    ) -> (Vec<FrontDoorRequest>, Worlds, ListLayout) {
         let colours = crate::ui::colours::Colours::default();
         let mut list = crate::draw::DrawList::default();
         let mut p = Painter {
@@ -2811,7 +2949,7 @@ mod update_notice_tests {
                 ready: true,
                 ..DatsView::default()
             },
-            update: update.map(|v| UpdateNotice { version: v.into() }),
+            update: update.clone(),
             ..FrontDoorView::default()
         };
         let mut requests = Vec::new();
@@ -2833,6 +2971,10 @@ mod update_notice_tests {
 
     /// The notice's button with `art` on a `screen` at `k`, where it was drawn at `r`.
     fn button(art: &crate::art::Art, screen: (f32, f32), k: f32, r: Rect) -> Rect {
+        button_of(art, screen, k, r, "Download")
+    }
+
+    fn button_of(art: &crate::art::Art, screen: (f32, f32), k: f32, r: Rect, label: &str) -> Rect {
         let mut list = crate::draw::DrawList::default();
         let p = Painter {
             list: &mut list,
@@ -2841,7 +2983,7 @@ mod update_notice_tests {
             screen,
             fade: 1.0,
         };
-        notice_button(&p, r)
+        notice_button(&p, r, label)
     }
 
     /// Whether `a` and `b` share any area.
@@ -2945,6 +3087,45 @@ mod update_notice_tests {
         let (asked, w, _) = frame(&art, screen, k, None, true, Some(centre(open)));
         assert!(asked.is_empty());
         assert_eq!(w.notice_drawn, None);
+    }
+
+    /// Each step of an update has the button for what comes next, on the smallest window too, and
+    /// one being stopped has none.
+    #[test]
+    fn each_step_of_an_update_asks_for_what_comes_next() {
+        use FrontDoorRequest as Ask;
+        let art = art();
+        let failed = |again| UpdateStage::Failed {
+            why: "Why.".into(),
+            again,
+        };
+        for (stage, label, asks) in [
+            (UpdateStage::Offered, "Update", Some(Ask::InstallUpdate)),
+            (
+                UpdateStage::Downloading { percent: 40 },
+                "Cancel",
+                Some(Ask::CancelUpdate),
+            ),
+            (UpdateStage::Preparing, "Cancel", Some(Ask::CancelUpdate)),
+            (UpdateStage::Stopping, "Cancel", None),
+            (UpdateStage::Ready, "Restart", Some(Ask::RestartToUpdate)),
+            (failed(true), "Try Again", Some(Ask::InstallUpdate)),
+            (failed(false), "Download", Some(Ask::OpenUpdate)),
+        ] {
+            for screen in [(800.0, 600.0), (1920.0, 1080.0)] {
+                let k = screen.1 / 1080.0;
+                let notice = UpdateNotice {
+                    version: "0.7.0 Preview 2".into(),
+                    stage: stage.clone(),
+                };
+                let (_, w, _) = frame_at(&art, screen, k, Some(notice.clone()), true, None);
+                let r = w.notice_drawn.expect("the notice");
+                let at = button_of(&art, screen, k, r, label);
+                assert!(at.x > r.x + 150.0 * k, "{stage:?}: no room for its words");
+                let (asked, ..) = frame_at(&art, screen, k, Some(notice), true, Some(centre(at)));
+                assert_eq!(asked, Vec::from_iter(asks.clone()), "{stage:?}");
+            }
+        }
     }
 
     /// Release Notes opens its window and asks the host for the notes, with a newer release out or
