@@ -19,6 +19,7 @@ mod fire_cards;
 mod fogs;
 mod gpu_reset;
 mod graph;
+mod halos;
 mod heavens;
 mod ice_within;
 mod inside;

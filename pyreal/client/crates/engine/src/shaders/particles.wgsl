@@ -130,7 +130,8 @@ const GLOW_WHITE: f32 = 0.5;
 const GLOW_FAINT: vec2<f32> = vec2<f32>(0.05, 0.4);
 const GLOW_RAY_THIN: f32 = 60.0;
 const GLOW_RAY: f32 = 1.0;
-// How bright a creature's light shows over its picture's heart, and how much it dims as it ages.
+// How bright a creature's light shows over its picture's heart, and how much it dims as it ages
+// (one retail never fades comes at age 0: `glow::even`).
 const GLOW_GAIN: f32 = 1.4;
 const GLOW_AGE_DIM: f32 = 0.5;
 

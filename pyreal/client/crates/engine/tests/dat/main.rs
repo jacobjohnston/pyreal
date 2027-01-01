@@ -11,6 +11,7 @@ mod falls;
 mod far;
 mod fountains;
 mod gates;
+mod halos;
 mod hood_skin;
 mod lamps;
 mod landmarks;

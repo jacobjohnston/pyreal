@@ -732,6 +732,9 @@ pub struct Particles {
     pub roles: crate::roles::Roles,
     /// The clock's seconds at the last step.
     pub clock: f64,
+    /// Whether a lamp's halo that a body holds flickers ([`crate::glow::sway`]; Flame Flicker), set
+    /// each frame from the renderer's.
+    pub flicker: bool,
     /// Each palette's light colour, by palette id, which a crystal's sparkles take
     /// ([`crate::sparks`]); `None` for a palette of black or one that will not read.
     // ORDER-OK: looked up by palette, never iterated.
@@ -851,6 +854,7 @@ impl Default for Particles {
             tints: HashMap::new(),
             roles: crate::roles::Roles::new(),
             clock: 0.0,
+            flicker: true,
             blood: Blood::default(),
         }
     }
@@ -1845,11 +1849,13 @@ impl Particles {
         // The creature's lamps, its light's and its acid's: where each is, weighed by its
         // emitters, and its colour.
         let mut lamps = [(Vec3::ZERO, Vec3::ZERO, 0.0f32); 2];
+        // How much its lamp's halo sways now, which its light on what is round it follows.
+        let mut halo_sways = 1.0;
         // The sparks and flames a solid body wears: where they are, and their colour.
         let mut sparks = (Vec::new(), Vec3::ZERO);
         // Where the sparks it wears are now, for the arcs between them.
         let mut worn: Vec<Vec3> = Vec::new();
-        for (e, role) in driver.particles.iter().zip(&roles) {
+        for ((e, role), slot) in driver.particles.iter().zip(&roles).zip(0u32..) {
             let id = sprite_of(&e.info).0;
             let (Some(role), Some(Some(sprite))) = (*role, self.sprites.get(&id)) else {
                 continue;
@@ -2015,6 +2021,19 @@ impl Particles {
                 Look::Puff(crate::puffs::ACID) => Some((1, sprite.colour)),
                 _ => None,
             };
+            // A lamp's halo sways as firelight ([`crate::glow::halo`]).
+            let sways = if self.flicker
+                && matches!(look, Look::Glow(_))
+                && crate::glow::halo(sprite.glow.as_ref(), &e.info)
+                && crate::glow::lamp(driver, |e| {
+                    self.sprites.get(&sprite_of(e).0)?.as_ref()?.glow
+                }) {
+                let light = crate::body_fire::seed_of(driver) ^ slot.wrapping_mul(0x9E37_79B9);
+                halo_sways = crate::glow::sway(light, self.clock);
+                halo_sways
+            } else {
+                1.0
+            };
             if let Some((k, colour)) = carried {
                 // An emitter still emitting holds its lamp steady between particles (a Virindi's
                 // twinkles); a stopped one's lasts while its particles show.
@@ -2083,6 +2102,12 @@ impl Particles {
                         crate::spell_marks::place(slot, shown.len(), base, height, eye).into();
                 }
                 let mut alpha = (1.0 - p.translucency).clamp(0.0, 1.0) * glow;
+                // A glow retail never fades keeps one strength ([`crate::glow::even`]).
+                let even = matches!(look, Look::Glow(_)) && crate::glow::even(&e.info);
+                let age = if even { 0.0 } else { age };
+                if even {
+                    alpha *= crate::glow::HELD * sways;
+                }
                 // A beam's strength, and its light along it ([`crate::beams`]).
                 if let (Look::Beam, Some(b)) = (look, sprite.beam) {
                     alpha = crate::beams::strength(alpha, 1.0 - e.info.start_trans);
@@ -2278,6 +2303,9 @@ impl Particles {
                     ..crate::glow::carried_source(colour, false)
                 }
             };
+            if k == 0 {
+                source.intensity *= halo_sways;
+            }
             // A dark crystal's light is as faint as its colour ([`crate::sparks::colour_of`]).
             if let (0, Some(t)) = (k, tint) {
                 source.intensity *= crate::sparks::unpack(t).max_element();

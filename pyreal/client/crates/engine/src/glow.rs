@@ -11,6 +11,7 @@
 //! tendrils are ragged or dark at the middle, and keep their own looks.
 
 use glam::Vec3;
+use pyreal_animation::data::{ParticleEmitterInfo, ParticleType};
 use pyreal_assets::{GfxObj, Surface};
 use pyreal_dat::{DbType, RetailDatStore};
 use pyreal_primitives::num::math;
@@ -59,6 +60,12 @@ impl Glow {
     pub fn glint(&self) -> bool {
         self.kind == GlowKind::Star && self.colour.min_element() >= GLINT_WHITE
     }
+
+    /// Whether it is of lamp or firelight's colour ([`crate::lamps::warm`]).
+    #[must_use]
+    pub fn warm(&self) -> bool {
+        crate::lamps::warm(self.colour)
+    }
 }
 
 /// The least of a glint's channels, its brightest 1: retail's white stars are 0.95 or more, its
@@ -88,6 +95,99 @@ pub fn spirit(driver: &pyreal_animation::MotionDriver) -> bool {
         .as_ref()
         .and_then(|s| s.default_script)
         .is_some_and(|s| s.0 == SPIRIT_SCRIPT)
+}
+
+/// The strength an even glow is drawn at: the mean of a fading one's, which dims to half as it
+/// ages (`particles.wgsl`'s `GLOW_AGE_DIM`).
+pub const HELD: f32 = 0.75;
+
+/// Whether `e` never fades its picture and never ends: retail holds its light even, so a particle
+/// that dimmed as it aged would jump back as the next took its place.
+#[must_use]
+pub fn even(e: &ParticleEmitterInfo) -> bool {
+    e.total_particles <= 0
+        && e.total_seconds <= 0.0
+        && (e.start_trans - e.final_trans).abs() <= FADE
+}
+
+/// The least change of a picture's translucency that fades it.
+const FADE: f32 = 0.1;
+
+/// Whether `e` holds one picture still and never without it, as retail's lamps and braziers hold
+/// their halo: each particle stands where the last did and is followed as it ends. One
+/// whose particles come further apart than they last blinks.
+#[must_use]
+pub fn steady(e: &ParticleEmitterInfo) -> bool {
+    crate::particles::is_light_sprite(e)
+        && even(e)
+        && e.emitter_type & pyreal_animation::data::BIRTHRATE_PER_SEC != 0
+        && matches!(e.particle_type, ParticleType::Still | ParticleType::Unknown)
+        && e.birthrate <= e.lifespan - e.lifespan_rand.abs()
+}
+
+/// Whether `e`, drawing `glow`, is a lamp's halo: a ball of firelight's colour held still
+/// ([`steady`]) and fixed in the world. A magic lamp's, a white one, a star, and a glow carried on a
+/// weapon or a creature are not, nor one renewed so quickly it shimmers.
+#[must_use]
+pub fn halo(glow: Option<&Glow>, e: &ParticleEmitterInfo) -> bool {
+    glow.is_some_and(|g| g.kind == GlowKind::Ball && g.warm() && g.colour.z < WHITE_BLUE)
+        && steady(e)
+        && e.is_parent_local == 0
+        && e.lifespan >= SHIMMER
+}
+
+/// Whether `driver` may be a lamp: not a creature, jointed and moved by a motion table (a burning
+/// golem keeps its glow), nor a column of magic stars, held as steady as its light.
+#[must_use]
+pub fn lamp(
+    driver: &pyreal_animation::MotionDriver,
+    glow_of: impl Fn(&ParticleEmitterInfo) -> Option<Glow>,
+) -> bool {
+    let creature = driver.motion_table.table().is_some() && crate::puffs::solid_body(driver);
+    !creature
+        && !driver
+            .particles
+            .iter()
+            .any(|e| steady(&e.info) && glow_of(&e.info).is_some_and(|g| g.kind == GlowKind::Star))
+}
+
+/// The least blue of a glow too white for firelight's.
+const WHITE_BLUE: f32 = 0.6;
+/// The shortest life of a halo's particle, seconds: retail's shimmering glows' last a tenth or less.
+const SHIMMER: f64 = 0.5;
+
+/// What a lamp's halo of `seed` is multiplied by at `now`, about 1 on average and never past full
+/// strength ([`HELD`]): a flame's wander and gusts, as the world's own lamps' halos move
+/// (`flicker.wgsl`'s flame, for a light reaching 6 m).
+#[must_use]
+pub fn sway(seed: u32, now: f64) -> f32 {
+    let n = |channel: u32, rate: f64| noise(seed, channel, now * rate);
+    let wander = n(0, 3.35) * 0.57 + n(1, 3.35 * 2.13) * 0.29 + n(2, 3.35 * 4.37) * 0.14;
+    let gust = (n(3, 0.31) - 0.25).max(0.0) / 0.75;
+    (1.0 + 0.32 * wander - 0.14 * gust * gust).min(1.0 / HELD)
+}
+
+/// Gradient noise at `t`, -1 to 1, for a light's `seed` and `channel` (`flicker.wgsl`'s
+/// `flame_noise`).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // the whole and the rest of a time
+fn noise(seed: u32, channel: u32, t: f64) -> f32 {
+    let at = t.floor();
+    let (f, i) = ((t - at) as f32, at as i64 as u32);
+    let slope = |i: u32| {
+        let mut h = i
+            .wrapping_mul(0x9E37_79B1)
+            .wrapping_add(seed)
+            .wrapping_add(channel.wrapping_mul(0x85EB_CA77));
+        h = (h ^ h >> 15).wrapping_mul(0xC2B2_AE3D);
+        h = (h ^ h >> 13).wrapping_mul(0x27D4_EB2F);
+        h ^= h >> 16;
+        #[allow(clippy::cast_precision_loss)] // a slope of the noise
+        let v = h as f32 / u32::MAX as f32;
+        v * 4.0 - 2.0
+    };
+    let (a, b) = (slope(i) * f, slope(i.wrapping_add(1)) * (f - 1.0));
+    let s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    (a + (b - a) * s).clamp(-1.0, 1.0)
 }
 
 /// The lamp a creature's light carries: a magic light's most, reaching a few metres.

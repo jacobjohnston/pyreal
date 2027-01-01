@@ -687,6 +687,7 @@ impl Engine {
         let fire_on = self.flames.on && self.renderer.lamps;
         self.particles.fire_bodies = fire_on;
         self.particles.lamps_lit = self.renderer.lamps;
+        self.particles.flicker = self.renderer.flicker;
         fires.extend(self.flames.hearths.iter().cloned());
         let (fire_flames, fire_lamps) = if fire_on {
             crate::body_fire::frame_by(
