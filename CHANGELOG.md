@@ -7,6 +7,44 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-31
+
+### Added
+
+- RynthSuite's Dungeon Atlas shows the map of any dungeon with everything in it marked. Find one by its name, its landblock or its entrance's coordinates. Right-click Map on the dashboard, pick it from the ... menu or type `/ra atlas`.
+- Spoilers, on the dungeon maps, draws the whole dungeon and marks its bosses, creatures, keys, levers, chests, traps and ways in and out. It starts off.
+- The dungeon maps have a legend for their symbols. Point at its key at the top right of the map, or click the key to keep it open.
+- The RynthCore bar is a row of small icons that opens and closes RynthSuite's windows. It appears the first time you open RynthSuite and stays until you hide it. Type `/ra bar` to show or hide it. Right-click its grip for its size, its rows and an upright bar.
+- The RynthSuite dashboard opens again at login if you left it open, when Remember Window Layout is on.
+- Mark Sell Loot As Junk, under Looting in RynthSuite Settings, puts the Junk mark on what a Sell rule picks up, so Add Junk at a vendor lists it. It starts off, and never marks rares or items marked Keep.
+- On DreamWeave, the Overview page shows when your offline bonus is switched off and has a button to turn it off and on.
+
+### Changed
+
+- The dungeon maps are drawn in the style of the world map, with each room in the colors of its own floor.
+- The parts of a dungeon you have not explored lie under fog. Rooms you had explored already are still there.
+- Bridges, platforms and spiral stairs are drawn on the dungeon maps, and stairs are shaded from dark at the foot to light at the top.
+- The dungeon maps zoom smoothly with a trackpad and take less time to draw. Names are written on them when you zoom in close, and you can point at a mark to read its name at any zoom.
+- On DreamWeave, which fills dungeons its own way, the dungeon maps mark the portals, people and chests you have come across there.
+- The chat window is easier to make taller. All four corners of its text show their marks, and you can drag the top edge, just under the tabs.
+- When Pyreal stops without closing properly, the crash log you can include in your next bug report also holds the last lines of that session's log.
+- The base art pack is Enhanced Environment 0.7.4, which draws low plants, small stones and cloth near you only.
+
+### Fixed
+
+- Buildings no longer go missing as you walk into a town with a long Landscape Draw Distance.
+- Chandeliers, braziers and lamps that a server places no longer pulse once a second. Firelight flickers softly, and magic lamps hold steady.
+- On DreamWeave, the Abilities page lists your Training and Rating abilities, such as Archer Training and Damage Rating. The Ability Guide is corrected for Sanguine Ward, Runic Ward, Thorns, Parry, Pinning Shot and Rallying Presence.
+- On DreamWeave, your fighting mule is recognized again, and its level shows when it can earn no more experience.
+- On DreamWeave, your Thread's closing time stops during a World Event, and the Activity card shows how long you have to return afterward.
+- On DreamWeave, the Stamps view shows which reward crates and Drift Packs are waiting for you at Deed-Counter Watari Jun.
+- On DreamWeave, an item mod held by a Drift Lock counts in your totals and comparisons again.
+- On DreamWeave, the Dailies view shows when you can loot each Drift Tier trophy again, and when the Tusker Den tallies are ready.
+
+### Thanks
+
+- tombohar, the author of RynthSuite, made the RynthCore bar.
+
 ## [0.6.4] - 2026-12-31
 
 ### Added
@@ -3254,7 +3292,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.5
 [0.6.4]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.4
 [0.6.3]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.3
 [0.6.2]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.2
