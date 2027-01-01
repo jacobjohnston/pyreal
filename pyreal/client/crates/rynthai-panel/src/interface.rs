@@ -108,6 +108,8 @@ pub enum Window {
     Meta,
     Settings,
     DungeonMap,
+    /// The map of any dungeon, looked up.
+    DungeonAtlas,
     WorldMap,
     Inventory,
     /// The Items panel: the weapons and consumables the automation uses.
@@ -137,6 +139,8 @@ pub enum Window {
     ExperienceTracker,
     /// The Day/Night timer on the HUD: open while it shows.
     DayNight,
+    /// RynthCore's bar on the HUD: open while it shows.
+    Bar,
     /// RynthOracle's Quest Timers window.
     QuestTimers,
     /// RynthSuite's Dirty Fighting: the rotation of attack heights and how it stands.
@@ -619,6 +623,8 @@ pub struct Prefs {
     /// The Day/Night timer on the HUD, and its dark box.
     pub day_night: bool,
     pub day_night_box: bool,
+    /// RynthCore's bar on the HUD.
+    pub bar: crate::bar::Bar,
 }
 
 impl Default for Prefs {
@@ -642,6 +648,7 @@ impl Default for Prefs {
             oracle: [None; 3],
             day_night: false,
             day_night_box: false,
+            bar: crate::bar::Bar::default(),
         }
     }
 }
@@ -754,6 +761,12 @@ impl Prefs {
             ("void-timers", pair(self.oracle[2])),
             ("day-night", self.day_night.to_string()),
             ("day-night-box", self.day_night_box.to_string()),
+            (
+                "bar",
+                self.bar.shown.map_or_else(String::new, |on| on.to_string()),
+            ),
+            ("bar-folded", self.bar.folded.to_string()),
+            ("bar-layout", self.bar.layout_text()),
         ];
         lines.iter().map(|(k, v)| format!("{k} = {v}\n")).collect()
     }
@@ -804,6 +817,9 @@ impl Prefs {
                 "void-timers" => p.oracle[2] = pair(v),
                 "day-night" => p.day_night = flag,
                 "day-night-box" => p.day_night_box = flag,
+                "bar" => p.bar.shown = v.parse().ok(),
+                "bar-folded" => p.bar.folded = flag,
+                "bar-layout" => p.bar.read_layout(v),
                 _ => {}
             }
         }
@@ -977,6 +993,9 @@ mod tests {
 
     #[test]
     fn the_prefs_come_back_from_their_file_as_they_went() {
+        let mut bar = crate::bar::Bar::default();
+        (bar.shown, bar.folded) = (Some(true), true);
+        bar.read_layout("2,5,v");
         let p = Prefs {
             minimized: true,
             show_activity: false,
@@ -996,8 +1015,12 @@ mod tests {
             oracle: [Some((720, 610)), None, Some((230, 160))],
             day_night: true,
             day_night_box: true,
+            bar,
         };
         assert_eq!(Prefs::from_text(&p.to_text()), p);
+        let unsaid = Prefs::default();
+        assert_eq!(unsaid.bar.shown, None);
+        assert_eq!(Prefs::from_text(&unsaid.to_text()), unsaid);
     }
 
     #[test]

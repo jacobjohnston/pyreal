@@ -4,7 +4,8 @@
 //!
 //! When the character comes into the world each window it kept a place for opens there, and each
 //! one the player opens at any time that was left open opens again. A window popped out into one of
-//! its own is the pop-outs' ([`super::popout::saved`]), and RynthAi's dashboard keeps its own place.
+//! its own is the pop-outs' ([`super::popout::saved`]). RynthAi's dashboard keeps its own place, so only
+//! whether it was open is kept here.
 //!
 //! The file holds one line for each window, `window name open|shut x y`, tabs between, its top-left
 //! corner in screen pixels, and for a window the player sized `size name w h`, in layout units. A
@@ -219,10 +220,9 @@ impl Places {
     }
 }
 
-/// The name window `id` is kept by here: a pop-out's ([`popout::kept_name`]), but the dashboard's,
-/// which keeps its own place with its drawers aside.
-fn kept_name(id: WindowId) -> Option<&'static str> {
-    popout::kept_name(id).filter(|_| id != WindowId::RynthAi)
+/// Whether window `id`'s place is kept here: the dashboard keeps its own, its drawers aside.
+fn keeps_place(id: WindowId) -> bool {
+    id != WindowId::RynthAi
 }
 
 /// A place on the screen as the file keeps it.
@@ -242,7 +242,7 @@ impl Windows {
         }
         if self.places.load_for(dir, address, name) {
             for id in WindowId::ALL {
-                let Some(key) = kept_name(id) else {
+                let Some(key) = popout::kept_name(id) else {
                     continue;
                 };
                 let kept = self.places.get(key);
@@ -252,7 +252,7 @@ impl Windows {
                 {
                     self.map_size.restore(self.places.size(key));
                 }
-                if let Some((x, y)) = kept.at {
+                if let Some((x, y)) = kept.at.filter(|_| keeps_place(id)) {
                     #[allow(clippy::cast_precision_loss)] // LINT-OK: a place on the screen.
                     let at = (x as f32, y as f32);
                     let s = self.states.entry(id).or_default();
@@ -270,7 +270,7 @@ impl Windows {
             return;
         }
         for id in WindowId::ALL {
-            let Some(key) = kept_name(id) else {
+            let Some(key) = popout::kept_name(id) else {
                 continue;
             };
             // Still waiting to be opened: what is kept of it stands.
@@ -280,7 +280,7 @@ impl Windows {
             let s = self.states.get(&id);
             let kept = Kept {
                 open: s.is_some_and(|s| s.open),
-                at: s.and_then(|s| s.pos).map(whole),
+                at: s.and_then(|s| s.pos).filter(|_| keeps_place(id)).map(whole),
             };
             self.places.note(key, kept);
             if id == WindowId::Map {

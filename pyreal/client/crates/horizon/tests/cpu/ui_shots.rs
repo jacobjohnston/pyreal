@@ -771,6 +771,67 @@ fn draw_the_top_right_line_and_its_tooltips_for_a_person_to_look_at() {
     }
 }
 
+/// Not a claim: RynthCore's bar where it starts, with a window open, its menu, folded, in rows and
+/// upright, in Pyreal's colors and in RynthCore's own, into `<PYREAL_UI_SHOTS>/rynth-bar-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_rynthcore_bar_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::panels::WindowId;
+    use pyreal_rynthai_panel::theme::Custom;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let k = 2.0;
+    let rynthcore = Custom {
+        accent: 0xFF5B_D6C8,
+        highlight: 0xFFE8_B23C,
+        background: 0xFF10_1820,
+        title_bars: 0xFF1A_2733,
+        buttons: 0xFF22_303D,
+        borders: 0xFF3A_4B5C,
+        text: 0xFFD8_E1E8,
+        muted: 0xFF84_97A8,
+    };
+    let state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        ..GameState::default()
+    };
+    for (name, own, rows, vertical, folded, menu) in [
+        ("start", false, 1, false, false, false),
+        ("own", true, 1, false, false, false),
+        ("menu", false, 1, false, false, true),
+        ("rows", false, 2, false, false, false),
+        ("upright", false, 1, true, false, false),
+        ("folded", false, 1, false, true, false),
+    ] {
+        let mut h = Harness::with_built_in_art();
+        h.screen = (1920.0 * k, 1080.0 * k);
+        h.ui.options.scale = Some(k);
+        h.ui.options.rynth_colours.custom = own;
+        h.ui.options.rynth_colours.colours = own.then_some(rynthcore);
+        h.ui.windows.change_rynth_bar(|b| {
+            b.shown = Some(true);
+            b.vertical = vertical;
+            b.folded = folded;
+            b.set_rows(rows);
+        });
+        h.ui.windows.open(WindowId::RynthSort, 0.0);
+        let at = if menu { (24.0, 24.0) } else { (75.0, 24.0) };
+        h.move_to(at.0 * k, at.1 * k);
+        for i in 0..40 {
+            h.input.down[1] = menu && i == 10;
+            h.input.pressed[1] = menu && i == 10;
+            h.frame(&state);
+        }
+        let part = pyreal_horizon::draw::Rect::new(0.0, 0.0, 420.0 * k, 320.0 * k);
+        let file = dir.join(format!("rynth-bar-{name}.png"));
+        write_part(&file, &h, &h.ui.art, Some(part));
+    }
+}
+
 /// Not a claim: RynthSuite's Day/Night timer by day and at night, on a clear background, under the
 /// pointer and on its box, in Pyreal's colors and in RynthCore's own, and where it starts on the
 /// HUD, into `<PYREAL_UI_SHOTS>/day-night-*.png`.
@@ -2002,7 +2063,10 @@ fn draw_the_map_window_at_its_sizes_for_a_person_to_look_at() {
                     h.frame(&state);
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                h.frame(&state);
+                for _ in 0..if what == "dungeon" { 60 } else { 1 } {
+                    h.frame(&state);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
                 let window =
                     h.ui.windows
                         .rects(scale)
@@ -8075,6 +8139,7 @@ fn draw_mules_and_summons_on_the_radar_and_the_dungeon_map_for_a_person_to_look_
             }
             for _ in 0..10 {
                 h.frame(&state);
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
             let radar = pyreal_horizon::draw::Rect::new(1620.0, 20.0, 300.0, 320.0);
             write_part(
@@ -8088,6 +8153,7 @@ fn draw_mules_and_summons_on_the_radar_and_the_dungeon_map_for_a_person_to_look_
                 h.ui.windows.dungeon.sight.zoom = 5.0;
                 for _ in 0..30 {
                     h.frame(&state);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 let map =
                     h.ui.windows
@@ -8101,10 +8167,417 @@ fn draw_mules_and_summons_on_the_radar_and_the_dungeon_map_for_a_person_to_look_
     }
 }
 
+/// Not a claim: the dungeons `PYREAL_DUNGEONS` names (`00D0:0214`, a landblock and the cell stood
+/// in, by commas) on the Map's Dungeon tab a level at a time, then on the Dungeon Map, the Navigation
+/// window and the radar, from the data files `PYREAL_MAP_DATS` names, into
+/// `<PYREAL_UI_SHOTS>/dungeon-<landblock>-<level or map>.png`, with how long each level took to read
+/// and to paint: with Spoilers on, or off with the ways to the cells `PYREAL_DUNGEON_WALK` names
+/// walked (`-fog`). `PYREAL_MAP_SIZE` is the Map's size (`1000x1000`).
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS, PYREAL_MAP_DATS and PYREAL_DUNGEONS"]
+fn draw_dungeons_for_a_person_to_look_at() {
+    use pyreal_horizon::art::AcArt as _;
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (Some(dir), Some(dats), Some(list)) = (
+        env("PYREAL_UI_SHOTS"),
+        env("PYREAL_MAP_DATS"),
+        env("PYREAL_DUNGEONS"),
+    ) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let store = Arc::new(
+        pyreal_dat::RetailDatStore::open_dir(std::path::Path::new(&dats))
+            .expect("the data files open"),
+    );
+    let size = env("PYREAL_MAP_SIZE")
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((1000.0f32, 1000.0f32));
+    let walk = env("PYREAL_DUNGEON_WALK").unwrap_or_default();
+    for one in list.split(',') {
+        let (block, start) = one.split_once(':').expect("a landblock and a cell");
+        let hex = |s: &str| u16::from_str_radix(s, 16).expect("four hex digits");
+        let (id, block, start) = (block, hex(block), hex(start));
+        let pieces = pyreal_horizon::pieces::Pieces::built_in();
+        let text = std::str::from_utf8(pieces.get("dungeons-eor.tsv").expect("the list"));
+        let places = pyreal_horizon::ui::dungeon_marks::read(text.expect("text"), block);
+        let began = std::time::Instant::now();
+        let floors = pyreal_horizon::ui::dungeon::read_floors_through(
+            &store,
+            block,
+            start,
+            &pyreal_horizon::ui::dungeon_marks::ways(&places, block),
+        )
+        .expect("the dungeon's rooms");
+        let read = began.elapsed();
+        let art = Arc::new(Art::new(Arc::new(
+            pyreal_horizon::pieces::Pieces::built_in(),
+        )));
+        art.set_ac_store(Arc::clone(&store));
+        let mut h = Harness {
+            ui: HorizonUi::new(
+                Arc::clone(&art),
+                pyreal_horizon::options::HorizonOptions {
+                    scale: Some(1.0),
+                    rynthsuite: true,
+                    awareness: pyreal_horizon::ui::awareness::Settings {
+                        spoilers: walk.is_empty(),
+                        mini_map: pyreal_horizon::ui::awareness::MiniMap::Dungeons,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ),
+            list: DrawList::default(),
+            input: InputFrame::default(),
+            screen: (size.0 + 200.0, size.1 + 200.0),
+        };
+        let (x, y, z) = floors.spot_in(start).unwrap_or((0.0, 0.0, 0.0));
+        let state = GameState {
+            in_world: true,
+            name: "Tester".into(),
+            address: "test:1".into(),
+            in_dungeon: true,
+            cell: Some(u32::from(block) << 16 | u32::from(start)),
+            local: Some((x, y, z + 0.5)),
+            ..GameState::default()
+        };
+        h.frame(&state);
+        let wait = std::time::Instant::now();
+        while h.ui.windows.dungeon.floors.is_none() && wait.elapsed().as_secs() < 60 {
+            h.frame(&state);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.ui.windows.map_size.given = Some(size);
+        h.ui.windows.open(WindowId::Map, 0.0);
+        let (w, s, e, n) = floors.bounds;
+        // Spoilers on, or off with the ways to the cells `PYREAL_DUNGEON_WALK` names walked.
+        let mut state = state;
+        for to in walk.split(',').filter(|w| !w.is_empty()).map(hex) {
+            let you = state.standing().expect("a place to stand");
+            for d in floors.way(you, to, None) {
+                state.cell = Some(u32::from(block) << 16 | u32::from(d.to));
+                let (x, y, z) = floors.spot_in(d.to).unwrap_or((d.out.0, d.out.1, 0.0));
+                state.local = Some((x, y, z + 0.5));
+                h.frame(&state);
+            }
+        }
+        let player = h.ui.windows.dungeon.level_of_player(state.cell, 0.0);
+        let open = h.ui.windows.dungeon.levels_open(&floors, player);
+        for level in open {
+            let began = std::time::Instant::now();
+            let paint = pyreal_horizon::ui::dungeon_paint::paint(&floors, level, None);
+            let painted = began.elapsed();
+            let look = pyreal_horizon::ui::dungeon::Look {
+                level,
+                all_levels: false,
+            };
+            let began = std::time::Instant::now();
+            drop(pyreal_horizon::ui::dungeon_paint::picture(
+                &floors, &paint, look, None,
+            ));
+            let pictured = began.elapsed();
+            for _ in 0..60 {
+                let d = &mut h.ui.windows.dungeon;
+                d.sight.level = Some(level);
+                d.sight.centre = Some(((w + e) / 2.0, (s + n) / 2.0));
+                d.sight.zoom = 1.0;
+                h.frame(&state);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            println!(
+                "{id} level {level}: read {read:?}, painted in {painted:?}, pictured in {pictured:?}, {:?} at {:.2} pixels a \
+                 metre, levels {}, rooms {}",
+                floors.scale().1,
+                floors.scale().0,
+                floors.levels.len(),
+                (0..floors.levels.len()).map(|l| floors.rooms_on(l).len()).sum::<usize>(),
+            );
+            h.frame(&state);
+            let window =
+                h.ui.windows
+                    .rects(1.0)
+                    .into_iter()
+                    .find(|(id, _)| *id == WindowId::Map)
+                    .map(|(_, r)| r);
+            write_part(
+                &dir.join(format!(
+                    "dungeon-{id}-{level}{}.png",
+                    if walk.is_empty() { "" } else { "-fog" }
+                )),
+                &h,
+                &art,
+                window,
+            );
+        }
+        let end = if walk.is_empty() { "" } else { "-fog" };
+        let settle = |h: &mut Harness, state: &GameState, name: &str, window: WindowId| {
+            for _ in 0..60 {
+                h.frame(state);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let part =
+                h.ui.windows
+                    .rects(1.0)
+                    .into_iter()
+                    .find(|(id, _)| *id == window)
+                    .map(|(_, r)| r);
+            write_part(
+                &dir.join(format!("dungeon-{id}-{name}{end}.png")),
+                h,
+                &art,
+                part,
+            );
+        };
+        // The legend open with portals sent beside the player, then zoomed in close, then the
+        // Dungeon Atlas.
+        let sent = |name: &str, n: u32, dx: f32| pyreal_horizon::ui::game::Blip {
+            id: pyreal_primitives::ObjectId(n),
+            dx,
+            dy: 2.0,
+            kind: pyreal_horizon::ui::game::BlipKind::Portal,
+            colour: 0,
+            shape: 0,
+            name: name.into(),
+        };
+        let mut sent_state = GameState {
+            targets: vec![
+                sent("Drift Network", 1, 0.0),
+                sent("Abandoned Mine", 2, 1.0),
+                sent("Portal to Town Network", 3, 2.0),
+            ],
+            server_id: env("PYREAL_DUNGEON_SERVER"),
+            ..state.clone()
+        };
+        let standing = h.ui.windows.dungeon.level_of_player(state.cell, 0.0);
+        let d = &mut h.ui.windows.dungeon;
+        d.sight = Default::default();
+        d.sight.level = Some(standing);
+        d.shows.legend = true;
+        settle(&mut h, &sent_state, "legend", WindowId::Map);
+        let d = &mut h.ui.windows.dungeon;
+        d.shows.legend = false;
+        d.sight.zoom = 8.0;
+        settle(&mut h, &sent_state, "near", WindowId::Map);
+        h.ui.windows.close(WindowId::Map);
+        h.ui.windows.open(WindowId::DungeonAtlas, 0.0);
+        settle(&mut h, &sent_state, "atlas-here", WindowId::DungeonAtlas);
+        sent_state.in_dungeon = false;
+        sent_state.targets.clear();
+        h.ui.windows.dungeon_atlas.look_for("dungeon of");
+        h.ui.windows.dungeon_atlas.picked = Some(block);
+        settle(&mut h, &sent_state, "atlas", WindowId::DungeonAtlas);
+        h.ui.windows.close(WindowId::DungeonAtlas);
+        // The other maps, from where the player stands.
+        h.ui.windows.dungeon.sight = Default::default();
+        h.ui.windows
+            .navigation
+            .set_view(pyreal_horizon::ui::panels::navigation::NavView {
+                in_world: true,
+                ..Default::default()
+            });
+        let radar = pyreal_horizon::draw::Rect::new(h.screen.0 - 280.0, 20.0, 270.0, 280.0);
+        for (name, window) in [
+            ("radar", None),
+            ("rynthsuite", Some(WindowId::DungeonMap)),
+            ("navigation", Some(WindowId::Navigation)),
+        ] {
+            h.ui.windows.close(WindowId::DungeonMap);
+            if let Some(window) = window {
+                h.ui.windows.open(window, 0.0);
+            }
+            for _ in 0..60 {
+                h.frame(&state);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let part = window.map_or(Some(radar), |w| {
+                h.ui.windows
+                    .rects(1.0)
+                    .into_iter()
+                    .find(|(id, _)| *id == w)
+                    .map(|(_, r)| r)
+            });
+            let end = if walk.is_empty() { "" } else { "-fog" };
+            let file = format!("dungeon-{id}-{name}{end}.png");
+            write_part(&dir.join(file), &h, &art, part);
+        }
+    }
+}
+
+/// Not a claim: what a frame takes with each dungeon map open in the dungeons `PYREAL_DUNGEONS`
+/// names (`01F8:0100`, by commas), still, zooming, dragged, turned and with a mark pointed at, from
+/// the data files `PYREAL_MAP_DATS` names, at the interface scale `PYREAL_UI_SCALE`. Spoilers on, or
+/// off with half the rooms walked. In milliseconds: the middle frame, the one in twenty and the
+/// longest, and the pieces drawn.
+#[test]
+#[ignore = "an instrument: set PYREAL_MAP_DATS and PYREAL_DUNGEONS"]
+fn time_the_dungeon_maps() {
+    use pyreal_horizon::art::AcArt as _;
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (Some(dats), Some(list)) = (env("PYREAL_MAP_DATS"), env("PYREAL_DUNGEONS")) else {
+        return;
+    };
+    let scale = env("PYREAL_UI_SCALE").and_then(|s| s.parse().ok());
+    let store = Arc::new(
+        pyreal_dat::RetailDatStore::open_dir(std::path::Path::new(&dats))
+            .expect("the data files open"),
+    );
+    for (one, spoilers) in list.split(',').flat_map(|d| [(d, true), (d, false)]) {
+        let (block, start) = one.split_once(':').expect("a landblock and a cell");
+        let hex = |s: &str| u16::from_str_radix(s, 16).expect("four hex digits");
+        let (block, start) = (hex(block), hex(start));
+        let art = Arc::new(Art::new(Arc::new(
+            pyreal_horizon::pieces::Pieces::built_in(),
+        )));
+        art.set_ac_store(Arc::clone(&store));
+        let options = pyreal_horizon::options::HorizonOptions {
+            scale: Some(scale.unwrap_or(1.0)),
+            rynthsuite: true,
+            awareness: pyreal_horizon::ui::awareness::Settings {
+                spoilers,
+                mini_map: pyreal_horizon::ui::awareness::MiniMap::Dungeons,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut h = Harness {
+            ui: HorizonUi::new(Arc::clone(&art), options),
+            list: DrawList::default(),
+            input: InputFrame::default(),
+            screen: (3456.0, 2160.0),
+        };
+        let mut state = GameState {
+            in_world: true,
+            name: "Tester".into(),
+            address: "test:1".into(),
+            in_dungeon: true,
+            cell: Some(u32::from(block) << 16 | u32::from(start)),
+            local: Some((0.0, 0.0, 0.0)),
+            ..GameState::default()
+        };
+        while h.ui.windows.dungeon.floors.is_none() {
+            h.frame(&state);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let floors = h.ui.windows.dungeon.floors.clone().expect("its rooms");
+        let you = floors.spot_in(start).expect("a floor");
+        // Half the rooms walked, and eighty creatures about.
+        let rooms: Vec<u16> = (0..floors.levels.len())
+            .flat_map(|l| floors.rooms_on(l))
+            .collect();
+        for room in rooms.iter().step_by(2).chain([&start]) {
+            state.cell = Some(u32::from(block) << 16 | u32::from(*room));
+            h.frame(&state);
+        }
+        state.local = Some((you.0, you.1, you.2 + 0.5));
+        state.targets = rooms
+            .iter()
+            .filter_map(|r| floors.spot_in(*r))
+            .step_by((rooms.len() / 80).max(1))
+            .zip(1u32..)
+            .map(|(at, n)| pyreal_horizon::ui::game::Blip {
+                id: pyreal_primitives::ObjectId(n),
+                dx: at.0 - you.0,
+                dy: at.1 - you.1,
+                kind: pyreal_horizon::ui::game::BlipKind::Creature,
+                colour: 0,
+                shape: 0,
+                name: format!("Drudge {n}"),
+            })
+            .collect();
+        println!("{one} {} rooms, spoilers {spoilers}", rooms.len());
+        let time = |h: &mut Harness,
+                    state: &mut GameState,
+                    what: &str,
+                    step: &dyn Fn(usize, &mut Harness, &mut GameState)| {
+            for _ in 0..40 {
+                h.frame(state);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let mut took: Vec<f64> = (0..240)
+                .map(|i| {
+                    step(i, h, state);
+                    let began = std::time::Instant::now();
+                    h.frame(state);
+                    began.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            took.sort_by(f64::total_cmp);
+            println!(
+                "  {what:34} {:6.2} {:6.2} {:6.2}  {} pieces",
+                took[120],
+                took[228],
+                took[239],
+                h.list.quads.len()
+            );
+        };
+        let still: &dyn Fn(usize, &mut Harness, &mut GameState) = &|_, _, _| {};
+        time(&mut h, &mut state, "no map", still);
+        for id in [WindowId::Map, WindowId::DungeonMap, WindowId::DungeonAtlas] {
+            h.ui.windows.open(id, 0.0);
+            h.frame(&state);
+            h.frame(&state);
+            let r =
+                h.ui.windows
+                    .rects(1.0)
+                    .into_iter()
+                    .find(|(w, _)| *w == id)
+                    .expect("the window")
+                    .1;
+            let middle = (r.x + r.w * 0.65, r.y + r.h * 0.55);
+            let name = |what: &str| format!("{id:?} {what}");
+            h.move_to(5.0, 5.0);
+            time(&mut h, &mut state, &name("still"), still);
+            h.move_to(middle.0, middle.1);
+            let zoom: &dyn Fn(usize, &mut Harness, &mut GameState) =
+                &|i, h, _| h.input.wheel = if i / 10 % 2 == 0 { 1.0 } else { -1.0 };
+            time(&mut h, &mut state, &name("zooming"), zoom);
+            for _ in 0..7 {
+                h.input.wheel = 1.0;
+                h.frame(&state);
+            }
+            time(&mut h, &mut state, &name("zoomed in"), still);
+            let drag: &dyn Fn(usize, &mut Harness, &mut GameState) = &|i, h, _| {
+                if i == 0 {
+                    h.press();
+                }
+                let by = (i % 60) as f32;
+                h.move_to(middle.0 - by * 3.0, middle.1 - by * 2.0);
+            };
+            time(&mut h, &mut state, &name("dragged"), drag);
+            h.release();
+            h.frame(&state);
+            if id == WindowId::DungeonAtlas {
+                h.move_to(r.x + r.w * 0.1, r.y + r.h * 0.6);
+                time(&mut h, &mut state, &name("list scrolled"), &|_, h, _| {
+                    h.input.wheel = -1.0;
+                });
+            } else {
+                h.ui.windows.dungeon.shows.rotate = true;
+                h.ui.windows.dungeon_window.settings.shows.rotate = true;
+                h.move_to(middle.0, middle.1);
+                time(&mut h, &mut state, &name("rotated, zooming"), zoom);
+                h.move_to(5.0, 5.0);
+                time(&mut h, &mut state, &name("rotated, turning"), &|i, _, s| {
+                    s.heading = i as f32 * 3.0;
+                });
+                h.ui.windows.dungeon.shows.rotate = false;
+                h.ui.windows.dungeon_window.settings.shows.rotate = false;
+                state.heading = 0.0;
+            }
+            h.ui.windows.close(id);
+        }
+    }
+}
+
 /// Not a claim: Holtburg Dungeon on the Map's Dungeon tab and under the radar, from the data files
 /// `PYREAL_MAP_DATS` names, into `<PYREAL_UI_SHOTS>/dungeon-map.png` (half the rooms of its third
 /// level walked through, drudges on it and the levels beside it, one above selected), the same
-/// zoomed in, `dungeon-map-near.png`, and `dungeon-map-all.png` (Explored off and Show All Levels on), and the
+/// zoomed in, `dungeon-map-near.png`, and `dungeon-map-all.png` (Spoilers and Show All Levels on), and the
 /// radar with Mini Map set to Outdoors and in Dungeons, `dungeon-radar.png`.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS and PYREAL_MAP_DATS"]
@@ -8223,6 +8696,7 @@ fn draw_the_dungeon_map_for_a_person_to_look_at() {
     h.ui.windows.open(WindowId::Map, 0.0);
     for _ in 0..30 {
         h.frame(&state);
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let map = |h: &Harness| {
         h.ui.windows
@@ -8241,13 +8715,15 @@ fn draw_the_dungeon_map_for_a_person_to_look_at() {
     h.ui.windows.dungeon.sight.zoom = 3.0;
     for _ in 0..5 {
         h.frame(&state);
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     write_part(&dir.join("dungeon-map-near.png"), &h, &art, map(&h));
     h.ui.windows.dungeon.sight.zoom = 1.0;
-    h.ui.windows.dungeon.shows.explored = false;
+    h.ui.windows.dungeon.spoilers = true;
     h.ui.windows.dungeon.shows.all_levels = true;
     for _ in 0..5 {
         h.frame(&state);
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     write_part(&dir.join("dungeon-map-all.png"), &h, &art, map(&h));
     // A route through the rooms walked, with a recall, and a wait on the level above.
@@ -8301,16 +8777,18 @@ fn draw_the_dungeon_map_for_a_person_to_look_at() {
             ..NavView::default()
         });
     }
-    h.ui.windows.dungeon.shows.explored = true;
+    h.ui.windows.dungeon.spoilers = false;
     h.ui.windows.dungeon.shows.all_levels = false;
     h.ui.windows.dungeon.sight.zoom = 2.0;
     for _ in 0..5 {
         h.frame(&state);
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     write_part(&dir.join("dungeon-map-route.png"), &h, &art, map(&h));
     h.ui.windows.dungeon.shows.rotate = true;
     for _ in 0..5 {
         h.frame(&state);
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     write_part(&dir.join("dungeon-map-turned.png"), &h, &art, map(&h));
 }
@@ -8429,6 +8907,7 @@ fn draw_the_player_s_corpse_on_the_dungeon_maps_for_a_person_to_look_at() {
             h.ui.windows.open(window, 0.0);
             for _ in 0..30 {
                 h.frame(&state);
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
             let r =
                 h.ui.windows
@@ -8447,6 +8926,7 @@ fn draw_the_player_s_corpse_on_the_dungeon_maps_for_a_person_to_look_at() {
                 }
                 for _ in 0..5 {
                     h.frame(&state);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 "window"
             };
@@ -11465,7 +11945,7 @@ fn promo_dungeon(
         .unwrap_or(1.6);
     settle(&mut h, &state);
     shot(&h, "dungeon");
-    h.ui.windows.dungeon.shows.explored = false;
+    h.ui.windows.dungeon.spoilers = true;
     for _ in 0..5 {
         h.frame(&state);
     }

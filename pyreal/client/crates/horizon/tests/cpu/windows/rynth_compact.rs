@@ -455,6 +455,7 @@ fn the_options_menu_is_in_rynthais_groups() {
         ("Timed Commands", "/ra timed"),
         ("Command Buttons", "/ra buttons"),
         ("Day/Night Timer", "/ra daynight"),
+        ("RynthCore Bar", "/ra bar"),
         ("Trade Shop", "/ra tradeshop"),
         ("Why Is It Doing That?", "/ra why"),
         ("Clear Busy", "/ra clearbusy"),

@@ -309,7 +309,7 @@ pub enum LootWord {
 }
 
 /// The words answered typed, as `/ra help` lists them, a line for each kind.
-const ANSWERED: &str = "Automation: /vt and /ra start, stop and pause, /ra panic, /ra why, /ra help, /ra timed, /ra settings, /ra clearbusy, /ra quit, /vt opt set and get.\nCombat and buffs: /ra combat, /ra fightselected, /ra debuffall, /ra meleewalls, /ra dfheight, /ra power, /ra meleelow, /ra meleemid, /ra meleehigh, /vt setattackbar, /ra petelement, /ra pets, /ra ammo, /ra forcebuff, /ra cancelforcebuff, /ra buff skipped, /ra buffprofile, /ra buffitems, /ra buffwanddefense, /ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana, /ra healothers.\nNavigation: /ra follow, /ub follow, /ra hunt, /vt nav load, /vt reverseroute, /ra nav, /ra navtrail, /ra navrec, /ra addnavpt, /ra owncorpse, /ra dunnav-explore, /ra dunnav-patrol, /ra dunnav, /ra dunnav-to, /ra dunhunt, /ra camp, /ra dunroute, /ra dunpatrol-save, /ra hazard, /ra navprio, /ub portal.\nItems: /vt loot load, /ra loot, /ra lootcheck, /ra lootname, /ra chests, /ra groundloot, /ra itemtool, /ra aetheria, /ra autocram, /ra autostack, /ra autosalvage, /ub autosalvage, /ra salvstate, /ra kits, /ra tinker, /ra autoconfirm, /ra scribe, /ub autovendor, /ub vendor, /ra tradeshop, /ra autotrade, /ub autotrade, /ub give, /ub count, /rsort, /ub packsort.\nMetas: /ra meta load, /ra setmetastate, /ra metamgr, /ra mexec, /ub delay, /ub prepclick.\nWindows and lists: /ro, /rv, /ra find, /ra ginv, /ra translate, /ra mobwhere, /ra xp, /ra fellow, /ra gear, /ra myquests, /ra spells, /ra quests, /ra buttons, /ra miniremote, /ra itemhud, /ra daynight.\nUse /ra, /mt or /ub followed by use, select, cast, face, jump, loot, drop or give and a name.";
+const ANSWERED: &str = "Automation: /vt and /ra start, stop and pause, /ra panic, /ra why, /ra help, /ra timed, /ra settings, /ra clearbusy, /ra quit, /vt opt set and get.\nCombat and buffs: /ra combat, /ra fightselected, /ra debuffall, /ra meleewalls, /ra dfheight, /ra power, /ra meleelow, /ra meleemid, /ra meleehigh, /vt setattackbar, /ra petelement, /ra pets, /ra ammo, /ra forcebuff, /ra cancelforcebuff, /ra buff skipped, /ra buffprofile, /ra buffitems, /ra buffwanddefense, /ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana, /ra healothers.\nNavigation: /ra follow, /ub follow, /ra hunt, /vt nav load, /vt reverseroute, /ra nav, /ra navtrail, /ra navrec, /ra addnavpt, /ra owncorpse, /ra dunnav-explore, /ra dunnav-patrol, /ra dunnav, /ra dunnav-to, /ra dunhunt, /ra camp, /ra dunroute, /ra dunpatrol-save, /ra hazard, /ra navprio, /ub portal.\nItems: /vt loot load, /ra loot, /ra lootcheck, /ra lootname, /ra chests, /ra groundloot, /ra itemtool, /ra aetheria, /ra autocram, /ra autostack, /ra autosalvage, /ub autosalvage, /ra salvstate, /ra kits, /ra tinker, /ra autoconfirm, /ra scribe, /ub autovendor, /ub vendor, /ra tradeshop, /ra autotrade, /ub autotrade, /ub give, /ub count, /rsort, /ub packsort.\nMetas: /ra meta load, /ra setmetastate, /ra metamgr, /ra mexec, /ub delay, /ub prepclick.\nWindows and lists: /ro, /rv, /ra find, /ra ginv, /ra translate, /ra mobwhere, /ra xp, /ra fellow, /ra gear, /ra myquests, /ra spells, /ra quests, /ra buttons, /ra miniremote, /ra itemhud, /ra daynight, /ra bar.\nUse /ra, /mt or /ub followed by use, select, cast, face, jump, loot, drop or give and a name.";
 
 /// What `/ra help` says.
 #[must_use]
@@ -707,7 +707,7 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
 
 /// RynthAi's words the interface answers by opening or closing one of its windows, or by asking
 /// the client: `clearbusy`, and `owncorpse` with `go` or `stop`.
-pub const WINDOW_WORDS: [&str; 13] = [
+pub const WINDOW_WORDS: [&str; 16] = [
     "buttons",
     "button",
     "spells",
@@ -718,9 +718,12 @@ pub const WINDOW_WORDS: [&str; 13] = [
     "itemhud",
     "huds",
     "daynight",
+    "bar",
     "clearbusy",
     "owncorpse",
     "mycorpse",
+    "atlas",
+    "acmaps",
 ];
 
 /// Whether a [`Word::Window`] line does more than show something.
@@ -1541,7 +1544,7 @@ mod tests {
              autotrade find ginv translate mobwhere hunt follow why help xp settings clearbusy quit \
              fightselected debuffall meleewalls dfheight power meleelow meleemid meleehigh forcebuff \
              cancelforcebuff buffprofile buffitems buffwanddefense addnavpt owncorpse lootcheck chests \
-             setmetastate myquests spells quests buttons miniremote itemhud daynight";
+             setmetastate myquests spells quests buttons miniremote itemhud daynight bar";
         let unknown = "The client's automation doesn't answer";
         for word in words(RA) {
             let said = read("ra", &words(&word)).err().unwrap_or_default();

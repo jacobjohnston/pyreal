@@ -39,6 +39,7 @@ pub mod crafting;
 pub mod day_night;
 pub mod dirty_fighting;
 pub mod dreamweave;
+pub mod dungeon_atlas;
 pub mod dungeon_window;
 mod enlighten;
 pub mod equipment_sets;
@@ -95,6 +96,7 @@ pub mod popout;
 pub mod ra_windows;
 mod reading;
 pub mod recap;
+pub mod rynth_bar;
 pub mod rynth_oracle;
 pub mod rynth_settings;
 pub mod rynth_sort;
@@ -219,6 +221,8 @@ pub enum WindowId {
     QuestTimers,
     /// RynthOracle's small window of the target's Void spells.
     VoidTimers,
+    /// RynthSuite's Dungeon Atlas: the map of any dungeon, looked up by name.
+    DungeonAtlas,
     /// The luminance auras and augmentations the character has.
     Augmentations,
     /// RynthLua's window: the scripts, their editor and their consoles.
@@ -229,7 +233,7 @@ pub enum WindowId {
 }
 
 impl WindowId {
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 59] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -289,6 +293,7 @@ impl WindowId {
         Self::QuestTimers,
         Self::VoidTimers,
         Self::RynthVision,
+        Self::DungeonAtlas,
     ];
 
     /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
@@ -303,6 +308,7 @@ impl WindowId {
                 | Self::LootEditor
                 | Self::RynthSettings
                 | Self::DungeonMap
+                | Self::DungeonAtlas
                 | Self::CommandButtons
                 | Self::Meta
                 | Self::MetaRule
@@ -347,6 +353,7 @@ impl WindowId {
             "monsters" | "monster-rules" => Self::Monsters,
             "navigation" | "nav" | "routes" => Self::Navigation,
             "dungeon-map" | "dungeonmap" => Self::DungeonMap,
+            "dungeon-atlas" | "atlas" => Self::DungeonAtlas,
             "items" | "item-rules" => Self::Items,
             "loot-editor" | "loot-rules" => Self::LootEditor,
             "rynth-settings" | "rynthai-settings" | "advanced-settings" => Self::RynthSettings,
@@ -415,6 +422,7 @@ impl WindowId {
             Self::Monsters => "Monsters",
             Self::Navigation => "Navigation",
             Self::DungeonMap => "Dungeon Map",
+            Self::DungeonAtlas => "Dungeon Atlas",
             Self::Items => "Items",
             Self::LootEditor => "Loot Editor",
             Self::RynthSettings => "RynthSuite Settings",
@@ -492,6 +500,8 @@ impl WindowId {
             // Wide enough for the add bar's tiles in a row, tall enough for a dozen steps.
             Self::Navigation => ((700.0, 520.0), (380.0, 90.0)),
             Self::DungeonMap => ((620.0, 640.0), (40.0, 120.0)),
+            // The list of dungeons beside a map as wide as it is tall, clear of the dashboard.
+            Self::DungeonAtlas => ((860.0, 680.0), (700.0, 90.0)),
             // A row's name, its arrows, its element and its switches at the RynthAi panel's size.
             Self::Items => ((600.0, 740.0), (700.0, 60.0)),
             // Wide enough for a rule's requirements in words beside its name and action.
@@ -819,6 +829,8 @@ pub struct Windows {
     pub button_asked: Option<String>,
     /// The marks of the items carried, for Auto-Loot and Auto-Sell, and how often they changed.
     pub automation_marks: (u64, std::collections::BTreeMap<u32, marks::Mark>),
+    /// What Auto-Loot picked up by a Sell rule, to be marked Junk.
+    pub to_junk: Vec<u32>,
     /// Auto-Loot asked for the main pack to be tidied.
     pub auto_tidy: bool,
     keep_released: Vec<(pyreal_client_contract::UiRequest, (f32, f32))>,
@@ -1094,6 +1106,8 @@ pub struct Windows {
     pub navigation: navigation::NavigationPanel,
     /// The Dungeon Map window: the route open in the Navigation window on the dungeon's floors.
     pub dungeon_window: dungeon_window::DungeonWindow,
+    /// The Dungeon Atlas window: the map of any dungeon.
+    pub dungeon_atlas: dungeon_atlas::DungeonAtlas,
     /// The Items window: RynthAi's panel over the weapons and consumables automation uses.
     pub item_rules: item_rules::ItemRulesPanel,
     /// The Loot Editor window: RynthAi's editor over the loot profiles.
@@ -1172,6 +1186,8 @@ pub struct Windows {
     pub trade_shop: trade_shop::TradeShopWindow,
     /// RynthVision's window and markers.
     pub vision: rynth_vision::VisionWindow,
+    /// RynthCore's bar on the HUD: its grip's menu.
+    pub rynth_bar: rynth_bar::RynthBar,
     /// RynthSort's window.
     pub rynth_sort: rynth_sort::RynthSortWindow,
     /// RynthOracle and its three windows.
@@ -1328,6 +1344,9 @@ impl Windows {
         if !s.open {
             s.open = true;
             s.opened_at = now;
+        }
+        if id == WindowId::RynthAi {
+            self.meet_rynth_bar();
         }
         self.order.retain(|w| *w != id);
         self.order.push(id);
@@ -2284,6 +2303,7 @@ impl Windows {
             WindowId::Monsters => self.monster_rules_window(p, ctx, state, body),
             WindowId::Navigation => self.navigation_window(p, ctx, state, body),
             WindowId::DungeonMap => self.dungeon_map_window(p, ctx, state, body, out),
+            WindowId::DungeonAtlas => self.dungeon_atlas_window(p, ctx, state, body),
             WindowId::Items => self.item_rules_window(p, ctx, state, body, out),
             WindowId::LootEditor => self.loot_editor_window(p, ctx, state, body),
             WindowId::RynthSettings => self.rynth_settings_window(p, ctx, state, body, out),

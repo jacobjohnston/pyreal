@@ -85,6 +85,10 @@ pub const GAINS_TAB: &str = "Combat Text";
 pub enum HudAsk {
     /// Keep the layout as it stands and close the HUD Layout window.
     Keep,
+    /// Put this element at this size.
+    Size(&'static str, f32),
+    /// Put this element back where it starts, at the size it has.
+    Home(&'static str),
 }
 
 /// A value of a setting as the window holds it.

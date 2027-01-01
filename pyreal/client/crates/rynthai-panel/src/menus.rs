@@ -402,6 +402,13 @@ fn options_items(view: &View, state: &State) -> Vec<(&'static str, Vec<Item>)> {
             open_or_none(Window::RynthVision),
         ),
         Item::new(
+            Glyph::Stairs,
+            "Dungeon Atlas",
+            "/ra atlas",
+            "The map of any dungeon, found by its name, with everything in it marked.",
+            open_or_none(Window::DungeonAtlas),
+        ),
+        Item::new(
             Glyph::Hourglass,
             "Timed Commands",
             "/ra timed",
@@ -421,6 +428,13 @@ fn options_items(view: &View, state: &State) -> Vec<(&'static str, Vec<Item>)> {
             "/ra daynight",
             "A small timer on the screen: day or night in Dereth now, and the real time until the next dawn or dusk.",
             open_or_none(Window::DayNight),
+        ),
+        Item::new(
+            Glyph::DotsSixVertical,
+            "RynthCore Bar",
+            "/ra bar",
+            "A row of small icons on the screen that opens and closes RynthSuite's windows.",
+            open_or_none(Window::Bar),
         ),
         Item::new(
             Glyph::Coins,

@@ -3753,35 +3753,80 @@
   },
   {
    "id": "core.bar",
-   "hide": "Pyreal has no RynthCore bar. RynthSuite's windows open from the RynthAi dashboard (Menu bar Character > RynthSuite) and Pyreal's own from the menu bar."
+   "name": "RynthCore Bar",
+   "where": [
+    "RynthSuite dashboard > Options menu (...) > RynthCore Bar",
+    "RynthSuite Settings > Interface > RynthCore Bar"
+   ],
+   "command": "/ra bar [show|hide|fold|unfold|reset]",
+   "open": "ra:bar show",
+   "summary": "A row of small icons on the screen for RynthSuite's main windows. Hover over an icon for its name. Click it to open its window, and click it again to close it. An icon is lit while its window is open. The bar appears the first time you open RynthSuite and stays until you hide it."
   },
   {
    "id": "core.bar-move",
-   "hide": "Pyreal has no RynthCore bar to move."
+   "name": "Move the RynthCore Bar",
+   "where": [
+    "RynthCore Bar > grip (dotted handle) > drag"
+   ],
+   "command": "",
+   "open": "ra:bar show",
+   "summary": "Drag the dotted grip at the start of the bar to put the bar anywhere on the screen. Each character keeps its own place for it."
   },
   {
    "id": "core.bar-fold",
-   "hide": "Pyreal has no RynthCore bar to fold."
+   "name": "Fold the RynthCore Bar",
+   "where": [
+    "RynthCore Bar > arrow beside the grip"
+   ],
+   "command": "/ra bar [fold|unfold]",
+   "open": "ra:bar show",
+   "summary": "The small arrow beside the grip folds the bar down to the grip and the arrow. Click it again to bring the icons back."
   },
   {
    "id": "core.bar-reset",
-   "hide": "Pyreal has no RynthCore bar and answers no /rc commands."
+   "name": "Reset the RynthCore Bar",
+   "where": [
+    "Chat > /ra bar reset",
+    "Chat > /rc resetbar"
+   ],
+   "command": "/ra bar reset",
+   "open": "ra:bar reset",
+   "summary": "Shows the RynthCore bar and moves it back to the top left corner of the screen."
   },
   {
    "id": "core.bar-size",
-   "hide": "Pyreal has no RynthCore bar. Interface Scale sizes the menu bar with the rest of the interface."
+   "name": "RynthCore Bar Size",
+   "where": [
+    "RynthCore Bar > right-click the grip > Bar Size",
+    "RynthCore Bar > Ctrl and the mouse wheel over the bar",
+    "RynthSuite Settings > Interface > RynthCore Bar > Bar Size"
+   ],
+   "command": "/ra bar size [60-200|+|-]",
+   "open": "",
+   "summary": "Makes the RynthCore bar and its icons bigger or smaller."
   },
   {
    "id": "core.bar-rows",
-   "hide": "Pyreal has no RynthCore bar."
+   "name": "RynthCore Bar Rows",
+   "where": [
+    "RynthCore Bar > right-click the grip > Rows",
+    "RynthCore Bar > right-click the grip > Icons per Row",
+    "RynthCore Bar > right-click the grip > Vertical Bar",
+    "RynthSuite Settings > Interface > RynthCore Bar > Bar Rows",
+    "RynthSuite Settings > Interface > RynthCore Bar > Icons Per Row",
+    "RynthSuite Settings > Interface > RynthCore Bar > Bar Layout"
+   ],
+   "command": "/ra bar [rows 1-6|icons 2-30|icons none|vertical|horizontal]",
+   "open": "",
+   "summary": "Spreads the bar's icons over up to six rows, sets the most icons one row holds, or stands the bar upright."
   },
   {
    "id": "core.bar-popout",
-   "hide": "Pyreal has no RynthCore bar to pop out."
+   "hide": "Pyreal's RynthCore bar stays in the game window."
   },
   {
    "id": "core.bar-dropdowns",
-   "hide": "Pyreal has no RynthCore bar or plugin icon dropdowns."
+   "hide": "The icons of Pyreal's RynthCore bar have no dropdowns."
   },
   {
    "id": "core.engine-reload",
@@ -5957,6 +6002,26 @@
     "hour",
     "month",
     "year"
+   ]
+  },
+  {
+   "id": "py.dungeon-atlas",
+   "name": "Dungeon Atlas",
+   "plugin": "Pyreal",
+   "group": "Navigation",
+   "summary": "See the map of any dungeon, found by its name, landblock or entrance, with its creatures, chests, keys, doors and portals marked.",
+   "where": [
+    "RynthAi dashboard > right-click Map",
+    "RynthAi dashboard > ... > Dungeon Atlas"
+   ],
+   "command": "/ra atlas [name]",
+   "open": "window:dungeon-atlas",
+   "keywords": [
+    "acmaps",
+    "maps",
+    "look up",
+    "dungeon map",
+    "spoilers"
    ]
   },
   {

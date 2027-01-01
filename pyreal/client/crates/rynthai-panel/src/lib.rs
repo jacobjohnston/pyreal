@@ -25,6 +25,7 @@
 //! [`flat`] the look every RynthSuite view shares, [`dash`] the panel, [`drawers`] its drawers, [`menus`] its popups and [`hunt`] the Outdoor
 //! Hunt window.
 
+pub mod bar;
 pub mod code;
 pub mod dash;
 pub mod drawers;

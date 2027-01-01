@@ -180,6 +180,7 @@ pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
         WindowId::Monsters => Glyph::Skull,
         WindowId::Navigation => Glyph::Footprints,
         WindowId::DungeonMap => Glyph::MapPin,
+        WindowId::DungeonAtlas => Glyph::Stairs,
         WindowId::Items => Glyph::Backpack,
         WindowId::LootEditor => Glyph::TreasureChest,
         WindowId::RynthSettings => Glyph::Gear,
@@ -216,6 +217,7 @@ pub const fn follows_size(id: WindowId) -> bool {
         WindowId::Monsters
             | WindowId::Navigation
             | WindowId::DungeonMap
+            | WindowId::DungeonAtlas
             | WindowId::Items
             | WindowId::LootEditor
             | WindowId::RynthSettings
@@ -279,6 +281,10 @@ impl RynthAiWindow {
         }
         let mut now = self.prefs_lines();
         for (k, v) in lines {
+            // A layout named before the bar was shown or hidden says nothing of it.
+            if k == "bar" && v.is_empty() {
+                continue;
+            }
             if now.contains_key(k) {
                 now.insert(k.clone(), v.clone());
             }
@@ -319,6 +325,7 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::DreamWeave => WindowId::DreamWeave,
         Window::Settings => WindowId::RynthSettings,
         Window::DungeonMap => WindowId::DungeonMap,
+        Window::DungeonAtlas => WindowId::DungeonAtlas,
         Window::WorldMap => WindowId::Map,
         Window::Inventory => WindowId::Inventory,
         Window::Items | Window::Pets => WindowId::Items,
@@ -330,13 +337,15 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::ReportProblem => WindowId::BugReport,
         // RynthSuite's Meta panel.
         Window::Meta => WindowId::Meta,
-        // The three on the HUD are answered apart (`rynthai_has`).
-        Window::ExperienceTracker | Window::ItemCounts | Window::DayNight => return None,
+        // The four on the HUD are answered apart (`rynthai_has`).
+        Window::ExperienceTracker | Window::ItemCounts | Window::DayNight | Window::Bar => {
+            return None;
+        }
         Window::Lua => WindowId::Lua,
     })
 }
 
-const ALL_WINDOWS: [Window; 35] = [
+const ALL_WINDOWS: [Window; 37] = [
     Window::Monsters,
     Window::Buffing,
     Window::Routes,
@@ -344,6 +353,7 @@ const ALL_WINDOWS: [Window; 35] = [
     Window::Meta,
     Window::Settings,
     Window::DungeonMap,
+    Window::DungeonAtlas,
     Window::WorldMap,
     Window::Inventory,
     Window::Items,
@@ -367,6 +377,7 @@ const ALL_WINDOWS: [Window; 35] = [
     Window::RynthVision,
     Window::ExperienceTracker,
     Window::DayNight,
+    Window::Bar,
     Window::QuestTimers,
     Window::DirtyFighting,
     Window::Camp,
@@ -648,6 +659,7 @@ impl Windows {
             .filter(|w| match w {
                 Window::ExperienceTracker => self.xp_tracker.on,
                 Window::DayNight => self.day_night_shown(),
+                Window::Bar => self.rynth_bar_shown(),
                 Window::Character => self.oracle_shows(Tab::Character),
                 Window::Fellowship => self.oracle_shows(Tab::Fellowship),
                 _ => place(*w).is_some_and(|id| self.is_open(id)),
@@ -905,7 +917,7 @@ impl Windows {
             Window::ExperienceTracker => {
                 state.in_world && state.allows_feature(crate::ui::session_rates::FEATURE)
             }
-            Window::DayNight => state.in_world,
+            Window::DayNight | Window::Bar => state.in_world,
             // Only on DreamWeave, while Show DreamWeave Interface is on.
             Window::DreamWeave => state.in_world && self.dreamweave_shown(state),
             _ => place(w).is_some_and(|id| self.offers(id)),
@@ -1476,6 +1488,10 @@ impl Windows {
             Request::Toggle(Window::DayNight) => {
                 let on = !self.day_night_shown();
                 self.show_day_night(on);
+            }
+            Request::Toggle(Window::Bar) => {
+                let on = !self.rynth_bar_shown();
+                self.show_rynth_bar(on);
             }
             // The Buffing key's right-click: the Settings window on its Buffing tab, closed again
             // from there.

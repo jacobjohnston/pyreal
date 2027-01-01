@@ -24,7 +24,7 @@ use crate::ui::kit::{self, Ctx};
 use crate::ui::layout;
 use crate::ui::on_top::POPPED_LIST;
 use crate::ui::paint::{Align, Painter, TextStyle};
-use crate::ui::panels::{WindowId, Windows};
+use crate::ui::panels::{rynth_bar, WindowId, Windows};
 use crate::ui::Outcome;
 
 pub mod activity_card;
@@ -954,11 +954,13 @@ impl Hud {
                     }
                 }
             }
-            // Escape closes what is open first: a window, the list of effects, or an armed teleport.
+            // Escape closes what is open first: a window, the list of effects, an armed teleport or
+            // the RynthCore bar's menu.
             let open = windows.any_open()
                 || windows.menu_open()
                 || self.effects_open.is_some()
-                || windows.admin.map_armed;
+                || windows.admin.map_armed
+                || windows.rynth_bar.menu;
             if escape_deselects(state, open) && ctx.input.take_key(crate::ui::input::vk::ESCAPE) {
                 out.requests
                     .push(UiRequest::Select(pyreal_primitives::ObjectId(0)));
@@ -1590,6 +1592,16 @@ impl Hud {
         });
         self.layout
             .hold(crate::ui::panels::day_night::ELEMENT, touch, p, ctx);
+        windows.rynth_bar.scale = self.layout.scale(rynth_bar::ELEMENT);
+        let mut touch = crate::ui::layout::Touch::default();
+        element!("rynth-bar", {
+            let mut tip = None;
+            touch = windows.rynth_core_bar(p, ctx, state, &mut tip);
+            if let Some((title, lines)) = tip {
+                self.tip(title, lines);
+            }
+        });
+        self.layout.hold(rynth_bar::ELEMENT, touch, p, ctx);
         for ask in self.asks.drain(..) {
             windows.ask(ask, ctx.time);
         }
@@ -1600,6 +1612,19 @@ impl Hud {
         self.popped_out_list(p, ctx, windows);
         if let Some(raised) = raised {
             self.layout.top.close(raised, p, ctx);
+        }
+        if let (Some(grip), true) = (windows.rynth_bar.grip, windows.rynth_bar.menu && !editing) {
+            let grip = self.layout.map_rect(rynth_bar::ELEMENT, grip, p.scale);
+            let on_top = self.layout.on_top(rynth_bar::ELEMENT);
+            let raised = on_top.then(|| self.layout.top.open(rynth_bar::MENU, p, ctx));
+            let mut tip = None;
+            windows.rynth_bar_menu(p, ctx, grip, &mut tip);
+            if let Some((title, lines)) = tip {
+                self.tip(title, lines);
+            }
+            if let Some(raised) = raised {
+                self.layout.top.close(raised, p, ctx);
+            }
         }
     }
 
@@ -1895,6 +1920,8 @@ impl Hud {
                     windows.close(WindowId::Layout);
                 }
             }
+            HudAsk::Size(name, scale) => self.layout.size(name, scale),
+            HudAsk::Home(name) => self.layout.send_home(name),
         }
     }
 
@@ -3770,7 +3797,6 @@ impl Hud {
                         let look = Look {
                             level: windows.dungeon.level_of_player(state.cell, z),
                             all_levels: false,
-                            all_lit: true,
                         };
                         let image = windows
                             .dungeon

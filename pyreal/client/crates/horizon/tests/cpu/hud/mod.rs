@@ -34,6 +34,7 @@ mod procs;
 mod quest_marks;
 mod radar_land;
 mod retail_ui;
+mod rynth_bar;
 mod selection;
 mod sense_marks;
 mod server_line;

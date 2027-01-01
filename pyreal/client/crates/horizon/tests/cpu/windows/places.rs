@@ -122,12 +122,13 @@ fn each_character_keeps_its_own_windows() {
 }
 
 #[test]
-fn the_dashboard_keeps_its_own_place_out_of_the_file() {
+fn the_dashboard_left_open_comes_back_at_its_own_place() {
     let dir = scratch("dashboard");
     let file = "window\trynthai\topen\t300\t200\n";
     std::fs::write(kept_file(&dir, "Aldric"), file).expect("written");
     let state = in_world();
     let mut h = session(&dir, true, &state);
+    assert!(h.ui.windows.is_open(WindowId::RynthAi), "open again");
     assert_ne!(
         h.ui.windows.state(WindowId::RynthAi).pos,
         Some((300.0, 200.0))
@@ -140,9 +141,19 @@ fn the_dashboard_keeps_its_own_place_out_of_the_file() {
     assert!(
         text.lines()
             .filter(|l| l.contains("rynthai"))
-            .eq([file.trim_end()]),
+            .eq(["window\trynthai\topen"]),
         "{text}"
     );
+
+    // Where it stood is its own prefs' to say, and shut it stays shut.
+    let mut h = session(&dir, true, &state);
+    let r = placed(&h, WindowId::RynthAi).expect("open again");
+    assert_eq!((r.x, r.y), (120.0, 80.0));
+    h.ui.windows.close(WindowId::RynthAi);
+    h.frame(&state);
+    h.ui.windows.keep_places_now();
+    let h = session(&dir, true, &state);
+    assert!(!h.ui.windows.is_open(WindowId::RynthAi), "left shut");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

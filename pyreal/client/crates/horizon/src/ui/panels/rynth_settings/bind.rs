@@ -24,6 +24,7 @@ use crate::ui::panels::rynth_sort::Sheet;
 use crate::ui::panels::rynthai::METRES_PER_YARD;
 use crate::ui::panels::{item_counts, tidy, WindowId};
 use crate::ui::Outcome;
+use pyreal_rynthai_panel::bar::PER_ROW;
 use pyreal_rynthai_panel::theme::Custom;
 
 /// What the window says of a row whose setting has no character to read from.
@@ -196,6 +197,19 @@ pub enum LandField {
     Detail,
 }
 
+/// Which part of RynthCore's bar a row sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarField {
+    Shown,
+    Size,
+    Layout,
+    Rows,
+    PerRow,
+}
+
+/// The least of the bar's sizes its row offers, in tenths.
+const BAR_LEAST: usize = 6;
+
 /// One of Pyreal's own client settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Client {
@@ -214,6 +228,8 @@ pub enum Client {
     /// The Day/Night timer on the HUD, and its dark box.
     DayNight,
     DayNightBox,
+    /// RynthCore's bar on the HUD.
+    Bar(BarField),
     /// Track Monster Locations: the Journal's Spawns tab noting where monsters are seen.
     TrackMonsters,
     /// The breadcrumb trail kept and drawn.
@@ -361,6 +377,14 @@ impl Bind {
                 }
                 Client::DayNight => "the Day/Night timer on the HUD".to_owned(),
                 Client::DayNightBox => "the Day/Night timer's dark box".to_owned(),
+                Client::Bar(f) => match f {
+                    BarField::Shown => "the RynthCore bar on the HUD",
+                    BarField::Size => "the bar's size in the HUD layout",
+                    BarField::Layout => "the bar's direction",
+                    BarField::Rows => "the bar's rows",
+                    BarField::PerRow => "the most icons in a row of the bar",
+                }
+                .to_owned(),
                 Client::Crumbs => "the breadcrumb trail switch".to_owned(),
                 Client::TrackMonsters => "the places the Journal's Spawns tab notes".to_owned(),
                 Client::RecordSpacing => "the route recorder's spacing".to_owned(),
@@ -537,6 +561,25 @@ fn read_client(w: &Windows, state: &GameState, c: Client) -> Read {
         }
         Client::DayNightBox => {
             read.value = Some(Val::Bool(w.rynthai.state.prefs.day_night_box));
+        }
+        Client::Bar(f) => {
+            let bar = w.rynthai.state.prefs.bar;
+            if f == BarField::Size && w.is_open(WindowId::Layout) {
+                read.held = Some(LAYOUT_OPEN.to_owned());
+            }
+            read.value = Some(match f {
+                BarField::Shown => Val::Bool(bar.is_shown()),
+                // The combo's steps are 10% apart from 60%.
+                BarField::Size => {
+                    let tenths = whole(f64::from(w.rynth_bar.scale) * 10.0);
+                    Val::Pick((tenths as usize).saturating_sub(BAR_LEAST))
+                }
+                BarField::Layout => Val::Pick(usize::from(bar.vertical)),
+                BarField::Rows => Val::Pick(usize::from(bar.rows()) - 1),
+                BarField::PerRow => {
+                    Val::Pick(bar.most().map_or(0, |n| usize::from(n - PER_ROW.0) + 1))
+                }
+            });
         }
         Client::TrackMonsters => {
             read.value = Some(Val::Bool(!w.monsters.places_off));
@@ -999,6 +1042,21 @@ impl Windows {
             }
             Client::DayNight => self.show_day_night(on),
             Client::DayNightBox => self.box_day_night(on),
+            Client::Bar(f) => {
+                let n = u8::try_from(pick).unwrap_or(0);
+                match f {
+                    BarField::Shown => self.show_rynth_bar(on),
+                    BarField::Size => {
+                        let tenths = u8::try_from(pick + BAR_LEAST).unwrap_or(10);
+                        self.size_rynth_bar(f32::from(tenths) / 10.0);
+                    }
+                    BarField::Layout => self.change_rynth_bar(|b| b.vertical = pick == 1),
+                    BarField::Rows => self.change_rynth_bar(|b| b.set_rows(n + 1)),
+                    BarField::PerRow => self.change_rynth_bar(|b| {
+                        b.set_most(if n == 0 { 0 } else { n - 1 + PER_ROW.0 });
+                    }),
+                }
+            }
             Client::SortTidy => {
                 self.options_page.rynthsort_bags = on;
                 out.settings.push((

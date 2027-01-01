@@ -9,7 +9,7 @@ use crate::ui::game::GameState;
 use crate::ui::Outcome;
 
 /// The first words after `/ra` answered here.
-pub const WORDS: [&str; 15] = [
+pub const WORDS: [&str; 18] = [
     "buttons",
     "button",
     "spells",
@@ -20,9 +20,13 @@ pub const WORDS: [&str; 15] = [
     "itemhud",
     "huds",
     "daynight",
+    "bar",
     "clearbusy",
     "owncorpse",
     "mycorpse",
+    "atlas",
+    // RynthAi's own maps window, whose place the Dungeon Atlas takes.
+    "acmaps",
     // With `show` alone: their other words are Auto-Combat's and Auto-Buff's.
     "dfheight",
     "buffitems",
@@ -71,7 +75,12 @@ impl Windows {
                 };
                 return Some(self.corpse_word(ask, state, now, out));
             }
+            "atlas" | "acmaps" => {
+                self.atlas_word(rest, now);
+                return None;
+            }
             "daynight" => return Some(self.day_night_word(rest, state)),
+            "bar" => return Some(self.rynth_bar_word(rest)),
             "dfheight" => {
                 self.open(WindowId::DirtyFighting, now);
                 return None;

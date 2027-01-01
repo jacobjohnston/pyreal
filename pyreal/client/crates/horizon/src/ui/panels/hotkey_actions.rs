@@ -31,7 +31,8 @@ pub fn game_keys(state: &GameState) -> Option<Vec<(KeyCombo, String)>> {
 }
 
 /// The words after `/rc` in a chat line that is one of Pyreal's own `/rc` commands: `/rc hotkey`,
-/// `/rc hotkeys`, or `/rc` alone. `None` for any other line, which goes on as it is.
+/// `/rc hotkeys`, those of RynthCore's bar, or `/rc` alone. `None` for any other line, which goes
+/// on as it is.
 #[must_use]
 pub fn rc_words(text: &str) -> Option<&str> {
     let rest = text.trim().strip_prefix('/')?;
@@ -44,8 +45,25 @@ pub fn rc_words(text: &str) -> Option<&str> {
     let first = args.split_whitespace().next().unwrap_or("");
     (first.is_empty()
         || first.eq_ignore_ascii_case("hotkey")
-        || first.eq_ignore_ascii_case("hotkeys"))
+        || first.eq_ignore_ascii_case("hotkeys")
+        || bar_words(args).is_some())
     .then_some(args)
+}
+
+/// What RynthCore's `/rc resetbar` and `/rc ui bar...` ask of the bar, as `/ra bar` takes it.
+fn bar_words(args: &str) -> Option<String> {
+    let args = args.to_ascii_lowercase();
+    let mut words = args.split_whitespace();
+    match words.next()? {
+        "resetbar" | "barreset" => Some("reset".to_owned()),
+        "ui" => {
+            let what = words.next()?.strip_prefix("bar")?;
+            ["size", "rows", "icons", "layout"]
+                .contains(&what)
+                .then(|| format!("{what} {}", words.next().unwrap_or("status")))
+        }
+        _ => None,
+    }
 }
 
 /// A line in the chat, from Pyreal.
@@ -186,7 +204,10 @@ impl Windows {
             let (first, rest) = words
                 .split_once(char::is_whitespace)
                 .map_or((words.as_str(), ""), |(f, r)| (f, r.trim()));
-            if first.eq_ignore_ascii_case("hotkeys") {
+            if let Some(bar) = bar_words(&words) {
+                let said = self.rynth_bar_word(&bar);
+                say(out, said);
+            } else if first.eq_ignore_ascii_case("hotkeys") {
                 self.open(WindowId::RynthSettings, now);
                 self.rynth_settings
                     .show_tab(super::rynth_settings::HOTKEYS_TAB);
@@ -197,7 +218,7 @@ impl Windows {
             } else {
                 say(
                     out,
-                    "Pyreal answers /rc hotkey and /rc hotkeys. /rc hotkey alone says how to use it."
+                    "Pyreal answers /rc hotkey, /rc hotkeys and /rc resetbar. /rc hotkey alone says how to use it."
                         .to_owned(),
                 );
             }

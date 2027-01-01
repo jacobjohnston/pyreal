@@ -99,6 +99,10 @@ pub enum Glyph {
     Sun,
     /// A crescent open to the upper right.
     Moon,
+    /// A robot's head: RynthAi on RynthCore's bar.
+    Robot,
+    Eye,
+    Hammer,
 }
 
 /// `g` centred in the box at `min` of `size`, `px` pixels across, in `colour`.
@@ -380,6 +384,37 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             c.path_arc_to(at(8.0, 8.0), 6.0 * s, 0.227, 4.485, 24);
             c.path_arc_to(at(11.0, 5.0), 5.2 * s, 3.721, 0.992, 16);
             c.path_stroke(colour, true, w);
+        }
+        Glyph::Robot => {
+            rect(c, 1.8, 4.2, 14.2, 13.4, 1.8);
+            line(c, (8.0, 1.4), (8.0, 4.2));
+            dot(c, 5.4, 7.4, 1.0);
+            dot(c, 10.6, 7.4, 1.0);
+            rect(c, 4.6, 9.8, 11.4, 11.8, 0.9);
+        }
+        Glyph::Eye => {
+            // Two rounds of 8.2 that meet at the corners.
+            arc(c, 8.0, 12.4, 8.2, PI * 1.182, PI * 1.818);
+            arc(c, 8.0, 3.6, 8.2, PI * 0.182, PI * 0.818);
+            ring(c, 8.0, 8.0, 2.4);
+        }
+        Glyph::Hammer => {
+            poly(
+                c,
+                &[
+                    (4.2, 6.2),
+                    (8.0, 2.4),
+                    (11.4, 2.4),
+                    (14.4, 6.4),
+                    (12.4, 8.4),
+                    (10.2, 6.8),
+                    (7.6, 9.4),
+                ],
+                true,
+            );
+            line(c, (6.0, 8.0), (1.8, 12.2));
+            line(c, (7.6, 9.4), (3.4, 13.6));
+            line(c, (1.8, 12.2), (3.4, 13.6));
         }
         Glyph::Star => {
             let pts: Vec<(f32, f32)> = (0..10u8)

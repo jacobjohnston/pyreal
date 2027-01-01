@@ -1526,6 +1526,18 @@ fn day_night_timer_in_the_options_menu_shows_and_hides_it() {
 }
 
 #[test]
+fn rynthcore_bar_in_the_options_menu_shows_and_hides_it() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    assert!(h.ui.windows.rynth_bar_shown(), "met with the dashboard");
+    options_row(&mut h, &state, "RynthCore Bar");
+    assert!(!h.ui.windows.rynth_bar_shown());
+    options_row(&mut h, &state, "RynthCore Bar");
+    assert!(h.ui.windows.rynth_bar_shown());
+}
+
+#[test]
 fn timed_commands_in_the_options_menu_opens_its_window() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);

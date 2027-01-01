@@ -748,6 +748,41 @@ impl HudLayout {
         }
     }
 
+    /// Element `name`'s size, 1 at 100%.
+    #[must_use]
+    pub fn scale(&self, name: &str) -> f32 {
+        self.placement(name).scale
+    }
+
+    /// Put element `name` at `scale`, and keep that; the editor keeps it with the rest.
+    pub fn size(&mut self, name: &str, scale: f32) {
+        let from = self.placement(name);
+        let pl = self.placements.entry(name.to_owned()).or_insert(from);
+        pl.scale = scale.clamp(SCALE_RANGE.0, SCALE_RANGE.1);
+        self.keep_change();
+    }
+
+    /// Put element `name` back where it starts, at the size it has, and keep that as
+    /// [`Self::size`] does.
+    pub fn send_home(&mut self, name: &str) {
+        let scale = self.placement(name).scale;
+        let home = Placement {
+            scale,
+            ..Placement::default()
+        };
+        self.placements.insert(name.to_owned(), home);
+        self.keep_change();
+    }
+
+    fn keep_change(&mut self) {
+        if self.editing {
+            return;
+        }
+        if let Err(e) = self.save() {
+            tracing::warn!("the HUD layout was not kept: {e}");
+        }
+    }
+
     /// The selected element's placement, for the layout window.
     #[must_use]
     pub fn selected_placement(&self) -> Option<(String, Placement)> {
@@ -823,6 +858,7 @@ pub fn element_title(name: &str) -> String {
         "xp-tracker" => crate::ui::panels::xp_tracker::TITLE,
         "counts" => crate::ui::panels::item_counts::TITLE,
         crate::ui::panels::day_night::ELEMENT => crate::ui::panels::day_night::TITLE,
+        crate::ui::panels::rynth_bar::ELEMENT => crate::ui::panels::rynth_bar::TITLE,
         "waypoint" => crate::ui::hud::waypoint_card::TITLE,
         "activity" => crate::ui::activity::TITLE,
         "split" => "Split Stack",
