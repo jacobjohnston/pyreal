@@ -1,7 +1,7 @@
 # DreamWeave's repeatable activities for the DreamWeave window's Dailies view, from its wiki (2026-12-27).
 # quest and counter are the server's quest names as /myquests writes them, lowercase; a * ends a
 # name known only by how it starts. known: seen (in a /myquests answer), source (the server's
-# source of 2026-11-28), guess, none. repeat: seconds, loot and the seconds from one trophy looted
+# source of 2026-12-28), guess, none. repeat: seconds, loot and the seconds from one trophy looted
 # to the next, or eastern for midnight US Eastern.
 # way: coordinates, or the command that recalls there.
 # group	name	level	repeat	quest	counter	catalog	known	who	place	way	note
@@ -26,15 +26,15 @@ Drift Lugians	Hills Citadel, Obsidian Warden	250	72000	lugiancitadelboss	lugianc
 Drift Lugians	Lugian Excavation, Gigas	350	72000	lugianexcavationsbrute	lugianexcavationsbrutekills	LugianExcavationsBrute	source	Excavations Tallykeeper	Drift Network, north room	/dn	Speak to the Tallykeeper first. Kills count once the tally is open.
 Drift Lugians	Lugian Excavation, Hurlers	350	72000	lugianexcavationshurler	lugianexcavationshurlerkills	LugianExcavationsHurler	source	Excavations Tallykeeper	Drift Network, north room	/dn	Speak to the Tallykeeper first. Kills count once the tally is open.
 Drift Lugians	Lugian Excavation, Deepvein Overseer	350	72000	lugianexcavationsboss	lugianexcavationsbosskills	LugianExcavationsBoss	source	Excavations Tallykeeper	Drift Network, north room	/dn	Speak to the Tallykeeper first. Kills count once the tally is open.
-Drift Tuskers	Tusker Den, fire Tuskers	450	72000	drifttuskerfire	drifttuskerfirekills	DriftTuskerFire	guess	Den Tallykeeper	Drift Network, north room	/dn	Speak to the Den Tallykeeper first. Kills count once the tally is open.
-Drift Tuskers	Tusker Den, frost Tuskers	450	72000	drifttuskerfrost	drifttuskerfrostkills	DriftTuskerFrost	guess	Den Tallykeeper	Drift Network, north room	/dn	Speak to the Den Tallykeeper first. Kills count once the tally is open.
-Drift Tuskers	Tusker Den, Stormfist the Black	450	72000	drifttuskerboss	drifttuskerbosskills	DriftTuskerBoss	guess	Den Tallykeeper	Drift Network, north room	/dn	Speak to the Den Tallykeeper first. Kills count once the tally is open.
-Drift Tiers	Drift Summoning	250	72000	driftedsummoning*		DriftedSummoning	guess	Captain Tulmada	Patriarch's Valley	58.5N, 10.3W	Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
-Drift Tiers	Curator of Torment	250	loot 72000	driftedcurator*		DriftedCurator	guess	Morgethais	Obsidian Plains	61.6S, 63.3W	Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
-Drift Tiers	Apostate Nexus Master	250	loot 72000	driftednexus*,driftedapostate*			guess	Ned the Clever	Zaikhal	13.4N, 0.9E	Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
-Drift Tiers	Dravann	250	loot 72000	drifteddravann*			guess	Omarah	Plateau Village	44.2N, 43.2W	Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
-Drift Tiers	Captain Keeson	250	loot 72000	driftedkeeson*,driftedcaptainkeeson*			guess	Commander Presk	Presk's Treasury		Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
-Drift Tiers	Master Bloodstone	250	loot 72000	driftedbloodstone*,driftedmasterbloodstone*,driftmasterbloodstone*			guess	Sir Donovan	Frozen Valley	83.8N, 4.3W	Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
+Drift Tuskers	Tusker Den, fire Tuskers	450	72000	drifttuskerfire	drifttuskerfirekills	DriftTuskerFire	source	Den Tallykeeper	Drift Network, north room	/dn	Speak to the Den Tallykeeper first. Kills count once the tally is open.
+Drift Tuskers	Tusker Den, frost Tuskers	450	72000	drifttuskerfrost	drifttuskerfrostkills	DriftTuskerFrost	source	Den Tallykeeper	Drift Network, north room	/dn	Speak to the Den Tallykeeper first. Kills count once the tally is open.
+Drift Tuskers	Tusker Den, Stormfist the Black	450	72000	drifttuskerboss	drifttuskerbosskills	DriftTuskerBoss	source	Den Tallykeeper	Drift Network, north room	/dn	Speak to the Den Tallykeeper first. Kills count once the tally is open.
+Drift Tiers	Drift Summoning	250	72000	driftsummoningreward		DriftedSummoning	source	Captain Tulmada	Patriarch's Valley	58.5N, 10.3W	Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
+Drift Tiers	Curator of Torment	250	loot 72000	driftcuratorshardpickup		DriftedCurator	source	Morgethais	Obsidian Plains	61.6S, 63.3W	Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
+Drift Tiers	Apostate Nexus Master	250	loot 72000	driftnexusmaskpickup			source	Ned the Clever	Zaikhal	13.4N, 0.9E	Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
+Drift Tiers	Dravann	250	loot 72000	driftdravannessencepickup			source	Omarah	Plateau Village	44.2N, 43.2W	Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
+Drift Tiers	Captain Keeson	250	loot 72000	driftkeesonlinkpickup			source	Commander Presk	Presk's Treasury		Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
+Drift Tiers	Master Bloodstone	250	loot 72000	driftbloodstoneshardpickup			source	Sir Donovan	Frozen Valley	83.8N, 4.3W	Kill the retail boss, use the Drift Summon Stone within 5 minutes, and bring what the Drifted boss drops.
 Hunter Camps	Southern Hamlet, Aun hunt	180	72000	huntcount_southaunwait	huntcount_southaun*	MaraeHuntSouthAun	source	Hea Wairena the Aun Hunter	Marae Lassel	43.5N, 85.4W	Take the hunt from the hunter before you kill.
 Hunter Camps	Southern Hamlet, Carenzi hunt	180	72000	huntcount_southcarenziwait	huntcount_southcarenzi*	MaraeHuntSouthCarenzi	source	Hea Tarekeh the Carenzi Hunter	Marae Lassel	43.5N, 85.4W	Take the hunt from the hunter before you kill.
 Hunter Camps	Southern Hamlet, Golem hunt	180	72000	huntcount_southgolemwait	huntcount_southgolem*	MaraeHuntSouthGolem	source	Hea Korenuad the Golem Hunter	Marae Lassel	43.5N, 85.4W	Take the hunt from the hunter before you kill.

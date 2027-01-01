@@ -159,8 +159,7 @@ fn a_running_timer_waits_and_one_run_out_or_never_started_is_ready() {
         Standing::Ready,
         "never done"
     );
-    // A guessed name that nothing matched tells nothing, nor does an activity with no quest.
-    assert_eq!(row(&rows, "Dravann").standing, Standing::Unknown);
+    // An activity with no quest tells nothing.
     assert_eq!(row(&rows, "Guided Threads").standing, Standing::Unknown);
     assert_eq!(
         row(&rows, "Allegiance Gauntlet").standing,
@@ -214,15 +213,35 @@ fn the_quests_of_a_quiet_answer_count_where_the_journal_lacks_them() {
     assert_eq!(row(&rows, "Held Door").standing, Standing::Wait(700.0));
 }
 
+/// An activity whose quest is known by its start alone, and guessed.
+fn guessed() -> &'static Activity {
+    let line = "Doors\tA Door\t10\t72000\tadoor*\t\tADoor\tguess\tWho\tWhere\t/dn\t";
+    Box::leak(Box::new(super::activity(line).expect("a whole row")))
+}
+
 #[test]
-fn a_name_known_by_its_start_matches_and_the_catalog_fills_in() {
-    let state = world(
-        300,
-        vec![
-            timer("driftedcuratorturnin", 4_000.0),
-            counter("driftedsummoningrituals", 2, 3),
-        ],
+fn a_guessed_name_known_by_its_start_tells_only_when_a_timer_matches() {
+    let standing = |quests| {
+        let state = world(300, quests);
+        let (stamps, tracker) = (BTreeMap::new(), Quests::default());
+        let read = Read {
+            state: &state,
+            asked: &[],
+            stamps: &stamps,
+            tracker: &tracker,
+        };
+        super::standing(guessed(), &read, &super::held(&read))
+    };
+    assert_eq!(
+        standing(vec![timer("adoorcomplete", 4_000.0)]),
+        Standing::Wait(4_000.0)
     );
+    assert_eq!(standing(Vec::new()), Standing::Unknown);
+}
+
+#[test]
+fn a_drift_tier_waits_on_its_trophy_and_the_catalog_fills_in() {
+    let state = world(300, vec![timer("driftcuratorshardpickup", 4_000.0)]);
     let mut tracker = Quests::default();
     for id in ["DriftedSummoning", "DriftTuskerBoss", "DriftTuskerFire"] {
         tracker.catalog.entries.push(CatalogEntry {
@@ -250,7 +269,7 @@ fn a_name_known_by_its_start_matches_and_the_catalog_fills_in() {
         row(&rows, "Curator of Torment").standing,
         Standing::Wait(4_000.0)
     );
-    // A counter of that start is no timer: the catalog's cooldown tells.
+    // With no timer read the catalog's cooldown tells.
     assert_eq!(
         row(&rows, "Drift Summoning").standing,
         Standing::Wait(3_600.0)
@@ -262,8 +281,8 @@ fn a_name_known_by_its_start_matches_and_the_catalog_fills_in() {
     );
     assert_eq!(
         row(&rows, "Tusker Den, fire Tuskers").standing,
-        Standing::Unknown,
-        "no standing read"
+        Standing::Ready,
+        "never done"
     );
 }
 
@@ -369,7 +388,13 @@ fn a_row_s_tooltip_names_its_contact_its_repeat_and_what_to_mind() {
     );
     assert_eq!(repeat_words(Repeat::None), None);
     assert_eq!(standing_words(row(&rows, "Guided Threads")).0, "No timer");
-    assert_eq!(standing_words(row(&rows, "Dravann")).0, "Not known");
+    let unknown = Row {
+        activity: guessed(),
+        standing: Standing::Unknown,
+        progress: None,
+        low: false,
+    };
+    assert_eq!(standing_words(&unknown).0, "Not known");
     let guide = row_tip(row(&rows, "Guided Threads"));
     assert_eq!(
         guide.last().map(String::as_str),
@@ -383,7 +408,7 @@ fn a_row_s_tooltip_names_its_contact_its_repeat_and_what_to_mind() {
     assert!(row_tip(row(&rows, "Drift Summoning"))
         .contains(&"Ready again 20 hours after you finish it.".to_owned()));
     assert_eq!(
-        dravann.last().map(String::as_str),
+        row_tip(&unknown).last().map(String::as_str),
         Some("Pyreal has not read a timer for this yet.")
     );
 }

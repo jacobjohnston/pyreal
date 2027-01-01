@@ -152,7 +152,10 @@ impl DreamWeave {
                 |b| format!("Reading the {} board", b.label),
             ),
             Ask::AbilityPoints => "Reading your class ability points".to_owned(),
-            Ask::AbilityList | Ask::AbilityEnhanced => "Reading the class abilities".to_owned(),
+            Ask::AbilityLearned => "Reading the abilities you have learned".to_owned(),
+            Ask::AbilityList | Ask::AbilityEnhanced | Ask::AbilityTokens => {
+                "Reading the class abilities".to_owned()
+            }
             Ask::AbilityInfo => self.info_for.as_ref().map_or_else(
                 || "Reading what the ability does".to_owned(),
                 |a| format!("Reading what {a} does"),
@@ -279,9 +282,13 @@ impl DreamWeave {
             }
             ABILITIES_PAGE => {
                 self.want(Ask::AbilityPoints);
+                self.want(Ask::AbilityLearned);
                 self.want(Ask::AbilityList);
                 self.want(Ask::AbilityEnhanced);
                 self.want(Ask::Bank);
+                if self.catalog.wants_tokens() {
+                    self.want(Ask::AbilityTokens);
+                }
             }
             // The ranks say which mods work.
             MODS_PAGE => self.want(Ask::AbilityList),
@@ -305,6 +312,10 @@ impl DreamWeave {
     pub fn refresh_shown(&mut self) {
         if self.page == MULE_PAGE && matches!(self.mule.view, 4 | 5) {
             self.mule.status_live = false;
+        }
+        // An ability new to the trainers shows after a Refresh, once a login: the list is long.
+        if self.page == ABILITIES_PAGE && !self.catalog.tokens_read {
+            self.want(Ask::AbilityTokens);
         }
         self.page_shown(self.page);
     }
@@ -425,6 +436,7 @@ impl DreamWeave {
         let (state, colour) = match self.bonus.state {
             xp_bonus::State::Active => ("Being spent while you fight", GREEN),
             xp_bonus::State::Banking => ("Banking while you are idle", BLUE),
+            xp_bonus::State::Off => ("Switched off, and still banking", st.dim.colour),
             xp_bonus::State::Empty => ("None banked", st.dim.colour),
             xp_bonus::State::Disabled => ("Off on this server", st.dim.colour),
             xp_bonus::State::Unknown if bonus_reading => ("Reading", st.dim.colour),
@@ -443,6 +455,25 @@ impl DreamWeave {
             c.y + 88.0 * k,
             &format!("+{pct}% experience and luminance"),
         );
+        let b = Rect::new(c.right() - 90.0 * k, c.y + 22.0 * k, 90.0 * k, 24.0 * k);
+        let known = !matches!(
+            self.bonus.state,
+            xp_bonus::State::Unknown | xp_bonus::State::Disabled
+        );
+        let (label, command, tip) = if self.bonus.state == xp_bonus::State::Off {
+            let tip = "Spend your banked time while you fight.";
+            ("Turn On", "/offlinebonus on", tip)
+        } else {
+            let tip = "Keep your banked time for later. It goes on growing while the bonus is off.";
+            ("Turn Off", "/offlinebonus off", tip)
+        };
+        self.bonus_button = b;
+        if kit::button(p, ctx, b, label, known) {
+            out.chat.push(command.to_owned());
+        }
+        if ctx.over(&b) {
+            self.tip = Some((format!("{label} Offline Bonus"), vec![tip.to_owned()]));
+        }
         // Bank.
         let c = pad(cards[1], k);
         titled(p, &st.card, c.x, c.y, Mark::Piece("icon.coins"), "Bank");
@@ -1455,12 +1486,12 @@ impl DreamWeave {
                 &format!("Next: {}, {to_go} to go", next.threshold),
             );
         }
-        let gems = s.gems_waiting();
-        if gems > 0 {
-            let says = if gems == 1 {
-                "1 portal gem to claim".to_owned()
+        let waiting: usize = s.waiting().iter().sum();
+        if waiting > 0 {
+            let says = if waiting == 1 {
+                "1 reward to claim".to_owned()
             } else {
-                format!("{gems} portal gems to claim")
+                format!("{waiting} rewards to claim")
             };
             p.text_in(
                 &st.text,
@@ -1896,15 +1927,10 @@ impl DreamWeave {
         } else {
             p.text(&st.card, next.x, next.y, "Every Milestone Reached");
         }
-        let waiting = s.gems_waiting();
-        if waiting > 0 {
+        if let Some(waiting) = s.waiting_words() {
             let mut gs = st.text;
             gs.colour = GREEN;
-            let says = if waiting == 1 {
-                "A portal gem is waiting at Deed-Counter Watari Jun.".to_owned()
-            } else {
-                format!("{waiting} portal gems are waiting at Deed-Counter Watari Jun.")
-            };
+            let says = format!("Waiting at Deed-Counter Watari Jun: {waiting}.");
             p.text(&gs, next.x, next.y + 58.0 * k, &says);
         }
         // What the ladder adds up to: received so far, of the whole ladder.
@@ -2055,7 +2081,10 @@ impl DreamWeave {
                 if ctx.over(&col) && ctx.over(&inner) {
                     let mut lines: Vec<String> =
                         row.label.split(',').map(|l| l.trim().to_owned()).collect();
-                    lines.push(if row.reached {
+                    let to_claim = row.gem || row.crate_due || row.pack_due;
+                    lines.push(if row.reached && to_claim {
+                        "Reached.".to_owned()
+                    } else if row.reached {
                         "Received.".to_owned()
                     } else {
                         format!(
@@ -2064,14 +2093,29 @@ impl DreamWeave {
                         )
                     });
                     if row.gem && row.reached {
-                        lines.push(
-                            if row.gem_claimed {
-                                "Portal gem claimed."
+                        lines.push(if row.gem_claimed {
+                            "Portal gem claimed.".to_owned()
+                        } else if s.gem_waits(row) {
+                            "Portal gem waiting to be claimed.".to_owned()
+                        } else {
+                            format!(
+                                "You can claim the portal gem when your account has {} stamps again.",
+                                abilities::num(u64::from(row.threshold))
+                            )
+                        });
+                    }
+                    for (due, claimed, name) in [
+                        (row.crate_due, row.crate_claimed, "Crate"),
+                        (row.pack_due, row.pack_claimed, "Drift Pack"),
+                    ] {
+                        if due && row.reached {
+                            let state = if claimed {
+                                "claimed"
                             } else {
-                                "Portal gem waiting to be claimed."
-                            }
-                            .to_owned(),
-                        );
+                                "waiting to be claimed"
+                            };
+                            lines.push(format!("{name} {state}."));
+                        }
                     }
                     self.tip = Some((
                         format!("{} Stamps", abilities::num(u64::from(row.threshold))),
@@ -2260,21 +2304,7 @@ impl DreamWeave {
         let lw = 236.0 * k;
         let list = Rect::new(r.x, page.y + 6.0 * k, lw, page.h - 6.0 * k);
         kit::well(p, list);
-        let shown: Vec<usize> = self
-            .catalog
-            .abilities
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| match self.ability_filter {
-                1 => a.rank > 0,
-                2 => a.family == "Combat",
-                3 => a.family == "Enhanced Skill",
-                4 => a.family == "Enhanced Attribute",
-                5 => a.family == "Enhanced Vital",
-                _ => true,
-            })
-            .map(|(i, _)| i)
-            .collect();
+        let shown = self.catalog.listed(self.ability_filter);
         let row_h = 22.0 * k;
         let inner = Rect::new(
             list.x + 4.0 * k,
@@ -2364,11 +2394,18 @@ impl DreamWeave {
         }
         y += 24.0 * k;
         let asked = self.info_for.as_deref() == Some(ab.name.as_str());
+        // One whose command name is still to come waits for the list that gives it.
+        let unnamed = ab.name.is_empty();
+        let read = if unnamed {
+            Ask::AbilityTokens
+        } else {
+            Ask::AbilityInfo
+        };
         let text = if !ab.info.is_empty() {
             ab.info.clone()
-        } else if asked && self.reading(Ask::AbilityInfo) {
+        } else if (asked || unnamed) && self.reading(read) {
             let at = Rect::new(x, y, w, 17.0 * k);
-            let tip = self.reads(Ask::AbilityInfo);
+            let tip = self.reads(read);
             self.busy_at(
                 p,
                 ctx,
@@ -2380,6 +2417,12 @@ impl DreamWeave {
             );
             y += 20.0 * k;
             Vec::new()
+        } else if unnamed {
+            let mut says = vec!["DreamWeave gives no description of this ability.".to_owned()];
+            if !ab.gives.is_empty() {
+                says.push(format!("Its list says: {}", ab.gives));
+            }
+            says
         } else {
             vec!["Not read yet. Choose it again to read what it does.".to_owned()]
         };
@@ -2422,18 +2465,15 @@ impl DreamWeave {
                     ab.rank + 1,
                     if c == 1 { "" } else { "s" }
                 ),
-                None => "You hold every rank.".to_owned(),
+                None if ab.rank >= ab.max => "You hold every rank.".to_owned(),
+                None => String::new(),
             }
         };
         p.text(&st.card, x, y, &next);
         // What the guide says of it, rank by rank.
-        // The enhanced skills, attributes and vitals share the guide's page of passives.
+        // The abilities that only raise a number share the guide's page of passives.
         let entry = guide::find(&ab.display, &ab.name).map_or_else(
-            || {
-                ab.family
-                    .starts_with("Enhanced ")
-                    .then_some(guide_page::Entry::Passives)
-            },
+            || ab.passive().then_some(guide_page::Entry::Passives),
             |i| Some(guide_page::Entry::Ability(i)),
         );
         if let Some(entry) = entry {
@@ -2448,7 +2488,7 @@ impl DreamWeave {
                         guide::all()[i].name
                     ),
                     guide_page::Entry::Passives => {
-                        "What the enhanced skills, attributes and vitals give at each rank."
+                        "What the training, rating and enhanced abilities give at each rank."
                             .to_owned()
                     }
                 };
@@ -2465,7 +2505,7 @@ impl DreamWeave {
             ctx,
             b1,
             "Raise on Website",
-            !ab.coming_soon && ab.next_cost.is_some(),
+            !ab.coming_soon && ab.rank < ab.max,
         ) {
             self.web_pending = Some((0, pg.now));
             self.want(Ask::WebLogin);
@@ -2473,7 +2513,13 @@ impl DreamWeave {
         if kit::button(p, ctx, b2, "Go to Trainers", !ab.coming_soon) {
             out.chat.push("/dn".to_owned());
         }
-        if kit::button_danger(p, ctx, b3, "Unlearn", ab.rank > 0 && self.catalog.fresh) {
+        if kit::button_danger(
+            p,
+            ctx,
+            b3,
+            "Unlearn",
+            ab.rank > 0 && !unnamed && self.catalog.fresh,
+        ) {
             out.chat.push(format!("/abilities unlearn {}", ab.name));
             self.want(Ask::AbilityPoints);
         }

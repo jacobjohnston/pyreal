@@ -580,7 +580,7 @@ fn the_entries_follow_the_server_of_2026_11_28_and_the_patches_since() {
     assert!(SOURCE.contains("2026-11-28") && !SOURCE.contains("2026-11-02"));
     // What only the patch notes say names its patch.
     let noted = |name: &str, word: &str| get(name).notes.iter().any(|n| n.contains(word));
-    assert!(noted("Parry", "2026-12-18") && noted("Thorns", "2026-12-18"));
+    assert!(noted("Parry", "triggers Thorns") && noted("Thorns", "parried hits"));
     assert!(noted("Transfusion", "2026-12-24"));
     assert!(noted("Mana Barrier", "2026-11-08") && noted("Mana Barrier", "may tune"));
     assert!(noted("Echo Cast", "2026-11-08") && noted("Echo Cast", "may tune"));

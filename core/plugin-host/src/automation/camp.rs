@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use pyreal_automation::{Place, Route, RouteKind, Waypoint};
 use pyreal_client_runtime::frame_hook::HookFrame;
+use pyreal_client_runtime::known_servers::is_fighting_mule;
 use pyreal_navigation::dungeon::camp::{players_near, CampAnswer, CampAsk, SpotKey, StandMemo};
 use pyreal_navigation::dungeon::camp_run::REPATH;
 use pyreal_navigation::dungeon::explore_run::{shut_door_why, DoorSighting};
@@ -1304,7 +1305,10 @@ impl super::Native {
         let fellows = frame.view.fellowship().filter(|_| !settings.fellows);
         for (id, w) in frame.world.tables.weenies.iter() {
             let class = crate::reads::class_of(w).1;
-            let player = class == "Player" && Some(id) != frame.world.player;
+            // DreamWeave describes a fighting mule as a player.
+            let player = class == "Player"
+                && Some(id) != frame.world.player
+                && !is_fighting_mule(id, &w.pwd.name);
             // A summoned pet appears where its owner is.
             let monster = class == "Monster" && w.pwd.pet_owner.is_none_or(|o| o.0 == 0);
             if !player && !monster {

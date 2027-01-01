@@ -267,6 +267,35 @@ fn a_paragon_weapon_s_notes_and_summary_read() {
 }
 
 #[test]
+fn a_drift_lock_s_note_hides_no_note_before_it() {
+    let heft = line(
+        Block::WeaponMods,
+        "- Heft [92%]: +22 damage (rolled 80% + Paragon 10%) (Locked)",
+    );
+    assert!(heft.locked);
+    assert_eq!(
+        (heft.effect.as_str(), heft.own_roll()),
+        ("+22 damage", Some(80))
+    );
+    let deadeye = line(
+        Block::Details,
+        "- Deadeye [40%]: +3% missile damage (Requires Sharpshooter trained) (Locked)",
+    );
+    assert_eq!(deadeye.kind, Kind::GearMod);
+    assert_eq!(deadeye.ability, Ability::Requires("Sharpshooter".into()));
+    assert_eq!(
+        (deadeye.effect.as_str(), deadeye.locked),
+        ("+3% missile damage", true)
+    );
+    // A lock on one of a line's several counts is none of the whole line's.
+    let aspects = line(Block::Details, "- Aspects: Attack 3 (Locked) / Defense 2");
+    assert_eq!(
+        (aspects.effect.as_str(), aspects.locked),
+        ("Attack 3 (Locked) / Defense 2", false)
+    );
+}
+
+#[test]
 fn summed_rolls_earn_the_auras_at_300_350_and_375() {
     assert_eq!(aura(299), None);
     assert_eq!(aura(300), Some("Exceptional"));

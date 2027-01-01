@@ -49,8 +49,11 @@ fn re(pattern: &str) -> Regex {
 }
 
 static ENTRIES: LazyLock<Regex> = LazyLock::new(|| re(r"^Vault: ([\d,]+) of ([\d,]+) entries\."));
+/// The level, then the experience to the next or why the mule earns none.
 static STATUS_LEVEL: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"^Your (.+?) mule is level ([\d,]+)(?: \(([\d,]+) XP to level ([\d,]+)\))?\.?$")
+    re(
+        r"^Your (.+?) mule is level ([\d,]+)(?: \(([\d,]+) XP to level ([\d,]+)\)|(, its highest level)|(, as high as your highest-level character\b.*|\. It earns no more XP\b.*?(?: passes level ([\d,]+))?))?\.?$",
+    )
 });
 static LEVELLED: LazyLock<Regex> =
     LazyLock::new(|| re(r"^Your mule has reached level ([\d,]+)\.?$"));
@@ -142,16 +145,18 @@ const FORM_SAVED: &str = "The form is saved and your mule will wear it at your n
 /// What using a full effigy prints, before its monster.
 const USING_EFFIGY: &str = "Using the Beast Effigy of the ";
 /// The `/mule` commands that summon no mule; a bare `/mule` and `/mule <owner>` do.
-const NO_SUMMON: [&str; 13] = [
+const NO_SUMMON: [&str; 15] = [
     "access",
     "autosalvage",
     "deposit",
     "dismiss",
+    "element",
     "filter",
     "grant",
     "help",
     "log",
     "revoke",
+    "role",
     "search",
     "status",
     "upgrade",
@@ -442,6 +447,15 @@ impl Refresh {
 /// The name `/mule status` gives the mule wearing no Beast Effigy's form.
 pub const PLAIN_FORM: &str = "Mule Vendor";
 
+/// Why a mule earns no more experience.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Held {
+    /// It is at the highest level there is.
+    Top,
+    /// Until one of the account's characters passes this level; 0 when the server names none.
+    Characters(u32),
+}
+
 /// What `/mule status` says: the form the mule wears and its level, and the account's bonus.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -452,6 +466,8 @@ pub struct Status {
     pub level: u32,
     pub to_next: Option<u64>,
     pub next_level: Option<u32>,
+    /// Why it earns no more experience.
+    pub held: Option<Held>,
     /// The slots and market listings the account's highest mule level adds, and that level.
     pub bonus_slots: Option<u32>,
     pub bonus_listings: Option<u32>,
@@ -844,6 +860,13 @@ impl Mule {
                 .get(3)
                 .and_then(|m| m.as_str().replace(',', "").parse().ok());
             s.next_level = c.get(4).and_then(|m| number(m.as_str()));
+            s.held = if c.get(5).is_some() {
+                Some(Held::Top)
+            } else {
+                c.get(6).map(|_| {
+                    Held::Characters(c.get(7).and_then(|m| number(m.as_str())).unwrap_or(0))
+                })
+            };
             self.status_live = true;
             self.status_heard = true;
             return true;
@@ -854,6 +877,7 @@ impl Mule {
                 s.level = level;
                 s.to_next = None;
                 s.next_level = None;
+                s.held = None;
                 self.status_heard = true;
             }
             self.status_live = false;
@@ -1539,6 +1563,27 @@ mod tests {
             ("Tusker Guard", 1200, None)
         );
         assert_eq!(m.form.as_deref(), Some("Tusker Guard"));
+        // One that earns no more says why in place of the experience to go.
+        for (end, held) in [
+            (", its highest level.", Held::Top),
+            (
+                ", as high as your highest-level character allows. It waits for that character.",
+                Held::Characters(0),
+            ),
+            (
+                ". It earns no more XP until a character passes level 1,275.",
+                Held::Characters(1275),
+            ),
+        ] {
+            let line = format!("Your Tusker Guard mule is level 275{end}");
+            let s = heard(&[&line]).status.unwrap();
+            assert_eq!(
+                (s.form.as_str(), s.level, s.to_next, s.held),
+                ("Tusker Guard", 275, None, Some(held)),
+                "{line}"
+            );
+            assert_eq!(status_reply(&line), Some(false), "{line}");
+        }
         // The quiet ask's answer ends on the record.
         assert_eq!(status_reply(STATUS[0]), Some(false));
         assert_eq!(status_reply(STATUS[1]), Some(false));

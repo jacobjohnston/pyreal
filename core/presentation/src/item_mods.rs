@@ -98,6 +98,8 @@ pub struct Line {
     pub ability_at: Option<(usize, usize)>,
     /// A Paragon weapon's note: "rolled 80% + Paragon 10%", "Paragon".
     pub paragon: Option<String>,
+    /// A Drift Lock holds the mod.
+    pub locked: bool,
 }
 
 impl Line {
@@ -225,6 +227,8 @@ pub fn line(block: Block, text: &str) -> Line {
             l.ability_at = Some(at);
         } else if note == "Paragon" || (note.starts_with("rolled ") && note.contains("Paragon")) {
             l.paragon = Some(note.to_owned());
+        } else if note == "Locked" {
+            l.locked = true;
         } else {
             break;
         }

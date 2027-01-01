@@ -111,6 +111,13 @@ impl DreamWeave {
                 crate::ui::panels::dreamweave::abilities::num(to),
             ));
         }
+        match s.and_then(|s| s.held) {
+            Some(mule::Held::Top) => rows.push(("XP".to_owned(), "Highest level".to_owned())),
+            Some(mule::Held::Characters(_)) => {
+                rows.push(("XP".to_owned(), "Held by your characters' level".to_owned()));
+            }
+            None => {}
+        }
         rows.push(("Monster Kills".to_owned(), number(s.and_then(|s| s.kills))));
         rows.push(("Duel Wins".to_owned(), number(s.and_then(|s| s.duel_wins))));
         rows.push(("Marks of the Hopeslayer".to_owned(), marks.to_owned()));

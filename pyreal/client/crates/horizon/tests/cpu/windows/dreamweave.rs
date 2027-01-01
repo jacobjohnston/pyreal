@@ -379,6 +379,205 @@ fn until(h: &mut Harness, state: &GameState, done: impl Fn(&Harness) -> bool) {
     panic!("not within ten seconds");
 }
 
+/// What DreamWeave answers to `command` for a character with three abilities, one of them in
+/// neither of the lists that show an ability's kind.
+fn abilities_answer(command: &str) -> &'static [&'static str] {
+    match command {
+        "/abilities" => &[
+            "Your class abilities:  [skill/affinity/gear]",
+            "  Archer Training 1/3  10 skills  [10/0/0]",
+            "  Enhanced Missile Weapons 1/3  +10 skills  [10/0/0]",
+            "  Multishot 1/3  60% extra arrow  [60/0/0]",
+            "  limits: extra arrow damage 60/100%",
+            "Points: 0 available, 3 lifetime earned.",
+        ],
+        "/abilities all" => &[
+            "Class abilities:",
+            "  Bulwark (bulwark) - rank 0/3, next rank costs 1 point",
+            "  Multishot (multishot) - rank 1/3, next rank costs 1 point",
+            "  Enhanced Skills: 1 available, 1 learned - see /abilities enhanced skills",
+            "Points: 0 available, 3 lifetime earned.",
+        ],
+        "/abilities enhanced" => &[
+            "-- Enhanced Skill (1/1 learned) --",
+            "  Enhanced Missile Weapons (enhanced_missileweapons) - rank 1/3, next rank costs 1 point",
+            "Buy a rank from a class trainer and confirm the price.",
+            "Points: 0 available, 3 lifetime earned.",
+        ],
+        "/abilities token list" => &[
+            "Class ability tokens (bought from a trainer):",
+            "  Multishot (multishot) - your rank 1/3",
+            "      tier 1: 1 class ability point",
+            "      tier 2: 1 class ability point",
+            "      tier 3: 1 class ability point",
+            "  Archer Training (archer_training) - your rank 1/3",
+            "      tier 1: 1 class ability point",
+            "      tier 2: 1 class ability point",
+            "      tier 3: 1 class ability point",
+            "  Enhanced Missile Weapons (enhanced_missileweapons) - your rank 1/3",
+            "      tier 1: 1 class ability point",
+            "      tier 2: 1 class ability point",
+            "      tier 3: 1 class ability point",
+            "  Damage Rating (damage_rating) - your rank 0/3",
+            "      tier 1: 1 class ability point",
+            "Points: 0 available, 3 lifetime earned.",
+        ],
+        "/abilities points" => &["Points: 0 available, 3 lifetime earned."],
+        "/abilities info archer_training" => &[
+            "Archer Training (archer_training)",
+            "  Raises four skills.",
+            "Rank 1: +10 to each",
+            "  Max rank: 3. Cost per rank: 1, 1, 1. Your rank: 1.",
+        ],
+        "/realm" => &["[REALM] id=1 inst=0 eph=0 name=Dereth"],
+        _ => &[],
+    }
+}
+
+/// Frames with DreamWeave answering until the window has nothing left to read; what it sent.
+fn read_abilities(h: &mut Harness, state: &GameState) -> Vec<String> {
+    let mut asked = Vec::new();
+    let mut next = state.clone();
+    for _ in 0..90 * 60 {
+        let new = sent(&h.frame(&next).requests);
+        next = state.clone();
+        if let Some(command) = new.last() {
+            next = says(state, abilities_answer(command));
+        }
+        asked.extend(new);
+        let dw = &h.ui.windows.dreamweave;
+        if !asked.is_empty() && dw.asking.is_none() && dw.wanted.is_empty() {
+            return asked;
+        }
+    }
+    panic!("still reading after ninety seconds: {asked:?}");
+}
+
+#[test]
+fn an_ability_in_neither_of_the_server_s_kinds_is_learned_and_read_quietly() {
+    use pyreal_horizon::ui::panels::dreamweave::catalog::{LEARNED_TAB, SKILLS_TAB};
+    let state = on(Some("dreamweave"));
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.dreamweave.page = native::ABILITIES_PAGE;
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    let asked = read_abilities(&mut h, &state);
+    let times = |c: &str| asked.iter().filter(|a| *a == c).count();
+    assert_eq!(times("/abilities"), 1, "{asked:?}");
+    assert_eq!(times("/abilities token list"), 1, "{asked:?}");
+    let dw = &h.ui.windows.dreamweave;
+    let c = &dw.catalog;
+    let names = |tab| -> Vec<&str> {
+        let shown = c.listed(tab).into_iter();
+        shown.map(|i| c.abilities[i].display.as_str()).collect()
+    };
+    assert_eq!(
+        names(LEARNED_TAB),
+        ["Multishot", "Archer Training", "Enhanced Missile Weapons"]
+    );
+    assert_eq!(
+        names(SKILLS_TAB),
+        ["Archer Training", "Enhanced Missile Weapons"]
+    );
+    // The ranks held cost every point spent.
+    let spent: u32 = c
+        .abilities
+        .iter()
+        .flat_map(|a| a.costs.iter().take(a.rank as usize))
+        .sum();
+    assert_eq!(
+        dw.abilities
+            .earned
+            .zip(dw.abilities.available)
+            .map(|(e, a)| e - a),
+        Some(spent)
+    );
+    // None of it showed in the chat.
+    let log = h.ui.hud.log.lines();
+    assert!(!log
+        .iter()
+        .any(|l| l.text.contains("Archer Training") || l.text.contains("tier ")));
+    // Its command name is known, so what it does can be read.
+    let i = c.abilities.iter().position(|a| a.name == "archer_training");
+    h.ui.windows
+        .dreamweave
+        .choose_ability(i.expect("a command name"));
+    let asked = read_abilities(&mut h, &state);
+    assert!(asked.contains(&"/abilities info archer_training".to_owned()));
+    let a = &h.ui.windows.dreamweave.catalog.abilities[i.expect("a command name")];
+    assert_eq!(a.info, ["Raises four skills.", "Rank 1: +10 to each"]);
+}
+
+/// An instrument: the Abilities page with a Training ability learned and chosen, under each tab
+/// that lists it, into `<PYREAL_UI_SHOTS>/dreamweave-abilities-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_learned_abilities_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::panels::dreamweave::catalog::{LEARNED_TAB, SKILLS_TAB};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let mut state = on(Some("dreamweave"));
+    state.level = 74;
+    let mut h = Harness::with_built_in_art();
+    if let Some(dats) = std::env::var_os("PYREAL_TEST_DAT_DIR") {
+        use pyreal_horizon::art::AcArt as _;
+        let store = pyreal_dat::RetailDatStore::open_dir(std::path::Path::new(&dats))
+            .expect("the data files open");
+        h.ui.art.set_ac_store(std::sync::Arc::new(store));
+    }
+    h.frame(&state);
+    h.ui.windows.dreamweave.page = native::ABILITIES_PAGE;
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    read_abilities(&mut h, &state);
+    let dw = &mut h.ui.windows.dreamweave;
+    let archer =
+        |a: &pyreal_horizon::ui::panels::dreamweave::catalog::Ability| a.name == "archer_training";
+    let i = dw.catalog.abilities.iter().position(archer);
+    dw.choose_ability(i.expect("a command name"));
+    read_abilities(&mut h, &state);
+    let art = h.ui.art.clone();
+    for (tab, name) in [(LEARNED_TAB, "learned"), (SKILLS_TAB, "skills")] {
+        h.ui.windows.dreamweave.ability_filter = tab;
+        h.frame(&state);
+        h.frame(&state);
+        let file = dir.join(format!("dreamweave-abilities-{name}.png"));
+        crate::ui_shots::write(&file, &h, &art);
+    }
+}
+
+#[test]
+fn the_overview_switches_the_offline_bonus_off_and_on_once_its_state_is_read() {
+    let state = on(Some("dreamweave"));
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.dreamweave.page = native::OVERVIEW_PAGE;
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    h.frame(&state);
+    let press = |h: &mut Harness, line: Option<&str>| {
+        if let Some(line) = line {
+            h.frame(&says(&state, &[line]));
+        }
+        h.frame(&state);
+        let r = h.ui.windows.dreamweave.bonus_button;
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let mut got = h.frame(&state).chat;
+        h.press();
+        got.extend(h.frame(&state).chat);
+        h.release();
+        got.extend(h.frame(&state).chat);
+        got.retain(|c| c.starts_with("/offlinebonus "));
+        got
+    };
+    assert!(press(&mut h, None).is_empty(), "not read yet");
+    let banked = "Your offline experience bonus is now idle and banking again - 3h 10m stored.";
+    assert_eq!(press(&mut h, Some(banked)), ["/offlinebonus off"]);
+    let off = "Your offline experience bonus is now disabled. It keeps growing.";
+    assert_eq!(press(&mut h, Some(off)), ["/offlinebonus on"]);
+}
+
 #[test]
 fn the_busy_mark_shows_while_a_read_is_pending_and_goes_when_it_ends() {
     use pyreal_horizon::ui::quiet::Ask;
@@ -885,6 +1084,10 @@ fn sample_quests(q: &mut pyreal_horizon::ui::panels::dreamweave::quests::Quests)
                 reached: t <= 1137,
                 gem,
                 gem_claimed: gem && t <= 500,
+                crate_due: t % 250 == 0,
+                crate_claimed: t <= 750,
+                pack_due: t % 1000 == 0,
+                pack_claimed: false,
                 label: parts.join(", "),
             }
         })

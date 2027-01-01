@@ -496,6 +496,56 @@ fn an_unfinished_thread_left_empty_counts_down_to_its_collapse() {
 }
 
 #[test]
+fn a_world_event_stops_a_thread_s_clock_until_the_time_to_return_is_out() {
+    const OPENED: &str =
+        "The Thread Gem opens a way into Old Mine. It will bring you back 3 times.";
+    const SAFE: &str =
+        "[World Event] A World Event is starting at Shoushi. Your Thread is safe: it waits.";
+    const OVER: &str =
+        "[World Event] The World Event is over. Your Thread is held for 15 more minutes: go back.";
+    let closes = |a: &Activity, now| value(a, now, Kind::Thread, "Closes in");
+    let collapses = |a: &Activity, now| value(a, now, Kind::Thread, "Collapses in");
+    let run = |back: bool| {
+        let (mut a, mut s) = (Activity::default(), state());
+        s.in_thread = Some(true);
+        hear(&mut a, &mut s, 0.0, &[OPENED]);
+        hear(&mut a, &mut s, 3_600.0, &[SAFE]);
+        // Out of it to the event: nothing counts down.
+        s.in_thread = Some(false);
+        hear(&mut a, &mut s, 3_700.0, &[]);
+        hear(&mut a, &mut s, 5_400.0, &[]);
+        assert_eq!(closes(&a, 5_400.0).as_deref(), Some("2 h, held"));
+        assert_eq!(collapses(&a, 5_400.0), None);
+        hear(&mut a, &mut s, 5_400.0, &[OVER]);
+        assert_eq!(collapses(&a, 5_400.0).as_deref(), Some("15 min"));
+        if back {
+            s.in_thread = Some(true);
+        }
+        hear(&mut a, &mut s, 6_000.0, &[]);
+        (a, s)
+    };
+    // Back in time, all of the time it stood still is given back.
+    let (mut a, mut s) = run(true);
+    assert_eq!(collapses(&a, 6_000.0), None);
+    hear(&mut a, &mut s, 6_300.0, &[]);
+    assert_eq!(closes(&a, 6_300.0).as_deref(), Some("2 h"));
+    hear(&mut a, &mut s, 9_900.0, &[]);
+    assert_eq!(closes(&a, 9_900.0).as_deref(), Some("1 h"));
+    // Not back, it is gone with that time.
+    let (mut a, mut s) = run(false);
+    hear(&mut a, &mut s, 6_330.0, &[]);
+    assert_eq!(a.thread, None);
+    // With no word of its start the closing time is not known.
+    let (mut a, mut s) = (Activity::default(), state());
+    s.in_thread = Some(true);
+    hear(&mut a, &mut s, 0.0, &[OPENED]);
+    hear(&mut a, &mut s, 600.0, &[OVER]);
+    assert_eq!(closes(&a, 600.0).as_deref(), Some("Held"));
+    hear(&mut a, &mut s, 1_500.0, &[]);
+    assert_eq!(closes(&a, 1_500.0), None);
+}
+
+#[test]
 fn a_typed_status_fills_a_thread_the_client_did_not_see_open() {
     let mut a = Activity::default();
     let mut s = state();

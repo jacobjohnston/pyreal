@@ -10,6 +10,7 @@
 //! says a value itself that value wins, and no number here refuses the player anything unless
 //! it is sure.
 
+use pyreal_primitives::ObjectId;
 use pyreal_rules::advancement::{LevelGrowth, LevelsPastTable};
 use pyreal_rules::fellowship::{EvenShares, EvenSplit, Rules, NO_LIMIT};
 
@@ -351,6 +352,16 @@ fn conquest_cost(n: u32) -> String {
     format!("This one also costs {coins} Conquest Coins and {millions} million luminance, both from your bank.")
 }
 
+/// Whether the object `id` called `name` is a character's fighting mule on DreamWeave, which
+/// describes it as a player: no player has a creature's id.
+#[must_use]
+pub fn is_fighting_mule(id: ObjectId, name: &str) -> bool {
+    /// The first id a server gives to what it makes while it runs.
+    const MADE: u32 = 0x8000_0000;
+    let owner = name.strip_suffix("'s Mule");
+    id.0 >= MADE && owner.is_some_and(|o| !o.is_empty())
+}
+
 /// What Pyreal knows of the server with `id`: the original game's rules for a server not in the
 /// table.
 #[must_use]
@@ -395,12 +406,23 @@ pub fn identify<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{facts, identify, FreeSlots, QuestCommand, ServerIdentity, KNOWN};
+    use super::{
+        facts, identify, is_fighting_mule, FreeSlots, QuestCommand, ServerIdentity, KNOWN,
+    };
+    use pyreal_primitives::ObjectId;
     use pyreal_rules::fellowship::{EvenSplit, Rules, NO_LIMIT};
 
     #[allow(clippy::cast_possible_truncation)]
     fn tenths(rules: Rules, members: usize) -> i32 {
         (f64::from(rules.even_share(members)) * 1000.0).round() as i32
+    }
+
+    #[test]
+    fn a_fighting_mule_is_told_from_a_player_by_its_name_and_its_id() {
+        let mule = |id, name| is_fighting_mule(ObjectId(id), name);
+        assert!(mule(0x8000_0012, "Tester's Mule"));
+        assert!(!mule(0x5000_0012, "Tester's Mule"));
+        assert!(!mule(0x8000_0012, "Tester") && !mule(0x8000_0012, "'s Mule"));
     }
 
     #[test]

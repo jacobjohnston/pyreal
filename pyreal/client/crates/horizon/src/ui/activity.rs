@@ -25,6 +25,8 @@ pub const FEATURE: &str = crate::ui::session_rates::FEATURE;
 /// A Thread closes this long after its gem opens it, and collapses after standing empty this long.
 const THREAD_OPEN: f64 = 3.0 * 3600.0;
 const EMPTY_GRACE: f64 = 600.0;
+/// The longest a World Event stops a Thread's clock, by the server's default.
+const HOLD_MAX: f64 = 2.0 * 3600.0;
 /// A World Event's reward is claimed within this long of its end, and a character who died in
 /// it stays counted when back within this long.
 const CLAIM_WINDOW: f64 = 300.0;
@@ -77,6 +79,24 @@ pub struct Thread {
     pub collapse: Option<(f64, bool)>,
     /// When a line of it was last heard.
     heard_at: f64,
+}
+
+/// A World Event stopping the clock of the character's Thread.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Hold {
+    /// When the clock stopped, or its last reading since.
+    since: f64,
+    /// When it runs again, whether the event has ended or not.
+    until: f64,
+    /// The event has ended: this is the time to return.
+    over: bool,
+}
+
+impl Hold {
+    /// How long the clock has stood still by `now`.
+    fn stood(&self, now: f64) -> f64 {
+        (now.min(self.until) - self.since).max(0.0)
+    }
 }
 
 /// How far a World Event has come.
@@ -267,6 +287,10 @@ pub struct Activity {
     died_at: Option<f64>,
     /// The daily World Event whose notice was given, by its time.
     daily_told: Option<i64>,
+    /// A World Event has stopped the Thread's clock.
+    hold: Option<Hold>,
+    /// When the character last left a Thread.
+    left_at: f64,
     /// The character followed.
     character: String,
 }
@@ -276,7 +300,12 @@ const KILLS_TIP: &str =
 const BOSS_TIP: &str = "Whether this Thread's boss still stands.";
 const ENTRIES_TIP: &str =
     "How many more times your gem brings you back into this Thread before it is cleared.";
-const CLOSES_TIP: &str = "A Thread closes three hours after its gem opens it.";
+const CLOSES_TIP: &str =
+    "A Thread closes three hours after its gem opens it. A World Event stops its clock.";
+const HELD_TIP: &str =
+    "The World Event stopped your Thread's clock. It runs again once you have had time to return.";
+const HELD_COLLAPSES_TIP: &str =
+    "The World Event is over. Step back into your Thread before this runs out or it collapses.";
 const COLLAPSES_TIP: &str =
     "An unfinished Thread collapses after standing empty for 10 minutes. Use your gem to step back in.";
 const CACHE_TIP: &str = "Your Thread Cache holds the loot of this Thread's monsters.";
@@ -599,6 +628,9 @@ impl Activity {
     fn hear_thread(&mut self, line: ThreadLine, now: f64, wall: i64) {
         match line {
             ThreadLine::Opened { dungeon, entries } => {
+                if let Some(h) = &mut self.hold {
+                    h.since = now;
+                }
                 self.thread = Some(Thread {
                     dungeon: Some(dungeon),
                     entries: Some(entries),
@@ -640,6 +672,42 @@ impl Activity {
             ThreadLine::StillOpen { dungeon } => {
                 self.thread_named(dungeon, now);
             }
+            ThreadLine::Sheltered => {
+                let t = self.thread.get_or_insert_with(Thread::default);
+                t.collapse = None;
+                t.heard_at = now;
+                // An event that follows before the clock runs again keeps it stopped.
+                let hold = self.hold.get_or_insert(Hold {
+                    since: now,
+                    until: now + HOLD_MAX,
+                    over: false,
+                });
+                if hold.over {
+                    hold.until = hold.since.max(now) + HOLD_MAX;
+                    hold.over = false;
+                }
+            }
+            ThreadLine::ShelterEnds { seconds } => {
+                let t = self.thread.get_or_insert_with(Thread::default);
+                t.heard_at = now;
+                let until = now + seconds;
+                self.hold = Some(match self.hold {
+                    Some(h) => Hold {
+                        until: until.min(h.until),
+                        over: true,
+                        ..h
+                    },
+                    None => {
+                        // How long the clock had stood is not known.
+                        t.closes_at = None;
+                        Hold {
+                            since: now,
+                            until,
+                            over: true,
+                        }
+                    }
+                });
+            }
             ThreadLine::Closed | ThreadLine::NoneOpen => {
                 self.thread = None;
                 self.wave = None;
@@ -660,6 +728,10 @@ impl Activity {
                 }
                 // The server says whole minutes, rounded down.
                 t.closes_at = Some(now + f64::from(minutes) * 60.0 + 30.0);
+                // The minutes count what the clock has stood still so far.
+                if let Some(h) = &mut self.hold {
+                    h.since = now;
+                }
             }
             ThreadLine::Survey(count) => self.surveys = Some((count, clock::survey_day(wall))),
             ThreadLine::SurveyCount { count, stamp } => {
@@ -695,16 +767,25 @@ impl Activity {
             }
             Some(false) if self.inside => {
                 self.inside = false;
+                self.left_at = now;
                 self.wave = None;
+                let held = self.hold.is_some();
                 // Alone, an unfinished Thread now stands empty.
                 if let Some(t) = &mut self.thread {
-                    if !t.cleared && t.collapse.is_none() && state.fellowship.is_empty() {
+                    if !held && !t.cleared && t.collapse.is_none() && state.fellowship.is_empty() {
                         let left = self.died_at.filter(|d| now - d < 60.0).unwrap_or(now);
                         t.collapse = Some((left + EMPTY_GRACE, false));
                     }
                 }
             }
             _ => {}
+        }
+        // Left alone in an event, it collapses when the time to return is out.
+        if let (Some(h), Some(t)) = (self.hold.filter(|h| h.over), &mut self.thread) {
+            let alone = state.in_thread == Some(false) && state.fellowship.is_empty();
+            if alone && !t.cleared && t.collapse.is_none() {
+                t.collapse = Some((h.until.max(self.left_at + EMPTY_GRACE), true));
+            }
         }
         let Some(e) = &mut self.event else { return };
         let outside = !state.in_dungeon && state.in_thread != Some(true);
@@ -731,8 +812,14 @@ impl Activity {
 
     /// Drop what has run out with no word of its end.
     fn expire(&mut self, now: f64) {
+        if let Some(h) = self.hold.filter(|h| now >= h.until) {
+            if let Some(at) = self.thread.as_mut().and_then(|t| t.closes_at.as_mut()) {
+                *at += h.stood(now);
+            }
+            self.hold = None;
+        }
         if let Some(t) = &self.thread {
-            let closed = t.closes_at.is_some_and(|at| now > at);
+            let closed = self.hold.is_none() && t.closes_at.is_some_and(|at| now > at);
             let collapsed = t.collapse.is_some_and(|(at, _)| now > at + 20.0);
             let stale = !self.inside && t.closes_at.is_none() && now - t.heard_at > THREAD_OPEN;
             if closed || collapsed || stale {
@@ -877,9 +964,20 @@ impl Activity {
         if let Some((at, said)) = t.collapse.filter(|_| !t.cleared) {
             let left = span(at - now);
             let value = if said { left } else { format!("About {left}") };
-            rows.push(Row::new("Collapses in", value, Tone::Urgent, COLLAPSES_TIP));
+            let tip = if self.hold.is_some() {
+                HELD_COLLAPSES_TIP
+            } else {
+                COLLAPSES_TIP
+            };
+            rows.push(Row::new("Collapses in", value, Tone::Urgent, tip));
         }
-        if let Some(at) = t.closes_at {
+        if let Some(h) = self.hold {
+            let value = t.closes_at.map_or_else(
+                || "Held".to_owned(),
+                |at| format!("{}, held", span(at + h.stood(now) - now)),
+            );
+            rows.push(Row::new("Closes in", value, Tone::Good, HELD_TIP));
+        } else if let Some(at) = t.closes_at {
             let left = at - now;
             let tone = if left < 600.0 {
                 Tone::Warn

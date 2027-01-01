@@ -59,15 +59,15 @@ pub fn vanguard() -> Vec<Ability> {
                 fixed("Reflects only when the attacker is within", "m", &[8.0]),
                 fixed("Chance of a critical reflect, before Critical Strike and Crit Rating", "%", &[10.0]),
                 fixed("Critical reflect (more with Crippling Blow on the shield)", "x", &[2.0]),
-                fixed("Armor level a standing Runic Ward or Sanguine Ward adds", "", &[100.0]),
+                fixed("Armor level a standing Runic Ward adds", "", &[100.0]),
             ],
             notes: &[
-                "Needs an equipped shield. Melee, missile, direct spell hits and blocked hits all reflect; DoT ticks, other players and procs do not. The patch notes of 2026-12-18 add parried hits; the code snapshot is older than that.",
+                "Needs an equipped shield. Melee, missile, direct spell hits, blocked hits and parried hits all reflect; DoT ticks, other players and procs do not.",
                 "The Shield-skill bonus is added, not multiplied: +1 point per 50 skill Trained or per 36 Specialized, with no cap.",
                 "It fires even when the hit is mitigated to 0. Reflected damage is credited to you. The in-game text omits the skill bonus.",
                 "Your Damage Rating multiplies the reflect. It crits like a weapon hit with the shield as the weapon: Critical Strike and Crit Rating raise the chance, Crippling Blow the damage, and on a crit your Crit Damage Rating adds to your Damage Rating.",
                 "The shield's weapon mods apply, and Heft adds flat damage before the multipliers. The Damage Resist Rating ability multiplies the reflect by 1 + 0.5/1/1.5% (by its rank) per point of your Damage Resist Rating.",
-                "A standing ward adds its shield level from any direction; with both wards up the larger counts, never the sum. Cloaked in Power makes your reflects crits for a moment after your cloak procs.",
+                "A standing Runic Ward adds its shield level from any direction; Sanguine Ward adds none. Cloaked in Power makes your reflects crits for a moment after your cloak procs.",
             ],
         },
         Ability {
@@ -84,7 +84,7 @@ pub fn vanguard() -> Vec<Ability> {
                 fixed("Radius around you", "m", &[15.0]),
             ],
             notes: &[
-                "Several Vanguards do not stack: the best single reduction wins.",
+                "Several Vanguards do not stack: the best single reduction wins. It does not cover fighting mules.",
                 "Monsters only (PvE). The skill multiplies the whole reduction; nothing caps it below 100%.",
             ],
         },

@@ -551,7 +551,44 @@ pub struct StampRow {
     pub reached: bool,
     pub gem: bool,
     pub gem_claimed: bool,
+    /// It gives a reward crate, or a Drift Pack; neither is sent while DreamWeave takes no claims.
+    pub crate_due: bool,
+    pub crate_claimed: bool,
+    pub pack_due: bool,
+    pub pack_claimed: bool,
     pub label: String,
+}
+
+impl StampRow {
+    /// A rung as sent: its flags, and its label with the crate and pack it leaves out.
+    fn read(threshold: u32, f: u8, mut label: String) -> Self {
+        let tier = ["", "Low", "Medium", "High"][usize::from((f >> 3) & 3)];
+        let mut add = |due: bool, word: &str, name: String| {
+            if due && !label.to_ascii_lowercase().contains(word) {
+                if !label.trim().is_empty() {
+                    label.push_str(", ");
+                }
+                label.push_str(&name);
+            }
+        };
+        add(
+            !tier.is_empty(),
+            "crate",
+            format!("{tier} Quest Reward Crate"),
+        );
+        add(f & 0x40 != 0, "drift pack", "Drift Pack".to_owned());
+        Self {
+            threshold,
+            reached: f & 1 != 0,
+            gem: f & 2 != 0,
+            gem_claimed: f & 4 != 0,
+            crate_due: !tier.is_empty(),
+            crate_claimed: f & 0x20 != 0,
+            pack_due: f & 0x40 != 0,
+            pack_claimed: f & 0x80 != 0,
+            label,
+        }
+    }
 }
 
 /// The quest stamps.
@@ -702,13 +739,43 @@ impl Stamps {
         self.rows.iter().find(|r| !r.reached)
     }
 
-    /// Portal gems earned and not yet claimed.
+    /// Whether `row`'s portal gem can be claimed: by the stamps the account has now, where the
+    /// other rewards go by its best.
     #[must_use]
-    pub fn gems_waiting(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|r| r.gem && r.reached && !r.gem_claimed)
-            .count()
+    pub fn gem_waits(&self, row: &StampRow) -> bool {
+        row.gem && !row.gem_claimed && row.threshold <= self.account
+    }
+
+    /// Portal gems, crates and Drift Packs earned and not yet claimed.
+    #[must_use]
+    pub fn waiting(&self) -> [usize; 3] {
+        let count = |f: &dyn Fn(&StampRow) -> bool| self.rows.iter().filter(|r| f(r)).count();
+        [
+            count(&|r| self.gem_waits(r)),
+            count(&|r| r.crate_due && r.reached && !r.crate_claimed),
+            count(&|r| r.pack_due && r.reached && !r.pack_claimed),
+        ]
+    }
+
+    /// [`Self::waiting`] in words: "2 portal gems, 1 crate and 1 Drift Pack".
+    #[must_use]
+    pub fn waiting_words(&self) -> Option<String> {
+        let [gems, crates, packs] = self.waiting();
+        let parts: Vec<String> = [
+            (gems, "portal gem"),
+            (crates, "crate"),
+            (packs, "Drift Pack"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, name)| format!("{n} {name}{}", if n == 1 { "" } else { "s" }))
+        .collect();
+        let (last, rest) = parts.split_last()?;
+        Some(if rest.is_empty() {
+            last.clone()
+        } else {
+            format!("{} and {last}", rest.join(", "))
+        })
     }
 
     /// How far from the last rung reached to the next one the account's best has come, 0 to 1,
@@ -1175,13 +1242,7 @@ pub fn decode(body: &[u8]) -> Result<(u32, u32, Update), Error> {
                 let mut b = r.block(5)?;
                 let threshold = b.u32()?;
                 let f = b.u8()?;
-                rows.push(StampRow {
-                    threshold,
-                    reached: f & 1 != 0,
-                    gem: f & 2 != 0,
-                    gem_claimed: f & 4 != 0,
-                    label: b.str()?,
-                });
+                rows.push(StampRow::read(threshold, f, b.str()?));
             }
             Update::Stamps(Stamps {
                 own,
@@ -2169,13 +2230,8 @@ pub(crate) mod tests {
             panic!("stamps")
         };
         assert_eq!(
-            (
-                s.own,
-                s.account,
-                s.next().map(|r| r.threshold),
-                s.gems_waiting()
-            ),
-            (88, 137, Some(250), 1)
+            (s.own, s.account, s.next().map(|r| r.threshold), s.waiting()),
+            (88, 137, Some(250), [1, 0, 0])
         );
         assert_eq!(s.progress(), Some((37.0 / 150.0, 113)));
         let mut s = s;
@@ -2709,6 +2765,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_rung_s_crate_and_pack_are_named_and_counted_until_claimed() {
+        let row = |t, f, label: &str| StampRow::read(t, f, label.to_owned());
+        let mut s = Stamps {
+            own: 500,
+            account: 900,
+            high_water: 1_000,
+            enabled: true,
+            rows: vec![
+                row(250, 1 | 2 | 0x08 | 0x20, "Portal gem: Holtburg"),
+                row(500, 1 | 0x10, ""),
+                row(1_000, 1 | 2 | 0x18 | 0x40, "Buff +5%"),
+                row(1_250, 0x18 | 0x40, ""),
+            ],
+        };
+        let labels: Vec<&str> = s.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Portal gem: Holtburg, Low Quest Reward Crate",
+                "Medium Quest Reward Crate",
+                "Buff +5%, High Quest Reward Crate, Drift Pack",
+                "High Quest Reward Crate, Drift Pack",
+            ]
+        );
+        // The gem at 1,000 waits for the account to have that many stamps again.
+        assert_eq!(s.waiting(), [1, 2, 1]);
+        assert_eq!(
+            s.waiting_words().as_deref(),
+            Some("1 portal gem, 2 crates and 1 Drift Pack")
+        );
+        s.account = 1_000;
+        assert_eq!(s.waiting(), [2, 2, 1]);
+        s.rows.truncate(1);
+        assert_eq!(s.waiting_words().as_deref(), Some("1 portal gem"));
+        s.rows[0].gem_claimed = true;
+        assert_eq!(s.waiting_words(), None);
+    }
+
+    #[test]
     fn an_earned_stamp_moves_the_counts_and_reaches_a_rung() {
         let rung = |threshold| StampRow {
             threshold,
@@ -2730,7 +2825,7 @@ pub(crate) mod tests {
         s.earned(&e(100, true));
         assert_eq!((s.own, s.account, s.high_water), (185, 100, 100));
         assert!(s.rows[0].reached && !s.rows[1].reached);
-        assert_eq!(s.gems_waiting(), 1);
+        assert_eq!(s.waiting(), [1, 0, 0]);
         s.earned(&e(100, false));
         assert_eq!((s.own, s.account, s.high_water), (186, 100, 100));
     }

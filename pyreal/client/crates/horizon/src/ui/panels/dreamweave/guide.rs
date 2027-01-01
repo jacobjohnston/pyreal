@@ -413,7 +413,7 @@ pub const fn tier_text(tier: u32) -> &'static str {
 pub const RULE: &str = "Each class ability has a skill that makes it stronger: its own bonus is multiplied by 1 + (your skill / 100 x 0.09 if Trained, or x 0.14 if Specialized). An untrained skill adds nothing.";
 
 /// Where the numbers come from, at the page's foot.
-pub const SOURCE: &str = "These are DreamWeave's default numbers from its class ability code (the server snapshot of 2026-11-28), with its patch notes to 2026-12-24 where an entry says so. If the server changes an ability or tunes a number, it differs from this page. Every ability here works against monsters only, never other players.";
+pub const SOURCE: &str = "These are DreamWeave's default numbers from its class ability code (the server snapshot of 2026-11-28, with corrections from its code of 2026-12-28), with its patch notes to 2026-12-24 where an entry says so. If the server changes an ability or tunes a number, it differs from this page. Every ability here works against monsters only, never other players.";
 
 /// The generated passive abilities (Training bundles, Enhanced stats, Ratings).
 pub const PASSIVES: [&str; 3] = [

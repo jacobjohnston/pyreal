@@ -3,6 +3,7 @@
 use pyreal_client_contract::pregame::GamePhase;
 use pyreal_client_contract::view::{GameView, Vital as ViewVital};
 use pyreal_client_contract::{SkillAdvancement, SkillEntry};
+use pyreal_client_runtime::known_servers::is_fighting_mule;
 use pyreal_client_runtime::shell::Shell;
 
 use crate::ui::game::{
@@ -87,12 +88,15 @@ pub fn targets_of(
 const ITEM_TYPE_CREATURE: u32 = 0x10;
 
 /// What a radar object is, for its blip and its nameplate: a player, a creature that can be
-/// fought, any other creature (the people of the world), a portal or lifestone, or a thing.
+/// fought, any other creature (the people of the world, and DreamWeave's fighting mules, which
+/// it describes as players), a portal or lifestone, or a thing.
 fn blip_kind(v: &impl GameView, r: &pyreal_client_contract::view::RadarEntry) -> BlipKind {
     let creature = v
         .slot_decoration(r.id)
         .is_some_and(|d| d.obj_type & ITEM_TYPE_CREATURE != 0);
-    if r.is_player {
+    if r.is_player && is_fighting_mule(r.id, v.name(r.id).unwrap_or_default()) {
+        BlipKind::Npc
+    } else if r.is_player {
         BlipKind::Player
     } else if creature && r.bitfield & bits::ATTACKABLE != 0 {
         BlipKind::Creature
@@ -127,7 +131,7 @@ fn pets_near(
 }
 
 /// The first object with one of `names` among those about the player, taking the names in
-/// order: in the world and no player, though the interface may hide it. The player's mule is
+/// order: in the world and no real player, though the interface may hide it. The player's mule is
 /// named one way as a fighter and another as the storage it opens in town.
 fn mule_near(
     objects: &[pyreal_client_contract::view::RadarEntry],
@@ -136,8 +140,10 @@ fn mule_near(
 ) -> Option<pyreal_primitives::ObjectId> {
     let near: Vec<(pyreal_primitives::ObjectId, String)> = objects
         .iter()
-        .filter(|r| !r.is_self && !r.is_player && r.in_world)
-        .map(|r| (r.id, name(r.id)))
+        .filter(|r| !r.is_self && r.in_world)
+        .map(|r| (r, name(r.id)))
+        .filter(|(r, name)| !r.is_player || is_fighting_mule(r.id, name))
+        .map(|(r, name)| (r.id, name))
         .collect();
     names
         .iter()
@@ -1089,6 +1095,7 @@ pub fn examined(
     use pyreal_presentation::appraisal as ex;
     let p = view.appraisal(id)?;
     let name = view.name(id)?.to_owned();
+    let mule = is_fighting_mule(id, &name);
     let stack = view.slot_decoration(id).map_or(1, |d| d.stack_size);
     let pane = if p.creature {
         if p.template || p.character_title {
@@ -1123,7 +1130,7 @@ pub fn examined(
         allegiance: None,
         tell: view
             .selection_query_facts(id)
-            .is_some_and(|f| f.is_player)
+            .is_some_and(|f| f.is_player && !mule)
             .then(|| name.clone())
             .filter(|_| view.player() != Some(id)),
         leads_to: p.leads_to,
@@ -1198,7 +1205,7 @@ pub fn examined(
         }
         ExaminePane::Creature | ExaminePane::Character => {
             let facts = view.selection_query_facts(id);
-            e.examinee = if facts.is_some_and(|f| f.is_player) {
+            e.examinee = if facts.is_some_and(|f| f.is_player && !mule) {
                 Examinee::Player {
                     name: e.tell.clone(),
                 }
@@ -1326,7 +1333,9 @@ pub fn target_of(
     view: &dyn pyreal_client_contract::view::GameView,
     id: pyreal_primitives::ObjectId,
 ) -> Target {
+    let mule = is_fighting_mule(id, view.name(id).unwrap_or_default());
     let relation = match view.selection_query_facts(id) {
+        Some(f) if f.is_player && mule => Relation::Npc,
         Some(f) if f.is_player => Relation::Player,
         Some(f) if f.attackable => Relation::Hostile,
         // A person: a creature that cannot be fought (a vendor, a guard), whether or not the
@@ -1727,6 +1736,40 @@ mod tests {
     }
 
     #[test]
+    fn a_fighting_mule_sent_as_a_player_is_read_as_a_creature() {
+        use pyreal_client_contract::view::{RadarEntry, SelectionQueryFacts};
+        use pyreal_primitives::ObjectId;
+        #[derive(Debug)]
+        struct View;
+        impl GameView for View {
+            fn name(&self, _: ObjectId) -> Option<&str> {
+                Some("Tester's Mule")
+            }
+            fn int_stat(&self, _: ObjectId, prop: u32) -> Option<i32> {
+                (prop == int::LEVEL).then_some(12)
+            }
+            fn selection_query_facts(&self, _: ObjectId) -> Option<SelectionQueryFacts> {
+                Some(SelectionQueryFacts {
+                    is_player: true,
+                    ..SelectionQueryFacts::default()
+                })
+            }
+        }
+        for (id, kind, relation) in [
+            (0x8000_0077, BlipKind::Npc, Relation::Npc),
+            (0x5000_0077, BlipKind::Player, Relation::Player),
+        ] {
+            let entry = RadarEntry {
+                id: ObjectId(id),
+                is_player: true,
+                ..RadarEntry::default()
+            };
+            assert_eq!(blip_kind(&View, &entry), kind);
+            assert_eq!(target_of(&View, ObjectId(id)).relation, relation);
+        }
+    }
+
+    #[test]
     fn any_object_is_read_for_the_target_bar_by_name_kind_and_level_with_its_health_unknown() {
         use pyreal_client_contract::view::SelectionQueryFacts;
         use pyreal_primitives::ObjectId;
@@ -1839,7 +1882,7 @@ mod tests {
             ..RadarEntry::default()
         };
         let name = |id: ObjectId| match id.0 {
-            1..=3 => "Tester's Mule".to_owned(),
+            1..=3 | 0x8000_0006 => "Tester's Mule".to_owned(),
             4 => "Borin's Mule".to_owned(),
             5 => "Tester's Vault".to_owned(),
             _ => String::new(),
@@ -1865,6 +1908,13 @@ mod tests {
         assert_eq!(mule_near(&town, &names, name), Some(ObjectId(5)));
         let both = [entry(5, 0), entry(3, 0)];
         assert_eq!(mule_near(&both, &names, name), Some(ObjectId(3)));
+        // DreamWeave describes the fighter as a player, with a creature's id.
+        let fighter = RadarEntry {
+            is_player: true,
+            ..entry(0x8000_0006, 0)
+        };
+        let found = mule_near(&[entry(5, 0), fighter], &names, name);
+        assert_eq!(found, Some(ObjectId(0x8000_0006)));
     }
 
     #[test]

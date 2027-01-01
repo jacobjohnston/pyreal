@@ -52,7 +52,7 @@ pub const COMMANDS: [(&str, &str); 31] = [
     ("/xp", "Shows your experience progress."),
     ("/quests", "Shows your quest stamps."),
     ("/bonus", "Lists every experience bonus you have and their total."),
-    ("/offlinebonus", "Shows your offline bonus time and whether it is being spent or banked."),
+    ("/offlinebonus", "Shows your offline bonus time and whether it is being spent or banked. /offlinebonus off keeps the time for later, and /offlinebonus on spends it again."),
     ("/lph", "Shows luminance per hour since login, or since /lph start."),
     ("/pickupspeed", "Shows your pick-up speed bonus, quest bonuses included."),
     ("/fasttick", "Turns fast tick on or off, or shows it."),

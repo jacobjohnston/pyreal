@@ -103,7 +103,7 @@ pub fn archer() -> Vec<Ability> {
                 "One roll per missile volley: every arrow of a winning volley pins. Each damaging spell projectile rolls on its own.",
                 "The skill can add at most 20 points of chance (rank 3 reaches that around Assess Creature 476 Specialized or 741 Trained).",
                 "Monsters only. The 8 s immunity and the 10 s slow start when the pin ends. The slow is not in the in-game description.",
-                "The damage cut covers the monster's melee, missile and spell hits on players and combat pets, never its damage over time. The skill can add at most 20 points to it, for 50% (near Assess Creature 741 Trained or 476 Specialized).",
+                "The damage cut covers the monster's melee, missile and spell hits on players and combat pets, never on fighting mules and never its damage over time. The skill can add at most 20 points to it, for 50% (near Assess Creature 741 Trained or 476 Specialized).",
             ],
         },
         Ability {
@@ -208,7 +208,7 @@ pub fn rogue() -> Vec<Ability> {
                 fixed("Cap on Parry + Shield Block together", "%", &[50.0]),
             ],
             notes: &[
-                "Melee only, and only against monsters. By the patch notes of 2026-12-18 a parry triggers Thorns when you have a shield equipped; the code snapshot, which is older, has a parry reflect nothing.",
+                "Melee only, and only against monsters. A parry triggers Thorns at full strength when you have a shield equipped.",
                 "Pooled with Shield Block: if the two together pass 50%, both are scaled down in proportion until they total 50%.",
                 "The skill's gain on Parry has no cap of its own; the pooled 50% is the only ceiling.",
             ],

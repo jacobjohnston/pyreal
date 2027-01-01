@@ -93,6 +93,12 @@ pub enum ThreadLine {
     StillOpen {
         dungeon: String,
     },
+    /// A World Event starts: the Thread's clock stops and it stays open.
+    Sheltered,
+    /// The World Event is over: the Thread's clock starts again in `seconds`.
+    ShelterEnds {
+        seconds: f64,
+    },
     /// The Thread is gone: its gem crumbled or it collapsed.
     Closed,
     /// `/dd status`: the run as the server holds it, `minutes` to its close.
@@ -155,6 +161,9 @@ pub fn read(text: &str) -> Option<Line> {
     let text = text.trim();
     for (prefix, private) in [(WORLD_EVENT, false), (ALLEGIANCE_EVENT, true)] {
         if let Some(rest) = text.strip_prefix(prefix) {
+            if let Some(line) = sheltered(rest) {
+                return Some(Line::Thread(line));
+            }
             return event(rest.trim()).map(|line| Line::Event { private, line });
         }
     }
@@ -423,7 +432,24 @@ fn span(text: &str) -> Option<f64> {
     }
 }
 
+/// What a World Event line says of the character's own Thread.
+fn sheltered(text: &str) -> Option<ThreadLine> {
+    let (_, yours) = text.split_once(". Your Thread is ")?;
+    if yours.starts_with("safe") {
+        return Some(ThreadLine::Sheltered);
+    }
+    let (minutes, rest) = number(yours.strip_prefix("held for ")?)?;
+    rest.starts_with(" more minute")
+        .then(|| ThreadLine::ShelterEnds {
+            seconds: f64::from(minutes) * 60.0,
+        })
+}
+
 fn thread(text: &str) -> Option<ThreadLine> {
+    // At sign-in, in place of the line that it still stands.
+    if text.starts_with("Your Thread is being held during the World Event.") {
+        return Some(ThreadLine::Sheltered);
+    }
     if let Some(rest) = text.strip_prefix("Monsters killed ") {
         let (killed, rest) = number(rest)?;
         let (needed, rest) = number(rest.strip_prefix('/')?)?;
@@ -900,6 +926,33 @@ mod tests {
             assert_eq!(thread(gone), Some(ThreadLine::Closed), "{gone}");
         }
         assert_eq!(read("Your Mana Stone crumbles to dust."), None);
+    }
+
+    #[test]
+    fn a_thread_held_for_a_world_event_is_told_from_the_event_s_own_lines() {
+        for (text, line) in [
+            (
+                "[World Event] A World Event is starting at Shoushi. Your Thread is safe: it waits for you.",
+                ThreadLine::Sheltered,
+            ),
+            (
+                "[World Event] A World Event is starting. Your Thread is safe: it waits for you.",
+                ThreadLine::Sheltered,
+            ),
+            (
+                "[World Event] The World Event is over. Your Thread is held for 15 more minutes: go back.",
+                ThreadLine::ShelterEnds { seconds: 900.0 },
+            ),
+            (
+                "Your Thread is being held during the World Event. Go back after it.",
+                ThreadLine::Sheltered,
+            ),
+        ] {
+            assert_eq!(read(text), Some(Line::Thread(line)), "{text}");
+        }
+        let trial =
+            "[World Event] The World Event is over. Your trial is held for 15 more minutes.";
+        assert!(!matches!(read(trial), Some(Line::Thread(_))));
     }
 
     #[test]

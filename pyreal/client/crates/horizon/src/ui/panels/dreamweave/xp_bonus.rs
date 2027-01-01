@@ -24,6 +24,13 @@ static NONE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^You have no offline experience bonus banked\."));
 static DISABLED: LazyLock<Regex> =
     LazyLock::new(|| re(r"^The offline experience bonus is not enabled on this server\."));
+/// The `/offlinebonus` reply while the player has it switched off.
+static OFF: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^Offline experience bonus: DISABLED with (?:nothing|{DUR}) banked\."));
+/// What switching it says, or that it stands so already.
+static SWITCHED: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^Your offline experience bonus is (?:now |already |back )(?:(disabled)|on automatic)\.")
+});
 static ACTIVATED: LazyLock<Regex> =
     LazyLock::new(|| re(r"^Your offline experience bonus is now active - {DUR} remaining\.\s*$"));
 static BANKING: LazyLock<Regex> = LazyLock::new(|| {
@@ -33,15 +40,17 @@ static EXHAUSTED: LazyLock<Regex> =
     LazyLock::new(|| re(r"^Your offline experience bonus is exhausted\.\s*$"));
 static WELCOME: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"^Welcome back - you were away for {DUR}\. Your offline experience bonus bank has been increased to {DUR}\.\s*$",
+        r"^Welcome back - you were away for {DUR}\. Your offline experience bonus bank has been increased to {DUR}\.(?: (It is disabled)\b.*)?\s*$",
     )
 });
 static BANK: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^\[BANK\]\s+Offline Bonus Time:\s*(none|{DUR})\s*$"));
+    LazyLock::new(|| re(r"^\[BANK\]\s+Offline Bonus Time:\s*(none|{DUR})( \(disabled\))?\s*$"));
 static SUMMARY: LazyLock<Regex> =
     LazyLock::new(|| re(r"^Offline bonus: \+(\d+(?:\.\d+)?)% \({DUR} remaining\)\s*$"));
 static SUMMARY_NONE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^Offline bonus: \+0% \(none banked\)\s*$"));
+static SUMMARY_OFF: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^Offline bonus: off - disabled by you \((none|{DUR}) banked\b"));
 static DURATION: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:(\d+)h (\d+)m|(\d+)m (\d+)s|(\d+)([hms]))$"));
 
@@ -59,6 +68,8 @@ pub enum State {
     Unknown,
     /// Off on the server.
     Disabled,
+    /// Switched off by the player: kept and growing, and none of it spent.
+    Off,
     /// Nothing banked.
     Empty,
     /// Being spent while fighting.
@@ -74,6 +85,10 @@ pub enum Line {
     Status,
     NoneBanked,
     Disabled,
+    /// The `/offlinebonus` reply while the player has it switched off.
+    Off,
+    /// The player switched it off or back on.
+    Switched,
     Activated,
     Banking,
     Exhausted,
@@ -88,7 +103,10 @@ impl Line {
     /// Whether it is the whole answer to `/offlinebonus`.
     #[must_use]
     pub const fn answers_command(self) -> bool {
-        matches!(self, Self::Status | Self::NoneBanked | Self::Disabled)
+        matches!(
+            self,
+            Self::Status | Self::NoneBanked | Self::Disabled | Self::Off
+        )
     }
 }
 
@@ -188,6 +206,17 @@ impl XpBonus {
             self.apply(Line::Disabled, State::Disabled, 0.0, 1.0, None, now);
             return Some(Line::Disabled);
         }
+        if let Some(c) = OFF.captures(line) {
+            let (s, res) = c
+                .get(1)
+                .map_or(Some((0.0, 1.0)), |d| duration(d.as_str()))?;
+            self.apply(Line::Off, State::Off, s, res, None, now);
+            return Some(Line::Off);
+        }
+        if let Some(c) = SWITCHED.captures(line) {
+            self.switched(c.get(1).is_some(), now);
+            return Some(Line::Switched);
+        }
         if let Some((s, res)) = ACTIVATED.captures(line).and_then(|c| duration(&c[1])) {
             self.apply(Line::Activated, State::Active, s, res, None, now);
             return Some(Line::Activated);
@@ -200,9 +229,11 @@ impl XpBonus {
             self.apply(Line::Exhausted, State::Empty, 0.0, 1.0, None, now);
             return Some(Line::Exhausted);
         }
-        if let Some((s, res)) = WELCOME.captures(line).and_then(|c| duration(&c[2])) {
+        if let Some(c) = WELCOME.captures(line) {
+            let (s, res) = duration(&c[2])?;
             // A login is idle, so banking, until its first kill.
-            self.apply(Line::Welcome, State::Banking, s, res, None, now);
+            let st = c.get(3).map_or(State::Banking, |_| State::Off);
+            self.apply(Line::Welcome, st, s, res, None, now);
             return Some(Line::Welcome);
         }
         if let Some(c) = BANK.captures(line) {
@@ -211,8 +242,17 @@ impl XpBonus {
             } else {
                 duration(&c[1])?
             };
+            if c.get(3).is_some() {
+                self.apply(Line::Bank, State::Off, s, res, None, now);
+                return Some(Line::Bank);
+            }
             self.remaining_only(Line::Bank, s, res, None, now);
             return Some(Line::Bank);
+        }
+        if let Some(c) = SUMMARY_OFF.captures(line) {
+            let (s, res) = duration(&c[1]).unwrap_or((0.0, 1.0));
+            self.apply(Line::Summary, State::Off, s, res, None, now);
+            return Some(Line::Summary);
         }
         if SUMMARY_NONE.is_match(line) {
             self.remaining_only(Line::Summary, 0.0, 1.0, None, now);
@@ -229,6 +269,25 @@ impl XpBonus {
         None
     }
 
+    /// The player switched it `off`, or back on at `now`: the time banked stays. Before a reading
+    /// the time is unknown, and only the state is kept.
+    fn switched(&mut self, off: bool, now: f64) {
+        if !off && !matches!(self.state, State::Off | State::Unknown) {
+            return;
+        }
+        let s = self.remaining(now);
+        self.last_remaining_only = None;
+        self.state = if off {
+            State::Off
+        } else if s > 0.0 {
+            State::Banking
+        } else {
+            State::Unknown
+        };
+        self.seconds = s;
+        self.read_at = self.read_at.map(|_| now);
+    }
+
     /// A bank or summary reading: the time without the state, which stays, or is told from two
     /// such readings far enough apart.
     fn remaining_only(&mut self, kind: Line, s: f64, res: f64, pct: Option<u32>, now: f64) {
@@ -236,7 +295,7 @@ impl XpBonus {
         if s <= 0.0 {
             st = State::Empty;
         } else {
-            if matches!(st, State::Empty | State::Disabled) {
+            if matches!(st, State::Empty | State::Disabled | State::Off) {
                 st = State::Banking;
             }
             if let Some((last, at)) = self.last_remaining_only {
@@ -298,7 +357,7 @@ impl XpBonus {
         let elapsed = now - at;
         match self.state {
             State::Active => (self.seconds - elapsed).max(0.0),
-            State::Banking => (self.seconds + elapsed).min(self.cap.max(self.seconds)),
+            State::Banking | State::Off => (self.seconds + elapsed).min(self.cap.max(self.seconds)),
             _ => self.seconds,
         }
     }
@@ -330,6 +389,9 @@ impl XpBonus {
             return "The offline bonus is off on this server.".to_owned();
         }
         let r = self.remaining(now);
+        if self.state == State::Off {
+            return format!("{}: {} banked, switched off.", self.title(), format(r));
+        }
         if self.state == State::Empty || r <= 0.0 {
             return format!("{}: none banked.", self.title());
         }
@@ -395,6 +457,47 @@ mod tests {
         );
         assert_eq!(b.line(400.0), "The offline bonus is off on this server.");
         assert!(Line::Status.answers_command() && !Line::Bank.answers_command());
+    }
+
+    #[test]
+    fn switched_off_by_the_player_it_grows_and_is_never_spent() {
+        let mut b = XpBonus::default();
+        let off = "Offline experience bonus: DISABLED with 3h 10m banked. Turn it on again.";
+        assert_eq!(b.hear(off, 0.0), Some(Line::Off));
+        assert!(Line::Off.answers_command() && !Line::Switched.answers_command());
+        assert_eq!((b.state, b.remaining(60.0)), (State::Off, 11_460.0));
+        assert_eq!(b.line(0.0), "XP bonus: 3h 10m banked, switched off.");
+        assert!(!b.active(0.0));
+        // Back on, the time stays; off once more, it still does.
+        let on = "Your offline experience bonus is back on automatic.";
+        assert_eq!(b.hear(on, 60.0), Some(Line::Switched));
+        assert_eq!((b.state, b.seconds), (State::Banking, 11_460.0));
+        let again = "Your offline experience bonus is now disabled. It keeps growing.";
+        assert_eq!(b.hear(again, 60.0), Some(Line::Switched));
+        assert_eq!((b.state, b.seconds), (State::Off, 11_460.0));
+        // The other lines that tell of it, with none banked too.
+        for (line, seconds) in [
+            ("Offline experience bonus: DISABLED with nothing banked. Hm.", 0.0),
+            ("[BANK] Offline Bonus Time: 3h 10m (disabled)", 11_400.0),
+            ("[BANK] Offline Bonus Time: none (disabled)", 0.0),
+            ("Offline bonus: off - disabled by you (2h banked; type on)", 7_200.0),
+            ("Offline bonus: off - disabled by you (none banked; type on)", 0.0),
+            (
+                "Welcome back - you were away for 2h. Your offline experience bonus bank has been increased to 5m. It is disabled; turn it on.",
+                300.0,
+            ),
+        ] {
+            let mut b = XpBonus::default();
+            assert!(b.hear(line, 0.0).is_some(), "{line}");
+            assert_eq!((b.state, b.seconds), (State::Off, seconds), "{line}");
+        }
+        // The bank's line without the word says it is on again.
+        b.hear("[BANK] Offline Bonus Time: 3h 12m", 200.0);
+        assert_eq!(b.state, State::Banking);
+        // Before a reading the time is not known.
+        let mut b = XpBonus::default();
+        b.hear("Your offline experience bonus is already disabled.", 0.0);
+        assert_eq!((b.state, b.read_at), (State::Off, None));
     }
 
     #[test]

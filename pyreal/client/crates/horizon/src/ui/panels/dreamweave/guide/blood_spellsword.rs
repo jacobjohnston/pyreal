@@ -197,7 +197,7 @@ pub fn blood_mage() -> Vec<Ability> {
             notes: &[
                 "The skill multiplies the ward fraction only, never the health you lose. No cap on it.",
                 "A recast refreshes the ward; an unspent ward expires with no refund. It absorbs monsters only, not players.",
-                "Sanguine Ward and Runic Ward do not stack their shield level; the larger applies. While a ward holds, that level also adds to the armor level your Thorns reflects from.",
+                "Sanguine Ward and Runic Ward do not stack their shield level; the larger applies. Sanguine Ward's adds nothing to your Thorns.",
             ],
         },
     ]
@@ -299,7 +299,7 @@ pub fn spellsword() -> Vec<Ability> {
             notes: &[
                 "The skill speeds up how fast the pool fills; it never raises the cap.",
                 "Absorbs monster damage only: not other players, not hazards. Every landed hit refreshes the 12 s, even at the cap.",
-                "A lapsed ward starts again from zero. Runic Ward and Sanguine Ward do not stack their shield level; the larger applies. While a ward holds, that level also adds to the armor level your Thorns reflects from.",
+                "A lapsed ward starts again from zero. Runic Ward and Sanguine Ward do not stack their shield level; the larger applies. While Runic Ward holds, its level also adds to the armor level your Thorns reflects from.",
             ],
         },
         Ability {
