@@ -337,6 +337,8 @@ pub struct DreamWeave {
     pub command_scroll: f32,
     /// Deposit was pressed: the question before everything goes into the bank is up.
     pub deposit_asked: bool,
+    /// Where the Overview's button for the offline bonus is, from the last frame.
+    pub bonus_button: Rect,
     /// Find Quests' order: by level (0) or experience (1), and whether high comes first.
     pub find_sort: usize,
     pub find_descending: bool,
@@ -823,7 +825,7 @@ impl DreamWeave {
     }
 
     /// Ability `i` is chosen: what it does is read, unless it was this login. What an earlier
-    /// login read shows meanwhile.
+    /// login read shows meanwhile. One with no command name yet is read once a list gives it.
     pub fn choose_ability(&mut self, i: usize) {
         self.ability = Some(i);
         let read = &self.catalog.info_read;
@@ -831,7 +833,7 @@ impl DreamWeave {
             .catalog
             .abilities
             .get(i)
-            .filter(|a| !read.contains(&a.name))
+            .filter(|a| !a.name.is_empty() && !read.contains(&a.name))
         {
             self.info_for = Some(a.name.clone());
             self.want(Ask::AbilityInfo);
@@ -843,10 +845,19 @@ impl DreamWeave {
         if ask == Ask::WebLogin && gave_up && self.web_pending.take().is_some() {
             "DreamWeave did not answer. Try again in a moment.".clone_into(&mut self.web_status);
         }
+        if ask == Ask::AbilityLearned && self.catalog.wants_tokens() {
+            self.want(Ask::AbilityTokens);
+        }
+        // The ability chosen may have its command name now.
+        if let (Ask::AbilityTokens, false, Some(i)) = (ask, gave_up, self.ability) {
+            self.choose_ability(i);
+        }
     }
 
     /// This frame's chat at `now`: DreamWeave's lines read, and a website code opened.
     pub fn hear(&mut self, lines: &[ChatLine], now: f64, world: Option<&str>, out: &mut Outcome) {
+        let named = |dw: &Self, i: usize| dw.catalog.abilities.get(i).map(|a| a.display.clone());
+        let chosen = self.ability.and_then(|i| named(self, i));
         for line in lines.iter().filter(|l| from_server(l.chat_type)) {
             let text = crate::ui::hud::chat_links(&line.text).0;
             self.boards.hear(&text, now);
@@ -857,6 +868,11 @@ impl DreamWeave {
                 self.catalog.hear(part);
                 self.hear_line(part.trim(), now, world, out);
             }
+        }
+        // Two readings of one ability joined move the ones after it.
+        if let Some(chosen) = chosen {
+            let all = &self.catalog.abilities;
+            self.ability = all.iter().position(|a| a.display == chosen);
         }
     }
 
@@ -884,6 +900,7 @@ impl DreamWeave {
             self.want(Ask::AbilityPoints);
         }
         if abilities::rank_changed(line) {
+            self.want(Ask::AbilityLearned);
             self.want(Ask::AbilityList);
             self.want(Ask::AbilityEnhanced);
         }
@@ -1700,6 +1717,7 @@ mod tests {
             None,
             &mut out,
         );
+        assert!(dw.wanted.contains(&Ask::AbilityLearned));
         assert!(dw.wanted.contains(&Ask::AbilityList));
         dw.web_pending = Some((1, 10.0));
         let code = "Abc-_0123456789abcdefghijklmnopqrstuvwxyzAB";

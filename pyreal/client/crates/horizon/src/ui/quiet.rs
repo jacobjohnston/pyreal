@@ -15,6 +15,9 @@ pub const GIVE_UP: f64 = 5.0;
 /// How long a website sign-in waits for its code, in seconds.
 pub const WEB_GIVE_UP: f64 = 10.0;
 
+/// How long the list of every class ability sold may take, in seconds: a few hundred lines.
+pub const TOKENS_GIVE_UP: f64 = 10.0;
+
 /// How long after the answer's last line the ask ends, in seconds: answers come in a burst.
 pub const SETTLED: f64 = 1.0;
 
@@ -44,6 +47,10 @@ pub enum Ask {
     Board(usize),
     /// DreamWeave's class ability points, with `/abilities points`.
     AbilityPoints,
+    /// Every one of DreamWeave's class abilities the character has learned, with `/abilities`.
+    AbilityLearned,
+    /// Every class ability DreamWeave's trainers sell, with `/abilities token list`.
+    AbilityTokens,
     /// DreamWeave's combat abilities and the character's ranks, with `/abilities all`.
     AbilityList,
     /// DreamWeave's Enhanced ability families, with `/abilities enhanced`.
@@ -144,6 +151,8 @@ impl Ask {
             Self::OfflineBonus => "/offlinebonus",
             Self::Board(i) => boards::BOARDS.get(i).map_or("/top", |b| b.command),
             Self::AbilityPoints => "/abilities points",
+            Self::AbilityLearned => "/abilities",
+            Self::AbilityTokens => "/abilities token list",
             Self::AbilityList => "/abilities all",
             Self::AbilityEnhanced => "/abilities enhanced",
             Self::AbilityInfo => "/abilities info",
@@ -181,6 +190,7 @@ impl Ask {
         match self {
             Self::WebLogin => WEB_GIVE_UP,
             Self::Board(_) => boards::REPLY_SECONDS,
+            Self::AbilityTokens => TOKENS_GIVE_UP,
             Self::MuleSearch => mule::SEARCH_GIVE_UP,
             Self::MarketSearch | Self::MarketVault | Self::MarketMine | Self::MarketHistory => {
                 market::GIVE_UP
@@ -217,6 +227,8 @@ impl Ask {
                     .collect::<Vec<_>>()
                     == ["abilities", "points"]
             }
+            Self::AbilityLearned => same("/abilities") || same("/abilities list"),
+            Self::AbilityTokens => same("/abilities token") || same("/abilities token list"),
             Self::AbilityInfo => t
                 .get(..13)
                 .is_some_and(|w| w.eq_ignore_ascii_case("abilities inf")),
@@ -272,11 +284,20 @@ impl Ask {
             }
             Self::AbilityPoints => abilities::reply_line(text),
             // The lists end on the points line.
-            Self::AbilityList | Self::AbilityEnhanced => {
+            Self::AbilityLearned
+            | Self::AbilityTokens
+            | Self::AbilityList
+            | Self::AbilityEnhanced => {
+                let started = !so_far.is_empty();
+                let part = match self {
+                    Self::AbilityLearned => catalog::learned_reply_line(text, started),
+                    Self::AbilityTokens => catalog::token_reply_line(text, started),
+                    _ => catalog::reply_line(text),
+                };
                 if abilities::reply_line(text).is_some() {
                     Some(true)
                 } else {
-                    catalog::reply_line(text).then_some(false)
+                    part.then_some(false)
                 }
             }
             Self::AbilityInfo => catalog::info_reply_line(text),
