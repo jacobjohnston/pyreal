@@ -95,6 +95,10 @@ fn harness_and_art() -> (Harness, Arc<Art>) {
     let options = HorizonOptions {
         colour_scheme: scheme,
         rynthsuite: true,
+        awareness: pyreal_horizon::ui::awareness::Settings {
+            spoilers: true,
+            ..Default::default()
+        },
         ..HorizonOptions::default()
     };
     let h = Harness {
@@ -458,6 +462,29 @@ fn every_line_the_window_shows_follows_the_text_rules() {
 }
 
 #[test]
+fn the_legend_shows_while_its_key_is_pointed_at_and_stays_once_clicked() {
+    let (mut h, state) = opened(route());
+    assert_eq!(find(&h, "legend box"), None);
+    let key = find(&h, "legend").expect("the legend's key");
+    h.move_to(key.x + key.w / 2.0, key.y + key.h / 2.0);
+    h.frame(&state);
+    h.frame(&state);
+    let map = find(&h, "map").expect("the map");
+    let legend = find(&h, "legend box").expect("the legend");
+    assert!(legend.x >= map.x && legend.bottom() <= map.bottom());
+    click(&mut h, &state, "legend");
+    h.move_to(5.0, 5.0);
+    h.frame(&state);
+    h.frame(&state);
+    assert!(find(&h, "legend box").is_some(), "kept open");
+    click(&mut h, &state, "legend");
+    h.move_to(5.0, 5.0);
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(find(&h, "legend box"), None);
+}
+
+#[test]
 fn the_switches_are_kept_and_read_back() {
     let mut s = Settings {
         toolbar: false,
@@ -465,7 +492,7 @@ fn the_switches_are_kept_and_read_back() {
     };
     s.shows.rotate = true;
     s.shows.all_levels = true;
-    s.shows.explored = false;
+    s.shows.legend = true;
     s.shows.route = false;
     assert_eq!(Settings::parse(&s.to_text()), s);
     // An older file's marker sizes and switches are passed over.

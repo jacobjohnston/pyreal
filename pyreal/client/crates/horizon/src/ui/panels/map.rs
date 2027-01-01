@@ -28,6 +28,8 @@ use pyreal_scene::world_map::{Built, MapBuild, Pixels, WorldMap};
 use super::Windows;
 use crate::art::{AcArt as _, Art, Family, Image, Sprite};
 use crate::draw::{Rect, WHITE};
+use crate::ui::awareness as aw;
+use crate::ui::dungeon::place_among;
 use crate::ui::game::GameState;
 use crate::ui::hud::glyphs;
 use crate::ui::kit::{self, Ctx};
@@ -1809,11 +1811,7 @@ fn dungeon_bar(
     let all_levels = Rect::new(area.right() - all_w, row + 2.0 * k, all_w, 22.0 * k);
     // The second: the World tab's zoom control, as wide as what shows and Markers leave room for.
     let second = row + 34.0 * k;
-    // Ticked shows which rooms you have walked; unticked lights every room.
-    let mut captions = vec![(
-        "Explored",
-        "Lights the rooms you have walked through. Off, every room is lit.",
-    )];
+    let mut captions = vec![(aw::SPOILERS, aw::SPOILERS_TIP)];
     if rynthsuite {
         captions.push(("Route", "Shows the route open in the Navigation window."));
     }
@@ -2606,8 +2604,8 @@ impl Windows {
         }
     }
 
-    /// The Dungeon tab: the level shown whole, the levels behind it faint and the rooms walked
-    /// through lit, with what the game has sent and the route open in the Navigation window, as
+    /// The Dungeon tab: the level shown as far as it is explored, or whole with Spoilers on, and the
+    /// levels behind it faint, with what the game has sent and the route open in the Navigation window, as
     /// RynthSuite's Dungeon Map draws them. Up and Down step through the levels, a drag pans, the
     /// wheel and the slider zoom, and the icon at the top right turns the map to the player.
     fn map_dungeon(
@@ -2618,7 +2616,7 @@ impl Windows {
         body: Rect,
         out: &mut Outcome,
     ) {
-        use crate::ui::dungeon_view as dv;
+        use crate::ui::{dungeon_marks as marks, dungeon_view as dv};
         let k = p.scale;
         self.dungeon.menu_row = None;
         if !state.is_admin {
@@ -2634,7 +2632,7 @@ impl Windows {
             body.h - 78.0 * k,
         );
         kit::well(p, area.inset(-4.0 * k));
-        p.fill(area, 0xFF16_1410);
+        p.fill(area, 0xFF2D_2825);
         let text = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
         let Some(floors) = self
             .dungeon
@@ -2651,7 +2649,9 @@ impl Windows {
         let player = self.dungeon.level_of_player(state.cell, z);
         let level = self.dungeon.sight.level_shown(&floors, player);
         let shows = self.dungeon.shows;
-        let bar = dungeon_bar(p, area, (floors.levels.len(), level), self.rynthsuite);
+        let seen = self.dungeon.seen(&floors);
+        let open = self.dungeon.levels_open(&floors, player);
+        let bar = dungeon_bar(p, area, place_among(&open, level), self.rynthsuite);
         let turn = Rect::new(
             area.right() - 34.0 * k,
             area.y + 6.0 * k,
@@ -2659,9 +2659,16 @@ impl Windows {
             28.0 * k,
         );
         self.dungeon.controls.push(("rotate", turn));
+        let legend = dv::legend_rect(area, 28.0 * k, 6.0 * k);
+        self.dungeon.controls.push(("legend", legend));
         let mouse = ctx.input.mouse;
         let free = ctx.over(&area)
             && !turn.contains(mouse.0, mouse.1)
+            && !legend.contains(mouse.0, mouse.1)
+            && !self
+                .dungeon
+                .legend_at
+                .is_some_and(|r| r.contains(mouse.0, mouse.1))
             && !bar.over_map().any(|r| r.contains(mouse.0, mouse.1));
         // The view: the wheel zooms, a drag pans, and the player is followed until then.
         if free {
@@ -2699,6 +2706,7 @@ impl Windows {
             level,
             player,
             shows,
+            seen: seen.as_deref(),
             k,
             pointer: free.then_some(mouse),
         };
@@ -2706,9 +2714,9 @@ impl Windows {
         let mut turned = std::mem::take(&mut self.dungeon.turned);
         dv::picture(p, &mut self.dungeon, &scene, &mut turned);
         self.dungeon.turned = turned;
-        let stair = dv::stairs(p, &scene, self.options_page.awareness);
+        let stair = dv::stairs(&scene);
         let lie = dv::corpse_spots(&floors, &self.waypoints.corpse);
-        let named = dv::marks(p, &scene, state, self.options_page.awareness, &lie);
+        let (named, live) = dv::marks(p, &scene, state, self.options_page.awareness, &lie);
         let (stones, stone_tip) = dv::corpses(
             p,
             &scene,
@@ -2735,6 +2743,7 @@ impl Windows {
                 ..dv::RouteMarks::default()
             },
         );
+        let place = marks::draw(p, &scene, &self.dungeon.places, &live, state.standing());
         dv::you(p, &scene, state);
         p.list.pop_clip();
         self.dungeon.corpse_stones = stones;
@@ -2755,6 +2764,8 @@ impl Windows {
             }
         } else if let Some(tip) = named {
             self.tip = Some(tip);
+        } else if let Some(tip) = place {
+            self.tip = Some(tip);
         } else if let Some(name) = stair {
             self.tip = Some((name, Vec::new()));
         }
@@ -2771,7 +2782,17 @@ impl Windows {
             };
             self.tip = Some(("Rotate".to_owned(), vec![tip.to_owned()]));
         }
-        self.map_dungeon_bar(p, ctx, &bar, (floors.levels.len(), level));
+        if kit::button_lit(p, ctx, legend, "?", true, shows.legend) {
+            self.dungeon.shows.legend = !shows.legend;
+        }
+        let kept = self.dungeon.shows.legend;
+        self.dungeon.legend_at = (kept || ctx.input.hover(&legend)).then(|| {
+            let corner = (legend.x - 6.0 * k, legend.y);
+            let note = marks::own_way(state.server_id.as_deref());
+            let radar = self.options_page.awareness;
+            marks::legend(p, &scene, &self.dungeon.places, radar, corner, note)
+        });
+        self.map_dungeon_bar(p, ctx, &bar, (&open, level), out);
         if let Some((mouse, pressed, wheel)) = covered {
             let input = &mut *ctx.input;
             (input.mouse, input.pressed, input.wheel) = (mouse, pressed, wheel);
@@ -2863,8 +2884,10 @@ impl Windows {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         bar: &DungeonBar,
-        (n, level): (usize, usize),
+        (open, shown): (&[usize], usize),
+        out: &mut Outcome,
     ) {
+        let (n, level) = place_among(open, shown);
         let k = p.scale;
         let text = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
         let small = TextStyle::new(Family::Body, 12.0, ctx.colours.text()).edge(ctx.colours.edge());
@@ -2873,11 +2896,11 @@ impl Windows {
         self.dungeon.controls.push(("down", down));
         let (can_up, can_down) = (level + 1 < n, level > 0);
         if kit::button(p, ctx, up, "", can_up) {
-            self.dungeon.sight.step(level, true, n);
+            self.dungeon.sight.step(shown, true, open);
         }
         kit::glyph_label(p, ctx, up, glyphs::UP_ARROW, "", can_up, false);
         if kit::button(p, ctx, down, "", can_down) {
-            self.dungeon.sight.step(level, false, n);
+            self.dungeon.sight.step(shown, false, open);
         }
         kit::glyph_label(p, ctx, down, glyphs::DOWN_ARROW, "", can_down, false);
         for (r, tip) in [(up, "Up one level"), (down, "Down one level")] {
@@ -2928,14 +2951,18 @@ impl Windows {
         }
         for &(caption, tip, r) in &bar.switches {
             self.dungeon.controls.push((caption, r));
-            let shows = &mut self.dungeon.shows;
-            let on = if caption == "Route" {
-                &mut shows.route
+            let route = caption == "Route";
+            let on = if route {
+                &mut self.dungeon.shows.route
             } else {
-                &mut shows.explored
+                &mut self.dungeon.spoilers
             };
             if let Some(now) = kit::check_row(p, ctx, r, *on, &small, caption) {
                 *on = now;
+                if !route {
+                    out.settings
+                        .push((aw::SPOILERS_KEY.into(), now.to_string()));
+                }
             }
             if ctx.input.hover(&r) {
                 self.tip = Some((caption.to_owned(), vec![tip.to_owned()]));

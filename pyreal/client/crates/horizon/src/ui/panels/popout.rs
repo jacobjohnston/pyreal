@@ -73,6 +73,7 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::Monsters => "monsters",
         WindowId::Navigation => "navigation",
         WindowId::DungeonMap => "dungeon-map",
+        WindowId::DungeonAtlas => "dungeon-atlas",
         WindowId::Items => "items",
         WindowId::LootEditor => "loot-editor",
         WindowId::RynthSettings => "rynth-settings",
@@ -123,6 +124,7 @@ pub(super) const fn reopens(id: WindowId) -> bool {
             | WindowId::Monsters
             | WindowId::Navigation
             | WindowId::DungeonMap
+            | WindowId::DungeonAtlas
             | WindowId::Items
             | WindowId::LootEditor
             | WindowId::RynthSettings

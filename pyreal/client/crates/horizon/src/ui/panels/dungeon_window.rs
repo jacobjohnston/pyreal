@@ -3,13 +3,13 @@
 //! Navigation window, drawn in RynthSuite's flat kit at the dashboard's size.
 //!
 //! The map itself is the Map's Dungeon tab's, through [`crate::ui::dungeon_view`]: the level shown
-//! whole, the levels behind it faint, what the game has sent and the route. The window adds Follow
+//! as far as it is explored, or whole with Spoilers on, the levels behind it faint, what the game has sent and the route. The window adds Follow
 //! and the route's editing: with Edit Route on, a click on a floor adds a waypoint after the step
 //! selected, a step is dragged to move it, and a right click on a step offers the rest. Changes go
 //! out as the Navigation window's [`CombatRequest::Nav`], so they reach Hunting a route at once and
 //! the file when it is saved.
 
-mod map;
+pub(super) mod map;
 mod route;
 
 use std::path::{Path, PathBuf};
@@ -23,6 +23,7 @@ use super::automation::CombatRequest;
 use super::navigation::{NavRequest, NavView};
 use super::{WindowId, Windows};
 use crate::draw::Rect;
+use crate::ui::awareness as aw;
 use crate::ui::dungeon;
 use crate::ui::dungeon_view::{Shows, Sight, Turned, View};
 use crate::ui::game::GameState;
@@ -85,8 +86,8 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let s = self.shows;
         format!(
-            "toolbar={}\nroute={}\nrotate={}\nall_levels={}\nexplored={}\n",
-            self.toolbar, s.route, s.rotate, s.all_levels, s.explored
+            "toolbar={}\nroute={}\nrotate={}\nall_levels={}\nlegend={}\n",
+            self.toolbar, s.route, s.rotate, s.all_levels, s.legend
         )
     }
 
@@ -105,7 +106,7 @@ impl Settings {
                 "route" => s.shows.route = on,
                 "rotate" => s.shows.rotate = on,
                 "all_levels" => s.shows.all_levels = on,
-                "explored" => s.shows.explored = on,
+                "legend" => s.shows.legend = on,
                 _ => {}
             }
         }
@@ -168,6 +169,8 @@ pub struct DungeonWindow {
     awaiting: Option<Vec<u64>>,
     said: Option<(String, f64)>,
     turned: Turned,
+    /// The legend's box as last drawn, which the map under it leaves the pointer to.
+    legend_at: Option<Rect>,
     /// The map's view as last drawn, for tests.
     pub view: Option<View>,
     /// The controls drawn this frame by name, for tests.
@@ -464,12 +467,18 @@ impl Windows {
                 let player = self.dungeon.level_of_player(state.cell, z);
                 let level = self.dungeon_window.sight.level_shown(&floors, player);
                 if self.dungeon_window.settings.toolbar {
+                    let open = self.dungeon.levels_open(&floors, player);
+                    let spoilers = self.dungeon.spoilers;
                     self.dungeon_toolbar(
                         &mut ui,
                         (&view, (x, y_at)),
                         (inner, &mut y),
-                        (level, floors.levels.len()),
+                        (level, &open),
                     );
+                    if self.dungeon.spoilers != spoilers {
+                        let on = self.dungeon.spoilers.to_string();
+                        out.settings.push((aw::SPOILERS_KEY.into(), on));
+                    }
                 }
                 let area = Rect::new(
                     inner.x,
@@ -545,7 +554,7 @@ impl Windows {
     }
 
     /// A key with `label` in spaced capitals, saying `tip` on hover where there is one.
-    fn dungeon_key(
+    pub(super) fn dungeon_key(
         ui: &mut Ui<'_, '_, '_>,
         name: &str,
         r: Rect,
@@ -561,13 +570,13 @@ impl Windows {
     }
 
     /// A key's width for `label`.
-    fn dungeon_key_w(ui: &Ui<'_, '_, '_>, label: &str) -> f32 {
+    pub(super) fn dungeon_key_w(ui: &Ui<'_, '_, '_>, label: &str) -> f32 {
         let style = ui.style(Face::NarrowBold11, ui.t.text, 0.18);
         (ui.measure(&style, &label.to_uppercase()) + ui.px(20.0)).round()
     }
 
     /// A check box and its label, its width taken from `x` on; the new value when clicked.
-    fn dungeon_check(
+    pub(super) fn dungeon_check(
         ui: &mut Ui<'_, '_, '_>,
         (name, x, y): (&str, &mut f32, f32),
         label: &str,
@@ -592,11 +601,12 @@ impl Windows {
         ui: &mut Ui<'_, '_, '_>,
         (view, player): (&NavView, (f32, f32)),
         (inner, y): (Rect, &mut f32),
-        (level, count): (usize, usize),
+        (shown, open): (usize, &[usize]),
     ) {
         let h = ui.px(CONTROL);
         let gap = ui.px(GAP);
         let editing = self.dungeon_window.editing;
+        let (count, level) = dungeon::place_among(open, shown);
         // The levels.
         let mut x = inner.x;
         let row = *y;
@@ -609,7 +619,7 @@ impl Windows {
             x = r.right() + ui.px(2.0);
             let look = if can { Look::Plain } else { Look::Off("") };
             if flat::icon_key(ui, name, r, g, look, None, tip) {
-                self.dungeon_window.sight.step(level, up, count);
+                self.dungeon_window.sight.step(shown, up, open);
             }
         }
         let words = format!("Level {} of {count}", count - level);
@@ -718,12 +728,12 @@ impl Windows {
         }
         if let Some(on) = Self::dungeon_check(
             ui,
-            ("explored", &mut x, row),
-            "Explored",
-            (shows.explored, Look::Plain),
-            "Lights the rooms you have walked through. Off, every room is lit.",
+            ("spoilers", &mut x, row),
+            aw::SPOILERS,
+            (self.dungeon.spoilers, Look::Plain),
+            aw::SPOILERS_TIP,
         ) {
-            self.dungeon_window.settings.shows.explored = on;
+            self.dungeon.spoilers = on;
         }
         let follows = view.end == super::navigation::NavEnd::Follow;
         let why = if !view.in_world {

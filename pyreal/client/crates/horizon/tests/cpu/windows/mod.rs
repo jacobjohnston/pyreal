@@ -24,6 +24,7 @@ mod dreamweave_mule;
 mod dreamweave_mule_cache;
 mod dreamweave_mule_marks;
 mod dreamweave_pins;
+mod dungeon_atlas;
 mod dungeon_corpse;
 mod dungeon_map;
 mod dungeon_window;

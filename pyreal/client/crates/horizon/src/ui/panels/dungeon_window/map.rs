@@ -11,7 +11,9 @@ use pyreal_rynthai_panel::ui::Ui;
 
 use super::{Asks, Drag, MapMenu, HELD};
 use crate::draw::Rect;
+use crate::ui::awareness as aw;
 use crate::ui::dungeon::Floors;
+use crate::ui::dungeon_marks;
 use crate::ui::dungeon_view::{self as dv, Placed, RouteMarks, Scene, View};
 use crate::ui::game::GameState;
 use crate::ui::panels::map_teleport::{self, TELEPORT_HERE};
@@ -24,6 +26,32 @@ const PICK: f32 = 8.0;
 const DRAG_AFTER: f32 = 4.0;
 /// The step menu's rows: each one's label.
 const MENU: [&str; 4] = ["Delete", "Insert After", "Go Here Next", "Clear Selection"];
+
+/// The legend's key at `r`, and the legend while it is pointed at or kept open; its box.
+pub(in crate::ui::panels) fn legend_key(
+    ui: &mut Ui<'_, '_, '_>,
+    scene: &Scene<'_>,
+    (places, radar, note): (&[dungeon_marks::Place], aw::Settings, Option<&str>),
+    r: Rect,
+    kept: &mut bool,
+) -> Option<Rect> {
+    let tip = format!("{}\n{}", dv::LEGEND, dv::LEGEND_TIP);
+    if flat::icon_key(ui, "legend", r, Glyph::Info, Look::Plain, Some(*kept), &tip) {
+        *kept = !*kept;
+    }
+    let over = ui.ctx.input.hover(&r);
+    if !*kept && !over {
+        return None;
+    }
+    if over {
+        ui.clear_tip();
+    }
+    ui.flush_text();
+    let corner = (r.x - ui.px(6.0), r.y);
+    let at = dungeon_marks::legend(ui.p, scene, places, radar, corner, note);
+    ui.note("legend box", at);
+    Some(at)
+}
 
 impl Windows {
     /// The map itself: its picture, what is on it and what a press on it does.
@@ -43,7 +71,7 @@ impl Windows {
             ui.p.fill(area, 0x6016_1410);
         } else {
             flat::fill(ui, area.inset(-1.0), flat::RADIUS, t.line);
-            ui.p.fill(area, 0xFF16_1410);
+            ui.p.fill(area, 0xFF2D_2825);
         }
         ui.note("map", area);
         ui.flush_text();
@@ -54,9 +82,15 @@ impl Windows {
         let edge = ui.px(6.0);
         let grow = Rect::new(area.x + edge, area.y + edge, side, side);
         let turn = dv::rotate_rect(area, side, ui.px(6.0));
+        let legend = dv::legend_rect(area, side, ui.px(6.0));
         let mouse = ui.ctx.input.mouse;
         let free = ui.ctx.over(&area)
             && !turn.contains(mouse.0, mouse.1)
+            && !(!small && legend.contains(mouse.0, mouse.1))
+            && !self
+                .dungeon_window
+                .legend_at
+                .is_some_and(|r| r.contains(mouse.0, mouse.1))
             && !(small && grow.contains(mouse.0, mouse.1));
         let w = &mut self.dungeon_window;
         if free {
@@ -72,6 +106,7 @@ impl Windows {
             w.sight.zoom,
             heading,
         );
+        let seen = self.dungeon.seen(floors);
         let mut scene = Scene {
             floors,
             view: at,
@@ -79,6 +114,7 @@ impl Windows {
             level,
             player,
             shows,
+            seen: seen.as_deref(),
             k,
             pointer: free.then_some(mouse),
         };
@@ -100,9 +136,9 @@ impl Windows {
         let mut turned = std::mem::take(&mut self.dungeon_window.turned);
         dv::picture(ui.p, &mut self.dungeon, &scene, &mut turned);
         self.dungeon_window.turned = turned;
-        let stair = dv::stairs(ui.p, &scene, self.options_page.awareness);
+        let stair = dv::stairs(&scene);
         let lie = dv::corpse_spots(floors, &self.waypoints.corpse);
-        let named = dv::marks(ui.p, &scene, state, self.options_page.awareness, &lie);
+        let (named, live) = dv::marks(ui.p, &scene, state, self.options_page.awareness, &lie);
         let (stones, on_stone) = dv::corpses(
             ui.p,
             &scene,
@@ -110,6 +146,8 @@ impl Windows {
             &self.waypoints.corpse,
             self.options_page.awareness,
         );
+        let place =
+            dungeon_marks::draw(ui.p, &scene, &self.dungeon.places, &live, state.standing());
         let w = &self.dungeon_window;
         let marks = RouteMarks {
             selected: w.selected,
@@ -139,6 +177,9 @@ impl Windows {
         } else if let Some((title, lines)) = named {
             let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
             ui.tip(&title, &lines);
+        } else if let Some((title, lines)) = place {
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            ui.tip(&title, &lines);
         } else if let Some(name) = stair {
             ui.tip(&name, &[]);
         }
@@ -162,6 +203,25 @@ impl Windows {
             tip,
         ) {
             self.dungeon_window.settings.shows.rotate = !shows.rotate;
+        }
+        self.dungeon_window.legend_at = None;
+        if !small {
+            let scene = Scene {
+                pointer: None,
+                ..scene
+            };
+            let shows = &mut self.dungeon_window.settings.shows.legend;
+            self.dungeon_window.legend_at = legend_key(
+                ui,
+                &scene,
+                (
+                    &self.dungeon.places,
+                    self.options_page.awareness,
+                    dungeon_marks::own_way(state.server_id.as_deref()),
+                ),
+                legend,
+                shows,
+            );
         }
         if small {
             let tip = "The whole window, with the levels and the route.";

@@ -108,6 +108,22 @@ cottages, villas and mansions as the map is zoomed in; an administrator also see
 lifestones, dungeons, portals, portal drops, meeting halls, apartments, vendors, people,
 collectors, bindstones, spawn areas and camps, and picks which with the Places button.
 
+The dungeon maps (the Map's Dungeon tab, the Navigation window's, RynthSuite's Dungeon Map and the
+floor under the radar) are painted in the same style from the dungeon's own cells, a level at a time
+and off the frame. The rooms a character has walked through are drawn and the rest lies under fog;
+with Spoilers on all of it is drawn. What stands in the rooms drawn is marked from the list built in
+for the world's era (`dungeons-infiltration.tsv`, `dungeons-eor.tsv`, written by
+`tools/dungeon-lists`): the name, the ways in and out, bosses, keys, levers, chests, traps and
+creatures. Marks are named on hover, and on the map itself only close up; the legend at the map's
+top right says what each sign is. The launch world has no list yet, and DreamWeave fills dungeons its
+own way, so there the portals, people and chests come across are marked instead, kept for each server
+in `horizon-dungeon-marks-<server>.txt`.
+
+RynthSuite's Dungeon Atlas (`ui/panels/dungeon_atlas.rs`) shows any dungeon in the era's list the
+same way, whole and marked whatever Spoilers is set to. It keeps its own settings in
+`horizon-dungeon-atlas.txt`. It has the list's marks on every server, DreamWeave too, with a
+line saying what is there may have changed.
+
 An item's details end with who takes it for a reward, from the list built in for the world's era
 (`turn-ins-launch.tsv`, `turn-ins-infiltration.tsv`, `turn-ins-eor.tsv`, written by
 `tools/turn-in-lists`). The item is found by its class, and its name must be the list's too, so a

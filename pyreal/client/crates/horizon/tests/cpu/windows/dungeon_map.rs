@@ -104,6 +104,28 @@ fn holtburg_dungeon_s_floors_read_in_every_era_s_data() {
     holtburg_dungeon_reads(&dats::open_launch_store_or_fail(), "1999");
 }
 
+/// The bridges of a dungeon are floor on the level they are walked onto from, and someone on one is
+/// on that level rather than the pit's under it.
+#[test]
+#[ignore = "reads the End of Retail data: PYREAL_TEST_DAT_DIR"]
+fn a_bridge_over_a_pit_is_floor_of_the_level_it_joins() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    // Saadia's Retreat.
+    let floors = read_floors(&store, 0x013F, 0x0100).expect("its rooms");
+    let bridges = floors.bridges();
+    assert!(!bridges.is_empty());
+    for (cell, (low, high), level) in bridges {
+        let on = f32::midpoint(*low, *high);
+        assert_eq!(floors.level_of(*cell, on), *level, "{cell:04X}");
+    }
+    assert!(
+        bridges
+            .iter()
+            .any(|(cell, (low, _), level)| floors.level_of(*cell, low - 6.0) != *level),
+        "a pit under one"
+    );
+}
+
 /// The Dungeon tab in Holtburg Dungeon with the End of Retail data behind it, the player at
 /// `spot` (a room and where in it) and one drudge with them `dz` higher where there is one, the
 /// selection or not: the tooltip over the player and how opaque the drudge's body is drawn.
@@ -122,7 +144,16 @@ fn a_drudge_with_the_player(
     )));
     art.set_ac_store(Arc::clone(store));
     let mut h = Harness {
-        ui: pyreal_horizon::ui::HorizonUi::new(art, Default::default()),
+        ui: pyreal_horizon::ui::HorizonUi::new(
+            art,
+            pyreal_horizon::options::HorizonOptions {
+                awareness: pyreal_horizon::ui::awareness::Settings {
+                    spoilers: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
         list: pyreal_horizon::draw::DrawList::default(),
         input: pyreal_horizon::ui::input::InputFrame::default(),
         screen: (1920.0, 1080.0),
@@ -268,6 +299,10 @@ fn a_portal_to_the_central_courtyard_of_the_starter_dungeon_shows_that_part_on_b
     art.set_ac_store(Arc::clone(&store));
     let options = pyreal_horizon::options::HorizonOptions {
         rynthsuite: true,
+        awareness: pyreal_horizon::ui::awareness::Settings {
+            spoilers: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut h = Harness {
@@ -311,6 +346,11 @@ fn a_portal_to_the_central_courtyard_of_the_starter_dungeon_shows_that_part_on_b
     state.local = Some((39.989_14, -89.205_536, 0.005));
     read(&mut h, &state, 0x01F6);
     h.frame(&state);
+    let start = std::time::Instant::now();
+    while h.ui.windows.dungeon.pictures() == drawn && start.elapsed().as_secs() < 60 {
+        h.frame(&state);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let floors =
         h.ui.windows
             .dungeon

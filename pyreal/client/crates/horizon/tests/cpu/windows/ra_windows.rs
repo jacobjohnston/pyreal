@@ -61,6 +61,20 @@ fn a_windows_word_shows_hides_and_toggles_it() {
 }
 
 #[test]
+fn the_atlas_words_open_it_and_look_for_what_follows_them() {
+    let (mut h, state) = opened();
+    for word in ["atlas", "acmaps"] {
+        say(&mut h, &state, &format!("/ra {word}"));
+        assert!(h.ui.windows.is_open(WindowId::DungeonAtlas), "{word}");
+        say(&mut h, &state, &format!("/ra {word} hide"));
+        assert!(!h.ui.windows.is_open(WindowId::DungeonAtlas), "{word}");
+    }
+    say(&mut h, &state, "/ra atlas mite maze");
+    assert!(h.ui.windows.is_open(WindowId::DungeonAtlas));
+    assert_eq!(h.ui.windows.dungeon_atlas.find, "mite maze");
+}
+
+#[test]
 fn mini_remote_opens_its_drawer_on_the_dashboard() {
     let (mut h, state) = opened();
     let shown = |h: &Harness| {

@@ -50,8 +50,9 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 
 ## Left out because Pyreal does it its own way
 
-The Lua launcher, the Map launcher's ACMAPS right-click, the Options menu's Pop out and ACMAPS
-maps and the Mini Remote's item slots are not drawn.
+The Lua launcher, the Options menu's Pop out and the Mini Remote's item slots are not drawn. The
+Dungeon Atlas stands in for ACMAPS Maps, on the Map launcher's right-click, in the Options menu and
+under `/ra acmaps`: it draws every dungeon itself, so it has no folder, scan or placing.
 
 ## Where the panel and RynthAi differ
 

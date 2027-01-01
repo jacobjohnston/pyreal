@@ -21,6 +21,10 @@ pub mod creation;
 pub mod death_recap;
 pub mod discovery;
 pub mod dungeon;
+pub mod dungeon_lookup;
+pub mod dungeon_marks;
+pub mod dungeon_met;
+pub mod dungeon_paint;
 pub mod dungeon_view;
 pub mod edit;
 pub mod exploration;
@@ -454,6 +458,9 @@ impl HorizonUi {
         );
         self.windows
             .dungeon_window
+            .load(self.hud.settings_dir.as_deref());
+        self.windows
+            .dungeon_atlas
             .load(self.hud.settings_dir.as_deref());
         self.follow_discovery(state, &who, out);
         self.windows.sense.load(self.hud.settings_dir.as_deref());
@@ -1303,6 +1310,7 @@ impl HorizonUi {
                     .server_windows
                     .shows(Some(crate::ui::panels::servers::leaftide::ID));
                 self.windows.options_page.awareness = self.options.awareness;
+                self.windows.dungeon.spoilers = self.options.awareness.spoilers;
                 self.windows.options_page.chat = self.hud.log.tabs.clone();
                 self.windows
                     .options_page

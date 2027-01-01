@@ -1332,7 +1332,7 @@ const LAUNCHERS: [Launcher; 10] = [
     Launcher {
         icon: Glyph::MapPin,
         label: "Map",
-        tip: "Show the Dungeon Map while in a dungeon.",
+        tip: "Show the Dungeon Map while in a dungeon. Right-click for the Dungeon Atlas, with the map of any dungeon.",
     },
     Launcher {
         icon: Glyph::Globe,
@@ -1463,6 +1463,9 @@ fn launchers(
                 "Hunt" => state.popup = Some((Popup::Hunt, ui.ctx.input.mouse)),
                 "Camp" if view.has(Window::Camp) => {
                     out.requests.push(Request::Toggle(Window::Camp));
+                }
+                "Map" if view.has(Window::DungeonAtlas) => {
+                    out.requests.push(Request::Toggle(Window::DungeonAtlas));
                 }
                 // Settings opens on either button, as the rest of the panel's windows do.
                 "Settings" if usable => out.requests.push(Request::Toggle(Window::Settings)),
