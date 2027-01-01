@@ -94,7 +94,7 @@ pub fn local_paths_in(bytes: &[u8], needles: &[String]) -> Vec<String> {
 }
 
 /// This machine's folders a build could name: the workspace, the target folder, the home folder
-/// and cargo's.
+/// and cargo's, each by its short 8.3 name too where Windows keeps one.
 #[must_use]
 pub fn local_folders(ws: &Path) -> Vec<String> {
     let mut out = vec![
@@ -110,6 +110,12 @@ pub fn local_folders(ws: &Path) -> Vec<String> {
             }
         }
     }
+    let short: Vec<String> = out
+        .iter()
+        .filter_map(|f| super::short_name(Path::new(f)))
+        .map(|f| f.display().to_string())
+        .collect();
+    out.extend(short);
     out.sort();
     out.dedup();
     out

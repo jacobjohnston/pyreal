@@ -191,16 +191,7 @@ fn local_remaps(ws: &Path) -> Vec<(PathBuf, &'static str)> {
     if target != ws {
         remaps.push((target, "/target"));
     }
-    let cargo_home = std::env::var("CARGO_HOME")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("USERPROFILE")
-                .or_else(|_| std::env::var("HOME"))
-                .ok()
-                .map(|h| PathBuf::from(h).join(".cargo"))
-        });
-    if let Some(home) = cargo_home {
+    if let Some(home) = cargo_home() {
         remaps.push((home, "/cargo"));
     }
     if let Some(sysroot) = Command::new("rustc")
@@ -215,6 +206,36 @@ fn local_remaps(ws: &Path) -> Vec<(PathBuf, &'static str)> {
         remaps.push((PathBuf::from(sysroot), "/rustc/sysroot"));
     }
     remaps
+}
+
+/// Cargo's folder (`CARGO_HOME`, else `~/.cargo`).
+fn cargo_home() -> Option<PathBuf> {
+    std::env::var("CARGO_HOME")
+        .map(PathBuf::from)
+        .ok()
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .ok()
+                .map(|h| PathBuf::from(h).join(".cargo"))
+        })
+}
+
+/// The short 8.3 name Windows keeps for `folder` (`C:\Users\RUNNER~1`), where it has one that
+/// differs. None on any other system.
+fn short_name(folder: &Path) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let out = Command::new("cmd")
+        .args(["/d", "/c", "for", "%I", "in", "("])
+        .arg(folder)
+        .args([")", "do", "@echo", "%~sI"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let short = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    (short.is_absolute() && short != folder).then_some(short)
 }
 
 /// `cargo xtask package ...`.

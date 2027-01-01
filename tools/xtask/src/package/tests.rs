@@ -553,6 +553,19 @@ fn a_release_build_renames_the_target_folder_after_the_checkout() {
     }
 }
 
+/// The signature library's C is told to leave out cargo's folder by both of its Windows names,
+/// and a name with a space, which would split the flags, is left to the scan.
+#[test]
+fn a_windows_build_trims_cargos_folder_by_its_long_and_short_names() {
+    let (long, short) = (r"C:\Users\me\.cargo", r"C:\Users\me\CARGO~1");
+    assert_eq!(
+        pyreal::trim_flags(long.as_ref(), Some(short.as_ref())),
+        r"/d1trimfile:C:\Users\me\.cargo\ /d1trimfile:C:\Users\me\CARGO~1\"
+    );
+    let spaced = r"C:\Users\a b\.cargo";
+    assert_eq!(pyreal::trim_flags(spaced.as_ref(), None), "");
+}
+
 /// The calendar conversion is right at the epoch, across a leap day and before 1970.
 #[test]
 fn the_calendar_conversion_is_right_at_the_edges() {

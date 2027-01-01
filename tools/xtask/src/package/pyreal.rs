@@ -636,6 +636,21 @@ fn gather(ws: &Path, dir: &Path, allow_dirty: bool) -> Result<PathBuf, String> {
 /// The plugin engine's compiler flags in a release build: its assertions off.
 pub const LUAU_RELEASE_FLAGS: &str = "-DNDEBUG";
 
+/// The flags that keep cargo's folder out of the signature library's C on Windows, where each
+/// file names its source by its full path, some by its short 8.3 one. Elsewhere it does so itself.
+#[must_use]
+pub fn trim_flags(cargo_home: &Path, short: Option<&Path>) -> String {
+    [Some(cargo_home), short]
+        .into_iter()
+        .flatten()
+        .map(|f| f.display().to_string())
+        // The flags are split at spaces.
+        .filter(|f| !f.contains(' '))
+        .map(|f| format!("/d1trimfile:{}\\", f.trim_end_matches('\\')))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The environment a release build runs with: the build stamp and the flags that keep local paths
 /// out of the binaries. On Windows the C runtime is linked in, so no program needs a Visual C++
 /// redistributable, and the linker writes no time.
@@ -664,6 +679,12 @@ pub fn build_env(ws: &Path, facts: &BuildFacts, target: Target) -> Vec<(String, 
         (UPDATE_KEY_ENV.to_owned(), facts.update_key.clone()),
         ("LUAU_CXXFLAGS".to_owned(), LUAU_RELEASE_FLAGS.to_owned()),
     ];
+    if target.os == Os::Windows {
+        if let Some(home) = super::cargo_home() {
+            let flags = trim_flags(&home, super::short_name(&home).as_deref());
+            env.push(("AWS_LC_SYS_CFLAGS".to_owned(), flags));
+        }
+    }
     if target.os == Os::Mac {
         env.push((
             "MACOSX_DEPLOYMENT_TARGET".to_owned(),
