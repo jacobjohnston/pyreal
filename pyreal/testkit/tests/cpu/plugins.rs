@@ -41,6 +41,9 @@ pub(crate) mod inventory_reads;
 /// What plugins got with API 0.17.
 mod api17;
 
+/// What plugins got with API 0.18.
+mod api18;
+
 /// The automation engine in the client: its requests, the player's input, its log and Auto-Buff.
 pub(crate) mod automation;
 /// What the Automation window sets, kept over a relog.
@@ -86,6 +89,8 @@ pyreal_testkit::scenarios! {
     scenario_a_teleport_notice_leaves_a_use_to_its_own_answer => a_teleport_notice_leaves_a_use_to_its_own_answer ["plugins.actions.a-teleport-notice-leaves-a-use-to-its-own-answer"],
     scenario_a_refusal_of_something_the_character_said_settles_no_action => a_refusal_of_something_the_character_said_settles_no_action ["plugins.actions.a-refusal-of-something-the-character-said-settles-no-action"],
     scenario_a_refusal_of_the_action_itself_fails_it_with_its_reason => a_refusal_of_the_action_itself_fails_it_with_its_reason ["plugins.actions.a-refusal-of-the-action-itself-fails-it-with-its-reason"],
+    scenario_a_cast_the_server_refuses_in_words_fails_with_them => a_cast_the_server_refuses_in_words_fails_with_them ["plugins.actions.a-cast-the-server-refuses-in-words-fails-with-them"],
+    scenario_a_cast_behind_one_refused_after_its_words_waits_for_the_servers_second_end => a_cast_behind_one_refused_after_its_words_waits_for_the_servers_second_end ["plugins.actions.a-cast-behind-one-refused-after-its-words-waits-for-the-servers-second-end"],
     scenario_a_friend_add_of_a_name_no_character_has_fails_with_the_servers_words => a_friend_add_of_a_name_no_character_has_fails_with_the_servers_words ["plugins.actions.a-friend-add-of-a-name-no-character-has-fails-with-the-servers-words"],
     scenario_a_fellowship_recruit_the_client_would_not_send_fails_naming_the_check_that_stopped_it => a_fellowship_recruit_the_client_would_not_send_fails_naming_the_check_that_stopped_it ["plugins.actions.a-fellowship-recruit-the-client-would-not-send-fails-naming-the-check-that-stopped-it"],
     scenario_a_fellowship_leadership_the_client_would_not_send_fails_naming_the_check_that_stopped_it => a_fellowship_leadership_the_client_would_not_send_fails_naming_the_check_that_stopped_it ["plugins.actions.a-fellowship-leadership-the-client-would-not-send-fails-naming-the-check-that-stopped-it"],
@@ -143,6 +148,7 @@ pyreal_testkit::scenarios! {
     scenario_a_journey_needs_its_domain_and_ends_when_stopped_or_interrupted => a_journey_needs_its_domain_and_ends_when_stopped_or_interrupted ["plugins.nav.a-journey-needs-its-domain-and-ends-when-stopped-or-interrupted"],
     scenario_a_journey_is_drawn_until_the_plugin_hides_it => a_journey_is_drawn_until_the_plugin_hides_it ["plugins.overlay.a-journey-is-drawn-until-the-plugin-hides-it"],
     scenario_a_plugin_is_active_only_in_the_parts_of_the_session_it_names => a_plugin_is_active_only_in_the_parts_of_the_session_it_names ["plugins.pregame.a-plugin-is-active-only-in-the-parts-of-the-session-it-names"],
+    scenario_a_plugins_log_out_can_leave_a_notice_on_the_character_screen => a_plugins_log_out_can_leave_a_notice_on_the_character_screen ["plugins.pregame.a-plugins-log-out-can-leave-a-notice-on-the-character-screen"],
     scenario_a_plugin_picks_a_character_and_retries_a_refused_entry => a_plugin_picks_a_character_and_retries_a_refused_entry ["plugins.pregame.a-plugin-picks-a-character-and-retries-a-refused-entry"],
     scenario_a_world_that_denies_session_control_refuses_a_plugins_entry => a_world_that_denies_session_control_refuses_a_plugins_entry ["plugins.pregame.a-world-that-denies-session-control-refuses-a-plugins-entry"],
     scenario_a_plugin_hears_its_copies_in_the_other_clients => a_plugin_hears_its_copies_in_the_other_clients ["plugins.peers.a-plugin-hears-its-copies-in-the-other-clients"],
@@ -1073,6 +1079,198 @@ commands.add("cast", "", function() act_on("cast", magic.cast(1)) end)
     note_asserted("plugins.actions.a-refusal-of-the-action-itself-fails-it-with-its-reason");
 }
 
+/// A plugin that casts when typed to: `/cast` a spell of the character's, `/wand` the wielded
+/// wand's own at a friend. The character is in the magic stance.
+fn a_run_that_casts() -> PluginRun {
+    use pyreal_rules::weenie::item_type;
+    use pyreal_testkit::plugins::{ScriptedObject, SCRIPTED_PLAYER};
+    const WAND: u32 = 0x8000_0D20;
+    const FRIEND: u32 = 0x8000_0D21;
+    let main = format!(
+        r#"
+local fight = require("dereth.combat")
+local function act_on(name, p)
+	task.spawn(function()
+		print(name, pawait(p))
+	end)
+end
+commands.add("magic", "", function() task.spawn(function() print("magic", fight.ready_magic()) end) end)
+commands.add("cast", "", function() act_on("cast", magic.cast(1)) end)
+commands.add("wand", "", function() act_on("wand", act.use_on({WAND}, {FRIEND})) end)
+"#
+    );
+    let mut run = PluginRun::new();
+    run.load(Package {
+        origin: "casts".into(),
+        files: [
+            (
+                "plugin.toml".to_owned(),
+                b"id = \"test.casts\"\nname = \"Casts\"\nversion = \"1.0.0\"\napi = \"0.7\"\n\n[permissions]\n\"act.interactive\" = \"Casts when typed to.\"\n"
+                    .to_vec(),
+            ),
+            ("main.lua".to_owned(), main.into_bytes()),
+        ]
+        .into(),
+    });
+    run.scripted_world(
+        "Tester",
+        vec![
+            ScriptedObject {
+                id: WAND,
+                name: "Wand".into(),
+                obj_type: item_type::CASTER,
+                container: Some(SCRIPTED_PLAYER),
+                locations: Some(0x0100_0000),
+                ..ScriptedObject::default()
+            },
+            ScriptedObject {
+                id: FRIEND,
+                name: "Friend".into(),
+                obj_type: item_type::CREATURE,
+                place: Some((42.2, 33.80002)),
+                ..ScriptedObject::default()
+            },
+        ],
+    );
+    run.advance(0.5);
+    run.type_line("/magic");
+    run.advance(2.0);
+    run
+}
+
+/// The character heard saying a spell's words.
+fn spell_words() -> pyreal_client_net::client_session::SessionEvent {
+    pyreal_testkit::plugins::ui_event(&pyreal_protocol::comms::CommunicationHearSpeech {
+        message: "Malar Cazael".into(),
+        sender_name: "Tester".into(),
+        sender_id: pyreal_primitives::ObjectId(pyreal_testkit::plugins::SCRIPTED_PLAYER),
+        text_type: pyreal_client_model::chat::text_type::SPELLCASTING,
+    })
+}
+
+/// A server that refuses a cast says so before it acknowledges it, and the acknowledgement itself
+/// has no error: in words (a transient line) or as an error. A line that comes once the character
+/// has said the spell's words, or that a link was made, is no refusal.
+fn a_cast_the_server_refuses_in_words_fails_with_them() {
+    use pyreal_protocol::comms::{CommunicationTransientString, CommunicationWeenieError};
+    use pyreal_protocol::objects::ItemUseDone;
+    use pyreal_testkit::plugins::ui_event;
+    let mut run = a_run_that_casts();
+    let line = |text: &str| ui_event(&CommunicationTransientString { text: text.into() });
+    let error = |error_type: u32| ui_event(&CommunicationWeenieError { error_type });
+    let done = || ui_event(&ItemUseDone { failure_type: 0 });
+    // Each asked for, and what the server says a frame later, before its own answer comes.
+    for (ask, said) in [
+        ("/cast", vec![vec![line("No spell for them."), done()]]),
+        ("/cast", vec![vec![line("Not on them.")], vec![done()]]),
+        ("/cast", vec![vec![error(0x03FF), done()]]),
+        (
+            "/cast",
+            vec![
+                vec![spell_words()],
+                vec![line("You're exhausted!")],
+                vec![done()],
+            ],
+        ),
+        (
+            "/cast",
+            vec![
+                vec![line("Someone is busy.")],
+                vec![spell_words()],
+                vec![done()],
+            ],
+        ),
+        ("/cast", vec![vec![error(0x04A1)], vec![done()]]),
+        ("/cast", vec![vec![done()]]),
+        ("/wand", vec![vec![line("Not with a wand."), done()]]),
+        ("/wand", vec![vec![done()]]),
+    ] {
+        run.type_line(ask);
+        run.advance(1.0 / 30.0);
+        for events in said {
+            run.server_says(&events);
+        }
+        run.advance(2.0);
+    }
+    assert_eq!(
+        run.console("test.casts"),
+        [
+            "magic\ttrue\tnil",
+            "cast\tfalse\trefused (No spell for them.)",
+            "cast\tfalse\trefused (Not on them.)",
+            "cast\tfalse\trefused (0x03FF)",
+            "cast\ttrue\tnil",
+            "cast\ttrue\tnil",
+            "cast\ttrue\tnil",
+            "cast\ttrue\tnil",
+            "wand\tfalse\trefused (Not with a wand.)",
+            "wand\ttrue\tnil",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    );
+    note_asserted("plugins.actions.a-cast-the-server-refuses-in-words-fails-with-them");
+}
+
+/// A cast the server refuses once the character has said its words ends twice: with the refusal,
+/// and with no error a second later. A plugin's next cast is not sent before that second end, which
+/// would answer it, nor kept waiting for good when none comes.
+fn a_cast_behind_one_refused_after_its_words_waits_for_the_servers_second_end() {
+    use pyreal_protocol::objects::ItemUseDone;
+    use pyreal_testkit::plugins::ui_event;
+    const OUT_OF_REACH: u32 = 0x0550;
+    let casts = |run: &PluginRun| run.sent().iter().filter(|s| s.starts_with("cast ")).count();
+    let mut run = a_run_that_casts();
+    let refused = |run: &mut PluginRun, words: bool| {
+        run.fail_casts([OUT_OF_REACH]);
+        run.type_line("/cast");
+        run.advance(1.0 / 30.0);
+        if words {
+            run.server_says(&[spell_words()]);
+        }
+        run.advance(0.2);
+    };
+    // The second end comes: the next cast goes then, and is answered by its own end.
+    refused(&mut run, true);
+    let before = casts(&run);
+    run.fail_casts([0x0402]);
+    run.type_line("/cast");
+    run.advance(0.8);
+    assert_eq!(casts(&run), before, "sent before the server was done");
+    run.server_says(&[ui_event(&ItemUseDone { failure_type: 0 })]);
+    run.advance(0.5);
+    assert_eq!(casts(&run), before + 1);
+    // None comes: the next cast goes all the same.
+    refused(&mut run, true);
+    let before = casts(&run);
+    run.type_line("/cast");
+    run.advance(1.0);
+    assert_eq!(casts(&run), before);
+    run.advance(2.0);
+    assert_eq!(casts(&run), before + 1, "held up for good");
+    // Refused before the words: nothing more is owed.
+    refused(&mut run, false);
+    let before = casts(&run);
+    run.type_line("/cast");
+    run.advance(0.5);
+    assert_eq!(casts(&run), before + 1);
+    assert_eq!(
+        run.console("test.casts"),
+        [
+            "magic\ttrue\tnil",
+            "cast\tfalse\tfailed (0x0550)",
+            "cast\tfalse\tfailed (0x0402)",
+            "cast\tfalse\tfailed (0x0550)",
+            "cast\ttrue\tnil",
+            "cast\tfalse\tfailed (0x0550)",
+            "cast\ttrue\tnil",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    );
+    note_asserted("plugins.actions.a-cast-behind-one-refused-after-its-words-waits-for-the-servers-second-end");
+}
+
 fn an_item_used_on_a_target_sends_one_use_with_target_and_a_wielded_caster_stays_in_hand() {
     core(
         "use-on",
@@ -1289,6 +1487,11 @@ fn a_plugin_is_active_only_in_the_parts_of_the_session_it_names() {
 fn a_plugin_picks_a_character_and_retries_a_refused_entry() {
     assert_case("pregame", "auto-login");
     note_asserted("plugins.pregame.a-plugin-picks-a-character-and-retries-a-refused-entry");
+}
+
+fn a_plugins_log_out_can_leave_a_notice_on_the_character_screen() {
+    assert_case("pregame", "logout-notice");
+    note_asserted("plugins.pregame.a-plugins-log-out-can-leave-a-notice-on-the-character-screen");
 }
 
 fn a_world_that_denies_session_control_refuses_a_plugins_entry() {

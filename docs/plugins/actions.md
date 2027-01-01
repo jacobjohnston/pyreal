@@ -17,6 +17,11 @@ plugin, in the order the actions were asked for, and sends the next only when:
 - for an item action, the client is not busy with an item (the interface's own rule: one item
   request at a time);
 - for a use or a cast, no use or cast is awaiting its acknowledgement;
+- for a use or a cast after a cast the server refused once the character had said its words (its
+  target went out of reach, or it can't be cast there), the server has ended that cast a second
+  time, or two seconds have passed: the second end has no error, and would answer the next cast. A
+  wielded caster's own spell has no words, so the wait follows any such refusal of it. Actions
+  asked for behind the one that waits stay behind it, and the client's own automation goes past;
 - for a use, a fifth of a second has passed since the last (the interface's own pace for uses);
 - for an appraisal, the plugin has asked for fewer than five in the last second;
 - for a recipe query, a second has passed since the plugin's last.
@@ -41,7 +46,7 @@ applied what settled it, after that frame's state events.
 |---|---|
 | `timeout` | no answer within the action's time |
 | `busy` | it waited more than 30 seconds for its turn |
-| `refused (0x…)`, `refused (words)` | the server refused it: the number is the reason it gave, or, where the server answers in words, its own words (a friend add of a name no character has fails `refused (That character does not exist.)`) |
+| `refused (0x…)`, `refused (words)` | the server refused it: the number is the reason it gave, or, where the server answers in words, its own words (a friend add of a name no character has fails `refused (That character does not exist.)`, a cast at someone the spell can't be cast on `refused (This spell cannot be cast on …)`) |
 | `failed (0x…)` | a use or a cast was acknowledged as failed, with the reason |
 | `refused by the client` | the client's own checks stopped it: nothing was sent (a use while busy, an item already moving, a spell the character cannot cast). It may carry the check that stopped it in brackets, `refused by the client (why)`, so match the prefix |
 | `vendor changed` | the shop the plugin meant to use closed, or another opened, before the action's turn |
@@ -118,5 +123,9 @@ A spell is cast in magic stance only, as the spell bar is only there in it: a ca
 any other stance fails `not_in_magic_mode` and nothing is sent (a server lets such a cast end with
 nothing cast). `fight.ready_magic()` ([automation](automation.md)) takes up a caster and enters
 the stance.
+
+A cast that ends well was cast: it may still have been resisted. A server that refuses one in words
+acknowledges it as done all the same, so a line of the server's over the view before the character
+says the spell's words, or at any time for a wielded caster's own spell, is its refusal.
 
 A server's refusal of anything the player asked for fails the action outstanding at the time.

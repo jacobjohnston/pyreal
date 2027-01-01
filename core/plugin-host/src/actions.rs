@@ -13,7 +13,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use pyreal_client_contract::feedback::RequestTag;
+use pyreal_client_contract::chat::interface::ChatMessage;
+use pyreal_client_contract::feedback::{FeedbackKind, RequestTag};
 use pyreal_client_contract::panels::salvage::SalvageAction;
 use pyreal_client_contract::view::{DropTarget, InventoryIntent, PlayerOption};
 use pyreal_client_contract::UiRequest;
@@ -1608,8 +1609,43 @@ struct Sent {
     base: Baseline,
     /// The last refusal the server sent while it was in flight.
     error: Option<u32>,
+    /// For a plugin's cast: whether the server has begun it, and else what it said.
+    begun: Begun,
     /// When the server gave a salvage's result.
     salvaged: Option<f64>,
+}
+
+/// How far a plugin's cast has come, by the lines that arrived while it was in flight.
+#[derive(Debug, Clone, Default)]
+struct Begun {
+    /// The character said a spell's words, as it does once the server has accepted the cast.
+    spoken: bool,
+    /// The server's last transient line before that.
+    said: Option<String>,
+}
+
+/// A cast refused once the character has said its words ends twice: with the refusal, and with no
+/// error when the character's motion is over.
+#[derive(Debug, Clone, Copy, Default)]
+struct Recoil {
+    /// The character has said a spell's words since the last cast ended.
+    spoken: bool,
+    /// The latest the second end is waited for.
+    until: Option<f64>,
+}
+
+/// The refusals a server gives after the words too: a target out of the spell's reach, and a spell
+/// that can't be cast outside, or inside.
+const REFUSED_AFTER_WORDS: [u32; 3] = [0x0550, 0x0407, 0x0408];
+
+/// How long, in seconds, a plugin's next use or cast waits for the second end, which comes within
+/// about a second where a server sends one.
+const SECOND_END_SECS: f64 = 2.0;
+
+/// Whether `q` waits for the second end of a refused cast, which would answer it: a plugin's use or
+/// cast. RynthSuite's own never wait.
+fn waits_for_second_end(q: &Queued) -> bool {
+    q.plan.kind.waits_for_use() && !of_rynthsuite(&q.plugin)
 }
 
 /// A question the server asked about a plugin's own act.
@@ -1680,6 +1716,8 @@ pub struct ActionQueue {
     pub(crate) ours: crate::automation::stance_hold::Ours,
     /// RynthSuite's last cast, until the server answers it: kept when its asker stops waiting.
     open_cast: Option<OpenCast>,
+    /// The second end of a refused cast, which the plugins' uses and casts wait for.
+    recoil: Recoil,
 }
 
 /// A cast of RynthSuite's that went to the server.
@@ -2025,10 +2063,43 @@ impl ActionQueue {
         }
     }
 
-    /// Whether an action of the character's own is queued or out, the plugins' appraisals aside.
+    /// Follow the casts' ends, the player's own among them: whether the server still owes the second
+    /// end of one it refused.
+    fn watch_recoil(&mut self, frame: &HookFrame<'_>) {
+        self.recoil.spoken |= frame.chat.iter().any(says_spell_words);
+        // A caster's own spell has no words, so its refusal may have come after the motion began.
+        let wordless = self.sent.as_ref().is_some_and(|s| match s.q.plan.kind {
+            Kind::UseOn { item, .. } => casts_its_spell(item, frame),
+            _ => false,
+        });
+        for o in frame.outcomes {
+            let Outcome::UseDone { failure } = *o else {
+                continue;
+            };
+            // "Too busy" ends no cast but the one it answers.
+            if failure == pyreal_automation::activity::TOO_BUSY {
+                continue;
+            }
+            let owed = REFUSED_AFTER_WORDS.contains(&failure) && (self.recoil.spoken || wordless);
+            self.recoil = Recoil {
+                spoken: false,
+                until: owed.then_some(frame.local_time + SECOND_END_SECS),
+            };
+        }
+        self.recoil.until.take_if(|t| frame.local_time > *t);
+    }
+
+    /// Whether an action of the character's own is queued or out, the plugins' appraisals aside. A
+    /// plugin's that waits for a refused cast's second end, and those behind it, count once it goes.
     #[must_use]
     pub fn is_acting(&self) -> bool {
-        self.sent.is_some() || self.queue.iter().any(|q| !passes(q))
+        let mut queued = self.queue.iter().filter(|q| !passes(q));
+        self.sent.is_some()
+            || queued.next().is_some_and(|q| {
+                self.recoil.until.is_none()
+                    || !waits_for_second_end(q)
+                    || queued.any(|q| of_rynthsuite(&q.plugin))
+            })
     }
 
     /// Whether anything is queued or in flight.
@@ -2045,6 +2116,7 @@ impl ActionQueue {
     pub fn settle(&mut self, frame: &HookFrame<'_>) -> Vec<Settled> {
         let now = frame.local_time;
         self.watch_open_cast(frame);
+        self.watch_recoil(frame);
         let mut out = std::mem::take(&mut self.early);
         let looks = std::mem::take(&mut self.looks);
         let mut flying: Vec<Sent> = self.sent.take().into_iter().chain(looks).collect();
@@ -2172,16 +2244,18 @@ impl ActionQueue {
             return;
         }
         let now = frame.local_time;
-        // A plugin's attack waiting for its stance never holds back an action of RynthSuite's; nor
-        // does RynthSuite's own attack go before the stance is ready.
-        if self
-            .queue
-            .front()
-            .is_some_and(|q| matches!(missile_wait(q, frame), Some(Ok(()))))
-        {
-            let own = self.queue.iter().position(|q| {
-                of_rynthsuite(&q.plugin) && !matches!(missile_wait(q, frame), Some(Ok(())))
-            });
+        // A plugin's attack waiting for its stance, or its use or cast waiting for a refused cast's
+        // second end, never holds back an action of RynthSuite's; nor does RynthSuite's own attack
+        // go before the stance is ready.
+        let owed = self.recoil.until.is_some();
+        let waits = |q: &Queued| {
+            matches!(missile_wait(q, frame), Some(Ok(()))) || (owed && waits_for_second_end(q))
+        };
+        if self.queue.front().is_some_and(waits) {
+            let own = self
+                .queue
+                .iter()
+                .position(|q| of_rynthsuite(&q.plugin) && !waits(q));
             let Some(own) = own else {
                 return;
             };
@@ -2415,6 +2489,7 @@ impl ActionQueue {
             locked: false,
             base,
             error: None,
+            begun: Begun::default(),
             salvaged: None,
         }
     }
@@ -2525,11 +2600,16 @@ fn refuses(code: u32, suite: bool) -> bool {
 /// refusal naming an object with no reason takes the reason the server gave with its
 /// acknowledgement in the same frame.
 fn refused(frame: &HookFrame<'_>, suite: bool, objects: &[ObjectId]) -> Option<String> {
-    let acknowledged = frame.outcomes.iter().find_map(|o| match *o {
+    refused_among(frame.outcomes, suite, objects)
+}
+
+/// [`refused`], among `outcomes` alone.
+fn refused_among(outcomes: &[Outcome], suite: bool, objects: &[ObjectId]) -> Option<String> {
+    let acknowledged = outcomes.iter().find_map(|o| match *o {
         Outcome::UseDone { failure } if failure != 0 => Some(failure),
         _ => None,
     });
-    frame.outcomes.iter().find_map(|o| match *o {
+    outcomes.iter().find_map(|o| match *o {
         Outcome::AttemptFailed { object, reason } | Outcome::TradeFailed { object, reason }
             if objects.contains(&object) =>
         {
@@ -2541,7 +2621,7 @@ fn refused(frame: &HookFrame<'_>, suite: bool, objects: &[ObjectId]) -> Option<S
             Some(format!("refused (0x{reason:04X})"))
         }
         Outcome::WeenieError { code }
-            if refuses(code, suite) && !ends_an_attack(frame.outcomes, code) =>
+            if refuses(code, suite) && !ends_an_attack(outcomes, code) =>
         {
             Some(format!("refused (0x{code:04X})"))
         }
@@ -2570,7 +2650,6 @@ fn ends_an_attack(outcomes: &[Outcome], code: u32) -> bool {
 /// a chat line. None names the character, so it is the add's that is out: a friend add waits its
 /// turn with the actions the server is busy with, one out at a time.
 fn no_such_character(frame: &HookFrame<'_>) -> Option<String> {
-    use pyreal_client_contract::feedback::FeedbackKind;
     frame.chat.iter().find_map(|m| {
         let said = match m.feedback.kind {
             FeedbackKind::ServerTransient => m.body == "That character does not exist.",
@@ -2611,12 +2690,63 @@ fn use_done(frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
     })
 }
 
-/// A GDLE server's refusal of a cast: the reason, then an acknowledgement of 0 right after it.
-fn refused_then_done(frame: &HookFrame<'_>, suite: bool) -> Option<Result<Value, String>> {
+/// Whether a chat line is the character's own, saying a spell's words.
+fn says_spell_words(m: &ChatMessage) -> bool {
+    m.spell_words && m.body.starts_with("You say, ")
+}
+
+/// Whether using `item` on something casts the item's own spell: a caster in the character's hand.
+fn casts_its_spell(item: ObjectId, frame: &HookFrame<'_>) -> bool {
+    frame.world.weenie(item).is_some_and(|x| {
+        x.pwd.wielder_id.is_some()
+            && x.pwd.wielder_id == frame.world.player
+            && x.pwd.obj_type & pyreal_rules::weenie::item_type::CASTER != 0
+    })
+}
+
+/// How a plugin's cast ended this frame. An acknowledgement of 0 says only that the server is done
+/// with it: a refusal comes before it, as an error or in words, a transient line. A line that comes
+/// once the character said the spell's words is about something else; a caster's own spell has no
+/// words, so there every line counts. RynthSuite's casts are read by [`refused_then_done`].
+fn plugin_cast_done(
+    s: &mut Sent,
+    frame: &HookFrame<'_>,
+    objects: &[ObjectId],
+) -> Option<Result<Value, String>> {
+    for m in frame.chat {
+        if says_spell_words(m) {
+            s.begun.spoken = true;
+        } else if m.feedback.kind == FeedbackKind::ServerTransient && !s.begun.spoken {
+            s.begun.said = Some(m.body.trim().to_owned());
+        }
+    }
+    let Some(end) = frame
+        .outcomes
+        .iter()
+        .position(|o| matches!(o, Outcome::UseDone { .. }))
+    else {
+        return refused(frame, false, objects).map(Err);
+    };
+    let ended = use_done(frame)?;
+    Some(ended.and_then(|done| {
+        if let Some(why) = refused_among(&frame.outcomes[..end], false, objects) {
+            return Err(why);
+        }
+        match &s.begun {
+            Begun {
+                spoken: false,
+                said: Some(words),
+            } => Err(format!("refused ({words})")),
+            _ => Ok(done),
+        }
+    }))
+}
+
+/// A GDLE server's refusal of RynthSuite's cast: the reason, then an acknowledgement of 0 right
+/// after it.
+fn refused_then_done(frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
     frame.outcomes.windows(2).find_map(|w| match *w {
-        [Outcome::WeenieError { code }, Outcome::UseDone { failure: 0 }]
-            if refuses(code, suite) =>
-        {
+        [Outcome::WeenieError { code }, Outcome::UseDone { failure: 0 }] if refuses(code, true) => {
             Some(Err(format!("refused (0x{code:04X})")))
         }
         _ => None,
@@ -2796,11 +2926,14 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             })
         }
         Kind::UseOn { item, target } => {
-            if let Some(r) = use_done(frame) {
-                return Some(r);
-            }
-            if let Some(r) = refused(frame, suite, &[item, target]) {
-                return Some(Err(r));
+            let on = [item, target];
+            let ended = if !suite && casts_its_spell(item, frame) {
+                plugin_cast_done(s, frame, &on)
+            } else {
+                use_done(frame).or_else(|| refused(frame, suite, &on).map(Err))
+            };
+            if ended.is_some() {
+                return ended;
             }
             // Sent only when the client counts a use awaiting the server; one it answered itself
             // by moving or wielding the item, or never sent, used nothing on the target.
@@ -2832,11 +2965,15 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
         Kind::Attack(target) => attack(s, frame, target),
         Kind::CancelAttack => Some(Ok(Value::Nil)),
         Kind::Cast(_) => {
-            if let Some(r) = refused_then_done(frame, suite).or_else(|| use_done(frame)) {
-                return Some(r);
-            }
-            if let Some(r) = refused(frame, suite, &[]) {
-                return Some(Err(r));
+            let ended = if suite {
+                refused_then_done(frame)
+                    .or_else(|| use_done(frame))
+                    .or_else(|| refused(frame, suite, &[]).map(Err))
+            } else {
+                plugin_cast_done(s, frame, &[])
+            };
+            if ended.is_some() {
+                return ended;
             }
             // The client's own refusal of the target, said in chat, goes with the answer.
             client_refused(s, frame).map(|r| {
@@ -3037,7 +3174,8 @@ fn panel_salvage(
 
 #[cfg(test)]
 mod tests {
-    use super::{cancel_attack, option_named, panel_salvage, ActionQueue, Baseline, Kind, Sent};
+    use super::{cancel_attack, option_named, panel_salvage, ActionQueue, Baseline, Begun};
+    use super::{Kind, Sent};
     use pyreal_automation::ActionKind;
     use pyreal_client_contract::panels::salvage::{SalvageAction, SalvageListView};
     use pyreal_client_contract::view::PlayerOption;
@@ -3140,6 +3278,7 @@ mod tests {
                 locked: false,
                 base: Baseline::default(),
                 error: None,
+                begun: Begun::default(),
                 salvaged: None,
             };
             let why = super::not_sent(&sent, "not a player");
@@ -3167,6 +3306,7 @@ mod tests {
             locked: false,
             base: Baseline::default(),
             error: None,
+            begun: Begun::default(),
             salvaged: None,
         });
         assert!(q.drop_action("p", b));

@@ -134,7 +134,7 @@ the first place, `items.move`'s slot 1.
 |---|---|
 | `timeout` | `TimedOut` (tried again) |
 | `busy`, or the server's too-busy refusal | `TooBusy` (tried again) |
-| `refused (0x…)`, `failed (0x…)` | `ServerError`, the reason's name in `ErrorDetails` |
+| `refused (0x…)`, `failed (0x…)`, `refused (words)` | `ServerError`, the reason's name, or the whole failure where the server answered in words, in `ErrorDetails` |
 | `refused by the client` and its bracketed forms, `denied_by_world`, `automation_running`, `automation_paused`, `player_moving` | `PreconditionFailed` |
 | `stopped`, `replaced`, `interrupted` | `Cancelled` |
 | `target_gone` | `InvalidTargetObject` |
