@@ -18,6 +18,7 @@
 //! foliage = true             # its cut-out materials are growth: two-sided, lit through
 //! wind = 1.0                 # how much the wind moves it, 0 to 2; 1 for growth, otherwise 0
 //! trunk = true               # growth (a tree, a giant mushroom, a cactus): the player meets its drawn trunk
+//! far = false                # no picture for far land: low growth, drawn near the player alone
 //! fingerprint = "model 0123456789abcdef"  # the retail object it was made for (see below)
 //! draws_on = "matching"      # matching, any or none: which records it is drawn on
 //! author = "..."
@@ -1238,6 +1239,9 @@ pub struct ManifestModel {
     /// Whether it is growth whose drawn trunk the player meets as well as the object's own
     /// collision (`trunk`): a tree, a giant mushroom or a cactus. False unless named.
     pub trunk: bool,
+    /// Whether it has a picture drawn on far land (`far`): false for low growth, drawn near the
+    /// player alone. True unless named.
+    pub far: bool,
     /// The fingerprint of the retail object it was made for, where it names one.
     pub fingerprint: Option<Fingerprint>,
     /// Which records it is drawn on.
@@ -3242,6 +3246,7 @@ fn model_known_as(
         foliage,
         wind,
         trunk: flag(t, "trunk", false)?,
+        far: flag(t, "far", true)?,
         fingerprint: fingerprints_of(t.get("fingerprint"), 1)?.remove(0),
         draws_on: draws_on(t)?,
         alike: false,
@@ -3483,6 +3488,16 @@ distance = 40.0
         );
         let wild = COVER.replacen("id = \"0x02000258\"", "id = \"0x02000258\"\nwind = 3", 1);
         assert!(ArtPackManifest::parse(&wild).is_err());
+    }
+
+    #[test]
+    fn a_model_has_a_far_picture_unless_it_says_otherwise() {
+        let m = ArtPackManifest::parse(COVER).expect("reads");
+        assert!(m.models[0].far);
+        let low = COVER.replacen("id = \"0x02000258\"", "id = \"0x02000258\"\nfar = false", 1);
+        assert!(!ArtPackManifest::parse(&low).expect("reads").models[0].far);
+        let bad = COVER.replacen("id = \"0x02000258\"", "id = \"0x02000258\"\nfar = 0", 1);
+        assert!(ArtPackManifest::parse(&bad).is_err());
     }
 
     #[test]

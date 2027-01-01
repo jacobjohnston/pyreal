@@ -634,6 +634,8 @@ pub struct Scene {
     dynamic: Vec<Option<Instance>>,
     free_static: Vec<u32>,
     free_dynamic: Vec<u32>,
+    /// Static instances refused for want of room.
+    refused: u64,
     alive: usize,
     buckets: Vec<Bucket>,
     /// Per mesh, as the cull pass has it.
@@ -797,6 +799,7 @@ impl Scene {
             dynamic: Vec::new(),
             free_static: Vec::new(),
             free_dynamic: Vec::new(),
+            refused: 0,
             alive: 0,
             buckets: Vec::new(),
             caster_meshes: Vec::new(),
@@ -1231,6 +1234,19 @@ impl Scene {
         u32::try_from(self.instances.capacity() - self.sizes.dynamic_instances).unwrap_or(0)
     }
 
+    /// Static instances refused so far for want of room.
+    #[must_use]
+    pub fn refused(&self) -> u64 {
+        self.refused
+    }
+
+    /// How many more static instances the pool holds.
+    #[must_use]
+    pub fn static_room(&self) -> u32 {
+        let used = u32::try_from(self.placed.len() - self.free_static.len()).unwrap_or(u32::MAX);
+        self.dynamic_base().saturating_sub(used)
+    }
+
     /// Places a static instance; its slot, which is its id for life.
     ///
     /// # Errors
@@ -1242,6 +1258,7 @@ impl Scene {
             id
         } else {
             if self.placed.len() as u64 >= u64::from(self.dynamic_base()) {
+                self.refused += 1;
                 return Err(EngineError::PoolFull("instance pool", 1));
             }
             self.placed.push(Some(instance));

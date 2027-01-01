@@ -94,6 +94,7 @@ fn seen(x: f32, vista: bool) -> Vec<[u8; 4]> {
             foliage: false,
             wind: 0.0,
             trunk: false,
+            far: true,
             lods: vec![PackLod {
                 distance: f32::INFINITY,
                 primitives: vec![square(0.0, material)],

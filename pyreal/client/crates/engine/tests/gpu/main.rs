@@ -147,13 +147,13 @@ fn holtburg_draws_with_ground_objects_and_sane_depth() {
 
 /// An engine drawing unjittered frames, so two can be compared pixel for pixel.
 fn engine() -> Engine {
+    engine_with(PoolSizes::default())
+}
+
+/// [`engine`] with pools of `sizes`.
+fn engine_with(sizes: PoolSizes) -> Engine {
     let gpu = Gpu::headless().expect("a GPU with the engine's features");
-    let mut e = Engine::new(
-        gpu,
-        PoolSizes::default(),
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-    )
-    .expect("the engine");
+    let mut e = Engine::new(gpu, sizes, wgpu::TextureFormat::Rgba8UnormSrgb).expect("the engine");
     e.renderer.anti_aliasing = false;
     e
 }

@@ -411,19 +411,7 @@ fn fill_trees(
 #[test]
 fn the_far_land_and_trees_stream_at_the_horizon_reach() {
     let (store, region) = setup();
-    // The commonest scenery object round the start stands for a pack tree.
-    let mut planner = pyreal_engine::world::Planner::new(&region);
-    let mut counts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
-    for b in square(START, 2) {
-        for (id, _) in planner.scenery(&store, &region, b) {
-            *counts.entry(id.0).or_default() += 1;
-        }
-    }
-    let tree = counts
-        .iter()
-        .max_by_key(|(_, n)| **n)
-        .map(|(id, _)| pyreal_primitives::DataId(*id))
-        .expect("scenery round the start");
+    let tree = common_scenery(&store, &region, START, 1)[0];
     let pack = pyreal_engine::pack::EnginePack::new(Arc::new(super::cards::tree_pack(tree)));
     let mut loader = AssetLoader::with_pack(pack);
     let mut engine = super::engine();
@@ -1131,4 +1119,109 @@ fn only_the_players_block_is_drawn_with_its_dungeon() {
     assert!(engine.cells.slot_of(0x0162_0100).is_some());
     assert!(engine.cells.slot_of(0x0163_0100).is_none());
     assert_eq!(stream.stats.full_loads, 2);
+}
+
+/// The `n` commonest scenery objects round `c`, the first the commonest, to stand for pack trees.
+fn common_scenery(
+    store: &pyreal_dat::RetailDatStore,
+    region: &pyreal_engine::world::Region,
+    c: (i32, i32),
+    n: usize,
+) -> Vec<pyreal_primitives::DataId> {
+    let mut planner = pyreal_engine::world::Planner::new(region);
+    let mut counts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    for b in square(c, 2) {
+        for (id, _) in planner.scenery(store, region, b) {
+            *counts.entry(id.0).or_default() += 1;
+        }
+    }
+    let mut ids: Vec<(u32, usize)> = counts.into_iter().collect();
+    ids.sort_by_key(|&(id, n)| (std::cmp::Reverse(n), id));
+    assert!(ids.len() >= n, "{ids:?}");
+    ids.iter()
+        .take(n)
+        .map(|&(id, _)| pyreal_primitives::DataId(id))
+        .collect()
+}
+
+/// Where the drawn square's instances stand, to the decimetre from the world's corner, sorted.
+fn standing(engine: &Engine, stream: &Stream) -> Vec<(i32, i32, i32)> {
+    let c = stream.centre().expect("a square");
+    let (lo, hi) = (
+        stream.block_origin((c.0 - stream.radius, c.1 - stream.radius)),
+        stream.block_origin((c.0 + stream.radius + 1, c.1 + stream.radius + 1)),
+    );
+    let corner = stream.block_origin((0, 0));
+    #[allow(clippy::cast_possible_truncation)]
+    let tenth = |v: f32| (v * 10.0).round() as i32;
+    let mut out: Vec<(i32, i32, i32)> = engine
+        .scene
+        .instances()
+        .map(|(_, i)| Vec3::from(i.transform.translation))
+        .filter(|t| t.x > lo.x && t.y > lo.y && t.x < hi.x && t.y < hi.y)
+        .map(|t| t - corner)
+        .map(|t| (tenth(t.x), tenth(t.y), tenth(t.z)))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// Walking with more far trees wanted than the instance pool holds: the far trees give way,
+/// farthest first, so every static, building and room of the loaded square is drawn as a fresh
+/// load with no far trees draws it. They used to fill the pool, and a town walked into lost its
+/// buildings until the world was loaded again.
+#[test]
+fn far_trees_give_way_to_the_square_when_the_instances_run_out() {
+    let (store, region) = setup();
+    let trees = common_scenery(&store, &region, START, 8);
+    let mut pack = super::cards::tree_pack(trees[0]);
+    let tree = pack.models[0].clone();
+    pack.models = trees
+        .iter()
+        .map(|&id| pyreal_art_pack::PackModel { id, ..tree.clone() })
+        .collect();
+    let pack = Arc::new(pack);
+    let sizes = pyreal_engine::PoolSizes {
+        instances: 15 << 10,
+        dynamic_instances: 1 << 10,
+        ..pyreal_engine::PoolSizes::default()
+    };
+    let eye = Vec2::new(96.0, 96.0);
+    let from = (START.0 - 4, START.1);
+    let load = |far: i32| {
+        let engine = super::engine_with(sizes);
+        let loader =
+            AssetLoader::with_pack(pyreal_engine::pack::EnginePack::new(Arc::clone(&pack)));
+        let mut stream = Stream::new(Arc::clone(&store), Arc::clone(&region), 1, far, &loader);
+        stream.landmarks = pyreal_engine::landmarks::Rule::Off;
+        (engine, loader, stream)
+    };
+    let (mut engine, mut loader, mut stream) = load(12);
+    stream.finish(&mut engine, &mut loader, from, eye);
+    assert!(
+        engine.scene.static_room() < 12 << 10,
+        "the far trees all but fill the pool: {} free",
+        engine.scene.static_room()
+    );
+    for x in from.0 + 1..=START.0 {
+        stream.finish(&mut engine, &mut loader, (x, START.1), eye);
+    }
+    assert_eq!(stream.stats.full_loads, 1, "walked, not loaded again");
+    let (mut fresh_engine, mut fresh_loader, mut fresh) = load(1);
+    fresh.finish(&mut fresh_engine, &mut fresh_loader, START, eye);
+    let (walked, loaded) = (standing(&engine, &stream), standing(&fresh_engine, &fresh));
+    eprintln!(
+        "{} statics of {} stand; {} slots free, trees in {} blocks",
+        walked.len(),
+        loaded.len(),
+        engine.scene.static_room(),
+        stream.tree_blocks().count()
+    );
+    assert!(loaded.len() > 500, "{} statics", loaded.len());
+    assert_eq!(walked.len(), loaded.len(), "the square's instances");
+    assert_eq!(walked, loaded);
+    // The trees nearest the square are the ones kept.
+    let ring = |b: (i32, i32)| (b.0 - START.0).abs().max((b.1 - START.1).abs());
+    let kept: Vec<(i32, i32)> = stream.tree_blocks().collect();
+    assert!(kept.iter().any(|b| ring(*b) == 2), "{} kept", kept.len());
 }

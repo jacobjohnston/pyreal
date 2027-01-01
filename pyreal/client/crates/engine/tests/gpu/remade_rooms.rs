@@ -74,6 +74,7 @@ fn vault_pack() -> ArtPack {
             foliage: false,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: vec![PackLod {
                 distance: f32::INFINITY,
                 primitives: vec![

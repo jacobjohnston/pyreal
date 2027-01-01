@@ -22,7 +22,9 @@
 //!   with no far terrain drawn waits for one.
 //!   Then, past the [`crate::evict::Budget`], what nothing draws any more is freed.
 //! - The far trees are asked for nearest first, [`TREE_JOBS`] at a time, behind the square's own
-//!   work; those for blocks flown past are taken back before a planner starts them.
+//!   work; those for blocks flown past are taken back before a planner starts them. They take
+//!   what the instance pool has past [`TREE_ROOM`], nearest first, and give way, farthest first,
+//!   to the square's blocks and the landmarks ([`Stream::make_room`]).
 //! - **Render space** is metres from an origin block's south-west corner. It stays put while the
 //!   eye travels, until the square's centre is [`REBASE`] blocks from it; then the origin moves to
 //!   the centre and everything placed moves with it (instances, rooms and their cut volumes,
@@ -75,6 +77,12 @@ const SCENERY_RUN: usize = 48;
 const STEP_MS: f32 = 2.0;
 /// Far blocks' trees asked of the planners at once, nearest first; more as they come back.
 const TREE_JOBS: usize = 64;
+/// Static instances kept free for each step of placing the square's blocks and the landmarks: far
+/// more than one step takes.
+const STEP_ROOM: u32 = 4 << 10;
+/// Static instances left free by the far trees: [`STEP_ROOM`] and room for a block's trees, so
+/// what one step frees the trees do not take straight back.
+const TREE_ROOM: u32 = 2 * STEP_ROOM;
 /// Far blocks' landmarks asked of the planners at once, nearest first.
 const MARK_JOBS: usize = 256;
 /// Blocks a second the eye flies at before the square is placed ahead of it.
@@ -559,6 +567,13 @@ fn move_field(f: &mut FarField, d: Vec2) {
 
 fn chebyshev(a: Block, b: Block) -> i32 {
     (a.0 - b.0).abs().max((a.1 - b.1).abs())
+}
+
+/// Takes far block `b`'s trees out of `trees` and the scene.
+fn remove_trees(trees: &mut HashMap<Block, Trees>, engine: &mut Engine, b: Block) {
+    for i in trees.remove(&b).into_iter().flat_map(|t| t.instances) {
+        engine.scene.remove_instance(i);
+    }
 }
 
 impl Stream {
@@ -1266,8 +1281,29 @@ impl Stream {
         true
     }
 
+    /// Takes far trees out, farthest block first, until [`STEP_ROOM`] static instances are free:
+    /// a full pool refuses what is placed next, and a block's buildings are not placed again.
+    fn make_room(&mut self, engine: &mut Engine) {
+        let Some(c) = self.centre else {
+            return;
+        };
+        while engine.scene.static_room() < STEP_ROOM {
+            let Some(b) = self.farthest_trees(c) else {
+                return;
+            };
+            remove_trees(&mut self.trees, engine, b);
+        }
+    }
+
+    /// The block with far trees placed that lies farthest from `c`.
+    fn farthest_trees(&self, c: Block) -> Option<Block> {
+        let far = |b: &Block| (chebyshev(*b, c), b.0, b.1);
+        self.trees.keys().copied().max_by_key(far)
+    }
+
     /// Advances block `l`'s placing by one stage (or one run of scenery).
     fn advance(&mut self, engine: &mut Engine, loader: &mut AssetLoader, mut l: Loading) {
+        self.make_room(engine);
         let origin = self.block_origin(l.block);
         self.stats.step = (
             match l.stage {
@@ -1344,11 +1380,7 @@ impl Stream {
                 let to = (from + SCENERY_RUN).min(l.plan.scenery.len());
                 // A block's own scenery takes the place of its far trees.
                 if from == 0 {
-                    if let Some(t) = self.trees.remove(&l.block) {
-                        for i in t.instances {
-                            engine.scene.remove_instance(i);
-                        }
-                    }
+                    remove_trees(&mut self.trees, engine, l.block);
                 }
                 let started = Instant::now();
                 let mut at = from;
@@ -1613,11 +1645,7 @@ impl Stream {
         };
         let stale: Vec<Block> = self.trees.keys().copied().filter(|b| !keep(*b)).collect();
         for b in stale {
-            if let Some(t) = self.trees.remove(&b) {
-                for i in t.instances {
-                    engine.scene.remove_instance(i);
-                }
-            }
+            remove_trees(&mut self.trees, engine, b);
             self.asked_trees.remove(&b);
         }
         self.tree_plans.retain(|b, _| chebyshev(*b, c) <= outer + 1);
@@ -1636,6 +1664,16 @@ impl Stream {
         let Some(b) = next else {
             return false;
         };
+        // With the pool full, a nearer block's trees take a farther one's place.
+        if engine.scene.static_room() < TREE_ROOM {
+            return match self.farthest_trees(c) {
+                Some(f) if chebyshev(f, c) > chebyshev(b, c) => {
+                    remove_trees(&mut self.trees, engine, f);
+                    true
+                }
+                _ => false,
+            };
+        }
         let scenery = self.tree_plans.remove(&b).unwrap_or_default();
         self.trees.insert(b, Trees::default());
         self.tree_run = Some((b, scenery, 0));
@@ -1779,6 +1817,7 @@ impl Stream {
             self.drop_marks(engine, b);
             return;
         };
+        self.make_room(engine);
         let origin = self.block_origin(b);
         let middle = self.block_origin(c).truncate() + Vec2::splat(96.0);
         let far = self.far;

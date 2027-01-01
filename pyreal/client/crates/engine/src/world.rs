@@ -5956,6 +5956,9 @@ pub fn far_tree_keep(ring: i32) -> f32 {
         k * k
     }
 }
+/// The least a far tree is across, corner to corner, metres: smaller growth (flowers, ferns) is a
+/// few pixels past the loaded blocks, and there is as much of it as of trees.
+pub const FAR_TREE_LEAST: f32 = 3.0;
 /// How far a far tree is sunk into the ground, metres: the far rings' coarser heights never
 /// leave its foot floating.
 const FAR_TREE_SINK: f32 = 1.5;
@@ -6497,9 +6500,9 @@ fn catmull(t: f32) -> [f32; 4] {
 }
 
 /// The pack's trees of one far block as cards alone (each scenery object the pack has a level of
-/// pictures for), `scenery` as [`Planner::scenery`] gives it, the block's corner at `origin`; the
-/// instances it placed. A share `keep` of them stands (the same ones on every visit), each wider
-/// by the fourth root of what was left out.
+/// pictures for, [`FAR_TREE_LEAST`] across or more), `scenery` as [`Planner::scenery`] gives it,
+/// the block's corner at `origin`; the instances it placed. A share `keep` of them stands (the
+/// same ones on every visit), each wider by the fourth root of what was left out.
 pub fn place_far_trees(
     engine: &mut Engine,
     loader: &mut AssetLoader,
@@ -6517,10 +6520,14 @@ pub fn place_far_trees(
         if keep < 1.0 && far_tree_hash(local.translation.truncate()) >= keep {
             continue;
         }
-        let local = &(*local * wider);
         let Some(card) = loader.far_card(engine, *gfxobj) else {
             continue;
         };
+        let across = engine.scene.mesh(card).map_or(0.0, |m| m.radius * 2.0);
+        if across * local.matrix3.z_axis.length() < FAR_TREE_LEAST {
+            continue;
+        }
+        let local = &(*local * wider);
         let object = loader.next_object();
         if loader.add_instance(
             engine,

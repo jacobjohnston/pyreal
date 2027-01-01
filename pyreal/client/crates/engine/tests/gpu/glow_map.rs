@@ -240,6 +240,7 @@ fn a_pack_models_emissive_texture_is_its_glow_map() {
             foliage: false,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: vec![PackLod {
                 distance: f32::INFINITY,
                 primitives: vec![

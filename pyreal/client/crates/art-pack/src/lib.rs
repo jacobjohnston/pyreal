@@ -196,6 +196,8 @@ pub struct PackModel {
     pub wind: f32,
     /// Whether a client collides with its drawn trunk too (`trunk`); false for a walkway.
     pub trunk: bool,
+    /// Whether it is given a card for far land (`far`); false for low growth.
+    pub far: bool,
     /// Its levels of detail, nearest first.
     pub lods: Vec<PackLod>,
     /// A sphere holding every level, model space: centre and radius.
@@ -1637,6 +1639,7 @@ impl ArtPack {
                 foliage: entry.foliage,
                 wind: entry.wind,
                 trunk: entry.trunk,
+                far: entry.far,
                 bounds: bounds(&built),
                 lods: built,
                 fingerprint: entry.fingerprint,
@@ -2991,6 +2994,7 @@ mod tests {
             foliage: false,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint: None,
@@ -3031,6 +3035,7 @@ mod tests {
             foliage: false,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint: None,
@@ -3087,6 +3092,7 @@ mod tests {
             foliage: false,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint: None,
@@ -3160,6 +3166,7 @@ mod tests {
             foliage: false,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint: None,
@@ -3214,6 +3221,7 @@ mod tests {
             foliage: false,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint: None,
@@ -3255,6 +3263,7 @@ mod tests {
             foliage: false,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint,
@@ -3323,6 +3332,7 @@ mod tests {
             foliage: false,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: vec![PackLod {
                 distance: f32::INFINITY,
                 primitives: vec![PackPrimitive {

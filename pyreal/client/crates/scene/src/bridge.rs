@@ -255,6 +255,8 @@ pub struct Bridge {
     next_number: u32,
     /// The engine's own lamps (the dats' statics'), before the moving objects' are added.
     static_lamps: usize,
+    /// Whether the log has said the instance pool refused a static.
+    pool_full_said: bool,
     /// Each server object's setup, as its create named it, for its lamps.
     // ORDER-OK: looked up by id.
     pub setups: HashMap<ObjectId, DataId>,
@@ -334,6 +336,7 @@ impl Bridge {
             numbers: HashMap::new(),
             next_number: SERVER_NUMBERS,
             static_lamps: 0,
+            pool_full_said: false,
             setups: HashMap::new(),
             grounds: HashMap::new(),
             counts: SyncCounts::default(),
@@ -563,6 +566,16 @@ impl Bridge {
         // What comes with land loaded at once, or behind portal space, is drawn at once.
         if changed.loaded || stream.jumping() || self.staged {
             self.arrivals.arriving();
+        }
+        if engine.scene.refused() > 0 && !self.pool_full_said {
+            self.pool_full_said = true;
+            tracing::warn!(
+                "the instance pool is full: {} statics left out round {:#06X}, with {} instances and far trees in {} blocks",
+                engine.scene.refused(),
+                block_id(self.viewer),
+                engine.scene.instance_count(),
+                stream.stats.tree_blocks
+            );
         }
         if was_jumping && !stream.jumping() {
             tracing::info!(

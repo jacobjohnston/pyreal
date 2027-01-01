@@ -1195,6 +1195,7 @@ pub(crate) mod tests {
             foliage: true,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: vec![PackLod {
                 distance: f32::INFINITY,
                 primitives: vec![PackPrimitive {

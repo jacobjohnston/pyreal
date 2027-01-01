@@ -75,6 +75,7 @@ pub(super) fn grass_pack() -> ArtPack {
             foliage: true,
             wind: 1.0,
             trunk: true,
+            far: true,
             lods: vec![lod(10.0), lod(20.0), lod(30.0)],
             bounds: ([0.0, 0.0, 0.17], 0.2),
             fingerprint: None,

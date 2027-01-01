@@ -199,6 +199,7 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
             foliage: true,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: vec![shape, card_lod],
             bounds: ([0.0, 0.0, 5.0], 5.2),
             fingerprint: None,
@@ -563,4 +564,19 @@ fn particles_on_kept_cards_look_as_on_their_meshes() {
             most(&kept, &meshes)
         );
     }
+}
+
+/// Past the loaded blocks a pack tree stands as its card, and one too low to see there does not.
+#[test]
+fn low_growth_has_no_far_tree() {
+    use pyreal_engine::world::{place_far_trees, FAR_TREE_LEAST};
+    let pack = pyreal_engine::pack::EnginePack::new(std::sync::Arc::new(tree_pack(PLANT)));
+    let mut loader = AssetLoader::with_pack(pack);
+    let mut engine = engine();
+    let mut placed = |scale: f32| {
+        let at = Affine3A::from_scale(Vec3::splat(scale));
+        place_far_trees(&mut engine, &mut loader, &[(PLANT, at)], Vec3::ZERO, 1.0)
+    };
+    assert_eq!(placed(1.0), 1, "a tree");
+    assert_eq!(placed(FAR_TREE_LEAST * 0.01), 0, "a flower");
 }

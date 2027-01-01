@@ -163,7 +163,7 @@ pub fn cards_of(models: &[PackModel]) -> Vec<CardOf> {
         .collect()
 }
 
-/// Give each of `models` with no pictures of its own, but those `skip` names, a card, its
+/// Give each `far` one of `models` with no pictures of its own, but those `skip` names, a card, its
 /// pictures added to `images`: those `packed` holds for the model read from it, the rest drawn.
 /// Each card's pictures by its model, colour first.
 pub fn add_cards(
@@ -233,12 +233,12 @@ pub fn add_cards(
     made
 }
 
-/// The level a model's card is drawn from, for a model with no level of pictures: the level of
+/// The level a model's card is drawn from, for a `far` model with no level of pictures: that of
 /// shape the view draws last, which the card takes over from. An open-ended last level after one
 /// ending at least [`CARD_LEAST`] out is never drawn alone (the engine's `pack_mesh`), so the
 /// level before it.
 fn source(m: &PackModel) -> Option<&PackLod> {
-    if m.lods.iter().any(|l| l.views.is_some()) {
+    if !m.far || m.lods.iter().any(|l| l.views.is_some()) {
         return None;
     }
     let shapes: Vec<&PackLod> = m
@@ -696,6 +696,7 @@ mod tests {
             foliage: false,
             wind: 0.0,
             trunk: true,
+            far: true,
             lods: vec![PackLod {
                 distance,
                 primitives: vec![PackPrimitive {
@@ -866,7 +867,7 @@ mod tests {
     }
 
     #[test]
-    fn a_model_with_pictures_of_its_own_or_skipped_gets_no_card() {
+    fn a_model_with_pictures_of_its_own_or_skipped_or_near_only_gets_no_card() {
         let mut own = square(1.0, f32::INFINITY);
         own.lods[0].views = Some(VIEWS);
         let plain = square(1.0, f32::INFINITY);
@@ -874,7 +875,12 @@ mod tests {
             id: DataId(0x0200_0002),
             ..square(1.0, f32::INFINITY)
         };
-        let mut models = vec![own, plain, skipped];
+        let near = PackModel {
+            id: DataId(0x0200_0003),
+            far: false,
+            ..square(1.0, f32::INFINITY)
+        };
+        let mut models = vec![own, plain, skipped, near];
         let mut images = crate::PackImages::default();
         let made = add_cards(
             &mut models,
@@ -885,7 +891,7 @@ mod tests {
         );
         assert_eq!(made.len(), 1);
         let levels: Vec<usize> = models.iter().map(|m| m.lods.len()).collect();
-        assert_eq!(levels, [1, 2, 1]);
+        assert_eq!(levels, [1, 2, 1, 1]);
         assert_eq!(images.len(), 2);
         let card = &models[1].lods[1].primitives[0].material;
         assert_eq!(
