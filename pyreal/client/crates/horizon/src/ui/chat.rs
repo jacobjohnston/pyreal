@@ -39,9 +39,12 @@ const GRIP: f32 = 12.0;
 /// How much of a right-hand corner a finger takes hold of.
 const TOUCH_GRIP: f32 = 30.0;
 
-/// The side of a log window's top corner it is sized by, in layout units: smaller, as the tabs
-/// are held by their corners too.
-const TOP_GRIP: f32 = 8.0;
+/// The height of a log window's row of tabs, over the box its lines are in, in layout units.
+const TABS_H: f32 = 24.0;
+
+/// How far the lines stand in from the sides and the top of their box, in layout units: a press
+/// there takes hold of the box's top edge and corners, and one on the lines does not.
+const LINES_IN: (f32, f32) = (8.0, 4.0);
 
 /// The height of the input line's bar, in layout units.
 const INPUT_H: f32 = 30.0;
@@ -52,21 +55,26 @@ const CHIP_PAD: f32 = 5.0;
 /// The destinations' menu's narrowest and widest, in layout units: a longer name is cut short.
 const FOCUS_MENU_W: (f32, f32) = (200.0, 320.0);
 
-/// A corner of a log window, which it is made larger or smaller by.
+/// A corner of the box a log window's lines are in, or its top edge, which the window is made
+/// larger or smaller by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Corner {
     TopLeft,
     TopRight,
     BottomLeft,
     BottomRight,
+    /// The top edge between the corners: it changes the height alone.
+    Top,
 }
 
 impl Corner {
-    const ALL: [Self; 4] = [
+    /// The corners before the edge, so a press on both takes the corner.
+    const ALL: [Self; 5] = [
         Self::TopLeft,
         Self::TopRight,
         Self::BottomLeft,
         Self::BottomRight,
+        Self::Top,
     ];
 
     const fn left(self) -> bool {
@@ -74,7 +82,7 @@ impl Corner {
     }
 
     const fn top(self) -> bool {
-        matches!(self, Self::TopLeft | Self::TopRight)
+        matches!(self, Self::TopLeft | Self::TopRight | Self::Top)
     }
 
     /// The caption of log window `slot`'s corner, for a scripted run or a test to find it.
@@ -85,6 +93,7 @@ impl Corner {
             Self::TopLeft => format!("Resize {n} Top Left"),
             Self::TopRight => format!("Resize {n} Top Right"),
             Self::BottomLeft => format!("Resize {n} Bottom Left"),
+            Self::Top => format!("Resize {n} Top"),
         }
     }
 }
@@ -1913,7 +1922,7 @@ impl ChatLog {
             self.window_size(0, k)
         };
         let (w, h) = (w.min(sw - x).max(least.0), h.min(sh - y).max(least.1));
-        let r = Rect::new(x, y + 24.0 * k, w, h - 24.0 * k);
+        let r = Rect::new(x, y + TABS_H * k, w, h - TABS_H * k);
         // The docked log is a panel of its own for the pad's focus, which the Back button
         // brings to it.
         ctx.input.nav.layer(
@@ -1926,7 +1935,7 @@ impl ChatLog {
             self.tell = None;
         }
         self.fit_slots();
-        let tab_bar = Rect::new(x, y, w, 24.0 * k);
+        let tab_bar = Rect::new(x, y, w, TABS_H * k);
         if !bare {
             self.resize_grip(p, ctx, 0, showing, out);
         }
@@ -1951,9 +1960,9 @@ impl ChatLog {
         let line_style = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF).edge(0xFF00_0000);
         // The lines end above the corner the window is sized by.
         let text_area = Rect::new(
-            r.x + 8.0 * k,
-            r.y + 4.0 * k,
-            r.w - 16.0 * k,
+            r.x + LINES_IN.0 * k,
+            r.y + LINES_IN.1 * k,
+            r.w - 2.0 * LINES_IN.0 * k,
             r.h - (INPUT_H + 14.0 + GRIP) * k + 4.0 * k,
         );
         let tab = self.shown_in(0);
@@ -2324,7 +2333,7 @@ impl ChatLog {
         let grips = corners(shown, k);
         let (mx, my) = ctx.input.mouse;
         if self.resizing.is_none() && ctx.input.pressed[0] {
-            if let Some((c, _)) = grips.iter().find(|(_, r)| ctx.input.hover(r)) {
+            if let Some((c, _)) = grips.iter().find(|(c, r)| on_grip(ctx, *c, r, k)) {
                 ctx.input.pressed[0] = false;
                 ctx.input.captured = true;
                 self.menu = None;
@@ -2339,7 +2348,9 @@ impl ChatLog {
             // Where the held corner is to be; the opposite edges stay where they are.
             let (cx, cy) = (mx + ox, my + oy);
             let (right, bottom) = (shown.right(), shown.bottom());
-            let (x, w) = if c.left() {
+            let (x, w) = if c == Corner::Top {
+                (shown.x, shown.w)
+            } else if c.left() {
                 let w = (right - cx).clamp(least.0, right.max(least.0));
                 (right - w, w)
             } else {
@@ -2388,15 +2399,21 @@ impl ChatLog {
     }
 
     /// The marks of a log window's corners it is sized by: each a fine bronze angle, lit under
-    /// the pointer or while it is held. The foot's corners always show theirs; the top's, over
-    /// the tabs, show only lit. `shown` is the window as it shows.
+    /// the pointer or while it is held. The top edge shows a line while lit. `shown` is the
+    /// window as it shows.
     fn grip_mark(&self, p: &mut Painter<'_>, ctx: &Ctx<'_>, window: u32, shown: Rect) {
         for (c, grip) in &corners(shown, p.scale) {
-            let lit = ctx.input.hover(grip)
+            let lit = on_grip(ctx, *c, grip, p.scale)
                 || self
                     .resizing
                     .is_some_and(|(s, held, _)| s == window && held == *c);
-            if c.top() && !lit && !(crate::scale::touch() && !c.left()) {
+            if *c == Corner::Top {
+                if lit {
+                    p.fill(
+                        Rect::new(grip.x, grip.y, grip.w, 2.0 * p.scale),
+                        0xFFE8_D29A,
+                    );
+                }
                 continue;
             }
             pyreal_ui_kit::resize::corner_mark(p, *grip, (c.left(), c.top()), lit);
@@ -2571,7 +2588,7 @@ impl ChatLog {
     ) {
         let k = p.scale;
         let (sw, sh) = p.screen;
-        let tab_h = 24.0 * k;
+        let tab_h = TABS_H * k;
         let least = Self::smallest(window, k);
         let (w, whole_h) = self.window_size(window, k);
         let (w, whole_h) = (w.min(sw).max(least.0), whole_h.min(sh).max(least.1));
@@ -2690,9 +2707,9 @@ impl ChatLog {
         self.tab_row(p, ctx, state, window, tab_bar, false, out);
         // The lines end above the corner the window is sized by.
         let area = Rect::new(
-            x + 8.0 * k,
-            lines.y + 4.0 * k,
-            w - 16.0 * k,
+            x + LINES_IN.0 * k,
+            lines.y + LINES_IN.1 * k,
+            w - 2.0 * LINES_IN.0 * k,
             h - (8.0 + GRIP) * k,
         );
         let tab = self.shown_in(window);
@@ -4368,19 +4385,42 @@ fn menu_row(p: &Painter<'_>, area: Rect, y: f32, h: f32) -> Rect {
     Rect::new(area.x + left, y, area.w - left - right, h)
 }
 
-/// Where each corner of a log window showing as `shown` is held to size it.
-fn corners(shown: Rect, k: f32) -> [(Corner, Rect); 4] {
+/// Where each corner and the top edge of a log window showing as `shown`, its tabs included, are
+/// held to size it: the top ones at the top of the box its lines are in, under the tabs.
+fn corners(shown: Rect, k: f32) -> [(Corner, Rect); 5] {
     Corner::ALL.map(|c| {
-        // A finger takes the right-hand corners by more than their marks.
+        // A finger takes the right-hand corners by more than their marks, and no top edge.
         let g = match c {
+            Corner::Top if crate::scale::touch() => 0.0,
+            Corner::Top => LINES_IN.1,
             Corner::TopRight | Corner::BottomRight if crate::scale::touch() => TOUCH_GRIP,
-            _ if c.top() => TOP_GRIP,
             _ => GRIP,
         } * k;
-        let x = if c.left() { shown.x } else { shown.right() - g };
-        let y = if c.top() { shown.y } else { shown.bottom() - g };
-        (c, Rect::new(x, y, g, g))
+        let w = if c == Corner::Top { shown.w } else { g };
+        let x = if c.left() || c == Corner::Top {
+            shown.x
+        } else {
+            shown.right() - g
+        };
+        let y = if c.top() {
+            shown.y + TABS_H * k
+        } else {
+            shown.bottom() - g
+        };
+        (c, Rect::new(x, y, w, g))
     })
+}
+
+/// Whether the pointer is on `grip`, where `c` is held: a top corner leaves the lines and their
+/// scroll bar inside it to themselves.
+fn on_grip(ctx: &Ctx<'_>, c: Corner, grip: &Rect, k: f32) -> bool {
+    let (mx, my) = ctx.input.mouse;
+    let side = if c.left() {
+        mx < grip.x + LINES_IN.0 * k
+    } else {
+        mx >= grip.right() - LINES_IN.0 * k
+    };
+    ctx.input.hover(grip) && (!c.top() || c == Corner::Top || side || my < grip.y + LINES_IN.1 * k)
 }
 
 /// The characters `from..to` of a row drawn at `(x, y)` in `colour`, each stretch of `marks`

@@ -9,7 +9,7 @@ use pyreal_horizon::draw::Rect;
 use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::chat;
 use pyreal_horizon::ui::game::{
-    ChatWindow, GameState, KeyBindingsView, KeyCapture, KeyRequest, KeyRow,
+    ChatLine, ChatWindow, GameState, KeyBindingsView, KeyCapture, KeyRequest, KeyRow,
 };
 use pyreal_horizon::ui::input::vk;
 use pyreal_horizon::ui::panels::options::{CONFIGURATION, RESET_NOTE, RESOLUTION_CAPTION};
@@ -2287,6 +2287,14 @@ fn the_docked_chat_window_is_sized_from_every_corner_its_opposite_edges_staying_
     h.frame(&state);
     let now = h.ui.hud.log.dock;
     assert!(same(now.right(), was.right()) && same(now.bottom(), was.bottom()));
+    // The top edge, held anywhere between the corners: the height alone changes.
+    let was = now;
+    let c = middle_of(&h, "Resize 1 Top");
+    drag(&mut h, &state, c, (c.0 + 40.0, c.1 - 90.0));
+    h.frame(&state);
+    let now = h.ui.hud.log.dock;
+    assert!(same(now.x, was.x) && same(now.right(), was.right()));
+    assert!(same(now.y, was.y - 90.0) && same(now.bottom(), was.bottom()));
     // Its place and size come back with the settings.
     let mut options = HorizonOptions::default();
     options.chat.place_mut(0).at = Some((10.0, -30.0));
@@ -2332,11 +2340,83 @@ fn a_chat_window_of_its_own_is_sized_from_its_top_left_corner_and_keeps_its_plac
     drag(
         &mut h,
         &state,
-        (tab.x + 10.0, tab.y + 10.0),
-        (tab.x + 30.0, tab.y + 10.0),
+        (tab.x + 2.0, tab.y + 2.0),
+        (tab.x + 22.0, tab.y + 2.0),
     );
     assert_eq!(h.ui.hud.log.popped_at(1), Some((x - 30.0, y - 40.0)));
     assert_eq!(h.ui.hud.log.window_size(1, 1.0), (w + 50.0, hh + 40.0));
+    // So does one on the empty end of its row of tabs, to the very corner.
+    let corner = (x - 30.0 + w + 50.0 - 2.0, y - 40.0 + 2.0);
+    drag(&mut h, &state, corner, (corner.0 + 10.0, corner.1 + 5.0));
+    assert_eq!(h.ui.hud.log.popped_at(1), Some((x - 20.0, y - 35.0)));
+    assert_eq!(h.ui.hud.log.window_size(1, 1.0), (w + 50.0, hh + 40.0));
+}
+
+#[test]
+fn a_chat_window_s_top_grips_are_at_the_top_of_its_text_and_leave_the_lines_and_scroll_bar_alone() {
+    let mut state = with_chat_windows();
+    state.new_chat = (0..90)
+        .map(|n| ChatLine {
+            chat_type: 0,
+            text: format!("https://example.com/{n}"),
+            window: 0,
+        })
+        .collect();
+    let mut options = HorizonOptions::default();
+    in_window(&mut options, 2, (600.0, 400.0));
+    let mut h = Harness::with_built_in_art();
+    h.ui.options.chat = options.chat;
+    h.frame(&state);
+    state.new_chat.clear();
+    h.frame(&state);
+    let dock = h.ui.hud.log.dock;
+    let (x, y) = h.ui.hud.log.popped_at(1).expect("out");
+    let popped_w = h.ui.hud.log.window_size(1, 1.0).0;
+    // Under the tabs, in the docked window and in one of its own.
+    for (n, left, top, right) in [
+        (1, dock.x, dock.y, dock.right()),
+        (2, x, y + 24.0, x + popped_w),
+    ] {
+        let grip = |at: &str| {
+            let name = format!("Resize {n} {at}");
+            h.ui.hud.log.control(&name).expect("its grip")
+        };
+        let (tl, tr, edge) = (grip("Top Left"), grip("Top Right"), grip("Top"));
+        assert!(same(tl.y, top) && same(tr.y, top) && same(edge.y, top));
+        assert!(same(tl.x, left) && same(tr.right(), right));
+        assert!(same(edge.x, left) && same(edge.right(), right));
+    }
+    // Taken and let go where it was, the window stays as it is.
+    let size = h.ui.hud.log.window_size(0, 1.0);
+    for at in ["Top Left", "Top Right", "Top"] {
+        let c = middle_of(&h, &format!("Resize 1 {at}"));
+        drag(&mut h, &state, c, c);
+        h.frame(&state);
+        assert!(h.ui.hud.log.dock == dock && h.ui.hud.log.window_size(0, 1.0) == size);
+    }
+    // The row of tabs, and the lines inside a corner, do not size it.
+    for c in [
+        (dock.right() - 2.0, dock.y - 22.0),
+        (dock.x + 10.0, dock.y + 8.0),
+    ] {
+        let out = drag(&mut h, &state, c, (c.0, c.1 - 40.0));
+        assert!(out.settings.is_empty(), "{c:?}");
+        h.frame(&state);
+        assert_eq!(h.ui.hud.log.dock, dock);
+    }
+    // The scroll bar's upper arrow, to its outer end, goes back through the lines.
+    let oldest = |h: &Harness| {
+        (0..90).find(|n| {
+            let url = format!("https://example.com/{n}");
+            h.ui.hud.log.control(&url).is_some()
+        })
+    };
+    let before = oldest(&h).expect("a line");
+    let arrow = (dock.right() - 10.0, dock.y + 9.0);
+    drag(&mut h, &state, arrow, arrow);
+    h.frame(&state);
+    assert_eq!(oldest(&h), Some(before - 3));
+    assert_eq!(h.ui.hud.log.dock, dock);
 }
 
 #[test]
