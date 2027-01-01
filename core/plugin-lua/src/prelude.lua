@@ -1075,8 +1075,9 @@ api.session = {
 	select_character = function(character)
 		return request("session.select_character", { character = character })
 	end,
-	logout = function()
-		return request("session.logout")
+	-- `opts.notice`: a short text for the character screen.
+	logout = function(opts)
+		return request("session.logout", type(opts) == "table" and { notice = opts.notice } or nil)
 	end,
 	quit = function()
 		return request("session.quit")

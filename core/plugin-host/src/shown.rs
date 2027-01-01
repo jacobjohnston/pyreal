@@ -27,6 +27,26 @@ fn plain(c: char) -> bool {
         )
 }
 
+/// Whether `c` is a mark nothing is drawn for: a zero-width space or joiner, a soft hyphen, a tag.
+fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}' | '\u{034F}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
+            | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2065}' | '\u{206A}'..='\u{206F}'
+            | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// `text` without its characters nothing is drawn for, so none can hide in a plugin's notice or
+/// split its words.
+#[must_use]
+pub fn seen(text: &str) -> String {
+    text.chars().filter(|&c| !unseen(c)).collect()
+}
+
 /// `text` as the host's dialog and panel show it: line breaks, control characters and the characters
 /// that turn the direction text runs in made spaces, runs of spaces one, trimmed, and at most
 /// `max` characters, the last an ellipsis where it was cut.
@@ -112,6 +132,13 @@ mod tests {
         assert_eq!(cut.chars().count(), PROMPT);
         assert!(cut.ends_with('\u{2026}'));
         assert_eq!(bounded("short", NAME), "short");
+    }
+
+    /// A notice's characters nothing is drawn for are taken out, and the rest kept.
+    #[test]
+    fn what_shows_nothing_is_taken_out() {
+        assert_eq!(seen("\u{200B}Ta\u{200D}n\u{00AD}k\u{FEFF} 1"), "Tank 1");
+        assert_eq!(seen("\u{200B}\u{2060}\u{E0041}"), "");
     }
 
     /// A line a plugin printed keeps its own spacing on one line, without control or direction

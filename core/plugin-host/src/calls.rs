@@ -1789,6 +1789,12 @@ impl Call<'_, '_> {
             "session.quit" => "session.quit",
             other => return Err(CallError::Unknown(other.to_owned())),
         };
+        let notice = match args.get("notice") {
+            v if action == "session.logout" && *v != Value::Nil => {
+                Some(v.as_str().ok_or_else(|| bad("notice is text"))?)
+            }
+            _ => None,
+        };
         if !self.config.policy.allows_session(interactive) {
             return Ok(Value::Int(self.shared.actions.refuse(
                 &me,
@@ -1799,6 +1805,15 @@ impl Call<'_, '_> {
         let id = self.shared.actions.allocate();
         if let Some(s) = self.shared.session.request(&me, id, name, args, frame)? {
             self.shared.actions.settle_later(s);
+        }
+        // A host with no character screen of its own logs out without it.
+        if let Some(text) = notice.filter(|_| {
+            self.config
+                .capabilities
+                .contains(&HostCapability::SessionNotice)
+        }) {
+            let plugin = crate::notice_name(&self.slot.manifest);
+            self.shared.session.set_notice(plugin, text);
         }
         Ok(Value::Int(id))
     }

@@ -438,6 +438,8 @@ fn a_death_logs_out_or_closes_the_game_as_leave_game_on_death_says() {
             !moves.iter().any(|m| m == not_sent),
             "close_game {close}: {moves:?}"
         );
+        // RynthSuite's own log-out leaves nothing on the character screen.
+        assert!(!moves.iter().any(|m| m.starts_with("notice ")), "{moves:?}");
         dir.cleanup().expect("cleaned up");
     }
 }

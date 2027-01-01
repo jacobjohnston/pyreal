@@ -172,6 +172,7 @@ fn click(h: &mut Harness, state: &GameState, at: (f32, f32)) -> pyreal_horizon::
     let up = h.frame(state);
     out.character_actions.extend(up.character_actions);
     out.quit |= up.quit;
+    out.requests.extend(up.requests);
     out
 }
 
@@ -181,6 +182,34 @@ fn layout() -> LobbyLayout {
 
 fn centre(r: pyreal_horizon::draw::Rect) -> (f32, f32) {
     (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+/// A plugin's notice has a Dismiss button beside the panel's heading, which asks once for the
+/// notice to go and is there only with a notice.
+#[test]
+fn dismiss_closes_a_plugins_notice_and_shows_only_with_one() {
+    use pyreal_client_contract::pregame::PluginNotice;
+    use pyreal_client_contract::UiRequest;
+    let asks = |out: &pyreal_horizon::ui::Outcome| {
+        let asked = out.requests.iter();
+        asked
+            .filter(|r| matches!(r, UiRequest::DismissPluginNotice))
+            .count()
+    };
+    let mut state = account();
+    state.world_message = Some("Welcome.".into());
+    let news = layout().news;
+    let at = (news.right() - 52.0, news.y + 21.0);
+    let mut h = Harness::new(HorizonOptions::default());
+    h.frame(&state);
+    assert_eq!(asks(&click(&mut h, &state, at)), 0, "no notice");
+    state.plugin_notice = Some(PluginNotice {
+        plugin: "Tank".into(),
+        text: "Stopped: died 5 times.".into(),
+    });
+    h.frame(&state);
+    assert_eq!(asks(&click(&mut h, &state, at)), 1);
+    assert_eq!(asks(&h.frame(&state)), 0, "asked once");
 }
 
 #[test]

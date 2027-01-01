@@ -44,6 +44,8 @@ pub enum HostCapability {
     NavPath,
     /// The character list, and logging in and out.
     SessionPregame,
+    /// A notice on the character screen, with a log-out.
+    SessionNotice,
     /// The name of the account signed in, for a plugin whose manifest lists it.
     SessionAccount,
     /// The bus between the clients on one machine.
@@ -79,7 +81,7 @@ pub enum HostCapability {
 }
 
 impl HostCapability {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::Core,
         Self::UiWindow,
         Self::UiHud,
@@ -98,6 +100,7 @@ impl HostCapability {
         Self::NavJourney,
         Self::NavPath,
         Self::SessionPregame,
+        Self::SessionNotice,
         Self::SessionAccount,
         Self::PeersLocal,
         Self::NetHttp,
@@ -136,6 +139,7 @@ impl HostCapability {
             Self::NavJourney => "nav.journey",
             Self::NavPath => "nav.path",
             Self::SessionPregame => "session.pregame",
+            Self::SessionNotice => "session.notice",
             Self::SessionAccount => "session.account",
             Self::PeersLocal => "peers.local",
             Self::NetHttp => "net.http",
@@ -169,6 +173,7 @@ impl HostCapability {
             Self::AudioPlay => ApiVersion::new(0, 11),
             Self::Status => ApiVersion::new(0, 16),
             Self::NavSit => ApiVersion::new(0, 17),
+            Self::SessionNotice => ApiVersion::new(0, 18),
             Self::WorldPicks
             | Self::UiCamera
             | Self::WorldLight
@@ -286,6 +291,10 @@ impl HostCapability {
                 "The client's walking route to a place or an object, round walls and through                  doors, and whether a straight line between two places is clear: answered                  without moving."
             }
             Self::SessionPregame => "The character list, and logging in and out.",
+            Self::SessionNotice => {
+                "A short notice with a log-out (`session.logout{ notice = … }`), shown on the \
+                 character screen under the plugin's name."
+            }
             Self::SessionAccount => {
                 "The name of the account signed in, given only to a plugin whose manifest lists this. The player is told before it is installed."
             }

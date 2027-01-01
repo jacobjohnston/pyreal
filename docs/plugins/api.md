@@ -612,7 +612,7 @@ local rich = game.world:find{ container = game.player.id, sort = "distance",
 
 | name | value |
 |---|---|
-| `host.api` | the API version this host implements, `"0.17"` |
+| `host.api` | the API version this host implements, `"0.18"` |
 | `messages.version` | the [message stream](messages.md)'s own version, `1` |
 | `game.player.busy` | whether the character is busy (an item request or a cast outstanding) |
 | `game.player.animating` | whether a motion the character's body was given is still playing out (a stance change, a pickup's rise, a cast's recoil, the end of a step); the client sends a stance change only once it has. False with no body |

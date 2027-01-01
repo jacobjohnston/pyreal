@@ -20,6 +20,7 @@ use std::any::Any;
 
 use pyreal_client_contract::chat::interface::ChatMessage;
 use pyreal_client_contract::feedback::RequestTag;
+use pyreal_client_contract::pregame::PluginNotice;
 use pyreal_client_contract::{GameView, UiRequest};
 use pyreal_client_model::cmd::CommandInterp;
 
@@ -190,6 +191,7 @@ pub struct HookFrame<'a> {
     verbs: Option<Vec<String>>,
     nav: Vec<NavRequest>,
     session_requests: Vec<SessionRequest>,
+    logout_notice: Option<PluginNotice>,
     travel_requests: Vec<crate::travel::TravelRequest>,
     camera: Vec<(CameraKey, bool)>,
     light_floor: u32,
@@ -1227,6 +1229,8 @@ pub struct HookOutput {
     pub nav: Vec<NavRequest>,
     /// Pre-game operations, in order.
     pub session: Vec<SessionRequest>,
+    /// What the character screen shows after a [`SessionRequest::LogOff`] of this frame.
+    pub logout_notice: Option<PluginNotice>,
     /// Journeys asked of the travel, in order.
     pub travel: Vec<crate::travel::TravelRequest>,
     /// The camera controls pressed (`true`) and let go of, in order.
@@ -1301,6 +1305,7 @@ impl<'a> HookFrame<'a> {
             verbs: None,
             nav: Vec::new(),
             session_requests: Vec::new(),
+            logout_notice: None,
             travel_requests: Vec::new(),
             camera: Vec::new(),
             light_floor: 0,
@@ -1451,6 +1456,11 @@ impl<'a> HookFrame<'a> {
         self.session_requests.push(request);
     }
 
+    /// Show `notice` on the character screen this frame's log-off leads to.
+    pub fn logout_notice(&mut self, notice: PluginNotice) {
+        self.logout_notice = Some(notice);
+    }
+
     /// The same frame, with the lines the player typed that went to the game.
     #[must_use]
     pub fn with_sent(mut self, sent: &'a [String]) -> Self {
@@ -1544,6 +1554,7 @@ impl<'a> HookFrame<'a> {
             verbs: self.verbs,
             nav: self.nav,
             session: self.session_requests,
+            logout_notice: self.logout_notice,
             travel: self.travel_requests,
             camera: self.camera,
             light_floor: self.light_floor,

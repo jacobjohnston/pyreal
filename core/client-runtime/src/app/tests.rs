@@ -611,6 +611,7 @@ mod land_sounds;
 mod patch_1999;
 mod patch_before_entry;
 mod patch_rebuild;
+mod plugin_notice;
 mod published_rebuild;
 mod recall_places;
 mod teleport_arrival;

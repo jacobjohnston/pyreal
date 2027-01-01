@@ -816,6 +816,7 @@ impl DesktopPlugins {
                 HostCapability::NavPath,
                 HostCapability::NavSit,
                 HostCapability::SessionPregame,
+                HostCapability::SessionNotice,
                 HostCapability::SessionAccount,
                 HostCapability::PeersLocal,
                 HostCapability::NetHttp,

@@ -537,6 +537,8 @@ pub struct GameState {
     pub dreamweave_feed: Vec<pyreal_client_model::server_feed::FeedMessage>,
     /// What the world says to the players choosing a character, when it says anything.
     pub world_message: Option<String>,
+    /// What a plugin that logged the character out says about it, shown above the world's message.
+    pub plugin_notice: Option<pyreal_client_contract::pregame::PluginNotice>,
     /// The characters whose look is remembered from their last time in the world, so character
     /// select can show them.
     pub known_looks: Vec<ObjectId>,

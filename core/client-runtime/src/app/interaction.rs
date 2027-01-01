@@ -500,7 +500,7 @@ impl<S: Shell> App<S> {
     /// The requests about the session and the process rather than the world: leaving and the
     /// character list's operations. A front end that handles one itself never passes it on; whatever it passes on is done
     /// here, the same way for every front end. Everything else is handed back.
-    fn apply_session_requests(
+    pub(super) fn apply_session_requests(
         &mut self,
         requests: Vec<pyreal_client_contract::UiRequest>,
     ) -> Vec<pyreal_client_contract::UiRequest> {
@@ -513,6 +513,7 @@ impl<S: Shell> App<S> {
                 UiRequest::EndCharacterSession { .. } => self.log_off_character(),
                 UiRequest::Quit => self.quit_game(),
                 UiRequest::CharacterCreation(open) => self.duties.creating_character = open,
+                UiRequest::DismissPluginNotice => self.host_state.plugin_notice = None,
                 other => rest.push(other),
             }
         }

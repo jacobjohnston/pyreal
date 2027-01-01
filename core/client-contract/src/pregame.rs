@@ -52,6 +52,9 @@ pub struct PregameView {
     /// The character screen's message from `0xF65A Login_CharacterScreenMessage`, when the
     /// server sent one: what a world says to the players choosing a character.
     pub character_screen_message: Option<String>,
+    /// What the plugin that logged the character out says about it, until a world is entered, the
+    /// connection ends or the player closes it ([`crate::UiRequest::DismissPluginNotice`]).
+    pub plugin_notice: Option<PluginNotice>,
     /// Whether the session reached the CharSel → InGame edge.
     pub in_world: bool,
     /// The character the player last selected on the character list, carried from character
@@ -180,6 +183,27 @@ pub struct ServedDetails {
     pub bonus_off: bool,
     /// What the bonus adds, in percent; 0 when the world did not say.
     pub bonus_percent: u32,
+}
+
+impl PregameView {
+    /// The game goes on to `phase`: counted, and a plugin's notice let go of once a character is in
+    /// the world or the session has ended, the character screen it was for being over.
+    pub fn enter_phase(&mut self, phase: GamePhase) {
+        if matches!(phase, GamePhase::InWorld | GamePhase::Disconnected(_)) {
+            self.plugin_notice = None;
+        }
+        self.phase = phase;
+        self.phase_changes = self.phase_changes.wrapping_add(1);
+    }
+}
+
+/// A plugin's notice on the character screen, each part one plain line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginNotice {
+    /// The plugin's name, as the plugin host gives it.
+    pub plugin: String,
+    /// What it says.
+    pub text: String,
 }
 
 /// Where the game is, as every UI follows it.
@@ -334,6 +358,40 @@ pub struct CharGenResultData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A notice stays through the log-off it came with, the character screen, character creation and
+    /// a refused entry; a character in the world, or the session's end, is the end of it.
+    #[test]
+    fn a_plugins_notice_lasts_until_a_world_is_entered_or_the_session_ends() {
+        for end in [
+            GamePhase::InWorld,
+            GamePhase::Disconnected(DisconnectNotice::ServerDied),
+        ] {
+            let mut view = PregameView {
+                plugin_notice: Some(PluginNotice {
+                    plugin: "Tank".into(),
+                    text: "Stopped: died 5 times.".into(),
+                }),
+                ..PregameView::default()
+            };
+            let changes = view.phase_changes;
+            let kept = [
+                GamePhase::LoggingOff,
+                GamePhase::CharacterSelect,
+                GamePhase::CharacterCreation,
+                GamePhase::EnteringWorld,
+                GamePhase::CharacterSelect,
+            ];
+            for phase in kept {
+                view.enter_phase(phase.clone());
+                assert!(view.plugin_notice.is_some(), "{phase:?}");
+            }
+            view.enter_phase(end.clone());
+            assert_eq!(view.plugin_notice, None, "{end:?}");
+            assert_eq!(view.phase, end);
+            assert_eq!(view.phase_changes, changes + 6);
+        }
+    }
 
     /// A privileged account's character is listed with the mark and named without it; either
     /// spelling names it, in any case.

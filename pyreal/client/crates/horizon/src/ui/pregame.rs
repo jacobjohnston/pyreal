@@ -33,6 +33,8 @@ pub struct Pregame {
     last_screen: Option<Screen>,
     /// How far the world's news and the character list are scrolled.
     news_scroll: f32,
+    /// Whether the news has come back to its top for the plugin's notice it shows.
+    notice_shown: bool,
     /// Each character held for deletion: its seconds left as the list gave them, and when, so
     /// the countdown runs every frame.
     deleting: std::collections::HashMap<u32, (f64, f64)>,
@@ -165,6 +167,24 @@ impl LobbyLayout {
     }
 }
 
+/// The button beside the news panel's heading that closes a plugin's notice; `true` when pressed.
+/// `inset` is the panel `r`'s from its right and top edges.
+fn dismiss_button(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    inset: (f32, f32),
+    enabled: bool,
+) -> bool {
+    let k = p.scale;
+    let (w, h) = (84.0 * k, kit::button_height(p, 26.0 * k));
+    let at = Rect::new(r.right() - inset.0 - w, r.y + inset.1, w, h);
+    if ctx.over_quiet(&at) {
+        ctx.tip("Dismiss", vec!["Closes the plugin's notice.".to_owned()]);
+    }
+    kit::button(p, ctx, at, "Dismiss", enabled)
+}
+
 /// `name` as a character's card shows it in `room` screen pixels: smaller where it does not fit at
 /// its own size, down to 13 points, and cut only where it does not fit even then.
 fn fit_name(p: &Painter<'_>, mut style: TextStyle, name: &str, room: f32) -> (TextStyle, String) {
@@ -189,6 +209,7 @@ impl Pregame {
         if self.last_screen.as_ref() != Some(screen) {
             self.last_screen = Some(screen.clone());
             self.shown_at = ctx.time;
+            self.notice_shown = false;
         }
         if state.entering && *screen != Screen::Entering {
             *screen = Screen::Entering;
@@ -443,8 +464,9 @@ impl Pregame {
     }
 
     /// The world's news, scrolled with the wheel: the message the world gives the players
-    /// choosing a character.
-    fn news(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, state: &GameState, r: Rect) {
+    /// choosing a character, under the notice of a plugin that logged the last one out. `true`
+    /// when the player closes that notice.
+    fn news(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, state: &GameState, r: Rect) -> bool {
         let k = p.scale;
         kit::grounded_panel(p, r, 0.85, 2);
         let head = TextStyle::new(Family::Heading, 23.0, ctx.colours.heading()).edge(0xFF00_0000);
@@ -466,11 +488,18 @@ impl Pregame {
             r.w - il - ir,
             r.h - it - ib - 36.0 * k,
         );
+        let notice = state.plugin_notice.as_ref();
+        if notice.is_some() && !self.notice_shown {
+            self.news_scroll = 0.0;
+        }
+        self.notice_shown = notice.is_some();
+        let closed =
+            notice.is_some() && dismiss_button(p, ctx, r, (ir, it), self.confirm.is_none());
         let message = state
             .world_message
             .as_deref()
             .filter(|m| !m.trim().is_empty());
-        let Some(message) = message else {
+        if notice.is_none() && message.is_none() {
             let dim = TextStyle::new(Family::Body, 13.0, 0xFFA0_A8B0).edge(0xFF00_0000);
             let none = if own {
                 "No announcements."
@@ -478,34 +507,52 @@ impl Pregame {
                 "No server news."
             };
             p.text(&dim, area.x, area.y, none);
-            return;
-        };
+            return false;
+        }
         let body = TextStyle::new(Family::Body, 13.0, 0xFFFF_FFFF).edge(0xFF00_0000);
         let lh = p.line_height(&body);
-        let lines: Vec<String> = message
-            .lines()
-            .flat_map(|l| {
-                let wrapped = p.wrap(&body, l, area.w - 10.0 * k);
-                if wrapped.is_empty() {
+        let named = TextStyle::new(Family::Body, 13.0, ctx.colours.heading()).edge(0xFF00_0000);
+        // The notice under a line that names its plugin, a gap, then the world's own words.
+        let mut parts: Vec<(&TextStyle, String)> = Vec::new();
+        if let Some(n) = notice {
+            parts.push((&named, format!("Plugin Notice ({})", n.plugin)));
+            parts.push((&body, n.text.clone()));
+            if message.is_some() {
+                parts.push((&body, String::new()));
+            }
+        }
+        parts.extend(
+            message
+                .unwrap_or_default()
+                .lines()
+                .map(|l| (&body, l.to_owned())),
+        );
+        let lines: Vec<(&TextStyle, String)> = parts
+            .into_iter()
+            .flat_map(|(style, l)| {
+                let wrapped = p.wrap(style, &l, area.w - 10.0 * k);
+                let wrapped = if wrapped.is_empty() {
                     vec![String::new()]
                 } else {
                     wrapped
-                }
+                };
+                wrapped.into_iter().map(move |l| (style, l))
             })
             .collect();
         #[allow(clippy::cast_precision_loss)]
         let content = lh * lines.len() as f32;
         let offset = kit::scroll(p, ctx, area, content, &mut self.news_scroll);
         p.list.push_clip(area);
-        for (i, line) in lines.iter().enumerate() {
+        for (i, (style, line)) in lines.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             let ly = area.y + lh * i as f32 - offset;
             if ly + lh < area.y || ly > area.bottom() {
                 continue;
             }
-            p.text(&body, area.x, ly, line);
+            p.text(style, area.x, ly, line);
         }
         p.list.pop_clip();
+        closed
     }
 
     fn lobby(
@@ -587,7 +634,10 @@ impl Pregame {
         p.fill(Rect::new(0.0, 0.0, sw, 180.0 * k), 0x7000_0000);
         p.fill(Rect::new(0.0, sh - 110.0 * k, sw, 110.0 * k), 0x6000_0000);
         self.title(p, ctx, state);
-        self.news(p, ctx, state, layout.news);
+        if self.news(p, ctx, state, layout.news) {
+            out.requests
+                .push(pyreal_client_contract::UiRequest::DismissPluginNotice);
+        }
         // With the own art, how many characters of how many above the list, on the right.
         if p.art.has_piece("window.tl") && state.character_slots > 0 {
             let count = TextStyle::new(Family::Numerals, 22.0, 0xFFF0_E6CC).edge(0xFF00_0000);
@@ -1135,19 +1185,28 @@ fn dialog_plates(p: &Painter<'_>) -> f32 {
 /// the middle of the screen, as tall as its words, each further one a little down and right.
 #[must_use]
 pub fn dialog_rect(p: &Painter<'_>, text: &str, offset: usize) -> Rect {
+    let body = TextStyle::new(Family::Body, 14.0, 0xFFFF_FFFF);
+    let lines = p.wrap(&body, text.trim(), (DIALOG_W - 90.0) * p.scale);
+    dialog_rect_for(p, lines.len(), offset)
+}
+
+/// The box's width, in layout units.
+const DIALOG_W: f32 = 520.0;
+
+/// [`dialog_rect`] for `lines` lines of text.
+fn dialog_rect_for(p: &Painter<'_>, lines: usize, offset: usize) -> Rect {
     let k = p.scale;
     let (sw, sh) = p.screen;
     let body = TextStyle::new(Family::Body, 14.0, 0xFFFF_FFFF);
-    let w = 520.0 * k;
-    let lines = p.wrap(&body, text.trim(), w - 90.0 * k);
+    let w = DIALOG_W * k;
     let lh = p.line_height(&body);
     #[allow(clippy::cast_precision_loss)]
-    let h = (kit::BODY_TOP + 24.0) * k + lh * lines.len() as f32 + 60.0 * k + dialog_plates(p);
+    let h = (kit::BODY_TOP + 24.0) * k + lh * lines as f32 + 60.0 * k + dialog_plates(p);
     #[allow(clippy::cast_precision_loss)]
     let shift = 24.0 * k * offset as f32;
     Rect::new(
         sw / 2.0 - w / 2.0 + shift,
-        sh / 2.0 - h / 2.0 - sh * 0.12 + shift,
+        (sh / 2.0 - h / 2.0 - sh * 0.12).max(0.0) + shift,
         w,
         h,
     )
@@ -1165,6 +1224,35 @@ pub fn dialog_box(
     dialog_box_keyed(p, ctx, (title, text), buttons, modal, offset, 0).0
 }
 
+/// What starts each line of a list in a box's text.
+pub(crate) const BULLET: &str = "\u{2022} ";
+
+/// A box's `text` as its lines, each centred, or with how far in from the left it stands: text with
+/// a list in it is set from the left, a list line's later lines under its first word.
+fn dialog_lines(p: &Painter<'_>, body: &TextStyle, text: &str) -> Vec<(Option<f32>, String)> {
+    let room = (DIALOG_W - 90.0) * p.scale;
+    if !text.contains(BULLET) {
+        let lines = p.wrap(body, text, room);
+        return lines.into_iter().map(|l| (None, l)).collect();
+    }
+    let hang = p.measure(body, BULLET);
+    let mut out = Vec::new();
+    for para in text.split('\n') {
+        let Some(item) = para.strip_prefix(BULLET) else {
+            let lines = p.wrap(body, para, room);
+            out.extend(lines.into_iter().map(|l| (Some(0.0), l)));
+            continue;
+        };
+        for (n, l) in p.wrap(body, item, room - hang).into_iter().enumerate() {
+            out.push(match n {
+                0 => (Some(0.0), format!("{BULLET}{l}")),
+                _ => (Some(hang), l),
+            });
+        }
+    }
+    out
+}
+
 /// [`dialog_box`] with Enter answering with button `enter` (when the box is modal), and where its
 /// buttons were drawn, first to last.
 pub fn dialog_box_keyed(
@@ -1179,9 +1267,9 @@ pub fn dialog_box_keyed(
     let k = p.scale;
     let (sw, sh) = p.screen;
     let body = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
-    let r = dialog_rect(p, text, offset);
+    let lines = dialog_lines(p, &body, text.trim());
+    let r = dialog_rect_for(p, lines.len(), offset);
     let w = r.w;
-    let lines = p.wrap(&body, text.trim(), w - 90.0 * k);
     let lh = p.line_height(&body);
     let plates = dialog_plates(p);
     if modal {
@@ -1198,12 +1286,17 @@ pub fn dialog_box_keyed(
     };
     let win = kit::window(p, ctx, &mut state, title, (w / k, r.h / k), (r.x, r.y));
     let mut y = win.body.y + 8.0 * k;
-    for l in &lines {
-        let lw = p.measure(&body, l);
-        p.text(&body, r.x + w / 2.0 - lw / 2.0, y, l);
+    for (indent, l) in &lines {
+        let x = match indent {
+            Some(indent) => r.x + 45.0 * k + indent,
+            None => r.x + w / 2.0 - p.measure(&body, l) / 2.0,
+        };
+        p.text(&body, x, y, l);
         y += lh;
     }
-    let bw = 120.0 * k;
+    // Wide enough for the longest label.
+    let label = buttons.iter().map(|b| p.measure(&body, b));
+    let bw = label.fold(120.0 * k, |w, l| w.max(l + 48.0 * k));
     let total = bw * buttons.len() as f32 + 10.0 * k * (buttons.len().saturating_sub(1)) as f32;
     let mut bx = r.x + w / 2.0 - total / 2.0;
     let by = r.bottom() - 46.0 * k - plates;
