@@ -444,6 +444,7 @@ impl crate::Surface for super::Surface {
                     height: extent.height,
                     depth: 1,
                 },
+                written: super::table_set::LastWrite::new(),
                 _drop_guard: None,
             },
             drawable: ProtocolObject::from_retained(drawable),

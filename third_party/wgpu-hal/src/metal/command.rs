@@ -531,6 +531,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         debug_assert!(self.state.pending_timer_queries.is_empty());
 
         self.raw_cmd_buf = Some(raw);
+        self.table_sets.clear();
 
         Ok(())
     }
@@ -598,10 +599,18 @@ impl crate::CommandEncoder for super::CommandEncoder {
     {
     }
 
-    unsafe fn transition_textures<'a, T>(&mut self, _barriers: T)
+    unsafe fn transition_textures<'a, T>(&mut self, barriers: T)
     where
         T: Iterator<Item = crate::TextureBarrier<'a, super::Texture>>,
     {
+        const WRITES: wgt::TextureUses = wgt::TextureUses::EXCLUSIVE
+            .union(wgt::TextureUses::DEPTH_WRITE)
+            .union(wgt::TextureUses::STENCIL_WRITE);
+        for barrier in barriers {
+            if (barrier.usage.from | barrier.usage.to).intersects(WRITES) {
+                barrier.texture.written.note();
+            }
+        }
     }
 
     unsafe fn clear_buffer(&mut self, buffer: &super::Buffer, range: crate::MemoryRange) {
@@ -1138,6 +1147,13 @@ impl crate::CommandEncoder for super::CommandEncoder {
             .unwrap();
         let render_encoder = self.state.render.clone();
         let compute_encoder = self.state.compute.clone();
+        if let (Some(set), Some(raw)) = (group.table.set(), &self.raw_cmd_buf) {
+            let key = core::ptr::from_ref(set).cast::<()>() as usize;
+            if !self.table_sets.contains(&key) {
+                raw.useResidencySet(set);
+                self.table_sets.push(key);
+            }
+        }
         if let Some(encoder) = render_encoder {
             self.update_bind_group_state(
                 Encoder::Vertex(&encoder),
@@ -1195,6 +1211,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     use_info.stages,
                 );
             }
+            group.table.tracked(|texture, use_info| {
+                encoder.useResource_usage_stages(texture, use_info.uses, use_info.stages);
+            });
         }
         if let Some(encoder) = compute_encoder {
             self.update_bind_group_state(
@@ -1225,6 +1244,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 }
                 encoder.useResource_usage(unsafe { resource.as_ref() }, use_info.uses);
             }
+            group.table.tracked(|texture, use_info| {
+                if use_info.visible_in_compute {
+                    encoder.useResource_usage(texture, use_info.uses);
+                }
+            });
         }
     }
 

@@ -440,6 +440,7 @@ impl super::Device {
             array_layers,
             mip_levels,
             copy_size,
+            written: super::table_set::LastWrite::new(),
             _drop_guard: DropGuard::from_option(drop_callback),
         }
     }
@@ -462,6 +463,7 @@ impl super::Device {
             array_layers,
             mip_levels,
             copy_size,
+            written: super::table_set::LastWrite::new(),
             _drop_guard: DropGuard::from_option(drop_callback),
         }
     }
@@ -678,6 +680,7 @@ impl crate::Device for super::Device {
             mip_levels: desc.mip_level_count,
             array_layers: desc.array_layer_count(),
             copy_size: desc.copy_extent(),
+            written: super::table_set::LastWrite::new(),
             _drop_guard: None,
         })
     }
@@ -879,6 +882,7 @@ impl crate::Device for super::Device {
             },
             raw,
             aspects,
+            written: Arc::clone(&texture.written),
         })
     }
 
@@ -972,6 +976,7 @@ impl crate::Device for super::Device {
             deferred_multi_draws: Vec::new(),
             deferred_multi_draw_resources: Vec::new(),
             icb: self.icb.clone(),
+            table_sets: Vec::new(),
         })
     }
 
@@ -1233,14 +1238,18 @@ impl crate::Device for super::Device {
                                 let start = entry.resource_index as usize;
                                 let end = start + count as usize;
                                 let textures = &desc.textures[start..end];
+                                let sampled = matches!(layout.ty, wgt::BindingType::Texture { .. });
 
                                 for (idx, tex) in textures.iter().enumerate() {
                                     resource_ids[idx] = tex.view.raw.gpuResourceID();
 
-                                    let use_info = bg
-                                        .resources_to_use
-                                        .entry(tex.view.as_raw().cast())
-                                        .or_default();
+                                    let use_info = if sampled && super::table_set::wanted(count) {
+                                        bg.table.add(tex.view)
+                                    } else {
+                                        bg.resources_to_use
+                                            .entry(tex.view.as_raw().cast())
+                                            .or_default()
+                                    };
                                     use_info.stages |= stages;
                                     use_info.uses |= uses;
                                     use_info.visible_in_compute |=
@@ -1441,6 +1450,7 @@ impl crate::Device for super::Device {
                 }
             }
 
+            bg.table.finish(&self.shared.device);
             self.counters.bind_groups.add(1);
 
             Ok(bg)

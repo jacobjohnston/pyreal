@@ -30,6 +30,7 @@ mod library_from_metallib;
 #[cfg(target_os = "macos")]
 mod hidden_tries;
 mod surface;
+mod table_set;
 mod time;
 
 use alloc::{
@@ -923,6 +924,7 @@ pub struct Texture {
     array_layers: u32,
     mip_levels: u32,
     copy_size: crate::CopyExtent,
+    written: Arc<table_set::LastWrite>,
 
     // The `drop_guard` field must be the last field of this struct so it is dropped last.
     // Do not add new fields after it.
@@ -974,6 +976,7 @@ pub struct TextureView {
     attachment: AttachmentInfo,
     raw: Retained<ProtocolObject<dyn MTLTexture>>,
     aspects: crate::FormatAspects,
+    written: Arc<table_set::LastWrite>,
 }
 
 impl crate::DynTextureView for TextureView {}
@@ -1178,6 +1181,7 @@ pub struct BindGroup {
 
     argument_buffers: Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
     resources_to_use: HashMap<NonNull<ProtocolObject<dyn MTLResource>>, UseResourceInfo>,
+    table: table_set::TableSet,
 }
 
 impl crate::DynBindGroup for BindGroup {}
@@ -1444,6 +1448,8 @@ pub struct CommandEncoder {
     deferred_multi_draw_resources: Vec<icb::IcbExecutionResources>,
     /// The device's ICB lowering state; see [`Device::icb`].
     icb: Option<Arc<icb::IcbContext>>,
+    /// The residency sets the open command buffer already uses.
+    table_sets: Vec<usize>,
 }
 
 impl fmt::Debug for CommandEncoder {
