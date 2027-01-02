@@ -7,6 +7,25 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.6.6-preview.2] - 2027-01-01
+
+### Added
+
+- Open Loot Folder is a new choice in the File menu of RynthSuite's Loot Editor. To open the Loot Editor, right-click the Looting button on the RynthAi dashboard. Open Loot Folder opens the folder on your computer that holds your loot profiles for the server you are playing on. To add a loot profile you downloaded, put its `.utl` file in the folder. The profile appears within a second in the list to the left of the Save button. Choose the profile there, then click the Use for Auto-Loot button.
+
+### Changed
+
+- Automatically Identify Loot now also identifies the items in a chest when you open the chest. Pointing at one of these items shows the item's details, even while Identify Items on Hover is off. While Compare With Worn Items is on, the item is also compared with what you have equipped. Items in a house's storage chest are not identified automatically.
+
+### Fixed
+
+- The lists in the Active Gear, Command Buttons, Dirty Fighting, Global Inventory, RynthVision, Timed Commands and Trade Shop windows now scroll. The scroll bar used to move while the list stayed in place.
+- Some servers add effects such as smoke, sparks or flames to the weapon that a character or a creature is holding. Pyreal now shows these effects. They used to be missing, or to disappear when a character got ready to throw a weapon. After each throw, the effects show again as soon as the next throwing weapon is in the character's hand.
+- When you sign in, Pyreal now waits until the game server has sent your whole inventory before it counts your spell components. Pyreal sometimes counted too early. Auto-Buff then warned that you had run out of spell components, even though you carried everything you needed to cast. Recall When Low On Components could also stop the macro and recall your character, even though you carried enough spell components. Auto-Buff still warns you when you run out of a spell component you need, and Recall When Low On Components still recalls your character when your spell components run low.
+- On Windows, Pyreal could crash when a monitor turned off, went to sleep or was unplugged. Pyreal now keeps running.
+- A menu that opens from the HUD now shows in front of any window it overlaps in the game window. The part of the menu that overlapped a window used to be hidden behind the window. The fix covers the menus of the Character, Travel and System buttons, the menus of the RynthCore bar and the Experience Tracker, and the menus of the chat window. It also covers the list that opens when you click the Popped-Out Windows icon on the HUD, and the list of commands that Pyreal suggests as you type in chat.
+- Pressing Escape while the menu of the Character, Travel or System button is open now closes that menu and nothing else. Escape used to leave the menu open and instead close a window, deselect your target or ask whether to log out.
+
 ## [0.6.6-preview.1] - 2027-01-01
 
 ### Added
@@ -3335,7 +3354,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.6-preview.1...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.6-preview.2...HEAD
+[0.6.6-preview.2]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.6-preview.2
 [0.6.6-preview.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.6-preview.1
 [0.6.5]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.5
 [0.6.4]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.4

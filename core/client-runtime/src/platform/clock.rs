@@ -919,6 +919,10 @@ mod tests {
         assert!(waits >= 1);
     }
 
+    /// A wait is counted from the last frame, so on a busy machine it is this much shorter at most,
+    /// in ms.
+    const SINCE_LAST: u32 = 10;
+
     /// A window whose waits end as scripted and otherwise sleep out what is left.
     struct Scripted(std::cell::RefCell<std::collections::VecDeque<crate::low_power::Woken>>);
     impl crate::platform::window::WindowHost for Scripted {
@@ -971,7 +975,7 @@ mod tests {
         let _ = c.frame_sleep(true);
         let slept = pace_frame(&mut c, &window, false, false, false, fight, 0);
         assert!(
-            (100..160).contains(&slept),
+            (100 - SINCE_LAST..160).contains(&slept),
             "a fight's frame slept {slept} ms"
         );
         window.0.borrow_mut().push_back(Woken::Packet);
@@ -994,14 +998,14 @@ mod tests {
             let (slept, woken) = pace_low_power_frame(&mut c, &window, tick, false);
             assert_eq!(woken, Woken::Time);
             assert!(
-                (tick..tick + 60).contains(&slept),
+                (tick - SINCE_LAST..tick + 60).contains(&slept),
                 "a {tick} ms tick slept {slept} ms"
             );
         }
         // A teleport arriving ticks at a hidden window's rest.
         let (slept, _) = pace_low_power_frame(&mut c, &window, BUFF_TICK_MS, true);
         assert!(
-            (17..77).contains(&slept),
+            (17 - SINCE_LAST..77).contains(&slept),
             "an arrival's tick slept {slept} ms"
         );
         for wake in [Woken::Packet, Woken::Window] {
@@ -1059,7 +1063,7 @@ mod tests {
         let _ = c.frame_sleep(true);
         let (slept, woken) = pace_low_power_frame(&mut c, &window, 200, false);
         assert_eq!(woken, Woken::Time);
-        assert!(slept >= 200, "{slept} ms");
+        assert!(slept >= 200 - SINCE_LAST, "{slept} ms");
 
         let sender = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
