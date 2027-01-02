@@ -35,8 +35,10 @@ const EARLIER_SHIFT: u32 = 1;
 ///
 /// Movement: W forward, S back, A and D turn (camera-based movement makes them step sideways),
 /// Q and E step sideways, Space jumps, R runs on, Shift held walks (either Shift, as in the original
-/// game), X stops. The arrows turn and tilt the camera, the keypad's `.` goes to the character's eyes
-/// and back, and the keypad's 0 puts the camera back behind them. Windows: C character, I or B inventory,
+/// game), X stops. The arrows and the keypad's 4, 6, 8 and 2 turn and tilt the camera, the keypad's
+/// `-` and `+` bring it closer and farther, its 5 looks down at the floor, its `/` held is the
+/// alternate camera, its `*` takes a screenshot, its `.` goes to the character's eyes and back, and
+/// its 0 (or Alt+V) puts the camera back behind them. Windows: C character, I or B inventory,
 /// M map, J or L journal, K settings, `;` allegiance, P spellbook, and for an administrator
 /// Ctrl+Shift+A the Admin window. Tab and Shift-Tab pick the next
 /// and the previous creature, Ctrl-Tab and Ctrl-Shift-Tab the next and the previous thing on the
@@ -49,6 +51,12 @@ const EARLIER_SHIFT: u32 = 1;
 /// fifth); on a Mac, Ctrl is Command and Alt is Option.
 /// F12 takes a screenshot, and Ctrl+Shift+P shows or hides the performance panel. Ctrl+K and
 /// Ctrl+J mark the selected item as Keep and as Junk.
+///
+/// The original game's other keys: T splits the selected stack, Home selects the last attacker,
+/// Backspace the closest thing on the radar, `,` the previous player and N the previous fellow, and
+/// Y stands and H crouches. Alt is held where the layout uses the key itself: with P the previous
+/// selection, `/` the closest player, `.` the next player, M the next fellow, G to sit, B to lie
+/// down and J, I, K, O and U for the emotes. `,` and N do the same with Alt, beside `.` and M.
 pub const HORIZON_KEYS: &[(u16, u32, &str)] = &[
     (0x11, 0, "MovementForward"),
     (0x1F, 0, "MovementBackup"),
@@ -64,9 +72,19 @@ pub const HORIZON_KEYS: &[(u16, u32, &str)] = &[
     (0xCD, 0, "CameraRotateRight"),
     (0xC8, 0, "CameraRotateUp"),
     (0xD0, 0, "CameraRotateDown"),
+    (0x4B, 0, "CameraRotateLeft"),
+    (0x4D, 0, "CameraRotateRight"),
+    (0x48, 0, "CameraRotateUp"),
+    (0x50, 0, "CameraRotateDown"),
+    (0x4A, 0, "CameraMoveToward"),
+    (0x4E, 0, "CameraMoveAway"),
+    (0x4C, 0, "CameraViewLookDown"),
+    (0xB5, 0, "CameraActivateAlternateMode"),
+    (0x37, 0, "CaptureScreenshot"),
     (0x53, 0, "CameraViewFirstPerson"),
     (0x9C, 0, "CameraViewMapMode"),
     (0x52, 0, "CameraViewDefault"),
+    (0x2F, ALT, "CameraViewDefault"),
     (0x21, 0, "USE"),
     (0x21, SHIFT, "SelectionPickUp"),
     (0x34, 0, "USE"),
@@ -87,6 +105,26 @@ pub const HORIZON_KEYS: &[(u16, u32, &str)] = &[
     (0x28, 0, "SelectionClosestMonster"),
     (0x1A, 0, "SelectionPreviousItem"),
     (0x1B, 0, "SelectionNextItem"),
+    (0x14, 0, "SelectionSplitStack"),
+    (0xC7, 0, "SelectionLastAttacker"),
+    (0x0E, 0, "SelectionClosestCompassItem"),
+    (0x19, ALT, "SelectionPreviousSelection"),
+    (0x35, ALT, "SelectionClosestPlayer"),
+    (0x33, 0, "SelectionPreviousPlayer"),
+    (0x33, ALT, "SelectionPreviousPlayer"),
+    (0x34, ALT, "SelectionNextPlayer"),
+    (0x31, 0, "SelectionPreviousFellow"),
+    (0x31, ALT, "SelectionPreviousFellow"),
+    (0x32, ALT, "SelectionNextFellow"),
+    (0x15, 0, "Ready"),
+    (0x23, 0, "Crouch"),
+    (0x22, ALT, "Sitting"),
+    (0x30, ALT, "Sleeping"),
+    (0x24, ALT, "Wave"),
+    (0x17, ALT, "Laugh"),
+    (0x25, ALT, "PointState"),
+    (0x18, ALT, "Cheer"),
+    (0x16, ALT, "Cry"),
     (0x2F, 0, "LookAtFront"),
     (0x22, 0, "SelectionExamine"),
     (0x1C, 0, "EnterChatMode"),
@@ -217,9 +255,9 @@ const DROPPED_GAME_KEYS: &[(u16, u32, &str)] = &[
     (0x04, ALT, "UseQuickSlot_12"),
 ];
 
-/// Keys the Horizon interface answers itself, which the shipped map's bindings are taken from: T puts
-/// the keyboard in the stack splitter, F1 to F9 select the fellowship's members.
-pub const HORIZON_OWN_KEYS: &[u16] = &[0x14, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43];
+/// Keys the Horizon interface answers itself, which the shipped map's bindings are taken from: F1
+/// to F9 select the fellowship's members. Classic's are Shift with them, which no game key uses.
+pub const HORIZON_OWN_KEYS: &[u16] = &[0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43];
 
 /// The keys the Classic layout lays over the game's own: the original windows' F-keys on the
 /// windows the interface has (F4 the fellowship's Social window, F8 and F9 the Character window,
@@ -243,9 +281,9 @@ pub const CLASSIC_KEYS: &[(u16, u32, &str)] = &[
     (0x24, CTRL, "MarkJunk"),
 ];
 
-/// The keys Inverted Camera Keys turns round: Modern's arrows and Classic's keypad 4, 6, 8 and 2.
-const MODERN_CAMERA_KEYS: [u16; 4] = [0xCB, 0xCD, 0xC8, 0xD0];
-const CLASSIC_CAMERA_KEYS: [u16; 4] = [0x4B, 0x4D, 0x48, 0x50];
+/// The keys Inverted Camera Keys turns round: the keypad's 4, 6, 8 and 2, and Modern's arrows.
+const MODERN_CAMERA_KEYS: &[u16] = &[0xCB, 0xCD, 0xC8, 0xD0, 0x4B, 0x4D, 0x48, 0x50];
+const CLASSIC_CAMERA_KEYS: &[u16] = &[0x4B, 0x4D, 0x48, 0x50];
 
 /// Classic's keypad with Inverted Camera Keys on: 4 and 6 turn the camera, and 8 and 2 tilt it,
 /// the opposite ways to the original game's ([`moves_the_camera`]).
@@ -282,7 +320,8 @@ pub fn moves_the_camera(action: ActionId) -> ActionId {
     }
 }
 
-/// [`HORIZON_KEYS`], with the arrows turned round when `inverted_camera`.
+/// [`HORIZON_KEYS`], with the arrows and the keypad's 4, 6, 8 and 2 turned round when
+/// `inverted_camera`.
 #[must_use]
 pub fn modern_keys(inverted_camera: bool) -> Vec<(u16, u32, &'static str)> {
     HORIZON_KEYS
@@ -313,10 +352,6 @@ fn classic_spell_keys() -> impl Iterator<Item = &'static (u16, u32, &'static str
     )
 }
 
-/// Keys the Horizon interface answers itself in the Classic layout: T for the stack splitter. Its
-/// fellowship keys are Shift with F1 to F9, which no game key uses.
-pub const CLASSIC_OWN_KEYS: &[u16] = &[0x14];
-
 /// The game's keys the Classic layout does not keep: Alt with 1 to 9 used the tenth to eighteenth
 /// shortcuts, and Alt with the number row is the spell bar's second row here.
 const CLASSIC_DROPPED_KEYS: &[(u16, u32, &str)] = &[
@@ -346,9 +381,9 @@ pub fn layout_map(
     }
 }
 
-/// The Classic layout's default key map: every key the game gives an action the key page lists,
-/// with [`CLASSIC_KEYS`] (and [`CLASSIC_INVERTED_KEYS`] when `inverted_camera`) and the spell keys
-/// laid over them and [`CLASSIC_OWN_KEYS`] taken off.
+/// The Classic layout's default key map: every key the game gives an action the key page lists and
+/// its Escape, with [`CLASSIC_KEYS`] (and [`CLASSIC_INVERTED_KEYS`] when `inverted_camera`) and the
+/// spell keys laid over them.
 #[must_use]
 pub fn classic_map(
     template: &MasterInputMap,
@@ -358,19 +393,17 @@ pub fn classic_map(
 ) -> MasterInputMap {
     let mut map = pyreal_input::InputManager::load_over_defaults(None, shipped, Some(action_map));
     // The windows and views the interface has no place for keep no key. The alternate camera's
-    // own keys, the arrows while its key is held, are on no page and stay.
+    // own keys, the arrows while its key is held, are on no page and stay, and so does Escape,
+    // which the interface hands on as in Modern.
     for section in &mut map.sections {
         let id = section.input_map_id;
         if is_page_map(id) && id != pyreal_input::ALTERNATE_CAMERA_MAP {
-            section.retain(|_, action| on_page(id, action));
+            section.retain(|_, action| {
+                on_page(id, action) || action == pyreal_client_contract::actions::mapped::ESCAPE_KEY
+            });
         }
     }
     drop_keys(&mut map, template, CLASSIC_DROPPED_KEYS);
-    for scan in CLASSIC_OWN_KEYS {
-        if let Some(key) = pyreal_input::scheme::keyboard_key(template, *scan, 0) {
-            unbind_on_pages(&mut map, &key);
-        }
-    }
     let inverted_keys: &[_] = if inverted_camera {
         CLASSIC_INVERTED_KEYS
     } else {
@@ -463,7 +496,7 @@ fn lay_keys<'t>(
 }
 
 /// The Horizon interface's default key map: the shipped maps, with [`HORIZON_KEYS`] laid over them and
-/// [`HORIZON_OWN_KEYS`] taken off them, the arrows turned round when `inverted_camera`.
+/// [`HORIZON_OWN_KEYS`] taken off them, the camera keys turned round when `inverted_camera`.
 #[must_use]
 pub fn default_map(
     template: &MasterInputMap,
@@ -1046,34 +1079,41 @@ mod tests {
     }
 
     #[test]
-    fn the_modern_arrows_turn_and_tilt_the_camera_as_named_until_inverted() {
+    fn the_modern_arrows_and_keypad_turn_and_tilt_the_camera_as_named_until_inverted() {
         assert_eq!(modern_keys(false), HORIZON_KEYS);
-        assert_eq!(on(HORIZON_KEYS, 0xCB), ["CameraRotateLeft"]);
-        assert_eq!(on(HORIZON_KEYS, 0xC8), ["CameraRotateUp"]);
         let inverted = modern_keys(true);
-        assert_eq!(on(&inverted, 0xCB), ["CameraRotateRight"]);
-        assert_eq!(on(&inverted, 0xCD), ["CameraRotateLeft"]);
-        assert_eq!(on(&inverted, 0xC8), ["CameraRotateDown"]);
-        assert_eq!(on(&inverted, 0xD0), ["CameraRotateUp"]);
-        // Only the arrows change.
+        for (arrow, keypad, named, turned) in [
+            (0xCB, 0x4B, "CameraRotateLeft", "CameraRotateRight"),
+            (0xCD, 0x4D, "CameraRotateRight", "CameraRotateLeft"),
+            (0xC8, 0x48, "CameraRotateUp", "CameraRotateDown"),
+            (0xD0, 0x50, "CameraRotateDown", "CameraRotateUp"),
+        ] {
+            for scan in [arrow, keypad] {
+                assert_eq!(on(HORIZON_KEYS, scan), [named], "{scan:#x}");
+                assert_eq!(on(&inverted, scan), [turned], "{scan:#x} inverted");
+            }
+        }
+        // Only the arrows and the keypad's four change.
         let changed = HORIZON_KEYS
             .iter()
             .zip(&inverted)
             .filter(|(a, b)| a != b)
             .count();
-        assert_eq!(changed, 4);
+        assert_eq!(changed, 8);
     }
 
     #[test]
-    fn inverted_the_modern_arrows_turn_and_tilt_the_camera_as_the_classic_keypad_does() {
+    fn inverted_the_modern_arrows_and_keypad_turn_and_tilt_the_camera_as_the_classic_keypad_does() {
         let modern = modern_keys(true);
         // Left, Right, Up and Down beside the keypad's 4, 6, 8 and 2.
         for (arrow, keypad) in [(0xCB, 0x4B), (0xCD, 0x4D), (0xC8, 0x48), (0xD0, 0x50)] {
-            assert_eq!(
-                on(&modern, arrow),
-                on(CLASSIC_INVERTED_KEYS, keypad),
-                "{arrow:#x}"
-            );
+            for scan in [arrow, keypad] {
+                assert_eq!(
+                    on(&modern, scan),
+                    on(CLASSIC_INVERTED_KEYS, keypad),
+                    "{scan:#x}"
+                );
+            }
         }
         assert!(
             CLASSIC_KEYS

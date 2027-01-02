@@ -652,14 +652,16 @@ fn under_horizon_escape_is_still_the_games_own_escape_for_what_the_interface_han
                 })
             })
     };
-    let mut c = Client::new(&state);
-    c.frame();
-    assert!(
-        escapes(&c),
-        "Escape stops an attack charging or repeating, which the interface hands on"
-    );
-    c.finish();
-    let _ = std::fs::remove_dir_all(&state);
+    for start in [Client::new, classic] {
+        let mut c = start(&state);
+        c.frame();
+        assert!(
+            escapes(&c),
+            "Escape stops an attack charging or repeating, which the interface hands on"
+        );
+        c.finish();
+        let _ = std::fs::remove_dir_all(&state);
+    }
 }
 
 #[test]
@@ -776,6 +778,31 @@ fn a_target_the_horizon_interface_gives_ends_the_use_cursor() {
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn escape_cancels_a_use_waiting_for_its_target_in_both_layouts() {
+    use pyreal_client_runtime::interaction::TargetMode;
+    let state = std::env::temp_dir().join(format!("pyreal-escape-use-{}", std::process::id()));
+    for start in [Client::new, classic] {
+        let mut c = start(&state);
+        c.frame();
+        let horizon = c.shell.horizon.ui.as_mut().unwrap();
+        horizon
+            .outbox
+            .emit(pyreal_client_contract::UiRequest::SetTargetMode(
+                pyreal_client_contract::TargetMode::Use,
+            ));
+        for _ in 0..2 {
+            c.frame();
+        }
+        assert_eq!(c.app.interaction.target_mode(), TargetMode::Use);
+        tap(&mut c, 0x1B, 0x01, None);
+        assert_eq!(c.app.interaction.target_mode(), TargetMode::None);
+        c.finish();
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
 fn the_horizon_interface_keeps_the_game_view_s_clock_running_between_messages() {
     let state = std::env::temp_dir().join(format!("pyreal-horizon-clock-{}", std::process::id()));
     let mut c = Client::new(&state);
@@ -817,9 +844,9 @@ fn the_horizon_layout_turns_the_camera_with_the_arrows_and_uses_with_f_and_the_f
             "Shift+F"
         );
     }
-    // T and F1 to F9 are the interface's own: the game's map gives them nothing.
+    // F1 to F9 are the interface's own: the game's map gives them nothing.
     let input = c.shell.shared.input.as_ref().expect("input");
-    for scan in [0x14, 0x3B, 0x43] {
+    for scan in [0x3B, 0x43] {
         let key =
             pyreal_input::scheme::keyboard_key(&input.manager.keymap, scan, 0).expect("a key");
         assert!(
@@ -1285,9 +1312,7 @@ fn the_horizon_layout_binds_the_chat_keys_the_last_slots_the_item_keys_and_the_s
         "the game's Shift"
     );
     assert_eq!(does(0x58, 0), ["CaptureScreenshot"]);
-    // Dropped: the numpad's zoom, Shift+Escape's end of the session.
-    assert!(does(0x4A, 0).is_empty(), "numpad -: {:?}", does(0x4A, 0));
-    assert!(does(0x4E, 0).is_empty(), "numpad +: {:?}", does(0x4E, 0));
+    // Dropped: Shift+Escape's end of the session.
     assert!(
         !does(0x01, 1).contains(&"LOGOUT".to_owned()),
         "Shift+Escape: {:?}",
@@ -1327,21 +1352,24 @@ fn the_wheel_is_the_horizon_camera_s_zoom_in_its_key_map() {
     let input = c.shell.shared.input.as_mut().expect("input");
     let defaults = input.horizon_defaults();
     let camera = pyreal_input::InputMapId(5);
-    for (name, wheel) in [
-        ("CameraMoveToward", 0x0008_0101),
-        ("CameraMoveAway", 0x0008_0201),
+    for (name, wheel, keypad) in [
+        ("CameraMoveToward", 0x0008_0101, 0x4A),
+        ("CameraMoveAway", 0x0008_0201, 0x4E),
     ] {
         let action = pyreal_client_contract::actions::names::action_for_enum_name(name).unwrap();
         let keys = defaults
             .section(camera)
             .map(|s| s.keys_for_action(action))
             .unwrap_or_default();
-        assert_eq!(keys.len(), 1, "{name}: {keys:?}");
-        assert_eq!(
-            keys[0].control,
-            pyreal_input::spec::ControlCode(wheel),
-            "{name}"
-        );
+        let keypad = pyreal_input::scheme::keyboard_key(&defaults, keypad, 0).expect("a key");
+        // The wheel and the number pad's key.
+        assert_eq!(keys.len(), 2, "{name}: {keys:?}");
+        for control in [pyreal_input::spec::ControlCode(wheel), keypad.control] {
+            assert!(
+                keys.iter().any(|k| k.control == control),
+                "{name}: {keys:?}"
+            );
+        }
     }
     c.finish();
     let _ = std::fs::remove_dir_all(&state);
@@ -1349,8 +1377,7 @@ fn the_wheel_is_the_horizon_camera_s_zoom_in_its_key_map() {
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn a_saved_horizon_key_map_gives_up_the_earlier_layout_s_x_o_and_numpad_zoom_but_keeps_the_player_s(
-) {
+fn a_saved_horizon_key_map_gives_up_the_earlier_layout_s_x_and_o_but_keeps_the_player_s() {
     use crate::input::horizon_scheme::{bring_up_to_date, drop_inherited};
     let state = std::env::temp_dir().join(format!("pyreal-horizon-retired-{}", std::process::id()));
     let mut c = Client::new(&state);
@@ -1359,13 +1386,12 @@ fn a_saved_horizon_key_map_gives_up_the_earlier_layout_s_x_o_and_numpad_zoom_but
     let shipped = [&shipped_maps.0, &shipped_maps.1];
     let template = input.manager.keymap.clone();
     let defaults = input.horizon_defaults();
-    let game = pyreal_input::InputManager::load_over_defaults(None, &shipped, None);
     let key = |scan| pyreal_input::scheme::keyboard_key(&template, scan, 0).expect("a key");
     let named = |n| pyreal_client_contract::actions::names::action_for_enum_name(n).unwrap();
     let ui = pyreal_input::InputMapId(0x1000_0009);
     let camera = pyreal_input::InputMapId(5);
-    // Written by an earlier layout: X examined, O opened the friends list, the numpad zoomed (as
-    // the game binds it) and the wheel was not in the map; the player put J on the inventory.
+    // Written by an earlier layout: X examined, O opened the friends list and the wheel was not in
+    // the map; the player put J on the inventory.
     let mut saved = defaults.clone();
     for scan in [0x2D_u16, 0x18, 0x24] {
         for section in &mut saved.sections {
@@ -1381,12 +1407,6 @@ fn a_saved_horizon_key_map_gives_up_the_earlier_layout_s_x_o_and_numpad_zoom_but
     saved
         .create_input_map(ui)
         .add_mapping(key(0x24), named("ToggleInventoryPanel"));
-    for (m, k, a) in pyreal_input::scheme::keyboard_bindings(&game)
-        .filter(|(_, k, _)| k.is_exactly_equal(&key(0x4A)))
-        .collect::<Vec<_>>()
-    {
-        saved.create_input_map(m).add_mapping(k, a);
-    }
     let wheel = |s: &pyreal_input::MasterInputMap| {
         s.section(camera)
             .map(|s| s.keys_for_action(named("CameraMoveToward")))
@@ -1409,7 +1429,6 @@ fn a_saved_horizon_key_map_gives_up_the_earlier_layout_s_x_o_and_numpad_zoom_but
     let does = |scan| bindings_of(&loaded, &template, scan, 0);
     assert_eq!(does(0x2D), ["MovementStop"], "X");
     assert_eq!(does(0x18), ["ToggleSocialPanel"], "O");
-    assert!(does(0x4A).is_empty(), "numpad -: {:?}", does(0x4A));
     assert_eq!(does(0x24), ["ToggleInventoryPanel"], "the player's J stays");
     assert!(wheel(&loaded), "the wheel zooms");
     c.finish();
@@ -2074,7 +2093,7 @@ fn a_saved_modern_key_map_gains_shift_to_walk_loses_shift_r_and_keeps_the_player
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn in_the_horizon_interface_s_and_a_back_up_and_step_left_through_a_cast_in_either_movement() {
+fn in_the_horizon_interface_s_and_a_through_a_cast_step_by_the_camera_and_turn_by_the_character() {
     use pyreal_client_contract::actions::{movement as a, Action};
     use pyreal_client_runtime::orbit::MovementMode;
     let state = std::env::temp_dir().join(format!("pyreal-horizon-slide-{}", std::process::id()));
@@ -2107,7 +2126,10 @@ fn in_the_horizon_interface_s_and_a_back_up_and_step_left_through_a_cast_in_eith
         c.app.inject_action(Action::end(a::TURN_LEFT));
         c.app.inject_action(Action::end(a::MOVE_BACKWARD));
         c.frame();
-        // Casting: they back up and step left, and keep doing so after the cast while held.
+        // Casting: they back up and step left (camera-based) or turn left, as the original game's
+        // do, and keep doing so after the cast while held.
+        let turns = movement.by_character();
+        let asked = (false, true, turns, !turns);
         c.app.objects.world.magic.casting = true;
         c.frame();
         c.app.inject_action(Action::begin(a::MOVE_BACKWARD));
@@ -2115,14 +2137,14 @@ fn in_the_horizon_interface_s_and_a_back_up_and_step_left_through_a_cast_in_eith
         c.frame();
         assert_eq!(
             input(&c),
-            (false, true, false, true),
-            "{movement:?}: casting, back and a step left, no run and no turn"
+            asked,
+            "{movement:?}: casting, back and a step or a turn left, and no run"
         );
         c.app.objects.world.magic.casting = false;
         c.frame();
         assert_eq!(
             input(&c),
-            (false, true, false, true),
+            asked,
             "{movement:?}: the cast over, the keys held go on as they were"
         );
         c.app.inject_action(Action::end(a::TURN_LEFT));
@@ -2355,14 +2377,14 @@ fn the_classic_layout_binds_the_original_game_s_keys_and_the_interface_s_own_on_
     assert_eq!(does(0x13, 0), ["USE"], "R");
     assert_eq!(does(0x21, 0), ["SelectionPickUp"], "F");
     assert_eq!(does(0x25, 0), ["PointState"], "K");
-    // The original windows' F-keys open the interface's windows; F1 and T are not the game's.
+    // The original windows' F-keys open the interface's windows; F1 is not the game's.
     assert_eq!(does(0x3E, 0), ["ToggleSocialPanel"], "F4");
     assert_eq!(does(0x41, 0), ["ToggleJournalPanel"], "F7");
     assert_eq!(does(0x42, 0), ["ToggleCharacterInfoPanel"], "F8");
     assert_eq!(does(0x44, 0), ["ToggleMapPanel"], "F10");
     assert_eq!(does(0x58, 0), ["ToggleInventoryPanel"], "F12");
     assert!(does(0x3B, 0).is_empty(), "F1: {:?}", does(0x3B, 0));
-    assert!(does(0x14, 0).is_empty(), "T: {:?}", does(0x14, 0));
+    assert_eq!(does(0x14, 0), ["SelectionSplitStack"], "T");
     assert_eq!(does(0x0F, 0), ["EnterChatMode"], "Tab");
     // `-` is the compass key, and the spell slot in a spell stance; Alt with the number row is
     // the spell bar's second row, and Ctrl+0 the tenth shortcut.
@@ -2808,7 +2830,7 @@ fn a_colour_scheme_chosen_while_playing_is_drawn_from_the_next_frame() {
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn with_inverted_camera_keys_the_modern_arrows_and_the_classic_keypad_turn_the_other_ways() {
+fn with_inverted_camera_keys_the_modern_arrows_and_both_keypads_turn_the_other_ways() {
     let state = std::env::temp_dir().join(format!("pyreal-inverted-keys-{}", std::process::id()));
     let inverted = |layout| pyreal_horizon::options::HorizonOptions {
         key_layout: Some(layout),
@@ -2820,6 +2842,10 @@ fn with_inverted_camera_keys_the_modern_arrows_and_the_classic_keypad_turn_the_o
     assert!(key_does(&c, 0xCD, "CameraRotateLeft"), "right arrow");
     assert!(key_does(&c, 0xC8, "CameraRotateDown"), "up arrow");
     assert!(key_does(&c, 0xD0, "CameraRotateUp"), "down arrow");
+    assert!(key_does(&c, 0x4B, "CameraRotateRight"), "keypad 4");
+    assert!(key_does(&c, 0x4D, "CameraRotateLeft"), "keypad 6");
+    assert!(key_does(&c, 0x48, "CameraRotateDown"), "keypad 8");
+    assert!(key_does(&c, 0x50, "CameraRotateUp"), "keypad 2");
     c.finish();
     let _ = std::fs::remove_dir_all(&state);
     let c = Client::with(
@@ -3128,6 +3154,8 @@ fn turning_inverted_camera_keys_on_turns_the_arrows_round_keeps_a_rebound_one_an
         .camera_keys_inverted());
     assert!(key_does(&c, 0xCB, "CameraRotateRight"), "left arrow");
     assert!(key_does(&c, 0xC8, "CameraRotateDown"), "up arrow");
+    assert!(key_does(&c, 0x4B, "CameraRotateRight"), "keypad 4");
+    assert!(key_does(&c, 0x50, "CameraRotateUp"), "keypad 2");
     assert!(!key_does(&c, 0xD0, "CameraRotateUp"), "the rebound arrow");
     assert!(jumps_on(
         c.shell.shared.input.as_ref().expect("input"),
@@ -3146,6 +3174,7 @@ fn turning_inverted_camera_keys_on_turns_the_arrows_round_keeps_a_rebound_one_an
     set(&mut c, false);
     assert!(key_does(&c, 0xCB, "CameraRotateLeft"), "left arrow");
     assert!(key_does(&c, 0xC8, "CameraRotateUp"), "up arrow");
+    assert!(key_does(&c, 0x4B, "CameraRotateLeft"), "keypad 4");
     assert!(jumps_on(
         c.shell.shared.input.as_ref().expect("input"),
         &down
@@ -3558,4 +3587,371 @@ fn both_layouts_select_the_closest_monster_with_the_apostrophe_as_the_original_g
         c.finish();
     }
     let _ = std::fs::remove_dir_all(&state);
+}
+
+/// The keys Modern has for what the original game has a key for: scan code, modifiers, action.
+const MODERN_FROM_THE_ORIGINAL: &[(u16, u32, &str)] = {
+    const ALT: u32 = 0x2000_0000;
+    &[
+        (0x4B, 0, "CameraRotateLeft"),
+        (0x4D, 0, "CameraRotateRight"),
+        (0x48, 0, "CameraRotateUp"),
+        (0x50, 0, "CameraRotateDown"),
+        (0x4A, 0, "CameraMoveToward"),
+        (0x4E, 0, "CameraMoveAway"),
+        (0x4C, 0, "CameraViewLookDown"),
+        (0xB5, 0, "CameraActivateAlternateMode"),
+        (0x37, 0, "CaptureScreenshot"),
+        (0x2F, ALT, "CameraViewDefault"),
+        (0x14, 0, "SelectionSplitStack"),
+        (0xC7, 0, "SelectionLastAttacker"),
+        (0x0E, 0, "SelectionClosestCompassItem"),
+        (0x19, ALT, "SelectionPreviousSelection"),
+        (0x35, ALT, "SelectionClosestPlayer"),
+        (0x33, 0, "SelectionPreviousPlayer"),
+        (0x33, ALT, "SelectionPreviousPlayer"),
+        (0x34, ALT, "SelectionNextPlayer"),
+        (0x31, 0, "SelectionPreviousFellow"),
+        (0x31, ALT, "SelectionPreviousFellow"),
+        (0x32, ALT, "SelectionNextFellow"),
+        (0x15, 0, "Ready"),
+        (0x23, 0, "Crouch"),
+        (0x22, ALT, "Sitting"),
+        (0x30, ALT, "Sleeping"),
+        (0x24, ALT, "Wave"),
+        (0x17, ALT, "Laugh"),
+        (0x25, ALT, "PointState"),
+        (0x18, ALT, "Cheer"),
+        (0x16, ALT, "Cry"),
+    ]
+};
+
+/// What the key does in the maps the key page lists, leaving out the text boxes' own keys.
+fn plays(map: &pyreal_input::MasterInputMap, scan: u16, meta: u32) -> Vec<String> {
+    let key = pyreal_input::scheme::keyboard_key(map, scan, meta).expect("a key");
+    pyreal_input::scheme::keyboard_bindings(map)
+        .filter(|(m, k, _)| {
+            k.is_exactly_equal(&key) && pyreal_input::presentation::ROWS.iter().any(|r| r.map == *m)
+        })
+        .map(|(_, _, a)| pyreal_client_contract::actions::names::enum_name_for_action(a))
+        .collect()
+}
+
+/// The key map in use.
+fn live(c: &Client) -> pyreal_input::MasterInputMap {
+    let input = c.shell.shared.input.as_ref().expect("input");
+    input.manager.keymap.clone()
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn modern_has_the_original_game_s_number_pad_and_other_keys_each_doing_one_thing() {
+    let state = std::env::temp_dir().join(format!("pyreal-modern-pad-{}", std::process::id()));
+    let c = Client::new(&state);
+    let map = live(&c);
+    for (scan, meta, name) in MODERN_FROM_THE_ORIGINAL {
+        assert_eq!(plays(&map, *scan, *meta), [*name], "{meta:#x} {scan:#x}");
+    }
+    // The keys Alt is held with still do their own thing alone.
+    for (scan, name) in [
+        (0x2F, "LookAtFront"),
+        (0x35, "START_COMMAND"),
+        (0x34, "USE"),
+        (0x32, "ToggleMapPanel"),
+        (0x19, "ToggleSpellbookPanel"),
+        (0x22, "SelectionExamine"),
+        (0x30, "ToggleInventoryPanel"),
+    ] {
+        assert_eq!(plays(&map, scan, 0), [name], "{scan:#x}");
+    }
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn modern_has_a_key_for_all_the_original_game_does_but_the_thirteenth_to_eighteenth_shortcuts() {
+    let state = std::env::temp_dir().join(format!("pyreal-modern-all-{}", std::process::id()));
+    let c = Client::new(&state);
+    let input = c.shell.shared.input.as_ref().expect("input");
+    let shipped = input.manager.shipped_maps.as_ref().expect("shipped");
+    let has = |map: &pyreal_input::MasterInputMap, row: &pyreal_input::presentation::Row| {
+        map.section(row.map)
+            .is_some_and(|s| !s.keys_for_action(row.action()).is_empty())
+    };
+    let without: Vec<&str> = pyreal_input::presentation::page_rows()
+        .filter(|r| has(&shipped.0, r) || has(&shipped.1, r))
+        .filter(|r| !has(&input.manager.keymap, r))
+        .map(|r| r.action_name)
+        .collect();
+    let slots: Vec<String> = (13..=18).map(|n| format!("UseQuickSlot_{n}")).collect();
+    assert_eq!(without, slots);
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// Modern's number pad turns and tilts the view the way its arrows do, and / held is the alternate
+/// camera.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_modern_keypad_turns_the_camera_as_the_arrows_do() {
+    for inverted in [false, true] {
+        let state = std::env::temp_dir().join(format!("pyreal-modern-ways-{}", std::process::id()));
+        let mut c = Client::with(
+            &state,
+            pyreal_horizon::options::HorizonOptions {
+                inverted_camera_keys: inverted,
+                ..pyreal_horizon::options::HorizonOptions::default()
+            },
+        );
+        for (arrow, keypad) in [(0xCB, 0x4B), (0xCD, 0x4D), (0xC8, 0x48), (0xD0, 0x50)] {
+            let way = looks_while_held(&mut c, arrow);
+            assert_eq!(way.iter().filter(|w| **w).count(), 1, "{arrow:#x}");
+            assert_eq!(looks_while_held(&mut c, keypad), way, "{keypad:#x}");
+        }
+        let left = looks_while_held(&mut c, 0xCB);
+        hold(&mut c, 0xB5, true);
+        assert!(c.app.mouse_look, "/ held");
+        assert_eq!(looks_while_held(&mut c, 0xCB), left, "/ and the left arrow");
+        assert_eq!(looks_while_held(&mut c, 0x4B), left, "/ and keypad 4");
+        hold(&mut c, 0xB5, false);
+        assert!(!c.app.mouse_look, "/ let go");
+        c.finish();
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+/// None of the added keys acts on the game while the chat line is open.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn typing_in_chat_uses_none_of_the_original_game_s_keys_in_modern() {
+    let state = std::env::temp_dir().join(format!("pyreal-modern-chat-{}", std::process::id()));
+    let mut c = Client::new(&state);
+    for _ in 0..2 {
+        c.frame();
+    }
+    tap(&mut c, 0x0D, 0x1C, None);
+    tap(&mut c, 0x48, 0x23, Some("h"));
+    assert_eq!(chat_line(&c), (true, true));
+    let before = c.app.actions.stats().submitted;
+    for (vk, scan, text) in [
+        (0x54, 0x14, Some("t")),
+        (0x59, 0x15, Some("y")),
+        (0x4E, 0x31, Some("n")),
+        (0xBC, 0x33, Some(",")),
+        (0x64, 0x4B, Some("4")),
+        (0x6D, 0x4A, Some("-")),
+        (0x08, 0x0E, None),
+        (0x24, 0xC7, None),
+    ] {
+        tap(&mut c, vk, scan, text);
+        assert_eq!(chat_line(&c), (true, true), "{scan:#x}");
+    }
+    assert_eq!(c.app.actions.stats().submitted, before, "only typed");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// Write `c`'s key map as a Pyreal before Modern had the original game's other keys saved it, with
+/// each of `own` put on a key by the player.
+fn save_as_earlier(c: Client, state: &std::path::Path, own: &[(u16, u32, &str)]) {
+    let mut saved = live(&c);
+    c.finish();
+    saved.name = crate::input::horizon_scheme::HORIZON_KEYMAP_NAME.to_owned();
+    let key = |map: &pyreal_input::MasterInputMap, scan, meta| {
+        pyreal_input::scheme::keyboard_key(map, scan, meta).expect("a key")
+    };
+    for (scan, meta, _) in MODERN_FROM_THE_ORIGINAL {
+        let key = key(&saved, *scan, *meta);
+        for section in &mut saved.sections {
+            let id = section.input_map_id;
+            if pyreal_input::presentation::ROWS.iter().any(|r| r.map == id) {
+                section.unbind_by_key(&key);
+            }
+        }
+    }
+    for (scan, meta, name) in own {
+        let action = pyreal_client_contract::actions::names::action_for_enum_name(name).unwrap();
+        let map = pyreal_input::presentation::rows_of(action)
+            .next()
+            .expect("a row")
+            .input_map();
+        let key = key(&saved, *scan, *meta);
+        saved.create_input_map(map).add_mapping(key, action);
+    }
+    std::fs::write(
+        state.join(crate::input::horizon_scheme::HORIZON_KEYMAP_FILE),
+        saved.to_keymap_text(),
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn an_earlier_modern_key_map_takes_the_new_keys_but_none_the_player_uses() {
+    const ALT: u32 = 0x2000_0000;
+    let state = std::env::temp_dir().join(format!("pyreal-modern-older-{}", std::process::id()));
+    // Keys of the player's own on keys the layout has since taken, and one on a key it has not.
+    let own = [
+        (0x4C, 0, "MovementJump"),
+        (0x15, 0, "MovementRunLock"),
+        (0xC7, 0, "SelectionClosestPlayer"),
+        (0x4B, 0, "SelectionNextFellow"),
+        (0x14, 0, "SelectionExamine"),
+        (0x24, ALT, "ToggleMapPanel"),
+        (0x2C, 0, "MovementJump"),
+    ];
+    for own in [&own[..0], &own[..]] {
+        modern_player(&state);
+        let c = Client::new(&state);
+        let defaults = live(&c);
+        save_as_earlier(c, &state, own);
+        // Read again at a second start, from the file the first one saved.
+        for start in 0..2 {
+            let mut c = Client::new(&state);
+            let map = live(&c);
+            for (scan, meta, name) in own {
+                assert_eq!(
+                    plays(&map, *scan, *meta),
+                    [*name],
+                    "{scan:#x}, start {start}"
+                );
+            }
+            for (scan, meta, name) in MODERN_FROM_THE_ORIGINAL {
+                if !own.iter().any(|(s, m, _)| (s, m) == (scan, meta)) {
+                    assert_eq!(
+                        plays(&map, *scan, *meta),
+                        [*name],
+                        "{scan:#x}, start {start}"
+                    );
+                }
+            }
+            if own.is_empty() {
+                let sorted = |map: &pyreal_input::MasterInputMap| {
+                    let mut keys: Vec<_> = pyreal_input::scheme::keyboard_bindings(map)
+                        .map(|(m, k, a)| format!("{m:?} {k:?} {a:?}"))
+                        .collect();
+                    keys.sort();
+                    keys
+                };
+                assert_eq!(sorted(&map), sorted(&defaults), "a new player's keys");
+            }
+            let input = c.shell.shared.input.as_mut().expect("input");
+            assert!(input.save_horizon_keymap().unwrap());
+            c.finish();
+        }
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+/// A player with Inverted Camera Keys on gets the number pad turned round like the arrows.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn an_earlier_inverted_modern_key_map_takes_the_keypad_inverted() {
+    let state = std::env::temp_dir().join(format!("pyreal-modern-turned-{}", std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();
+    let options = pyreal_horizon::options::HorizonOptions {
+        key_layout: Some(pyreal_horizon::options::KeyLayout::Modern),
+        inverted_camera_keys: true,
+        ..pyreal_horizon::options::HorizonOptions::default()
+    };
+    std::fs::write(
+        state.join(pyreal_horizon::options::FILE_NAME),
+        options.to_text(),
+    )
+    .unwrap();
+    save_as_earlier(Client::with(&state, options.clone()), &state, &[]);
+    let c = Client::with(&state, options);
+    for (arrow, keypad, name) in [
+        (0xCB, 0x4B, "CameraRotateRight"),
+        (0xCD, 0x4D, "CameraRotateLeft"),
+        (0xC8, 0x48, "CameraRotateDown"),
+        (0xD0, 0x50, "CameraRotateUp"),
+    ] {
+        assert!(key_does(&c, arrow, name), "{arrow:#x}");
+        assert!(key_does(&c, keypad, name), "{keypad:#x}");
+    }
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A key of the layout cleared on the key page stays cleared at the next start.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_cleared_key_from_the_original_game_stays_cleared_in_modern() {
+    use pyreal_horizon::ui::game::KeyRequest;
+    let state = std::env::temp_dir().join(format!("pyreal-modern-cleared-{}", std::process::id()));
+    modern_player(&state);
+    let mut c = Client::new(&state);
+    for name in ["Crouch", "CameraViewLookDown"] {
+        let action = pyreal_client_contract::actions::names::action_for_enum_name(name).unwrap();
+        let map = pyreal_input::presentation::rows_of(action)
+            .next()
+            .expect("a row")
+            .map;
+        let ui = c.shell.horizon.ui.as_mut().expect("up");
+        ui.key_requests.push(KeyRequest::Clear {
+            map: map.0,
+            action: action.0,
+            slot: 0,
+        });
+        c.frame();
+    }
+    c.finish();
+    for _ in 0..2 {
+        let c = Client::new(&state);
+        assert!(!key_does(&c, 0x23, "Crouch"));
+        assert!(!key_does(&c, 0x4C, "CameraViewLookDown"));
+        assert!(key_does(&c, 0x15, "Ready"), "the others are there");
+        c.finish();
+    }
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A Classic key map saved before T split a stack and Escape reached the game takes both, but not a
+/// T the player uses.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn an_earlier_classic_key_map_takes_split_selected_and_escape() {
+    let state = std::env::temp_dir().join(format!("pyreal-classic-older-{}", std::process::id()));
+    for own in [None, Some("SelectionExamine")] {
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join(pyreal_horizon::options::FILE_NAME),
+            "key-layout=classic\n",
+        )
+        .unwrap();
+        let c = classic(&state);
+        let mut saved = live(&c);
+        c.finish();
+        saved.name = crate::input::horizon_scheme::HORIZON_KEYMAP_NAME.to_owned();
+        let key = |scan| pyreal_input::scheme::keyboard_key(&saved, scan, 0).expect("a key");
+        let (t, escape) = (key(0x14), key(0x01));
+        for section in &mut saved.sections {
+            section.unbind_by_key(&t);
+            if section.input_map_id == pyreal_input::maps::UI {
+                section.unbind_by_key(&escape);
+            }
+        }
+        if let Some(name) = own {
+            let action =
+                pyreal_client_contract::actions::names::action_for_enum_name(name).unwrap();
+            let map = pyreal_input::presentation::rows_of(action)
+                .next()
+                .expect("a row")
+                .input_map();
+            saved.create_input_map(map).add_mapping(t, action);
+        }
+        std::fs::write(
+            state.join(crate::input::horizon_scheme::HORIZON_KEYMAP_FILE),
+            saved.to_keymap_text(),
+        )
+        .unwrap();
+        let c = classic(&state);
+        let map = live(&c);
+        assert_eq!(plays(&map, 0x14, 0), [own.unwrap_or("SelectionSplitStack")]);
+        assert_eq!(plays(&map, 0x01, 0), ["EscapeKey"]);
+        c.finish();
+        let _ = std::fs::remove_dir_all(&state);
+    }
 }
