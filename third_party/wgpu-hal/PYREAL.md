@@ -53,7 +53,7 @@ private. A third change hands it out:
 ## The static DXC
 
 wgpu-hal 31 caps `mach-dxcompiler-rs` at 0.1.4 because 0.1.5 needs a newer MSVC toolset than
-Visual Studio 2022's. Pyreal's Windows builds already link 0.1.7, so a fourth change lifts the cap:
+Visual Studio 2022's. Pyreal's Windows builds link 0.1.9, so a fourth change lifts the cap:
 
 - `Cargo.toml`: `mach-dxcompiler-rs` is `0.1.4` (0.1.4 or any later 0.1).
 
@@ -139,6 +139,24 @@ GPU belongs in the list, or whether a newer driver no longer needs it.
   `PYREAL_SPLIT_RECORDS` (0 or 1) sets it either way.
 
 `pyreal-engine`'s `backends::` tests run all three over the shaders and say when naga needs none.
+
+## A large texture array on Metal
+
+Metal must be told which textures a pass may read through an argument buffer, and wgpu-hal calls
+`useResource` for each texture of a bind group in every pass that sets it. Pyreal's material table
+holds thousands of textures and about 20 passes set it. At 4,477 textures on an M5 Pro the GPU then
+took 38 ms a frame where 1,477 took 16, most of it in gaps between the passes. An eleventh change
+gives the group one residency set instead, and the number of textures no longer changes the frame:
+
+- `src/metal/table_set.rs` (new): `TableSet`, the textures of a group's sampled arrays of 64 or
+  more, and `LastWrite`, when a texture was last written. Metal doesn't hold a pass back for a
+  texture that is only in a residency set, so one written in the last 2 s keeps its `useResource`.
+- `src/metal/device.rs`: `create_bind_group` fills the set.
+- `src/metal/command.rs`: `set_bind_group` hands it to the command buffer once, and
+  `transition_textures` notes the writes.
+- `src/metal/mod.rs`, `src/metal/surface.rs`: the fields.
+
+It needs macOS 15 or iOS 18; older systems keep the calls. `PYREAL_TABLE_SET=0` turns it off.
 
 ## Updating wgpu
 

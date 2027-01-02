@@ -33,7 +33,9 @@ fn cluster_of(px: vec2<f32>, depth: f32) -> vec2<u32> {
     let tile = vec2<u32>(px / f32(frame.lists.y));
     let t = min(tile, frame.cluster.xy - 1u);
     let c = t.x + t.y * frame.cluster.x + s * frame.cluster.x * frame.cluster.y;
-    return vec2<u32>(cluster_counts[1u + c * 2u], cluster_counts[2u + c * 2u]);
+    // Held to the frame's lamps, the most the build counts: a count read wrong would run a pixel's
+    // loops for seconds, and lose the device.
+    return vec2<u32>(cluster_counts[1u + c * 2u], min(cluster_counts[2u + c * 2u], frame.cluster.w));
 }
 
 // A lamp's light as the client lights a room, unshadowed and steady, in its own colour space:
@@ -125,13 +127,8 @@ const THROUGH_FAR: f32 = 1.2;
 
 // Whether `l` lights `p`: inside one of its rooms' boxes, so no wall passes its light.
 fn lamp_reaches(l: Lamp, p: vec3<f32>) -> bool {
-//@lamps-apart
-    // Held to `lamps::ROOMS_PER_LAMP`, the most any lamp is given: a count read wrong would run this
-    // for seconds at a pixel, and lose the device.
+    // Held to `lamps::ROOMS_PER_LAMP`, the most any lamp is given, as `cluster_of`'s count is.
     for (var j = 0u; j < min(l.rooms_count, 24u); j++) {
-//@else
-    for (var j = 0u; j < l.rooms_count; j++) {
-//@end
         let b = lamps[l.rooms_first + j];
         if (all(p >= b.position - ROOM_SLACK) && all(p <= b.colour + ROOM_SLACK)) {
             return true;

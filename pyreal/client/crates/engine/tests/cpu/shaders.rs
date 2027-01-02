@@ -107,13 +107,12 @@ fn every_module_validates() {
 /// Nothing of the lamps' own pass is in the shaders of a GPU without one.
 #[test]
 fn only_a_split_gpus_shaders_hold_the_lamps_pass() {
-    const PARTS: [&str; 6] = [
+    const PARTS: [&str; 5] = [
         "//@",
         "fs_lamps",
         "lamps_diffuse",
         "SPLIT_LAMPS",
         "LAMPS_ONLY",
-        "min(l.rooms_count",
     ];
     let clusters = source::clusters();
     for wgsl in [

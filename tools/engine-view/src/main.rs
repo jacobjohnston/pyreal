@@ -73,6 +73,9 @@
 //! `PYREAL_DX12_REMOVAL_RECORD=1` has Direct3D 12 say where it stopped (slower), `--diagnose` reads
 //! the switches in a folder's `diagnose.txt` (`pyreal_engine::diagnose`), and
 //! `ENGINE_VIEW_TRACE=1` prints how long each headless frame took to finish.
+//! `ENGINE_VIEW_PAD=COUNT:SIDE` adds that many unused pictures to the texture table, and prints the
+//! frame's GPU time and how much of it no pass covers; `ENGINE_VIEW_STREAM=N` places N each
+//! frame, and `ENGINE_VIEW_BURST=N` N at once at frame 20.
 //!
 //! Bodies are animated: a library place's setups, each `--object` (a setup, with the motion table
 //! it moves by when not its own and the scale its weenie gives it) and each `--character` (an Aluvian dressed as character creation
@@ -2130,6 +2133,50 @@ fn lost_report(gpu: &Gpu, why: &str) -> String {
     format!("{why}\n{record}")
 }
 
+/// Adds `ENGINE_VIEW_PAD`'s (`COUNT:SIDE`) unused pictures to the texture table.
+fn pad_textures(engine: &mut Engine) -> Result<(), String> {
+    let pad = std::env::var("ENGINE_VIEW_PAD").unwrap_or_else(|_| "0:1".to_owned());
+    let (count, side) = pad.split_once(':').ok_or("ENGINE_VIEW_PAD")?;
+    let count: usize = count.parse().map_err(|_| "ENGINE_VIEW_PAD")?;
+    let side: u32 = side.parse().map_err(|_| "ENGINE_VIEW_PAD")?;
+    let mut pixels = pyreal_engine::asset::texture::TexturePixels::solid([255; 4]);
+    (pixels.width, pixels.height) = (side, side);
+    pixels.levels = vec![vec![200; side as usize * side as usize * 4]];
+    for k in 0..count {
+        let slot = engine
+            .materials
+            .add_texture(&engine.gpu, &pixels)
+            .map_err(|e| e.to_string())?;
+        engine.materials.pin_texture(slot);
+        if k % 64 == 63 {
+            engine.gpu.queue.submit([]);
+            engine.gpu.wait();
+        }
+    }
+    println!(
+        "PAD added {count} of {side}: {} textures, {} MB",
+        engine.materials.live_textures(),
+        engine.materials.texture_bytes() >> 20
+    );
+    Ok(())
+}
+
+/// How much of the frame's GPU span no timed pass covers, ms.
+fn uncovered(timings: &[pyreal_engine::graph::PassTiming]) -> f64 {
+    let mut runs: Vec<(f64, f64)> = timings
+        .iter()
+        .filter(|t| t.ms > 0.0)
+        .map(|t| (t.start_ms, t.start_ms + t.ms))
+        .collect();
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut end, mut idle) = (0.0_f64, 0.0);
+    for (from, to) in runs {
+        idle += (from - end).max(0.0);
+        end = end.max(to);
+    }
+    idle
+}
+
 fn headless(a: &Args) -> Result<(), String> {
     // A render is heavy work; a timing run is wrapped in a quiet hold, which this one then skips.
     let _lock = pyreal_machine_lock::acquire(pyreal_machine_lock::Mode::Heavy, "engine-view")
@@ -2253,6 +2300,11 @@ fn headless(a: &Args) -> Result<(), String> {
         layers = Some(overlay);
     }
     let _layers = layers;
+    pad_textures(&mut engine)?;
+    let mut idle = Vec::new();
+    let mut upload_ms = Vec::new();
+    let mut streamed = std::collections::VecDeque::new();
+    let begun = Instant::now();
     let mut timings: Vec<(String, Vec<f64>)> = Vec::new();
     let mut spans = Vec::new();
     let mut cpu = Vec::new();
@@ -2507,6 +2559,31 @@ fn headless(a: &Args) -> Result<(), String> {
             texture_binding_view_dimension: None,
         });
         let view = target.create_view(&Default::default());
+        // Pictures placed each frame, or all at frame 20 as behind a portal: the texture table's
+        // group is made again.
+        let placed = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+        };
+        let burst = placed("ENGINE_VIEW_BURST").filter(|_| step == 20);
+        if let Some(count) = burst.or_else(|| placed("ENGINE_VIEW_STREAM")) {
+            let solid = pyreal_engine::asset::texture::TexturePixels::solid([128; 4]);
+            for _ in 0..count {
+                if let Ok(slot) = engine.materials.add_texture(&engine.gpu, &solid) {
+                    streamed.push_back(slot);
+                }
+            }
+            // The table stays one size: the oldest make room.
+            while burst.is_none() && streamed.len() > count * 8 {
+                if let Some(slot) = streamed.pop_front() {
+                    engine.materials.free_texture(slot);
+                }
+            }
+            let began = Instant::now();
+            let _ = engine.upload();
+            upload_ms.push(began.elapsed().as_secs_f64() * 1e3);
+        }
         let started = Instant::now();
         engine
             .render(&camera, &light, &view, a.size)
@@ -2573,8 +2650,40 @@ fn headless(a: &Args) -> Result<(), String> {
             }
         }
         spans.push(engine.renderer.frame_span_ms());
+        idle.push(uncovered(engine.renderer.timings()));
+        if std::env::var_os("ENGINE_VIEW_PAD").is_some() {
+            println!(
+                "PADFRAME {step} {:.0} {:.3} {:.3} {:.3}",
+                begun.elapsed().as_secs_f64() * 1e3,
+                spans.last().copied().unwrap_or(0.0),
+                cpu.last().copied().unwrap_or(0.0),
+                upload_ms.last().copied().unwrap_or(0.0)
+            );
+        }
+        // Past the time wgpu-hal still marks a new picture in every pass.
+        if step == 0 && std::env::var_os("ENGINE_VIEW_PAD").is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+        }
     }
     report(&mut engine, &timings, &spans);
+    for (name, list) in [
+        ("span", &spans),
+        ("uncovered", &idle),
+        ("render call", &cpu),
+        ("upload", &upload_ms),
+    ] {
+        let mut v = list.get(warm.max(1)..).unwrap_or(&[]).to_vec();
+        v.sort_by(f64::total_cmp);
+        if let (Some(least), Some(most)) = (v.first(), v.last()) {
+            println!(
+                "PAD {name}: median {:.3} p10 {:.3} p90 {:.3} least {least:.3} most {most:.3} over {}",
+                v[v.len() / 2],
+                v[v.len() / 10],
+                v[v.len() * 9 / 10],
+                v.len()
+            );
+        }
+    }
     // The first frame loads and uploads the area; the rest are the steady cost.
     let mut steady = cpu.get(1..).unwrap_or(&[]).to_vec();
     steady.sort_by(f64::total_cmp);
@@ -3131,7 +3240,7 @@ fn select(engine: &mut Engine, a: &Args, bodies: &[Body], poses: &[bodies::Pose]
         selected,
         hovered,
         ring,
-        colour: 0,
+        ..pyreal_engine::renderer::Selection::default()
     };
 }
 

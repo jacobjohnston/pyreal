@@ -49,9 +49,43 @@ fn the_clusters_and_the_lamps_agree_on_a_lamps_rooms() {
         rest.split_once(';').expect("its end").0.to_owned()
     };
     let (clusters, lighting) = (source::clusters_by_room(), source::split(true));
-    assert!(clusters.contains(&rooms) && lighting.contains(&rooms));
+    assert!(clusters.contains(&rooms));
+    for wgsl in [
+        &lighting,
+        &source::lighting(),
+        &source::lighting_dry(),
+        &source::forward(),
+    ] {
+        assert!(wgsl.contains(&rooms));
+    }
     assert_eq!(
         slack(&clusters, "const CLUSTER_SLACK: f32 = "),
         slack(&lighting, "const ROOM_SLACK: f32 = ")
     );
+}
+
+/// No shader runs a lamp loop to a count as it was read: a wrong one would hold a pixel for seconds,
+/// and Windows resets a graphics card that stops answering.
+#[test]
+fn no_lamp_loop_trusts_a_count_it_reads() {
+    use pyreal_engine::renderer::source;
+    for (name, wgsl) in [
+        ("lighting", source::lighting()),
+        ("lighting dry", source::lighting_dry()),
+        ("lighting split", source::split(true)),
+        ("forward", source::forward()),
+        ("clusters by room", source::clusters_by_room()),
+    ] {
+        assert!(!wgsl.contains("j < l.rooms_count"), "{name}");
+        for line in wgsl
+            .lines()
+            .filter(|l| l.contains("cluster_counts[2u + c * 2u]"))
+        {
+            assert!(
+                line.contains("min(cluster_counts[2u + c * 2u], frame.cluster.w)"),
+                "{name}: {line}"
+            );
+        }
+    }
+    assert!(source::forward().contains("min(cluster_counts[2u + c * 2u], frame.cluster.w)"));
 }
