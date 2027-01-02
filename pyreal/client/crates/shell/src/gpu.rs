@@ -385,6 +385,10 @@ mod imp {
             self.device.set_ground_markers(markers);
         }
 
+        fn set_selection_marked(&mut self, marked: bool) {
+            self.device.set_selection_marked(marked);
+        }
+
         fn eye_lift(&self) -> f32 {
             self.device.eye_lift()
         }

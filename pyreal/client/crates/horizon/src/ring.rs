@@ -27,6 +27,61 @@ pub const RING_INNER_PIECE: &str = "ground.ring-inner";
 /// How long the inner layer takes to turn once, the other way, in seconds.
 pub const RING_INNER_TURN_SECONDS: f64 = 12.0;
 
+/// The settings file's key for [`SelectionHighlight`].
+pub const HIGHLIGHT_KEY: &str = "selection-highlight";
+
+/// Which selections are marked in the world: the ring, the outline and the brighter look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectionHighlight {
+    #[default]
+    On,
+    /// All but the player's own character.
+    OthersOnly,
+    Off,
+}
+
+impl SelectionHighlight {
+    /// Every choice, in the order Settings lists them.
+    pub const ALL: [Self; 3] = [Self::On, Self::OthersOnly, Self::Off];
+
+    /// Its name in Settings.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::On => "On",
+            Self::OthersOnly => "Off for Your Character",
+            Self::Off => "Off",
+        }
+    }
+
+    /// Its word in the settings file.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::OthersOnly => "others-only",
+            Self::Off => "off",
+        }
+    }
+
+    /// The choice a settings file's word names.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.word() == word.trim())
+    }
+
+    /// Whether `selected` is marked, for the character `player`; nothing selected is.
+    #[must_use]
+    pub fn marks(self, selected: Option<ObjectId>, player: Option<ObjectId>) -> bool {
+        selected.is_none()
+            || match self {
+                Self::On => true,
+                Self::OthersOnly => player != selected,
+                Self::Off => false,
+            }
+    }
+}
+
 /// How wide the ring is, as a multiple of the radius its object is selected within.
 pub const RING_SCALE: f32 = 1.25;
 

@@ -199,7 +199,7 @@ pub mod source {
             gbuffer(),
             include_str!("shaders/sun_shadow.wgsl"),
             include_str!("shaders/lamp_types.wgsl"),
-            lamps_apart(gated_shader!("lamp_light"), false),
+            gated_shader!("lamp_light"),
             include_str!("shaders/probe_types.wgsl"),
             include_str!("shaders/gi_light.wgsl"),
             include_str!("shaders/forward.wgsl"),
@@ -1414,6 +1414,8 @@ pub struct Selection {
     pub ring: Option<(glam::Vec3, f32)>,
     /// The ring's and the selected outline's colour, packed `0xAABBGGRR`; zero for the default.
     pub colour: u32,
+    /// The selected object is drawn as it is, with no outline, ring or lift.
+    pub unmarked: bool,
 }
 
 /// The teleport aim's mark: a ring on the ground round where it lands and a pillar of light
@@ -6639,11 +6641,12 @@ impl Renderer {
             &[jitter.x, jitter.y, self.weather.wet, self.weather.flash],
         );
         let sel = self.selection;
+        let marked = sel.selected.filter(|_| !sel.unmarked);
         let plus_one = |o: Option<u32>| o.map_or(0, |o| o.wrapping_add(1));
         for v in [
-            plus_one(sel.selected),
+            plus_one(marked),
             plus_one(sel.hovered),
-            u32::from(sel.ring.is_some() && sel.selected.is_some()),
+            u32::from(sel.ring.is_some() && marked.is_some()),
             sel.colour,
         ] {
             frame.extend_from_slice(&v.to_le_bytes());

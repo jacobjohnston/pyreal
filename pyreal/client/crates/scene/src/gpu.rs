@@ -767,6 +767,8 @@ pub struct SceneRenderer {
     /// The filled triangles drawn in the world this frame, after the marks.
     pub world_fills: Vec<crate::marks::WorldFill>,
     ground_markers: Vec<GroundMarker>,
+    /// The selected object is drawn as it is ([`Self::set_selection_marked`]).
+    selection_unmarked: bool,
     /// The pictures laid on the ground at places (a journey's end), drawn each frame.
     ground_marks: Vec<pyreal_client_contract::overlay::GroundMark>,
     /// The bands drawn through the world (a plugin's path, a journey's trail), over the marks.
@@ -818,6 +820,8 @@ pub struct SceneRenderer {
     frame_note: String,
     /// What the frame did besides its passes, for the hitch reports.
     work: pyreal_client_runtime::report::PresentWork,
+    /// The last whole frames' `work`, for a device loss, which is met before its frame does any.
+    recent_work: RecentWork,
     /// When a slow GPU frame was last logged, and the slow frames not logged since.
     slow_logged: Option<std::time::Instant>,
     slow_unlogged: u32,
@@ -955,6 +959,26 @@ pub fn watch_for_resets_in(dir: impl Into<std::path::PathBuf>) -> pyreal_engine:
         tracing::warn!("diagnose.txt asks for: {}", asked.join(" "));
     }
     s
+}
+
+/// How many whole frames' work a device loss reports: its GPU frame can trail the processor's.
+type RecentWork = [pyreal_client_runtime::report::PresentWork; 4];
+
+/// What the last whole frames built and made, each count frame by frame, the newest first.
+fn made_lately(frames: &RecentWork) -> String {
+    let each = |count: fn(&pyreal_client_runtime::report::PresentWork) -> u32| {
+        frames.each_ref().map(|w| count(w).to_string()).join("/")
+    };
+    format!(
+        "the last {} frames, newest first, built {} bottom and {} top ray structures, and made {} \
+         textures, {} meshes and {} pipelines",
+        frames.len(),
+        each(|w| w.blas),
+        each(|w| w.tlas),
+        each(|w| w.textures),
+        each(|w| w.meshes),
+        each(|w| w.pipelines),
+    )
 }
 
 /// What start-up made on this thread or is making on another.
@@ -1363,6 +1387,7 @@ impl SceneRenderer {
             world_marks: Vec::new(),
             world_fills: Vec::new(),
             ground_markers: Vec::new(),
+            selection_unmarked: false,
             ground_marks: Vec::new(),
             world_bands: Vec::new(),
             waypoint_ring: None,
@@ -1394,6 +1419,7 @@ impl SceneRenderer {
                 .map(std::io::BufWriter::new),
             frame_note: String::new(),
             work: pyreal_client_runtime::report::PresentWork::default(),
+            recent_work: RecentWork::default(),
             slow_logged: None,
             slow_unlogged: 0,
             fly: std::env::var("PYREAL_FLY").ok().and_then(|v| {
@@ -1883,7 +1909,8 @@ impl SceneRenderer {
                 .record(now.duration_since(last).as_secs_f64() * 1e3, gpu_ms);
         }
         self.frame_started = Some(now);
-        self.work = pyreal_client_runtime::report::PresentWork::default();
+        self.recent_work.rotate_right(1);
+        self.recent_work[0] = std::mem::take(&mut self.work);
     }
 
     pub fn set_game_viewport(&mut self, viewport: Option<Viewport>) {
@@ -2155,30 +2182,20 @@ impl SceneRenderer {
         // object, as wide as the marker asks of the object's selection radius, in its tint.
         let marker = self.ground_markers.last().copied();
         let ring = marker.and_then(|m| {
-            let (frame, parts_radius) = if Some(m.object) == ws.player_object {
+            let feet = bridge.feet_of(ws, m.object)?;
+            let parts_radius = if Some(m.object) == ws.player_object {
                 let c = ws.character.as_ref()?;
-                let r = c
-                    .driver()
-                    .part_array
-                    .setup
-                    .as_ref()
-                    .map(|s| s.selection_sphere.radius);
-                (c.render_frame(), r)
+                let driver = c.driver();
+                let setup = driver.part_array.setup.as_ref();
+                setup.map(|s| s.selection_sphere.radius)
             } else {
-                let o = ws.objects.get(&m.object).filter(|o| o.drawn)?;
-                let driver = o.sim.driver.borrow();
+                let driver = ws.objects.get(&m.object)?.sim.driver.borrow();
                 let parts = &driver.part_array;
-                let r = parts
-                    .setup
-                    .as_ref()
-                    .map(|s| s.selection_sphere.radius * parts.scale.z);
-                (o.frame, r)
+                let setup = parts.setup.as_ref();
+                setup.map(|s| s.selection_sphere.radius * parts.scale.z)
             };
             let r = parts_radius.filter(|r| *r > 0.05).unwrap_or(0.5) * m.scale;
-            Some((
-                crate::bridge::frame_point(&frame) + offset,
-                r.clamp(0.2, 8.0),
-            ))
+            Some((feet, r.clamp(0.2, 8.0)))
         });
         let colour = marker.map_or(0, |m| packed_rgba(m.tint));
         let hovered = self
@@ -2204,18 +2221,16 @@ impl SceneRenderer {
                 });
         self.engine.renderer.selection = pyreal_engine::renderer::Selection {
             selected: number.or_else(|| marker.and_then(|m| bridge.number_of(m.object))),
-            hovered: hovered.filter(|h| Some(*h) != number),
+            hovered: hovered.filter(|h| self.selection_unmarked || Some(*h) != number),
             ring,
             colour,
+            unmarked: self.selection_unmarked,
         };
         // The waypoint's ring round the player's feet, or with no player on the ground under the
         // camera, its arrow the way to the waypoint.
         self.engine.renderer.waypoint = self.waypoint_ring.and_then(|w| {
-            let (at, around) = match (&ws.character, w.camera_height) {
-                (Some(c), _) => (
-                    crate::bridge::frame_point(&c.render_frame()) + offset,
-                    ws.player_object.and_then(|id| bridge.number_of(id)),
-                ),
+            let (at, around) = match (bridge.player_feet(ws), w.camera_height) {
+                (Some(feet), _) => (feet, ws.player_object.and_then(|id| bridge.number_of(id))),
                 (None, Some(h)) => (camera.position - glam::Vec3::Z * h, None),
                 (None, None) => return None,
             };
@@ -2232,9 +2247,8 @@ impl SceneRenderer {
         });
         // The range rings round the player's feet.
         self.engine.renderer.range = self.range_rings.and_then(|rings| {
-            let c = ws.character.as_ref()?;
             Some(pyreal_engine::renderer::RangeRings {
-                at: crate::bridge::frame_point(&c.render_frame()) + offset,
+                at: bridge.player_feet(ws)?,
                 radii: rings.metres,
                 strength: rings.strength,
             })
@@ -3044,19 +3058,14 @@ impl SceneRenderer {
     /// Logs the device's loss with the last frame's work and Direct3D's record, and keeps it for
     /// the next start ([`pyreal_engine::gpu_reset`]).
     fn report_loss(&self, why: &str) {
-        let w = &self.work;
         let mut report = format!(
             "the graphics device was lost at frame {}: {why}\n  the last frame drew {}x{} with \
-             {} ray instances, built {} bottom and {} top ray structures, and made {} textures \
-             and {} meshes",
+             {} ray instances\n  {}",
             self.times.frames,
             self.size.0,
             self.size.1,
             self.engine.renderer.rays.instances,
-            w.blas,
-            w.tlas,
-            w.textures,
-            w.meshes,
+            made_lately(&self.recent_work),
         );
         let r = &self.engine.renderer;
         report.push_str(&format!(
@@ -3080,7 +3089,7 @@ impl SceneRenderer {
                 .map(|(kind, sprite, n)| format!("{kind} {sprite:#010X} x{n}"))
                 .collect();
             report.push_str(&format!(
-                "\n  marched vapor balls drawn in the last {} frames: {}",
+                "\n  vapor balls drawn in the last {} frames, marched or as cards: {}",
                 self.engine.particles.recent_vapour.len(),
                 list.join(", ")
             ));
@@ -3707,6 +3716,12 @@ impl SceneRenderer {
         self.ground_markers = markers.to_vec();
     }
 
+    /// Whether the selected object is outlined and brightened from the next frame on, until the
+    /// next call. The pointer over it outlines it either way.
+    pub fn set_selection_marked(&mut self, marked: bool) {
+        self.selection_unmarked = !marked;
+    }
+
     /// Lay `marks` on the ground at their places from the next frame on, a later one over an
     /// earlier one, until the next call; none takes them away. A mark whose texture is not
     /// uploaded is not drawn.
@@ -4315,6 +4330,24 @@ mod tests {
         SurfaceCapabilities, SurfaceColorSpaces as Cs, SurfaceFormatCapabilities,
         TextureFormat as F,
     };
+
+    /// A device loss says what each of the last whole frames built, and never the lost frame's
+    /// nothing in their place.
+    #[test]
+    fn a_loss_reports_the_last_frames_work() {
+        use pyreal_client_runtime::report::PresentWork;
+        let frame = |blas, textures| PresentWork {
+            blas,
+            tlas: 1,
+            textures,
+            ..PresentWork::default()
+        };
+        assert_eq!(
+            super::made_lately(&[frame(0, 2), frame(3, 0), frame(0, 0), frame(0, 0)]),
+            "the last 4 frames, newest first, built 0/3/0/0 bottom and 1/1/1/1 top ray \
+             structures, and made 2/0/0/0 textures, 0/0/0/0 meshes and 0/0/0/0 pipelines"
+        );
+    }
 
     /// `@report`'s frame cost names a part of the picture for every pass, so none goes uncounted.
     #[test]

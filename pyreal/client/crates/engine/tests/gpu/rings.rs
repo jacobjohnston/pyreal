@@ -84,7 +84,7 @@ fn the_selection_ring_lies_on_the_ground_and_not_on_what_stands_in_it() {
             selected: Some(selected.object),
             hovered: None,
             ring,
-            colour: 0,
+            ..Selection::default()
         };
         let mut rgba = Vec::new();
         for _ in 0..3 {

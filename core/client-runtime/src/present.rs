@@ -475,6 +475,11 @@ pub trait Presentation: std::fmt::Debug {
     fn set_ground_markers(&mut self, markers: &[pyreal_client_contract::overlay::GroundMarker]) {
         let _ = markers;
     }
+    /// Whether the selected object is outlined and brightened for the frames until the next call;
+    /// it is until told otherwise. A presentation with no world draws nothing.
+    fn set_selection_marked(&mut self, marked: bool) {
+        let _ = marked;
+    }
     /// How far over the client's own camera the last frame's world was drawn from, metres.
     fn eye_lift(&self) -> f32 {
         0.0
@@ -690,6 +695,7 @@ pub struct NullPresentation {
     size: (u32, u32),
     counts: NullPresentationCounts,
     ground_markers: Vec<pyreal_client_contract::overlay::GroundMarker>,
+    selection_unmarked: bool,
     ground_marks: Vec<pyreal_client_contract::overlay::GroundMark>,
     world_bands: Vec<pyreal_client_contract::overlay::WorldBand>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
@@ -722,6 +728,7 @@ impl NullPresentation {
             size: (width, height),
             counts: NullPresentationCounts::default(),
             ground_markers: Vec::new(),
+            selection_unmarked: false,
             ground_marks: Vec::new(),
             world_bands: Vec::new(),
             waypoint_ring: None,
@@ -751,6 +758,12 @@ impl NullPresentation {
     #[must_use]
     pub fn ground_markers(&self) -> &[pyreal_client_contract::overlay::GroundMarker] {
         &self.ground_markers
+    }
+
+    /// Whether the selected object was last asked to be outlined and brightened.
+    #[must_use]
+    pub const fn selection_marked(&self) -> bool {
+        !self.selection_unmarked
     }
 
     /// The ground marks last asked for, as a world would draw them.
@@ -861,6 +874,9 @@ impl Presentation for NullPresentation {
     }
     fn set_ground_markers(&mut self, markers: &[pyreal_client_contract::overlay::GroundMarker]) {
         self.ground_markers = markers.to_vec();
+    }
+    fn set_selection_marked(&mut self, marked: bool) {
+        self.selection_unmarked = !marked;
     }
     fn set_ground_marks(&mut self, marks: &[pyreal_client_contract::overlay::GroundMark]) {
         self.ground_marks = marks.to_vec();

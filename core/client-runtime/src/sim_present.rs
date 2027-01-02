@@ -338,6 +338,9 @@ impl Presentation for SimPresentation {
     fn set_ground_markers(&mut self, markers: &[pyreal_client_contract::overlay::GroundMarker]) {
         self.device.set_ground_markers(markers);
     }
+    fn set_selection_marked(&mut self, marked: bool) {
+        self.device.set_selection_marked(marked);
+    }
     fn set_ground_marks(&mut self, marks: &[pyreal_client_contract::overlay::GroundMark]) {
         self.device.set_ground_marks(marks);
     }
@@ -956,7 +959,8 @@ mod tests {
         );
     }
 
-    /// What a body did through a cast under the Horizon camera (`movement`), with the cast key,
+    /// What a body did through a cast under the Horizon camera (`movement`), or the original
+    /// game's own camera and keys (`None`), with the cast key,
     /// S and A pressed and the cast's answers and motions arriving on the frames they did in a
     /// recorded session at 240 frames a second: the player casts, presses the cast key again
     /// every fifth of a second or so (each refused at once as too busy), presses S and A a
@@ -972,7 +976,25 @@ mod tests {
         locked_throughout: bool,
     }
 
-    fn spammed_cast(movement: crate::orbit::MovementMode) -> SpammedCast {
+    /// What happens on a frame of a played cast ([`played_cast`]).
+    #[derive(Clone, Copy)]
+    enum CastEvent {
+        Cast,
+        TooBusy,
+        /// S and A pressed, or let go.
+        Keys(bool),
+        Windup,
+    }
+
+    /// The body after each of `frames` frames at 240 a second, each of `events` happening on the
+    /// frame beside it, and whether the facing was held then: under the Horizon camera
+    /// (`movement`), or with the original game's own camera and keys (`None`).
+    fn played_cast(
+        movement: Option<crate::orbit::MovementMode>,
+        events: &[(usize, CastEvent)],
+        frames: usize,
+    ) -> Vec<(pyreal_primitives::Frame, bool)> {
+        use CastEvent::{Cast, Keys, TooBusy, Windup};
         let store = Arc::new(pyreal_dat::testing::open_store().expect("retail dats"));
         let mut hud = crate::hud::Hud::new();
         hud.load_tables(&store, &pyreal_client_model::World::new());
@@ -1009,7 +1031,7 @@ mod tests {
             ..SceneConfig::default()
         })
         .expect("the world loads");
-        app.orbit = Some(crate::orbit::OrbitSettings::defaults(movement));
+        app.orbit = movement.map(crate::orbit::OrbitSettings::defaults);
         app.objects.world.magic.spell_table = Some(Arc::new(table));
         let server_motion = |app: &mut App<NullShell>, stamp: u16, forward: u16| {
             let buf = pyreal_protocol::movement::MovementBuffer {
@@ -1057,36 +1079,8 @@ mod tests {
         }
         let back = names::action_for_enum_name("MovementBackup").expect("a shipped name");
         let left = names::action_for_enum_name("MovementTurnLeft").expect("a shipped name");
-        // The frames, from the first cast, on which each thing happened.
-        enum Event {
-            Cast,
-            TooBusy,
-            Keys(bool),
-            Windup,
-        }
-        use Event::{Cast, Keys, TooBusy, Windup};
-        let events = [
-            (0, Cast),
-            (52, Cast),
-            (57, TooBusy),
-            (100, Cast),
-            (102, TooBusy),
-            (148, Cast),
-            (150, TooBusy),
-            (195, Cast),
-            (199, TooBusy),
-            (205, Keys(true)),
-            (232, Windup),
-            (249, Cast),
-            (253, TooBusy),
-            (299, Cast),
-            (301, TooBusy),
-            (328, Keys(false)),
-        ];
-        let mut start = None;
-        let mut end = None;
-        let mut locked_throughout = true;
-        for f in 0..=328 {
+        let mut out = Vec::with_capacity(frames);
+        for f in 0..frames {
             for (_, e) in events.iter().filter(|(at, _)| *at == f) {
                 match e {
                     Cast => app.interaction.queue(
@@ -1106,18 +1100,35 @@ mod tests {
                     Windup => server_motion(&mut app, 3, 120),
                 }
             }
-            if f == 328 {
-                end = Some(body(&app));
-            }
             assert!(app.frame(&mut shell));
-            if f == 205 {
-                start = Some(body(&app));
-            }
-            if (205..328).contains(&f) {
-                locked_throughout &= app.orbit_keys.locked();
-            }
+            out.push((body(&app), app.orbit_keys.locked()));
         }
-        let (start, end) = (start.expect("pressed"), end.expect("let go"));
+        out
+    }
+
+    fn spammed_cast(movement: Option<crate::orbit::MovementMode>) -> SpammedCast {
+        use CastEvent::{Cast, Keys, TooBusy, Windup};
+        // The frames, from the first cast, on which each thing happened.
+        let events = [
+            (0, Cast),
+            (52, Cast),
+            (57, TooBusy),
+            (100, Cast),
+            (102, TooBusy),
+            (148, Cast),
+            (150, TooBusy),
+            (195, Cast),
+            (199, TooBusy),
+            (205, Keys(true)),
+            (232, Windup),
+            (249, Cast),
+            (253, TooBusy),
+            (299, Cast),
+            (301, TooBusy),
+        ];
+        let played = played_cast(movement, &events, 328);
+        let (start, end) = (played[205].0, played[327].0);
+        let locked_throughout = played[205..].iter().all(|(_, locked)| *locked);
         let h0 = pyreal_animation::frame::get_heading(&start);
         let h = h0.to_radians();
         let (sin, cos) = (
@@ -1139,27 +1150,116 @@ mod tests {
         ignore = "reads the retail dats: --features retail-dats"
     )]
     fn s_and_a_back_up_and_step_left_through_a_cast_however_often_the_cast_key_is_pressed_again() {
-        for movement in [
-            crate::orbit::MovementMode::Character,
-            crate::orbit::MovementMode::Camera,
-        ] {
-            let r = spammed_cast(movement);
+        let r = spammed_cast(Some(crate::orbit::MovementMode::Camera));
+        assert!(
+            r.locked_throughout,
+            "the facing is held while the spell is cast"
+        );
+        assert!(
+            ((r.heading.1 - r.heading.0 + 540.0).rem_euclid(360.0) - 180.0).abs() < 0.5,
+            "A steps rather than turning: {:?}",
+            r.heading
+        );
+        assert!(
+            r.back > 0.3 && r.left > 0.3,
+            "it backed up and stepped left, the cast key pressed again on the way: {} back, {} left",
+            r.back,
+            r.left
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn under_character_based_movement_keys_move_the_body_through_a_cast_as_the_original_game_s_do()
+    {
+        use crate::orbit::MovementMode;
+        let turned =
+            |r: &SpammedCast| (r.heading.1 - r.heading.0 + 540.0).rem_euclid(360.0) - 180.0;
+        let game = spammed_cast(None);
+        assert!(
+            turned(&game).abs() > 5.0,
+            "the original game's A turns: {:?}",
+            game.heading
+        );
+        for movement in [MovementMode::Classic, MovementMode::Character] {
+            let r = spammed_cast(Some(movement));
             assert!(
-                r.locked_throughout,
-                "{movement:?}: the facing is held while the spell is cast"
-            );
-            assert!(
-                ((r.heading.1 - r.heading.0 + 540.0).rem_euclid(360.0) - 180.0).abs() < 0.5,
-                "{movement:?}: A steps rather than turning: {:?}",
-                r.heading
-            );
-            assert!(
-                r.back > 0.3 && r.left > 0.3,
-                "{movement:?}: it backed up and stepped left, the cast key pressed again on the \
-                 way: {} back, {} left",
+                (turned(&r) - turned(&game)).abs() < 0.5
+                    && (r.back - game.back).abs() < 0.02
+                    && (r.left - game.left).abs() < 0.02,
+                "{movement:?}: turned {} back {} left {}; the original game's {} {} {}",
+                turned(&r),
                 r.back,
-                r.left
+                r.left,
+                turned(&game),
+                game.back,
+                game.left
             );
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_second_cast_stops_a_slide_until_the_keys_are_pressed_again_except_by_the_camera() {
+        use crate::orbit::MovementMode;
+        use CastEvent::{Cast, Keys, TooBusy, Windup};
+        // Keys pressed in the windup, the cast key again with them held, then let go and pressed.
+        let events = [
+            (0, Cast),
+            (20, Windup),
+            (60, Keys(true)),
+            (180, Cast),
+            (184, TooBusy),
+            (300, Keys(false)),
+            (310, Keys(true)),
+        ];
+        let game = played_cast(None, &events, 430);
+        for movement in [
+            None,
+            Some(MovementMode::Classic),
+            Some(MovementMode::Character),
+            Some(MovementMode::Camera),
+        ] {
+            let played = played_cast(movement, &events, 430);
+            // How far the body goes from one frame to another, and how far round it turns.
+            let went = |a: &pyreal_primitives::Frame, b: &pyreal_primitives::Frame| {
+                let heading = pyreal_animation::frame::get_heading;
+                (
+                    pyreal_primitives::num::math::hypotf(
+                        b.origin.x - a.origin.x,
+                        b.origin.y - a.origin.y,
+                    ),
+                    ((heading(b) - heading(a) + 540.0).rem_euclid(360.0) - 180.0).abs(),
+                )
+            };
+            let moves = |from: usize, to: usize| {
+                let (far, round) = went(&played[from].0, &played[to].0);
+                far > 0.1 || round > 5.0
+            };
+            assert!(moves(100, 178), "{movement:?}: the keys move the body");
+            assert!(moves(330, 428), "{movement:?}: and pressed again");
+            let by_camera = movement == Some(MovementMode::Camera);
+            let (far, round) = went(&played[200].0, &played[298].0);
+            assert_eq!(
+                far < 0.02 && round < 0.5,
+                !by_camera,
+                "{movement:?}: after the second cast: {far} m, {round} degrees"
+            );
+            if !by_camera {
+                for (f, ((a, _), (b, _))) in game.iter().zip(&played).enumerate() {
+                    let (far, round) = went(a, b);
+                    assert!(
+                        far < 0.02 && round < 0.5,
+                        "{movement:?}: {far} m and {round} degrees off the original game at {f}"
+                    );
+                }
+            }
         }
     }
 

@@ -1,4 +1,5 @@
-//! A frame says whether it held a part of the selected object, which keeps a far selection.
+//! A frame says whether it held a part of the selected object, which keeps a far selection, and
+//! draws no mark on a selection left unmarked.
 
 use std::sync::Arc;
 
@@ -14,7 +15,8 @@ use pyreal_world_data::anim_assets::DatAnimAssets;
 const DRUDGE: DataId = DataId(0x0200_07DD);
 
 /// A drudge on Holtburg's ground, selected: seen with the camera on it, unseen with the camera
-/// turned away, and nothing reported with nothing selected.
+/// turned away, and nothing reported with nothing selected. Left unmarked it is still seen, and
+/// drawn as if it were not selected.
 #[test]
 fn a_frame_says_whether_it_held_the_selection() {
     let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
@@ -45,9 +47,12 @@ fn a_frame_says_whether_it_held_the_selection() {
     .expect("a drudge");
     assert!(drudge.place(&mut engine, &mut loader, &store) > 5);
     let light = SkyLight::at(&region, 0, 0.5);
-    let mut seen = |yaw: f32, selected: Option<u32>| {
+    let mut frame = |yaw: f32, selected: Option<u32>, unmarked: bool| {
+        engine.renderer.clock = 1.0;
         engine.renderer.selection = Selection {
             selected,
+            ring: selected.map(|_| (at, 0.8)),
+            unmarked,
             ..Selection::default()
         };
         let camera = Camera {
@@ -56,15 +61,26 @@ fn a_frame_says_whether_it_held_the_selection() {
             far: 300.0,
             ..Camera::default()
         };
-        engine
-            .render_to_rgba(&camera, &light, (160, 120))
-            .expect("a frame");
-        engine.renderer.selected_drawn
+        let mut rgba = Vec::new();
+        for _ in 0..3 {
+            rgba = engine
+                .render_to_rgba(&camera, &light, (160, 120))
+                .expect("a frame");
+        }
+        (engine.renderer.selected_drawn, rgba)
     };
-    assert!(seen(0.0, Some(drudge.object)), "the drudge ahead is seen");
-    assert!(
-        !seen(std::f32::consts::PI, Some(drudge.object)),
-        "the drudge behind is not"
-    );
-    assert!(!seen(0.0, None), "nothing selected is never seen");
+    let (ahead, behind) = (0.0, std::f32::consts::PI);
+    let drudge = Some(drudge.object);
+    let (seen, marked) = frame(ahead, drudge, false);
+    assert!(seen, "the drudge ahead is seen");
+    assert!(!frame(behind, drudge, false).0, "the drudge behind is not");
+    let (seen, plain) = frame(ahead, None, false);
+    assert!(!seen, "nothing selected is never seen");
+    let (seen, unmarked) = frame(ahead, drudge, true);
+    assert!(seen, "a selection left unmarked is seen all the same");
+    let differ = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+    let (on, off) = (differ(&marked, &plain), differ(&unmarked, &plain));
+    eprintln!("marked differs in {on} bytes, unmarked in {off}");
+    assert!(on > 300, "its marks show");
+    assert_eq!(off, 0, "and none of them while it is unmarked");
 }

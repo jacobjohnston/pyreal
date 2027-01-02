@@ -8,8 +8,13 @@ use pyreal_client_contract::options::sheet::Impact;
 use pyreal_client_contract::options::store;
 use pyreal_client_contract::view::PrefValue;
 use pyreal_client_contract::UiRequest;
+use pyreal_horizon::front_door::FrontDoorView;
+use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::game::GameState;
-use pyreal_horizon::ui::panels::options::tab;
+use pyreal_horizon::ui::panels::options::{
+    tab, PREVIEW_UPDATES_CAPTION, RARITY_COLOURS_CAPTION, SHOP_INVENTORY_CAPTION,
+    VENDOR_TERMS_CAPTION,
+};
 use pyreal_horizon::ui::panels::WindowId;
 
 use crate::Harness;
@@ -626,6 +631,7 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
         "colour-scheme",
         "status-bar-style",
         "party-list-size",
+        "selection-highlight",
         "waypoints",
         "waypoint-beacon",
         "assess-on-hover",
@@ -753,6 +759,53 @@ fn custom_markers(h: &mut Harness, state: &GameState) {
     h.ui.options.awareness.marker_visibility =
         Some(pyreal_horizon::ui::awareness::MarkerVisibility::Custom);
     h.frame(state);
+}
+
+/// Selection Highlight marks every selection, all but the player's own character, or none.
+#[test]
+fn selection_highlight_says_which_selections_are_marked() {
+    use pyreal_horizon::ring::SelectionHighlight as H;
+    use pyreal_primitives::ObjectId;
+    let (me, drudge) = (Some(ObjectId(0x5000_0001)), Some(ObjectId(0x7000_0001)));
+    for (highlight, own, other) in [
+        (H::On, true, true),
+        (H::OthersOnly, false, true),
+        (H::Off, false, false),
+    ] {
+        assert_eq!(highlight.marks(me, me), own, "{highlight:?}");
+        assert_eq!(highlight.marks(drudge, me), other, "{highlight:?}");
+        assert!(highlight.marks(None, me) && highlight.marks(None, None));
+    }
+}
+
+/// Selection Highlight lists its three choices, starts on, and is kept in the settings file.
+#[test]
+fn selection_highlight_lists_its_choices_and_is_kept() {
+    use pyreal_horizon::ring::{SelectionHighlight, HIGHLIGHT_KEY};
+    use pyreal_horizon::ui::panels::options::SELECTION_HIGHLIGHT_CAPTION as CAPTION;
+    let (mut h, state) = sound_tab();
+    assert!(show_on(&mut h, &state, tab::INTERFACE, CAPTION));
+    let r = h.ui.windows.options_page.control(CAPTION).expect("its box");
+    h.move_to(r.x + 10.0, r.y + r.h / 2.0);
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    let menu = h.ui.windows.options_page.menu.as_ref().expect("its list");
+    assert_eq!(menu.names, ["On", "Off for Your Character", "Off"]);
+    assert_eq!(menu.at, 0);
+    h.ui.windows.options_page.choose_in_open_list(1);
+    let out = h.frame(&state);
+    let chosen = (HIGHLIGHT_KEY.to_owned(), "others-only".to_owned());
+    assert!(out.settings.contains(&chosen), "{:?}", out.settings);
+    for choice in SelectionHighlight::ALL {
+        let kept = HorizonOptions {
+            selection_highlight: choice,
+            ..HorizonOptions::default()
+        };
+        let read = HorizonOptions::parse(&kept.to_text());
+        assert_eq!(read.selection_highlight, choice);
+    }
 }
 
 /// Marker Visibility is All to start, every marker shown and no box listed; Custom lists a box
@@ -1286,4 +1339,139 @@ fn navigation_on_character_and_on_radar_each_have_a_box_writing_the_waypoints_se
     // The test keeps the settings as they were: unticking the ring from both leaves the radar.
     let out = click(&mut h, NAV_CHARACTER_CAPTION);
     assert_eq!(out, [("waypoints".to_owned(), "radar".to_owned())]);
+}
+
+/// Settings open over the sign-in screen, and no session up.
+fn over_the_sign_in(options: HorizonOptions) -> (Harness, GameState) {
+    let state = GameState::default();
+    let mut h = Harness::new(options);
+    h.ui.front_door = Some(FrontDoorView::default());
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Options, 0.0);
+    h.frame(&state);
+    (h, state)
+}
+
+/// The settings with each switch the other way from its default, as the settings file has them.
+fn switched() -> HorizonOptions {
+    let text = HorizonOptions::default().to_text();
+    let other: Vec<String> = text
+        .lines()
+        .map(|l| match l.split_once('=') {
+            Some((key, "true")) => format!("{key}=false"),
+            Some((key, "false")) => format!("{key}=true"),
+            _ => l.to_owned(),
+        })
+        .collect();
+    HorizonOptions::parse(&other.join("\n"))
+}
+
+/// The Settings window shows the settings as they stand on the sign-in screen and in explore mode,
+/// as it does in the world.
+#[test]
+fn settings_show_as_they_stand_on_each_screen_the_window_opens_over() {
+    let page = |h: &mut Harness| {
+        h.ui.windows.options_page.controls.clear();
+        format!("{:#?}", h.ui.windows.options_page)
+    };
+    store::init();
+    let in_world = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        ..GameState::default()
+    };
+    let exploring = GameState {
+        explore: Some(pyreal_client_runtime::explore::ExploreView::default()),
+        ..GameState::default()
+    };
+    for mut options in [HorizonOptions::default(), switched()] {
+        // As after a first sign-in, which gives the chat tabs their channels.
+        options.chat = pyreal_horizon::ui::chat::default_tabs();
+        let opened = |state: &GameState| {
+            let mut h = Harness::new(options.clone());
+            h.frame(state);
+            h.ui.windows.open(WindowId::Options, 0.0);
+            h.frame(state);
+            page(&mut h)
+        };
+        let want = opened(&in_world);
+        let (mut h, _) = over_the_sign_in(options.clone());
+        assert_eq!(page(&mut h), want, "the sign-in screen");
+        assert_eq!(opened(&exploring), want, "explore mode");
+    }
+}
+
+/// A box on the sign-in screen turns on with one click and off with the next.
+#[test]
+fn boxes_turn_on_and_off_over_the_sign_in_screen() {
+    store::init();
+    let (mut h, state) = over_the_sign_in(HorizonOptions::default());
+    for (at, caption, key) in [
+        (tab::INTERFACE, PREVIEW_UPDATES_CAPTION, "preview-updates"),
+        (tab::INTERFACE, RARITY_COLOURS_CAPTION, "rarity-colours"),
+        (tab::INTERFACE, VENDOR_TERMS_CAPTION, "vendor-terms"),
+        (
+            tab::INTERFACE,
+            SHOP_INVENTORY_CAPTION,
+            "shop-opens-inventory",
+        ),
+        (tab::CAMERA, "Reverse Vertical Turning", "reverse-y"),
+    ] {
+        let line = |h: &Harness| {
+            let text = h.ui.options.to_text();
+            let value = text
+                .lines()
+                .find_map(|l| l.strip_prefix(&format!("{key}=")));
+            value.unwrap_or_else(|| panic!("no {key}")).to_owned()
+        };
+        let began = line(&h);
+        let other = (began != "true").to_string();
+        for want in [&other, &began] {
+            assert!(show_on(&mut h, &state, at, caption), "no {caption} row");
+            let r = h.ui.windows.options_page.control(caption).unwrap();
+            h.move_to(r.x + 10.0, r.y + r.h / 2.0);
+            h.press();
+            let mut out = h.frame(&state).settings;
+            h.release();
+            out.extend(h.frame(&state).settings);
+            assert_eq!(out, [(key.to_owned(), want.clone())], "{caption}");
+            // Kept as the client keeps it.
+            let text = h.ui.options.to_text();
+            let (old, new) = (format!("{key}={}", line(&h)), format!("{key}={want}"));
+            h.ui.options = HorizonOptions::parse(&text.replace(&old, &new));
+            h.frame(&state);
+        }
+    }
+}
+
+/// The Character tab's boxes are a character's, kept by the server: with none in the world the tab
+/// has no box to click.
+#[test]
+fn the_character_tab_has_no_boxes_over_the_sign_in_screen() {
+    use pyreal_client_contract::view::PlayerOption as P;
+    let row = pyreal_client_contract::options::sheet::row_of_option(P::SalvageMultiple)
+        .expect("the salvage row");
+    let (mut h, state) = over_the_sign_in(HorizonOptions::default());
+    h.ui.windows.character_options = vec![(
+        "Interface Behavior".to_owned(),
+        vec![pyreal_horizon::ui::panels::CharacterOption {
+            option: P::SalvageMultiple,
+            label: row.caption.to_owned(),
+            help: String::new(),
+            needs: row.needs,
+        }],
+    )];
+    h.ui.windows.options_page.tab = tab::CHARACTER;
+    h.frame(&state);
+    assert!(h.ui.windows.options_page.control(row.caption).is_none());
+    let state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        ..state
+    };
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Options, 0.0);
+    h.ui.windows.options_page.tab = tab::CHARACTER;
+    h.frame(&state);
+    assert!(h.ui.windows.options_page.control(row.caption).is_some());
 }

@@ -105,6 +105,8 @@ pub struct HorizonOptions {
     pub corpse_loot: bool,
     /// A learned spell opens the Spellbook with it chosen.
     pub learned_spell_opens: bool,
+    /// A vendor's Shop window opens the Inventory window too.
+    pub shop_opens_inventory: bool,
     /// Item Counts shows on the HUD.
     pub item_counts: bool,
     /// New loot goes into the packs its rules name.
@@ -129,6 +131,8 @@ pub struct HorizonOptions {
     pub status_style: crate::ui::hud::StatusStyle,
     /// How large the party list draws its members.
     pub party_size: crate::ui::hud::party::PartySize,
+    /// Which selections are marked in the world.
+    pub selection_highlight: crate::ring::SelectionHighlight,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
     /// The light that stands at the waypoint outdoors.
@@ -218,6 +222,7 @@ impl Default for HorizonOptions {
             monster_weaknesses: true,
             corpse_loot: true,
             learned_spell_opens: true,
+            shop_opens_inventory: true,
             item_counts: false,
             sort_loot: false,
             effects_ending: crate::ui::hud::effects_ending::EndingSoon::OneMinute,
@@ -230,6 +235,7 @@ impl Default for HorizonOptions {
             action_rows: 1,
             status_style: crate::ui::hud::StatusStyle::default(),
             party_size: crate::ui::hud::party::PartySize::default(),
+            selection_highlight: crate::ring::SelectionHighlight::default(),
             waypoint_style: crate::ui::waypoint::WaypointStyle::default(),
             waypoint_beacon: crate::ui::waypoint::BeaconStyle::default(),
             distance_units: crate::ui::waypoint::Units::default(),
@@ -433,6 +439,7 @@ impl HorizonOptions {
                 MONSTER_WEAKNESSES_KEY => o.monster_weaknesses = parse_switch(value),
                 CORPSE_LOOT_KEY => o.corpse_loot = parse_switch(value),
                 LEARNED_SPELL_OPENS_KEY => o.learned_spell_opens = parse_switch(value),
+                SHOP_OPENS_INVENTORY_KEY => o.shop_opens_inventory = parse_switch(value),
                 "item-counts" => o.item_counts = parse_switch(value),
                 "sort-loot" => o.sort_loot = parse_switch(value),
                 "effects-ending" => {
@@ -469,6 +476,11 @@ impl HorizonOptions {
                 "status-bar-style" => {
                     if let Some(s) = crate::ui::hud::StatusStyle::from_word(value) {
                         o.status_style = s;
+                    }
+                }
+                crate::ring::HIGHLIGHT_KEY => {
+                    if let Some(s) = crate::ring::SelectionHighlight::from_word(value) {
+                        o.selection_highlight = s;
                     }
                 }
                 "party-list-size" => {
@@ -595,6 +607,7 @@ compare-worn={}
 {MONSTER_WEAKNESSES_KEY}={}
 {CORPSE_LOOT_KEY}={}
 {LEARNED_SPELL_OPENS_KEY}={}
+{SHOP_OPENS_INVENTORY_KEY}={}
 item-counts={}
 sort-loot={}
 effects-ending={}
@@ -606,6 +619,7 @@ spell-rows={}
 action-rows={}
 status-bar-style={}
 party-list-size={}
+{}={}
 waypoints={}
 {WAYPOINT_BEACON_KEY}={}
 chat-input={}
@@ -656,6 +670,7 @@ key-layout={}
             self.monster_weaknesses,
             self.corpse_loot,
             self.learned_spell_opens,
+            self.shop_opens_inventory,
             self.item_counts,
             self.sort_loot,
             self.effects_ending.word(),
@@ -667,6 +682,8 @@ key-layout={}
             self.action_rows,
             self.status_style.word(),
             self.party_size.word(),
+            crate::ring::HIGHLIGHT_KEY,
+            self.selection_highlight.word(),
             self.waypoint_style.word(),
             self.waypoint_beacon.word(),
             self.chat_style.word(),
@@ -932,6 +949,9 @@ pub const CORPSE_LOOT_KEY: &str = "corpse-loot";
 /// The Open Spellbook for New Spells switch's key.
 pub const LEARNED_SPELL_OPENS_KEY: &str = "learned-spell-opens";
 
+/// The Open Inventory With Shop switch's key.
+pub const SHOP_OPENS_INVENTORY_KEY: &str = "shop-opens-inventory";
+
 /// The Character Backup switch's key.
 pub const CHARACTER_BACKUP_KEY: &str = "character-backup";
 
@@ -958,7 +978,7 @@ pub const RYNTHSORT_BAGS_KEY: &str = "rynthsort-bags";
 
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 37] = [
+pub const INTERFACE_KEYS: [&str; 39] = [
     "scale",
     CURSOR_SIZE_KEY,
     "colour-scheme",
@@ -981,6 +1001,7 @@ pub const INTERFACE_KEYS: [&str; 37] = [
     MONSTER_WEAKNESSES_KEY,
     CORPSE_LOOT_KEY,
     LEARNED_SPELL_OPENS_KEY,
+    SHOP_OPENS_INVENTORY_KEY,
     "item-counts",
     "sort-loot",
     "effects-ending",
@@ -993,6 +1014,7 @@ pub const INTERFACE_KEYS: [&str; 37] = [
     RYNTHSORT_BAGS_KEY,
     "status-bar-style",
     "party-list-size",
+    crate::ring::HIGHLIGHT_KEY,
     "waypoints",
     WAYPOINT_BEACON_KEY,
     crate::ui::waypoint::UNITS_KEY,

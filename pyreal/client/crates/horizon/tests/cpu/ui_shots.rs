@@ -38,12 +38,13 @@ const W: usize = 1920;
 const H: usize = 1080;
 
 /// The dropdowns of this interface's own that the options sheet doesn't list.
-const OWN_MENUS: [&str; 6] = [
+const OWN_MENUS: [&str; 7] = [
     "Interface Scale",
     "Cursor Size",
     "Color Scheme",
     "Status Bar Style",
     "Party List Size",
+    "Selection Highlight",
     "Resolution",
 ];
 
@@ -1752,6 +1753,132 @@ fn draw_the_creation_pages_for_a_person_to_look_at() {
             }
         }
     }
+}
+
+/// Not a claim: draws the tooltips of skills in the Character window and on character creation's
+/// Skills page into `<PYREAL_UI_SHOTS>/skill-*.png`, their texts from the data files.
+///
+/// - `PYREAL_UI_SKILLS`: the skills by name, `;` between, `+` before one for Show Skill Formulas.
+/// - `PYREAL_UI_SCALE`: the interface scale, on the smallest window it is offered on.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder and have the dats"]
+fn draw_the_skill_tooltips_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::creation::{Creation, Step};
+    use pyreal_horizon::ui::game::{Modifiers, Skill};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let tables = pyreal_chargen::CreationTables::read(&store).expect("the tables");
+    let wanted = std::env::var("PYREAL_UI_SKILLS")
+        .unwrap_or_else(|_| "Shield;Dirty Fighting;+Recklessness;+Deception".into());
+    let scale: Option<f32> = std::env::var("PYREAL_UI_SCALE")
+        .ok()
+        .and_then(|s| s.parse().ok());
+    let screen = scale.map_or((W as f32, H as f32), |s| {
+        let (w, h) = pyreal_horizon::scale::smallest_window(s);
+        (w as f32, h as f32)
+    });
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    pyreal_horizon::art::AcArt::set_ac_store(&*art, Arc::clone(&store));
+    let harness = |formulas: bool| Harness {
+        ui: HorizonUi::new(
+            Arc::clone(&art),
+            pyreal_horizon::options::HorizonOptions {
+                scale,
+                skill_formulas: formulas,
+                ..Default::default()
+            },
+        ),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen,
+    };
+    let name_of = |step: &str, name: &str| {
+        let at = scale.map_or(String::new(), |s| format!("-at-{s}"));
+        format!("skill-{step}-{}{at}.png", name.replace(' ', "-")).to_lowercase()
+    };
+    for (i, asked) in wanted.split(';').enumerate() {
+        let name = asked.trim_start_matches('+');
+        let (id, base) = tables
+            .skills
+            .skills
+            .iter()
+            .find(|(_, s)| s.name == name)
+            .unwrap_or_else(|| panic!("no skill {name}"));
+        let f = &base.formula;
+        let state = GameState {
+            in_world: true,
+            name: "Tester".into(),
+            skill_credits: 10,
+            skills: vec![Skill {
+                name: base.name.clone(),
+                description: base.description.clone(),
+                value: 235,
+                modifiers: Modifiers::of(200, 235, 0),
+                // Specialized, trained, then untrained, usable or not as the table has it.
+                training: 3 - u32::try_from(i % 3).unwrap_or(0),
+                unusable: i % 3 == 2 && base.min_level > 1,
+                id: *id,
+                icon: Some(base.icon),
+                cost: base.trained_cost.unsigned_abs(),
+                formula: pyreal_presentation::stats::skill_formula(
+                    &pyreal_client_contract::view::SkillBaseFormula {
+                        attr1: f.attr1,
+                        attr2: f.attr2,
+                        mult1: f.x,
+                        mult2: f.y,
+                        add: f.w,
+                        divisor: f.z,
+                    },
+                ),
+                from_attributes: 67,
+                ..Skill::default()
+            }],
+            ..GameState::default()
+        };
+        let mut h = harness(asked.starts_with('+'));
+        h.ui.windows.open(WindowId::Character, 0.0);
+        settle(&mut h, &state);
+        panes::character::to_skills(&mut h, &state);
+        let row = panes::character::rows(&h)[0];
+        h.move_to(row.x + 60.0, row.y + row.h / 2.0);
+        settle(&mut h, &state);
+        write(&dir.join(name_of("window", name)), &h, &art);
+        if state.skills[0].training == 1 {
+            h.move_to(row.right() + 20.0, row.y + row.h / 2.0);
+            settle(&mut h, &state);
+            write(&dir.join(name_of("train", name)), &h, &art);
+        }
+    }
+    // Character creation, over the first skill.
+    let texts = pyreal_chargen::CreationTexts::read(&store, &tables.chargen);
+    let mut c = Creation::new(Rc::new(tables), Rc::new(texts), true, 0);
+    c.step = Step::Skills;
+    let mut h = harness(false);
+    h.ui.screen = pyreal_horizon::ui::Screen::Creation;
+    h.ui.pregame.creation = Some(c);
+    let state = GameState {
+        free_slot: Some(0),
+        full_screen: Some(false),
+        ..GameState::default()
+    };
+    settle(&mut h, &state);
+    let k = h.ui.layout_scale(h.screen);
+    let targets = &h.input.nav.last.targets;
+    let row = targets
+        .iter()
+        .map(|t| t.rect)
+        .filter(|r| r.w > 250.0 * k && r.h < 30.0 * k)
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("a skill's row");
+    h.move_to(row.x + 60.0 * k, row.y + row.h / 2.0);
+    settle(&mut h, &state);
+    write(&dir.join(name_of("creation", "first")), &h, &art);
 }
 
 /// Not a claim: draws the Admin window's every page, then Spawn or Travel searching, into
@@ -17932,4 +18059,46 @@ fn draw_a_house_chest_for_a_person_to_look_at() {
             window(&h),
         );
     }
+}
+
+/// Not a claim: a vendor's Shop window with the Inventory window opened for it at three screen
+/// sizes, the question of an unfinished shop over them, and that question on the Shop window
+/// popped out over it, into `<PYREAL_UI_SHOTS>/shop-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_shop_its_inventory_and_its_question_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let (open, asked) = crate::hud::questions_on_top::shop_and_question();
+    for screen in [(1920.0f32, 1080.0f32), (1440.0, 900.0), (1024.0, 768.0)] {
+        let mut h = Harness::with_built_in_art();
+        h.screen = screen;
+        h.move_to(1.0, 1.0);
+        let art = Arc::clone(&h.ui.art);
+        settle(&mut h, &open);
+        write(&dir.join(format!("shop-{}.png", screen.0)), &h, &art);
+        settle(&mut h, &asked);
+        write(
+            &dir.join(format!("shop-question-{}.png", screen.0)),
+            &h,
+            &art,
+        );
+    }
+    let mut h = crate::hud::questions_on_top::popped_shop(&asked);
+    let art = Arc::clone(&h.ui.art);
+    for _ in 0..30 {
+        crate::hud::questions_on_top::frame_at(&mut h, &asked, 1.0);
+    }
+    write(&dir.join("shop-question-popped-game.png"), &h, &art);
+    let pane = panes::popout::pane(&mut h, WindowId::Vendor);
+    let (w, ht) = pane.size;
+    let list = std::mem::take(&mut pane.list);
+    #[allow(clippy::cast_precision_loss)]
+    let size = (w as f32, ht as f32);
+    (h.screen, h.list) = (size, list);
+    write(&dir.join("shop-question-popped.png"), &h, &art);
 }
