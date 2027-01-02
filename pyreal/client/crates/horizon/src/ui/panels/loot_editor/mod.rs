@@ -11,13 +11,13 @@
 //! not know) is kept as it is and shown read only, with why. The Items page tries the
 //! profile as edited on the items carried and in the open corpse or chest, and a rule's page
 //! shows, requirement by requirement, how the item selected fares. Save, Save As, New, Rename,
-//! Move to Deleted and Reload act on the profile's file, and Use for Auto-Loot makes it the
-//! profile Auto-Loot uses.
+//! Move to Deleted and Reload act on the profile's file, Open Loot Folder opens the folder the
+//! profiles are in, and Use for Auto-Loot makes the profile the one Auto-Loot uses.
 //!
 //! The window only draws and asks: its file requests go out as [`LootEditRequest`]s
 //! ([`crate::runtime::HorizonFrontEnd::take_loot_editor_requests`]) and come back as a [`LootEditAnswer`];
 //! the test comes back as a [`LootTestView`]. The profile to use goes out as the Automation
-//! window's [`LootAsk::Profile`].
+//! window's [`LootAsk::Profile`], and the folder to open as its Loot row's Open folder.
 //!
 //! It opens with [`Windows::open_loot_editor`] (RynthAi's dashboard's Loot row) or by its name,
 //! `loot-editor`.
@@ -30,7 +30,7 @@ pub mod vocab;
 use pyreal_rynthai_panel::theme::Theme;
 use pyreal_rynthai_panel::ui::{Face, Ui};
 
-use super::automation::{AutomationRequest, LootAsk};
+use super::automation::{AutomationRequest, LootAsk, NamedAct, NamedKind};
 use super::{WindowId, Windows};
 use crate::draw::Rect;
 use crate::ui::game::GameState;
@@ -253,6 +253,8 @@ pub struct LootEditorPanel {
     want: Option<String>,
     /// The profile Auto-Loot is to use, asked this frame.
     use_asked: Option<Option<String>>,
+    /// The loot folder is to be opened, asked this frame.
+    folder_asked: bool,
     /// The window's controls this frame by name, for tests.
     pub controls: Vec<(String, Rect)>,
     /// Every line of text the window showed this frame, for tests.
@@ -458,6 +460,12 @@ impl Windows {
             }
             self.automation
                 .request(AutomationRequest::Loot(LootAsk::Profile(choice)));
+        }
+        if std::mem::take(&mut self.loot_editor.folder_asked) {
+            self.automation.request(AutomationRequest::Named(
+                NamedKind::Loot,
+                NamedAct::OpenFolder,
+            ));
         }
     }
 }

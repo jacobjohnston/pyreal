@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{decode, file_name, fit_version, Encoding, LootEdit, DELETED};
+use crate::automation::files::named::Kind;
 use crate::automation::files::utl::{self, Utl};
 use crate::automation::{LootChange, Native};
 
@@ -293,6 +294,33 @@ fn a_profile_that_would_not_read_back_is_not_written() {
     assert!(r.failed, "{r:?}");
     assert!(r.said.contains("wasn't written"), "{}", r.said);
     assert_eq!(std::fs::read_to_string(&path).expect("file"), good);
+}
+
+/// A downloaded profile put in the folder Open Loot Folder opens is listed, opened and used, under
+/// the name it came with.
+#[test]
+fn a_profile_put_in_the_opened_loot_folder_is_listed_opened_and_used() {
+    let s = Scratch::new("downloaded");
+    let mut n = s.native();
+    let dir = n.named_folder(Kind::Loot).expect("the loot folder");
+    assert_eq!(dir, s.loot(), "the folder of the character's server");
+    let other = Native::open(Some(&s.0), "Frostfell", "Mira");
+    assert_ne!(other.named_folder(Kind::Loot), Some(dir.clone()));
+    // Taken away while the game runs, it is made again as the click does.
+    std::fs::remove_dir_all(&dir).expect("removed");
+    assert!(n.loot_profiles().is_empty());
+    std::fs::create_dir_all(&dir).expect("made");
+    let name = "Legendary+ (v2.1).UTL";
+    let (_, bytes) = fixtures().pop().expect("a profile");
+    std::fs::write(dir.join(name), bytes).expect("put in");
+    assert_eq!(n.loot_profiles(), [name]);
+    assert!(other.loot_profiles().is_empty());
+    let r = n.loot_edit(LootEdit::Open(name.into()));
+    assert!(!r.failed, "{}", r.said);
+    n.set_loot(LootChange::Profile(Some(name.into())))
+        .expect("taken");
+    assert_eq!(n.looting.profile_name(), Some(name));
+    assert!(!n.loot_rules().is_empty());
 }
 
 #[test]

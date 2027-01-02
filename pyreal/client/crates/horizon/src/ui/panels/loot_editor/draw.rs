@@ -63,6 +63,12 @@ const PAGES: [(&str, Page, &str, &str); 2] = [
 /// What Save says while there is nothing to save, and while nothing is open.
 const NOTHING_TO_SAVE: &str = "Nothing has changed since it was saved.";
 const NOTHING_OPEN: &str = "Open a profile first, or make one with File, New.";
+/// What Open Loot Folder does, and how a profile put there is used.
+const LOOT_FOLDER: &str =
+    "Opens the folder on your computer that holds your loot profiles for this server. To add a \
+    loot profile you downloaded, put its .utl file in the folder. The profile appears within a \
+    second in the list to the left of the Save button. Choose the profile there, then click the \
+    Use for Auto-Loot button.";
 const REORDER_FILTERED: &str = "Clear the search and the action filter to move rules.";
 
 /// One line of a list.
@@ -72,6 +78,8 @@ struct Item {
     on: bool,
     /// Why it can't be chosen.
     not: Option<&'static str>,
+    /// Its tooltip's text, under its label.
+    tip: Option<&'static str>,
 }
 
 impl Item {
@@ -81,6 +89,7 @@ impl Item {
             label: label.into(),
             on,
             not: None,
+            tip: None,
         }
     }
 }
@@ -167,7 +176,7 @@ impl Pen<'_, '_, '_> {
         if self.over(&fr) {
             self.tip(
                 "File",
-                &["New, Save As, Rename, Move to Deleted and Reload."],
+                &["New, Save As, Rename, Move to Deleted, Reload and Open Loot Folder."],
             );
         }
         x = fr.right() + gap;
@@ -1647,6 +1656,10 @@ impl Pen<'_, '_, '_> {
                         it.not = Some(NOTHING_OPEN);
                     }
                 }
+                items.push(Item {
+                    tip: Some(LOOT_FOLDER),
+                    ..Item::new("folder", "Open Loot Folder", false)
+                });
                 (items, false)
             }
             Pop::Action(i) => {
@@ -1705,6 +1718,7 @@ impl Pen<'_, '_, '_> {
                 "rename" => self.start_naming(Naming::Rename, false),
                 "delete" => self.s.confirm = Some(Confirm::Delete),
                 "reload" => self.reload(false),
+                "folder" => self.s.folder_asked = true,
                 _ => {}
             },
             Pop::Action(i) => {
@@ -1855,6 +1869,9 @@ impl Pen<'_, '_, '_> {
                 look,
             ) {
                 chosen = Some(item.key.clone());
+            }
+            if let Some(tip) = item.tip.filter(|_| self.over(&ir)) {
+                self.tip(&item.label, &[tip]);
             }
         }
         chosen

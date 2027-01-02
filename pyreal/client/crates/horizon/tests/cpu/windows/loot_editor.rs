@@ -12,7 +12,9 @@ use pyreal_horizon::draw::{DrawList, Rect};
 use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::{vk, InputFrame};
-use pyreal_horizon::ui::panels::automation::{AutomationRequest, LootAsk, LootView};
+use pyreal_horizon::ui::panels::automation::{
+    AutomationRequest, LootAsk, LootView, NamedAct, NamedKind,
+};
 use pyreal_horizon::ui::panels::loot_editor::{
     FocusLine, LootBlock, LootDoc, LootEditAnswer, LootEditRequest, LootReq, LootRule,
     LootTestView, Page, TestedLine, Verdict,
@@ -697,6 +699,45 @@ fn save_as_asks_before_it_replaces_a_file_and_new_rename_and_delete_ask_for_thei
     assert_eq!(files(&mut h), vec![LootEditRequest::New("Fresh".into())]);
 }
 
+/// Open Loot Folder asks for the Loot row's folder, with a profile open or none, and its tooltip
+/// says what to do with a downloaded profile.
+#[test]
+fn open_loot_folder_asks_for_the_loot_folder_with_a_profile_open_or_none() {
+    const PICK: &str = "pick Open Loot Folder";
+    let state = in_world();
+    let folder = [AutomationRequest::Named(
+        NamedKind::Loot,
+        NamedAct::OpenFolder,
+    )];
+    // None open, as a player without a profile has it: the other rows but New are greyed.
+    let (mut h, _) = harness_and_art(ColourScheme::Horizon);
+    h.frame(&state);
+    h.ui.windows.automation.view.loot = Some(LootView::default());
+    h.ui.windows.open_by_name("loot-editor");
+    frames(&mut h, &state, 3);
+    let _ = h.ui.windows.automation.take_requests();
+    click(&mut h, &state, "file menu");
+    let r = control(&h, PICK);
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    frames(&mut h, &state, 2);
+    let (title, lines) = h.ui.windows.tip().expect("a tooltip");
+    assert_eq!(title, "Open Loot Folder");
+    assert!(lines.iter().any(|l| l.contains(".utl")), "{lines:?}");
+    click(&mut h, &state, PICK);
+    assert_eq!(h.ui.windows.automation.take_requests(), folder);
+    assert!(find(&h, PICK).is_none(), "the menu closes");
+    frames(&mut h, &state, 3);
+    assert!(h.ui.windows.automation.take_requests().is_empty(), "once");
+    // One open with edits: they stay, and no file is read or written.
+    let mut h = opened(&state);
+    click(&mut h, &state, "on 0");
+    click(&mut h, &state, "file menu");
+    click(&mut h, &state, PICK);
+    assert_eq!(h.ui.windows.automation.take_requests(), folder);
+    assert!(h.ui.windows.loot_editor.dirty());
+    assert!(files(&mut h).is_empty());
+}
+
 /// A rename moves the file as it is on disk: the edits not saved stay open under the new name.
 #[test]
 fn a_rename_keeps_the_edits_not_saved() {
@@ -978,6 +1019,13 @@ fn draw_the_loot_editor_for_a_person_to_look_at() {
         h.move_to(0.0, 0.0);
         frames(&mut h, &state, 2);
         crate::ui_shots::write(&dir.join(format!("loot-editor-{name}-rules.png")), &h, &art);
+        click(&mut h, &state, "file menu");
+        let r = control(&h, "pick Open Loot Folder");
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        frames(&mut h, &state, 60);
+        crate::ui_shots::write(&dir.join(format!("loot-editor-{name}-menu.png")), &h, &art);
+        h.input.keys.push(vk::ESCAPE);
+        frames(&mut h, &state, 2);
         h.ui.windows.loot_editor.focus_item = Some(6);
         click(&mut h, &state, "rule 1");
         h.ui.windows.loot_editor.set_tested(tested.clone());

@@ -2020,6 +2020,10 @@ mod tests {
             ToEngine::NamedFolder(NamedFile::Meta)
         );
         assert_eq!(
+            ask_of(named(NamedKind::Loot, NamedAct::OpenFolder)),
+            ToEngine::NamedFolder(NamedFile::Loot)
+        );
+        assert_eq!(
             ask_of(named(NamedKind::Profile, NamedAct::New("Solo".into()))),
             ToEngine::Named(NamedFile::Profile, NamedDo::New("Solo".into()))
         );
