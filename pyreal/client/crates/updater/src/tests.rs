@@ -541,6 +541,27 @@ fn a_signed_release_is_made_ready_and_a_wrong_one_is_refused() {
     }
 }
 
+/// A program held open to write when it is first started, as one begun by another thread holds it,
+/// starts once it is let go.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_version_still_held_by_another_program_starts_once_let_go() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Scratch::new("held");
+    let program = dir.0.join("pyreal");
+    put(&program, "#!/bin/sh\necho 'pyreal 0.2.0'\n");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let held = std::fs::File::options().write(true).open(&program).unwrap();
+    let refused = Command::new(&program).spawn().unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::ExecutableFileBusy);
+    let letting_go = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    assert_eq!(unpack::says_version(&program, "0.2.0"), Ok(()));
+    letting_go.join().unwrap();
+}
+
 #[test]
 fn a_build_with_no_key_or_address_offers_nothing() {
     let site = Some("https://dl.example.com/");

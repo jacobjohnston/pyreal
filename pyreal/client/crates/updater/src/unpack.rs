@@ -1,7 +1,7 @@
 //! Unpacking a release, and checking what came out of it before anything installed is touched.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -12,6 +12,10 @@ use crate::place::Kind;
 
 /// How long the new program may take to say its version; a virus scanner reads it first.
 const SAYS_WITHIN: Duration = Duration::from_secs(120);
+
+/// How long a program just written may be held by another before it starts. On Linux one begun by
+/// another thread meanwhile holds it for a moment, and the system refuses to start it until then.
+const FREE_WITHIN: Duration = Duration::from_secs(10);
 
 /// Unpack the release `archive` into the empty folder `new`, without the archive's own top folder,
 /// and give the files' names. A Mac release is checked to be signed as `install` is.
@@ -233,13 +237,22 @@ pub fn says_version(program: &Path, version: &str) -> Result<(), String> {
         tracing::warn!("{}: {why}", program.display());
         "The new version does not start on this computer.".to_owned()
     };
-    let mut child = Command::new(program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| bad(e.to_string()))?;
+    let free_by = Instant::now() + FREE_WITHIN;
+    let mut child = loop {
+        let started = Command::new(program)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match started {
+            Ok(child) => break child,
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < free_by => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(bad(e.to_string())),
+        }
+    };
     let until = Instant::now() + SAYS_WITHIN;
     let status = loop {
         match child.try_wait().map_err(|e| bad(e.to_string()))? {
