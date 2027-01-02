@@ -2419,7 +2419,8 @@ impl Character {
 
     /// The frame the body is drawn at this frame, in render space: where physics has it, moved
     /// and turned by its way between ticks ([`Self::drawn_offset`], [`Self::drawn_turn`]).
-    pub(crate) fn drawn_frame(&self) -> Frame {
+    #[must_use]
+    pub fn drawn_frame(&self) -> Frame {
         let mut world_frame = self.render_frame();
         let offset = self.drawn_offset();
         world_frame.origin = Vec3::new(

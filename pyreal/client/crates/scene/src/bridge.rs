@@ -461,6 +461,25 @@ impl Bridge {
             .map_or(Vec3::ZERO, |d| Vec3::Z * d.last.1.z)
     }
 
+    /// The player's feet as this frame draws them, in engine space: between physics ticks and up on
+    /// the drawn ground. What is laid round the body goes here, or it shakes as the body runs.
+    #[must_use]
+    pub fn player_feet(&self, ws: &WorldState) -> Option<Vec3> {
+        let c = ws.character.as_ref()?;
+        Some(frame_point(&c.drawn_frame()) + self.offset() + self.lift_of(c.object_id()))
+    }
+
+    /// Object `id`'s feet as this frame draws them, in engine space ([`Self::player_feet`]); `None`
+    /// when it is not drawn.
+    #[must_use]
+    pub fn feet_of(&self, ws: &WorldState, id: ObjectId) -> Option<Vec3> {
+        if ws.player_object == Some(id) {
+            return self.player_feet(ws);
+        }
+        let o = ws.objects.get(&id).filter(|o| o.drawn)?;
+        Some(frame_point(&o.frame) + self.offset() + self.lift_of(id))
+    }
+
     /// Every drawn object's parts taken out, to be placed again at the next sync with the meshes
     /// they take now (Detailed Faces changed).
     pub fn redress(&mut self, engine: &mut Engine) {
