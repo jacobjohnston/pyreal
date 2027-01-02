@@ -1,5 +1,6 @@
 //! What stands in a dungeon, marked on the Map's Dungeon tab: where one arrives, the ways out and
-//! on, doors, what opens them, chests, traps, people, notable creatures and where the others are.
+//! on, doors, what opens them, chests, traps, harmful floors, pools, people, notable creatures
+//! with what they carry, and where the others are.
 //! The marks come from the era's list, built in ([`file_of`]) and written by
 //! `tools/dungeon-lists/build.py`; a dungeon the list lacks is drawn without marks.
 
@@ -18,6 +19,8 @@ use pyreal_ui_kit::vector::{rasterise, Canvas};
 pub enum Kind {
     /// The dungeon itself: its name, and as the note where its entrance is.
     Name,
+    /// What getting in asks for, as the name.
+    Need,
     Arrive,
     Exit,
     /// A way to another part of the dungeon.
@@ -30,6 +33,13 @@ pub enum Kind {
     Plate,
     Chest,
     Trap,
+    /// A floor or air that harms.
+    Hazard,
+    /// What restores health, stamina or mana.
+    Pool,
+    Lifestone,
+    /// A thing that takes or gives something, or that a tool works on.
+    Use,
     Door,
     Spawn,
 }
@@ -37,6 +47,7 @@ pub enum Kind {
 impl Kind {
     fn read(word: &str) -> Option<Self> {
         Some(match word {
+            "need" => Self::Need,
             "arrive" => Self::Arrive,
             "exit" => Self::Exit,
             "way" => Self::Way,
@@ -48,6 +59,10 @@ impl Kind {
             "plate" => Self::Plate,
             "chest" => Self::Chest,
             "trap" => Self::Trap,
+            "hazard" => Self::Hazard,
+            "pool" => Self::Pool,
+            "lifestone" => Self::Lifestone,
+            "use" => Self::Use,
             "door" => Self::Door,
             "spawn" => Self::Spawn,
             _ => return None,
@@ -58,6 +73,7 @@ impl Kind {
     const fn word(self) -> Option<&'static str> {
         Some(match self {
             Self::Name => return None,
+            Self::Need => "need",
             Self::Arrive => "arrive",
             Self::Exit => "exit",
             Self::Way => "way",
@@ -69,6 +85,10 @@ impl Kind {
             Self::Plate => "plate",
             Self::Chest => "chest",
             Self::Trap => "trap",
+            Self::Hazard => "hazard",
+            Self::Pool => "pool",
+            Self::Lifestone => "lifestone",
+            Self::Use => "use",
             Self::Door => "door",
             Self::Spawn => "spawn",
         })
@@ -83,7 +103,9 @@ impl Kind {
             Self::Item => 0xFFF1_E3BC,
             Self::Person | Self::Lock => 0xFFE3_B64F,
             Self::Lever | Self::Plate => 0xFF8F_B573,
-            Self::Trap => 0xFFD9_7A3A,
+            Self::Trap | Self::Hazard => 0xFFD9_7A3A,
+            Self::Pool | Self::Lifestone => 0xFF6F_A3D8,
+            Self::Use => 0xFFD8_A6B8,
             _ => 0xFFC9_9355,
         }
     }
@@ -91,7 +113,7 @@ impl Kind {
     /// What the legend calls it.
     const fn meaning(self) -> &'static str {
         match self {
-            Self::Name => "",
+            Self::Name | Self::Need => "",
             Self::Arrive => "Where You Arrive",
             Self::Exit => "Portal",
             Self::Way => "Way to Another Part",
@@ -103,6 +125,10 @@ impl Kind {
             Self::Plate => "Pressure Plate",
             Self::Chest => "Chest",
             Self::Trap => "Trap",
+            Self::Hazard => "Harmful Floor",
+            Self::Pool => "Restoring Pool",
+            Self::Lifestone => "Lifestone",
+            Self::Use => "Usable Object",
             Self::Door => "Door",
             Self::Spawn => "Creature Spawn",
         }
@@ -119,6 +145,7 @@ impl Kind {
                 | Self::Item
                 | Self::Person
                 | Self::Lock
+                | Self::Use
         )
     }
 }
@@ -309,6 +336,9 @@ impl Taken {
     }
 }
 
+/// Behind the dungeon's name and what stands under it.
+const BACKING: Argb = 0xA01A_1512;
+
 /// The narrowest map the dungeon's name fits on beside the map's buttons.
 const TITLED: f32 = 360.0;
 /// Names are written on a map at least so close, in layout units a metre: a room fills most of it.
@@ -338,7 +368,7 @@ pub fn draw(
     let k = scene.k;
     let here: Vec<&Place> = places
         .iter()
-        .filter(|m| m.block == scene.floors.block && m.kind != Kind::Name)
+        .filter(|m| m.block == scene.floors.block && !matches!(m.kind, Kind::Name | Kind::Need))
         .filter(|m| scene.floors.has(m.cell) && scene.floors.level_of(m.cell, m.z) == scene.level)
         .filter(|m| scene.explored(m.cell))
         .collect();
@@ -348,7 +378,11 @@ pub fn draw(
         .find(|m| m.block == scene.floors.block && m.kind == Kind::Name)
         .filter(|_| scene.area.w >= TITLED * k)
     {
-        taken.0.push(title(p, scene, name));
+        let need = places
+            .iter()
+            .find(|m| m.block == scene.floors.block && m.kind == Kind::Need)
+            .map(|m| m.name.as_str());
+        taken.0.push(title(p, scene, name, need));
     }
     for m in &here {
         if matches!(m.kind, Kind::Door | Kind::Lock) {
@@ -475,7 +509,7 @@ pub fn legend(
     corner: (f32, f32),
     note: Option<&str>,
 ) -> Rect {
-    const ORDER: [Kind; 13] = [
+    const ORDER: [Kind; 17] = [
         Kind::Arrive,
         Kind::Exit,
         Kind::Way,
@@ -489,6 +523,10 @@ pub fn legend(
         Kind::Lever,
         Kind::Plate,
         Kind::Trap,
+        Kind::Hazard,
+        Kind::Pool,
+        Kind::Lifestone,
+        Kind::Use,
     ];
     let k = scene.k;
     let has = |kind: Kind| {
@@ -683,25 +721,44 @@ const fn rank(kind: Kind) -> u8 {
         Kind::Boss => 2,
         Kind::Exit => 3,
         Kind::Item => 4,
-        Kind::Person => 5,
-        Kind::Lock => 6,
-        _ => 7,
+        Kind::Use => 5,
+        Kind::Person => 6,
+        Kind::Lock => 7,
+        _ => 8,
     }
 }
 
-/// The dungeon's name and where its entrance is, at the map's top left; the box they fill.
-fn title(p: &mut Painter<'_>, scene: &Scene<'_>, m: &Place) -> Rect {
+/// The dungeon's name, where its entrance is and what getting in asks for, at the map's top left;
+/// the box they fill.
+fn title(p: &mut Painter<'_>, scene: &Scene<'_>, m: &Place, need: Option<&str>) -> Rect {
     let k = scene.k;
     let (x, y) = (scene.area.x + 14.0 * k, scene.area.y + 10.0 * k);
     let big = TextStyle::new(Family::Heading, 22.0, 0xFFF3_EAD6).edge(0xE01A_1512);
     let small = TextStyle::new(Family::Body, 13.0, 0xFFCF_C0A0).edge(0xE01A_1512);
-    let mut w = p.text(&big, x, y, &m.name);
-    let mut h = p.line_height(&big);
+    let mut lines = Vec::new();
     if !m.note.is_empty() {
-        w = w.max(p.text(&small, x, y + h, &format!("Entrance at {}", m.note)));
-        h += p.line_height(&small);
+        lines.push(format!("Entrance at {}", m.note));
     }
-    Rect::new(x, y, w, h)
+    lines.extend(wrapped(p, &small, need.unwrap_or(""), TITLED * 0.6 * k));
+    let (top, step) = (p.line_height(&big), p.line_height(&small));
+    let w = lines
+        .iter()
+        .map(|l| p.measure(&small, l))
+        .fold(p.measure(&big, &m.name), f32::max);
+    let h = lines.iter().fold(top, |h, _| h + step);
+    // Floors lie under it close up.
+    let pad = 5.0 * k;
+    p.fill(
+        Rect::new(x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad),
+        BACKING,
+    );
+    p.text(&big, x, y, &m.name);
+    let mut at = y + top;
+    for line in &lines {
+        p.text(&small, x, at, line);
+        at += step;
+    }
+    Rect::new(x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad)
 }
 
 /// A door's leaf across its doorway.
@@ -807,6 +864,29 @@ fn sign(c: &mut Canvas, kind: Kind, m: f32, k: f32) {
         Kind::Trap => {
             line(c, &[(-3.0, -3.0), (3.0, 3.0)], 2.0);
             line(c, &[(-3.0, 3.0), (3.0, -3.0)], 2.0);
+        }
+        Kind::Hazard => {
+            c.add_rect_filled(at(-1.0, -4.4), at(1.0, 1.2), INK, 0.4 * k);
+            c.add_circle_filled(at(0.0, 3.4), 1.3 * k, INK, 16);
+        }
+        Kind::Pool => {
+            c.add_triangle_filled(at(0.0, -4.8), at(2.7, 0.4), at(-2.7, 0.4), INK);
+            c.add_circle_filled(at(0.0, 1.3), 2.9 * k, INK, 24);
+        }
+        Kind::Lifestone => {
+            let stone = [
+                at(0.0, -5.2),
+                at(2.3, -1.0),
+                at(1.2, 2.6),
+                at(-1.2, 2.6),
+                at(-2.3, -1.0),
+            ];
+            c.add_convex_poly_filled(&stone, INK);
+            c.add_rect_filled(at(-3.4, 3.4), at(3.4, 4.8), INK, 0.0);
+        }
+        Kind::Use => {
+            c.add_circle(at(0.0, 0.0), 3.4 * k, INK, 24, 1.6 * k);
+            c.add_circle_filled(at(0.0, 0.0), 1.3 * k, INK, 16);
         }
         _ => {
             c.add_rect_filled(at(-3.8, -3.0), at(3.8, 3.4), INK, 1.2 * k);
@@ -959,6 +1039,39 @@ mod tests {
         assert_eq!((way[0].from, way[0].to), (0x0110, 0x0113));
         assert_eq!(read(text, 0x00D1).len(), 1);
         assert!(read(text, 0x00D2).is_empty());
+    }
+
+    /// The hall whose tuskers carry the tusk is marked, and what getting in asks for is no mark.
+    #[test]
+    fn what_a_dungeon_is_for_is_in_the_list_built_in() {
+        let pieces = crate::pieces::Pieces::built_in();
+        let text = std::str::from_utf8(pieces.get(FILES[1]).expect("a list")).expect("text");
+        let has = |block: u16, kind: Kind, name: &str, note: &str| {
+            read(text, block)
+                .iter()
+                .any(|m| m.kind == kind && m.name.contains(name) && m.note.contains(note))
+        };
+        assert!(has(
+            0x5748,
+            Kind::Boss,
+            "Female Tusker",
+            "Female Tusker Tusk"
+        ));
+        assert!(has(0x0163, Kind::Item, "Antique Mug", "Give it to Worcer"));
+        assert!(has(0x0163, Kind::Chest, "Hope Chest", "Wedding Band"));
+        assert!(has(
+            0x5749,
+            Kind::Need,
+            "Only level 5 or higher can enter.",
+            ""
+        ));
+        assert!(has(0x000D, Kind::Hazard, "Acid Damage", ""));
+        assert!(has(0x01F5, Kind::Pool, "Fountain", "restore stamina"));
+        assert!(has(0x01F5, Kind::Lock, "", "Lockpick difficulty 242."));
+        // A lock that has no key is one too.
+        assert!(has(0x0032, Kind::Lock, "", "Lockpick difficulty 600."));
+        assert_eq!(Kind::Need.meaning(), "");
+        assert!(!text.contains("Stopgap") && !text.contains("K'nath Key opens"));
     }
 
     #[test]

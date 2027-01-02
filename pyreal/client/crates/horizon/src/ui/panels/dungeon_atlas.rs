@@ -248,10 +248,18 @@ impl Windows {
         } else {
             let note = dungeon_marks::original_way(state.server_id.as_deref());
             let entrance = entry.map_or("", |e| e.entrance.as_str());
+            let need = self.dungeon_atlas.lookup.map.places.iter();
+            let need = need
+                .filter(|m| m.kind == dungeon_marks::Kind::Need)
+                .map(|m| m.name.clone());
             match note {
                 Some(note) => note.to_owned(),
-                None if entrance.is_empty() => String::new(),
-                None => format!("Entrance at {entrance}"),
+                None => (!entrance.is_empty())
+                    .then(|| format!("Entrance at {entrance}."))
+                    .into_iter()
+                    .chain(need)
+                    .collect::<Vec<_>>()
+                    .join(" "),
             }
         };
         self.atlas_line(&mut ui, line, &says);
