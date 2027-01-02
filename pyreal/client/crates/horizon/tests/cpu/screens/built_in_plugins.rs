@@ -156,8 +156,8 @@ fn one_installed() -> PluginShelfView {
     }
 }
 
-/// The Plugins screen with none and one installed, RynthSuite's tooltip, and the bottom of the
-/// Interface page, into `<PYREAL_UI_SHOTS>/{plugins,interface}-*.png`.
+/// The Plugins screen with none and one installed, RynthSuite's tooltip, the Interface page and the
+/// Character page with no character, into `<PYREAL_UI_SHOTS>/{plugins,interface,character}-*.png`.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_rynthsuite_among_the_plugins_and_options_for_a_person_to_look_at() {
@@ -194,9 +194,15 @@ fn draw_rynthsuite_among_the_plugins_and_options_for_a_person_to_look_at() {
     h.ui.worlds.plugins_open = false;
     h.ui.windows.open(WindowId::Options, 0.0);
     h.ui.windows.options_page.tab = tab::INTERFACE;
-    h.ui.windows.options_page.scroll[tab::INTERFACE] = f32::MAX;
     settle(&mut h);
     let art = Arc::clone(&h.ui.art);
+    crate::ui_shots::write(&dir.join("interface-top.png"), &h, &art);
+    h.ui.windows.options_page.tab = tab::CHARACTER;
+    settle(&mut h);
+    crate::ui_shots::write(&dir.join("character-none.png"), &h, &art);
+    h.ui.windows.options_page.tab = tab::INTERFACE;
+    h.ui.windows.options_page.scroll[tab::INTERFACE] = f32::MAX;
+    settle(&mut h);
     crate::ui_shots::write(&dir.join("interface-bottom.png"), &h, &art);
     let r =
         h.ui.windows
