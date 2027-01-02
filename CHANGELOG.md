@@ -7,6 +7,45 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.6.6-preview.3] - 2027-01-01
+
+### Added
+
+- Hovering over a skill on the Skills tab of the Character window now shows Asheron's Call's own short description of the skill. The skill can be specialized, trained or untrained. Hovering over the Train button next to an untrained skill also shows the description, below the number of skill credits that training costs. When you create a character, hovering over a skill on the Skills page shows the description too. The descriptions come from the data files of the world you are playing on or creating the character on, so the same skill can have a different description on another world. If those files have no description for a skill, the tooltip leaves the description out.
+- On DreamWeave, four tabs of the DreamWeave window's Quests page now have a search box above the list: Quest Log, Find Quests, Dailies and Kill Tasks. The list gets shorter as you type. In the Quest Log and Find Quests, you can search by quest name, quest giver or reward. In Dailies, you can search by activity name, heading, town or area, or contact (the character you speak to). In Kill Tasks, you can search by the name of the kill task, the creature to kill or the kill task's NPC. When your search matches something a row does not normally show, such as a reward, the row also shows what matched.
+- The dungeon maps and the Dungeon Atlas now show where to find many more quest items. Point at a mark to read about it. A creature that carries a quest item shows the name of the item and how often you can take one. A quest item lying in the dungeon shows which character to give the item to, and where the character stands. A chest shows the quest items and rare items inside the chest.
+- The dungeon maps and the Dungeon Atlas now mark harmful floors, pools that restore health, stamina or mana, lifestones, and objects you can use, such as ore deposits. The Legend shows the sign for each kind of mark.
+- Under a dungeon's name, the dungeon map now says what level your character must be to enter, whether you need a quest first and which character gives the quest, and whether you can tie or recall to the dungeon's entrance portal. The Dungeon Atlas says the same above its map.
+- Locked doors and chests on the dungeon maps now show their lockpick difficulty when you point at them.
+- The maps of eighteen more dungeons now show creatures, portals, chests and other marks. Two of these dungeons are the Tusker Emporium and the Sclavus Tunnels.
+- The Modern key layout now has default keys on the numpad, as the Classic key layout already did. Numpad 4 turns your view left, 6 turns your view right, 8 tilts your view up and 2 tilts your view down, the same as the arrow keys do in Modern. Numpad - moves the camera closer, and numpad + moves the camera farther away. Numpad 5 switches Floor View, which looks down on your character from just above, on and off. While you hold numpad /, the mouse turns the camera. Numpad * takes a screenshot.
+- The Modern key layout now has default keys for 18 other actions. These actions had a default key in the original game but none in Modern. Examples are Last Attacker on Home, Closest Compass Item on Backspace, Stand on Y, Crouch on H, and Wave on Alt+J. Where Modern already uses the original game's key for something else, you hold Alt with the key. For example, P still opens the spellbook, and Alt+P is Previous Selection. On a Mac, hold Option instead of Alt. Alt+V is now a second key for Reset View, in addition to numpad 0.
+- If you have set one of the new default keys in Modern to another action yourself, the key keeps your action, and the new action has no key there. You can see and change all the keys on the Key Bindings tab of Settings.
+- Selection Highlight is a new setting on the Interface tab of Settings. It controls how Pyreal marks whatever you select in the world: an outline, a brighter look and, for people, monsters, other players and your own character, a ring on the ground. On is the default and changes nothing. Off for Your Character removes the marks only while your own character is selected. Off removes them from everything you select. With any choice, you can select the same things as before, and anything you point at still gets an outline, your own character included.
+
+### Changed
+
+- Alt-click (Option-click on a Mac) now puts an item's name and main stats on the chat line in more places: on the shortcut bar, in the Shop window's shopping list, on the Shop window's Sell tab, in the Trade window and in the Salvage window. Alt-click does not work directly on an item on the ground. Click the item to select it, then Alt-click the item's name at the top of the screen. The chat line opens if it is closed, and nothing is sent until you press Enter. Alt-click already worked on items in your packs, on your character, in an open chest or corpse, and on the items a vendor has for sale.
+- Open Inventory With Shop is a new setting on the Interface tab of Settings, and it is on by default. When you open a vendor's Shop window, the Inventory window also opens beside the Shop window and shows your main pack, so you can sell from it. Closing the Shop window closes the Inventory window again, unless you moved, resized or popped out the Inventory window while shopping. If the Inventory window is already open, it stays open and does not change. A shop that RynthSuite or a plugin opens does not open the Inventory window.
+- While a question is on screen, Escape and the B button on a gamepad now choose the button on the right of the question, such as No. Press Escape or B again to close a window. Escape used to close a window and leave some questions on screen.
+- Updated the WebAssembly engine, which Pyreal uses to run some plugins. The update fixes errors that could make a plugin stop or give wrong results. Your plugins do not need an update.
+- The Character tab of Settings now shows its settings only while you are in the world with a character, because the settings on this tab belong to each character. The tab used to show the settings on the sign-in screen too, before there was a character to change.
+- In Classic and Character-based movement, Turn Left and Turn Right now turn your character while you cast a spell, as in the original game. These two keys used to make your character step left or right until the cast ended. Side Step Left and Side Step Right still make your character step during a cast.
+- In Classic and Character-based movement, pressing the key for any spell during a cast now makes your character stop moving, as in the original game. The spell you are already casting continues. To move again, let go of the movement key and press it again. Your character used to keep moving.
+- In Camera-based movement, nothing has changed. During a cast, Turn Left and Turn Right still make your character step left or right, and pressing the key for a spell does not stop your character.
+
+### Fixed
+
+- Pyreal no longer accepts website certificates signed with several leaked keys. Someone on the same network as you could have used the leaked keys to pose as a website that Pyreal connects to. You do not have to do anything.
+- When you open Settings from the sign-in screen, the Interface, Chat and Camera tabs, and Key Layout and Inverted Camera Keys on the Key Bindings tab, now show your saved settings. A change you make there shows at once. These settings used to show the wrong value on the sign-in screen. For example, a check box looked empty even when its setting was on, and the check box still looked empty after you clicked it. Pyreal saved the change even though the change did not show, so check any of these settings you clicked on the sign-in screen in an earlier version.
+- A question could be hidden behind a window that you had popped out into its own desktop window. One example is the question Pyreal asks when you close a vendor's Shop window with items still on the Buy or Sell list. A question now shows in front of popped-out windows too, and you can answer it there.
+- When you close a vendor's Shop window, Pyreal no longer asks about unfinished transactions because of items that you already sold or no longer have. Pyreal still asks while an item that the vendor still sells is on the Buy list, or an item you still have is on the Sell list.
+- The dungeon maps no longer say that a K'nath Key opens locked doors and chests that the key does not open.
+- T is the default key for Split Selected again in both key layouts. Since version 0.6.0, T did nothing unless you set T to an action yourself. Select a stack, press T and type how many items to move the next time you drag the stack. If you have set T to another action, T keeps your action.
+- In the Classic key layout, pressing Escape while the power bar fills now stops your attack, and the attack does not repeat. Escape also cancels using an item while the game waits for you to choose a target. Escape already did both in the Modern key layout.
+- On a Mac with macOS 15 or later, Pyreal now does much less work for each frame while many textures are loaded. The extra work slowed the game down, even when most of the loaded textures were not on screen. The slowdown was worst in places with many kinds of buildings, creatures and armor, because each kind has textures of its own. Before this fix, choosing a lower graphics preset did not remove the slowdown. On macOS 14 and earlier, the extra work and the slowdown remain, on a lower graphics preset too.
+- While you have your own character selected in the world, the ring on the ground under your character no longer shakes as you run. The navigation arrow on the ground at your feet and RynthVision's radar rings on the land shook in the same way, selected or not, and now move smoothly with your character.
+
 ## [0.6.6-preview.2] - 2027-01-01
 
 ### Added
@@ -3354,7 +3393,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.6-preview.2...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.6.6-preview.3...HEAD
+[0.6.6-preview.3]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.6-preview.3
 [0.6.6-preview.2]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.6-preview.2
 [0.6.6-preview.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.6-preview.1
 [0.6.5]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.6.5

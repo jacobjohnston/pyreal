@@ -343,6 +343,9 @@ pub struct SystemClock {
     start: Instant,
     /// The frame-sleep stamp -- `timeGetTime()` of the previous frame pace.
     last_frame_tick_ms: u32,
+    /// The time a test moves by hand, read in place of the machine's.
+    #[cfg(test)]
+    by_hand: Option<std::rc::Rc<std::cell::Cell<Duration>>>,
 }
 
 impl SystemClock {
@@ -353,7 +356,18 @@ impl SystemClock {
         Self {
             start: Instant::now(),
             last_frame_tick_ms: 0,
+            #[cfg(test)]
+            by_hand: None,
         }
+    }
+
+    /// The time since the clock was created.
+    fn elapsed(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(time) = &self.by_hand {
+            return time.get();
+        }
+        self.start.elapsed()
     }
 }
 
@@ -365,14 +379,14 @@ impl Default for SystemClock {
 
 impl Clock for SystemClock {
     fn monotonic_secs(&self) -> f64 {
-        self.start.elapsed().as_secs_f64()
+        self.elapsed().as_secs_f64()
     }
 
     fn tick_ms(&self) -> u32 {
         #[allow(clippy::cast_possible_truncation)]
         // LINT-OK: the deliberate 32-bit wrap `timeGetTime` has, not a float conversion.
         {
-            self.start.elapsed().as_millis() as u32
+            self.elapsed().as_millis() as u32
         }
     }
 
@@ -404,16 +418,16 @@ impl Pacer for SystemClock {
 
     fn woken_frame_sleep(&mut self, frame_ms: u32, wait: &mut dyn FnMut(Duration) -> bool) -> u32 {
         let ms = spaced_frame_sleep_ms(frame_ms, self.tick_ms(), self.last_frame_tick_ms);
-        let start = Instant::now();
+        let start = self.elapsed();
         let end = start + Duration::from_millis(u64::from(ms));
         loop {
-            let left = end.saturating_duration_since(Instant::now());
+            let left = end.saturating_sub(self.elapsed());
             if left.is_zero() || wait(left) {
                 break;
             }
         }
         self.last_frame_tick_ms = self.tick_ms();
-        u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX)
+        u32::try_from((self.elapsed() - start).as_millis()).unwrap_or(u32::MAX)
     }
 }
 
@@ -892,39 +906,68 @@ mod tests {
         store::clear();
     }
 
-    /// A slowed frame waits on the window until its 500 ms are up, and ends early when the window
-    /// says it took the focus.
-    #[test]
-    fn a_slowed_frame_waits_until_its_time_or_the_focus_comes_back() {
-        let mut c = SystemClock::new();
-        let mut asked = Vec::new();
-        let slept = c.woken_frame_sleep(500, &mut |left| {
-            asked.push(left);
-            asked.len() == 3
-        });
-        assert_eq!(asked.len(), 3, "woken on the third wait");
-        assert!(
-            slept < 50,
-            "a wait that wakes at once ends the frame: {slept} ms"
-        );
-        assert!(asked[0] > Duration::from_millis(400), "{:?}", asked[0]);
-
-        let mut waits = 0;
-        let slept = c.woken_frame_sleep(60, &mut |left| {
-            waits += 1;
-            std::thread::sleep(left);
-            false
-        });
-        assert!((60..200).contains(&slept), "waited out: {slept} ms");
-        assert!(waits >= 1);
+    /// The time of a [`SystemClock`] that only the test moves, so a busy machine changes nothing.
+    #[derive(Default)]
+    struct ByHand(std::rc::Rc<std::cell::Cell<Duration>>);
+    impl ByHand {
+        fn clock(&self) -> SystemClock {
+            SystemClock {
+                by_hand: Some(std::rc::Rc::clone(&self.0)),
+                ..SystemClock::new()
+            }
+        }
+        fn pass(&self, time: Duration) {
+            self.0.set(self.0.get() + time);
+        }
+        fn pass_ms(&self, ms: u64) {
+            self.pass(Duration::from_millis(ms));
+        }
     }
 
-    /// A wait is counted from the last frame, so on a busy machine it is this much shorter at most,
-    /// in ms.
-    const SINCE_LAST: u32 = 10;
+    /// A slowed frame waits on the window until its time after the last frame is up, asking again
+    /// for what is left when a wait ends short, and ends early when the window says it took the
+    /// focus.
+    #[test]
+    fn a_slowed_frame_waits_until_its_time_or_the_focus_comes_back() {
+        let time = ByHand::default();
+        let mut c = time.clock();
+        let mut asked = Vec::new();
+        let slept = c.woken_frame_sleep(500, &mut |left| {
+            asked.push(left.as_millis());
+            time.pass_ms(3);
+            asked.len() == 3
+        });
+        assert_eq!(asked, [500, 497, 494], "woken on the third wait");
+        assert_eq!(slept, 9, "a wake ends the frame");
 
-    /// A window whose waits end as scripted and otherwise sleep out what is left.
-    struct Scripted(std::cell::RefCell<std::collections::VecDeque<crate::low_power::Woken>>);
+        // The frame itself took 10 of its 60 ms, and the first wait ends 30 ms short.
+        time.pass_ms(10);
+        asked.clear();
+        let slept = c.woken_frame_sleep(60, &mut |left| {
+            asked.push(left.as_millis());
+            time.pass_ms(if asked.len() == 1 { 20 } else { 30 });
+            false
+        });
+        assert_eq!(asked, [50, 30]);
+        assert_eq!(slept, 50, "waited out");
+
+        // A frame that took longer than its time doesn't wait.
+        time.pass_ms(61);
+        let slept = c.woken_frame_sleep(60, &mut |_| panic!("no time left to wait"));
+        assert_eq!(slept, 0);
+    }
+
+    /// A window whose waits end as scripted, so many ms in, and otherwise last as long as asked.
+    #[derive(Default)]
+    struct Scripted {
+        time: ByHand,
+        wakes: std::cell::RefCell<std::collections::VecDeque<(u64, crate::low_power::Woken)>>,
+    }
+    impl Scripted {
+        fn wake_after(&self, ms: u64, woken: crate::low_power::Woken) {
+            self.wakes.borrow_mut().push_back((ms, woken));
+        }
+    }
     impl crate::platform::window::WindowHost for Scripted {
         fn client_size(&self) -> (u32, u32) {
             (64, 64)
@@ -936,11 +979,12 @@ mod tests {
             crate::platform::window::headless_screen_metrics()
         }
         fn wait_for_wake(&self, timeout: Duration) -> Option<crate::low_power::Woken> {
-            let next = self.0.borrow_mut().pop_front();
-            if next.is_none() {
-                std::thread::sleep(timeout);
-            }
-            next
+            let Some((ms, woken)) = self.wakes.borrow_mut().pop_front() else {
+                self.time.pass(timeout);
+                return None;
+            };
+            self.time.pass_ms(ms);
+            Some(woken)
         }
     }
 
@@ -965,8 +1009,8 @@ mod tests {
         assert_eq!(paced_frame_ms(true, false, Some(500), fight), 0);
         assert_eq!(paced_frame_ms(false, true, Some(500), Some(10)), 17);
 
-        let window = Scripted(std::cell::RefCell::default());
-        let mut c = SystemClock::new();
+        let window = Scripted::default();
+        let mut c = window.time.clock();
         store::init();
         assert!(store::set_value(
             background::SLOW_DOWN_IN_BACKGROUND,
@@ -974,13 +1018,10 @@ mod tests {
         ));
         let _ = c.frame_sleep(true);
         let slept = pace_frame(&mut c, &window, false, false, false, fight, 0);
-        assert!(
-            (100 - SINCE_LAST..160).contains(&slept),
-            "a fight's frame slept {slept} ms"
-        );
-        window.0.borrow_mut().push_back(Woken::Packet);
+        assert_eq!(slept, 100, "a fight's frame");
+        window.wake_after(4, Woken::Packet);
         let slept = pace_frame(&mut c, &window, false, false, false, Some(BUFF_TICK_MS), 0);
-        assert!(slept < 50, "a datagram ended the wait at once: {slept} ms");
+        assert_eq!(slept, 4, "a datagram ended the wait");
         store::clear();
     }
 
@@ -991,41 +1032,41 @@ mod tests {
     fn a_low_power_frame_waits_its_tick_and_says_what_woke_it() {
         use super::pace_low_power_frame;
         use crate::low_power::{Woken, BUFF_TICK_MS, COMBAT_TICK_MS};
-        let window = Scripted(std::cell::RefCell::default());
-        let mut c = SystemClock::new();
+        let window = Scripted::default();
+        let mut c = window.time.clock();
         let _ = c.frame_sleep(true);
         for tick in [COMBAT_TICK_MS, BUFF_TICK_MS] {
             let (slept, woken) = pace_low_power_frame(&mut c, &window, tick, false);
-            assert_eq!(woken, Woken::Time);
-            assert!(
-                (tick - SINCE_LAST..tick + 60).contains(&slept),
-                "a {tick} ms tick slept {slept} ms"
-            );
+            assert_eq!((slept, woken), (tick, Woken::Time));
         }
         // A teleport arriving ticks at a hidden window's rest.
         let (slept, _) = pace_low_power_frame(&mut c, &window, BUFF_TICK_MS, true);
-        assert!(
-            (17 - SINCE_LAST..77).contains(&slept),
-            "an arrival's tick slept {slept} ms"
-        );
+        assert_eq!(slept, 17, "an arrival's tick");
         for wake in [Woken::Packet, Woken::Window] {
-            window.0.borrow_mut().push_back(wake);
+            window.wake_after(4, wake);
             let (slept, woken) = pace_low_power_frame(&mut c, &window, BUFF_TICK_MS, false);
-            assert_eq!(woken, wake);
-            assert!(slept < 50, "{wake:?} ended the wait at once: {slept} ms");
+            assert_eq!((slept, woken), (4, wake));
         }
     }
 
-    /// A datagram on a real socket ends a Low-Power frame's wait through the packet watch, long
-    /// before its tick; with none the frame waits out its tick.
+    /// A datagram on a real socket ends a Low-Power frame's wait through the packet watch, before
+    /// its tick; with none the frame waits out its tick.
     #[test]
     fn a_datagram_on_the_socket_wakes_a_low_power_frame() {
         use super::pace_low_power_frame;
         use crate::low_power::Woken;
         use std::sync::{Arc, Condvar, Mutex};
 
-        /// A window whose wait a packet waker ends, as the desktop's event loop proxy does.
-        struct Woke(Arc<(Mutex<bool>, Condvar)>);
+        /// How long a broken watch is waited for before the test fails.
+        const GIVE_UP: Duration = Duration::from_secs(30);
+
+        /// A window whose wait a packet waker ends, as the desktop's event loop proxy does. The
+        /// peer's datagram, if it has one, is sent 60 ms into the wait.
+        struct Woke {
+            time: ByHand,
+            woke: Arc<(Mutex<bool>, Condvar)>,
+            peer: std::cell::RefCell<Option<std::net::UdpSocket>>,
+        }
         impl crate::platform::window::WindowHost for Woke {
             fn client_size(&self) -> (u32, u32) {
                 (64, 64)
@@ -1037,13 +1078,22 @@ mod tests {
                 crate::platform::window::headless_screen_metrics()
             }
             fn wait_for_wake(&self, timeout: Duration) -> Option<Woken> {
-                let (lock, cv) = &*self.0;
+                let (lock, cv) = &*self.woke;
+                let sent = self.peer.take().map(|peer| {
+                    self.time.pass_ms(60);
+                    peer.send(b"Alba tells you").unwrap();
+                });
                 let woke = lock.lock().unwrap();
-                let (mut woke, _) = cv.wait_timeout_while(woke, timeout, |w| !*w).unwrap();
-                std::mem::take(&mut *woke).then_some(Woken::Packet)
+                let real = sent.map_or(Duration::ZERO, |()| GIVE_UP);
+                let (mut woke, _) = cv.wait_timeout_while(woke, real, |w| !*w).unwrap();
+                if std::mem::take(&mut *woke) {
+                    return Some(Woken::Packet);
+                }
+                self.time.pass(timeout);
+                None
             }
             fn packet_waker(&self) -> Option<crate::platform::window::PacketWaker> {
-                let pair = Arc::clone(&self.0);
+                let pair = Arc::clone(&self.woke);
                 Some(Box::new(move || {
                     *pair.0.lock().unwrap() = true;
                     pair.1.notify_all();
@@ -1052,31 +1102,27 @@ mod tests {
         }
 
         let me = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let to = me.local_addr().unwrap();
-        let window = Woke(Arc::default());
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.connect(me.local_addr().unwrap()).unwrap();
+        let window = Woke {
+            time: ByHand::default(),
+            woke: Arc::default(),
+            peer: std::cell::RefCell::default(),
+        };
         let watch = pyreal_client_net::watch::PacketWatch::start(
             me.try_clone().unwrap(),
             crate::platform::window::WindowHost::packet_waker(&window).unwrap(),
         )
         .unwrap();
-        let mut c = SystemClock::new();
+        let mut c = window.time.clock();
         let _ = c.frame_sleep(true);
-        let (slept, woken) = pace_low_power_frame(&mut c, &window, 200, false);
-        assert_eq!(woken, Woken::Time);
-        assert!(slept >= 200 - SINCE_LAST, "{slept} ms");
+        let waited = pace_low_power_frame(&mut c, &window, 200, false);
+        assert_eq!(waited, (200, Woken::Time));
+        assert_eq!(watch.woken(), 0);
 
-        let sender = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(60));
-            let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-            peer.send_to(b"Alba tells you", to).unwrap();
-        });
-        let (slept, woken) = pace_low_power_frame(&mut c, &window, 1_000, false);
-        sender.join().unwrap();
-        assert_eq!(woken, Woken::Packet);
-        assert!(
-            (40..400).contains(&slept),
-            "woken by the datagram near 60 ms into a 1 s tick: {slept} ms"
-        );
+        window.peer.replace(Some(peer));
+        let waited = pace_low_power_frame(&mut c, &window, 1_000, false);
+        assert_eq!(waited, (60, Woken::Packet), "woken by the datagram");
         assert_eq!(watch.woken(), 1);
     }
 

@@ -908,7 +908,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1682,9 +1682,9 @@ dependencies = [
 
 [[package]]
 name = "mach-dxcompiler-rs"
-version = "0.1.7+2026.10.26-141dd7f.1"
+version = "0.1.9+2026.10.26-141dd7f.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae7b01febf4806c6a95a217784adcd0f0d19413eef5afb1fbea60656ea28c081"
+checksum = "85a8a67a93b27398b1ea5c8ac573adfd0281e8237ecca38935066825dd6e40b6"
 dependencies = [
  "lhash",
 ]
@@ -2675,7 +2675,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "pyreal-android"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "keyring",
  "pyreal-client",
@@ -2686,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-animation"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-dat",
@@ -2697,7 +2697,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-art"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "glam",
  "png",
@@ -2714,7 +2714,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-art-pack"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -2733,7 +2733,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-assets"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-dat",
  "pyreal-primitives",
@@ -2745,7 +2745,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-audio"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-dat",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-audio-out"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "cpal",
  "pyreal-audio",
@@ -2766,14 +2766,14 @@ dependencies = [
 
 [[package]]
 name = "pyreal-automation"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-plugin-api",
 ]
 
 [[package]]
 name = "pyreal-chargen"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-animation",
  "pyreal-assets",
@@ -2785,7 +2785,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "embed-resource",
  "glam",
@@ -2838,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client-contract"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "glam",
  "pyreal-primitives",
@@ -2847,7 +2847,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client-model"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-client-contract",
@@ -2862,7 +2862,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client-net"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "polling",
  "pyreal-client-net",
@@ -2877,7 +2877,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client-runtime"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "blake3",
  "flate2",
@@ -2909,7 +2909,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-client-shell"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-animation",
  "pyreal-automation",
@@ -2943,14 +2943,14 @@ dependencies = [
 
 [[package]]
 name = "pyreal-clipboard"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "arboard",
 ]
 
 [[package]]
 name = "pyreal-codecs"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-client-contract",
  "pyreal-primitives",
@@ -2960,7 +2960,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-console"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "objc2 0.6.4",
  "objc2-foundation 0.3.2",
@@ -2968,7 +2968,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-dat"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "miniz_oxide 0.8.9",
  "pyreal-primitives",
@@ -2978,7 +2978,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-desktop"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "chrono",
  "core-graphics",
@@ -3005,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-engine"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "ash",
  "block2 0.6.2",
@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-engine-view"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "glam",
  "png",
@@ -3059,7 +3059,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-gpu-probe"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pollster",
  "serde_json",
@@ -3068,7 +3068,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-horizon"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "png",
  "pyreal-animation",
@@ -3105,7 +3105,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-input"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-client-contract",
@@ -3116,14 +3116,14 @@ dependencies = [
 
 [[package]]
 name = "pyreal-landscape"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-primitives",
 ]
 
 [[package]]
 name = "pyreal-launch"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "blake3",
  "pyreal-dat",
@@ -3138,11 +3138,11 @@ dependencies = [
 
 [[package]]
 name = "pyreal-machine-lock"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 
 [[package]]
 name = "pyreal-meta-harness"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-plugin-api",
  "pyreal-plugin-host",
@@ -3151,7 +3151,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-navigation"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-client-runtime",
@@ -3165,7 +3165,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-physics"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-dat",
@@ -3175,14 +3175,14 @@ dependencies = [
 
 [[package]]
 name = "pyreal-plugin-api"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-primitives",
 ]
 
 [[package]]
 name = "pyreal-plugin-host"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-audio",
@@ -3211,7 +3211,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-plugin-immediate"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-client-contract",
  "pyreal-plugin-api",
@@ -3220,7 +3220,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-plugin-lua"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "mlua",
  "pyreal-plugin-api",
@@ -3228,7 +3228,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-plugin-package"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-plugin-api",
  "sha2",
@@ -3238,7 +3238,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-plugin-ui"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "png",
  "pyreal-client-contract",
@@ -3249,7 +3249,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-plugin-wasm"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-plugin-api",
  "scoped-tls-hkt",
@@ -3260,7 +3260,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-power"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "objc2 0.6.4",
  "objc2-foundation 0.3.2",
@@ -3268,7 +3268,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-presentation"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-client-contract",
  "pyreal-primitives",
@@ -3277,7 +3277,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-primitives"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "libm",
  "pxfm",
@@ -3286,7 +3286,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-protocol"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-primitives",
  "thiserror 2.0.20",
@@ -3294,7 +3294,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-rules"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-primitives",
@@ -3303,7 +3303,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-rynth-oracle"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "regex",
  "serde_json",
@@ -3311,7 +3311,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-rynthai-panel"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-primitives",
  "pyreal-ui-kit",
@@ -3320,7 +3320,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-scene"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "glam",
  "naga",
@@ -3348,7 +3348,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-terrain"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-landscape",
@@ -3357,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-testkit"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-animation",
  "pyreal-assets",
@@ -3399,7 +3399,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-text"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-primitives",
@@ -3408,7 +3408,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-transport"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-primitives",
  "thiserror 2.0.20",
@@ -3416,7 +3416,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-ui-kit"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "png",
  "pyreal-client-contract",
@@ -3428,7 +3428,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-ui-logic"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-chargen",
@@ -3440,7 +3440,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-updater"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "aws-lc-rs",
  "flate2",
@@ -3455,14 +3455,14 @@ dependencies = [
 
 [[package]]
 name = "pyreal-weakness-tables"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-automation",
 ]
 
 [[package]]
 name = "pyreal-wire1999"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-dat",
  "pyreal-primitives",
@@ -3473,7 +3473,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-world-data"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-animation",
  "pyreal-assets",
@@ -3486,7 +3486,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-world-render"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "pyreal-assets",
  "pyreal-primitives",
@@ -3718,18 +3718,18 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "rustls"
-version = "0.23.45"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
+ "aws-lc-rs",
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -3747,10 +3747,11 @@ dependencies = [
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.15"
+version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3c3cf1d8b1e7d4927e2d154c3fcb02979afb9939629c62cd9048d4f07b60ac2"
+checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted",
@@ -3876,9 +3877,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -3886,18 +3887,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3906,9 +3907,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "itoa",
  "memchr",
@@ -3930,9 +3931,9 @@ dependencies = [
 
 [[package]]
 name = "serde_spanned"
-version = "1.1.1"
+version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6662b5879511e06e8999a8a235d848113e942c9124f211511b16466ee2995f26"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
 ]
@@ -4168,10 +4169,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4259,9 +4260,9 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "1.1.6+spec-1.1.0"
+version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "920602543f0911ab71da12c50d59701da54c196d1a2bf5cb4b75667f137a406a"
+checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
 dependencies = [
  "indexmap",
  "serde_core",
@@ -4274,9 +4275,9 @@ dependencies = [
 
 [[package]]
 name = "toml_datetime"
-version = "1.1.1+spec-1.1.0"
+version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3165f65f62e28e0115a00b2ebdd37eb6f3b641855f9d636d3cd4103767159ad7"
+checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
 dependencies = [
  "serde_core",
 ]
@@ -4295,18 +4296,18 @@ dependencies = [
 
 [[package]]
 name = "toml_parser"
-version = "1.1.3+spec-1.1.0"
+version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d38ac1cf9b95face32296c0a3ede1fdc270627c9d9c02a7274dd6d960dc4d56"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
 
 [[package]]
 name = "toml_writer"
-version = "1.1.2+spec-1.1.0"
+version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tracing"
@@ -4430,9 +4431,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "ureq"
-version = "3.4.2"
+version = "3.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a7ac20be9b7726e0bbdbf974c059676d9acb1cd414961f570a4e8231cacd7fc"
+checksum = "b019e091c7f0b7d69ff216293c10bfaffc2073516b55ee4bb38e897fbed17559"
 dependencies = [
  "base64",
  "log",
@@ -4446,9 +4447,9 @@ dependencies = [
 
 [[package]]
 name = "ureq-proto"
-version = "0.6.4"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f86fd172ccca569e458f61b6bdd6220965a9ef36e672a6852953b51a0e1583be"
+checksum = "c52bf72dd94070b2931265ffa590a5a6db92a6878e1795ce0c5591196edb0704"
 dependencies = [
  "base64",
  "http",
@@ -4608,9 +4609,9 @@ dependencies = [
 
 [[package]]
 name = "wasmi"
-version = "2.0.0"
+version = "2.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78693fcdd618e0fc34af59c6b8efa9ac5d58c68df940beff4bedddb6acfe7c27"
+checksum = "f3f534336d3e3b8dbb46536709482591cfecfc1efa060424242c2a7b0ad1a5ce"
 dependencies = [
  "spin",
  "wasmi_collections",
@@ -4621,27 +4622,27 @@ dependencies = [
 
 [[package]]
 name = "wasmi_collections"
-version = "2.0.0"
+version = "2.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a8be2aa467cf2d29e96ff759472c36eeb44a3c81c67fc9cb76c9a24c519c557"
+checksum = "8b07dc3cdaeec8e0502b5fb00e92dbf1db10ee8c5324972b7045e68f896289f3"
 dependencies = [
  "string-interner",
 ]
 
 [[package]]
 name = "wasmi_core"
-version = "2.0.0"
+version = "2.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69372d5fda3ea3d1e0aa6603c7888110e0187e88ea17cd8fc2e2df0a0e1f37fa"
+checksum = "330754f7444461731da70bfb6f675be079745f1489effa33050907dda71a0a4e"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "wasmi_ir"
-version = "2.0.0"
+version = "2.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f17b774caa13c618c7244f1ee51fe23c5e7b8538a471fa46d9949779758aed6"
+checksum = "1087dd09108e51ea829e584f80443c1c424b811898eda4a832c660294051a3b0"
 dependencies = [
  "wasmi_core",
 ]
@@ -4800,9 +4801,9 @@ dependencies = [
 
 [[package]]
 name = "webpki-roots"
-version = "1.0.9"
+version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dcd9d09a39985f5344844e66b0c530a33843579125f23e21e9f0f220850f22a"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
 ]
@@ -5033,7 +5034,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5553,7 +5554,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.6.6-preview.2"
+version = "0.6.6-preview.3"
 dependencies = [
  "flate2",
  "png",
