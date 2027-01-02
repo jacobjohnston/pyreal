@@ -1256,6 +1256,8 @@ mod tests {
         let timeout = ureq::unversioned::transport::NextTimeout {
             after: ureq::unversioned::transport::time::Duration::NotHappening,
             reason: ureq::Timeout::Resolve,
+            per_read: None,
+            per_write: None,
         };
         let refused = super::PublicOnly::default().resolve(&uri, &config, timeout);
         assert!(
