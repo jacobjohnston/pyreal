@@ -309,7 +309,7 @@ impl Windows {
 
     /// Paste `item` to the chat line. An item not yet assessed is asked about first, while Assess
     /// on Hover is on, and pasted when the answer comes or after [`paste_item::WAIT`] without it.
-    pub(super) fn paste_item(
+    pub(in crate::ui) fn paste_item(
         &mut self,
         ctx: &Ctx<'_>,
         state: &GameState,
@@ -338,6 +338,27 @@ impl Windows {
             self.paste_waiting = None;
             out.chat_item = Some(paste_item::Line::of(item, status));
         }
+    }
+
+    /// Paste the item of the list row clicked, if the click is one that pastes. Whether it was.
+    pub(super) fn row_pastes(
+        &mut self,
+        ctx: &Ctx<'_>,
+        state: &GameState,
+        (id, name): (ObjectId, &str),
+        out: &mut Outcome,
+    ) -> bool {
+        if !paste_item::on_click(ctx.input) {
+            return false;
+        }
+        let look = state.looks.iter().find(|l| l.id == id).cloned();
+        let item = look.unwrap_or_else(|| Item {
+            id,
+            name: name.to_owned(),
+            ..Item::default()
+        });
+        self.paste_item(ctx, state, &item, out);
+        true
     }
 
     /// The item Paste to Chat waits on, pasted once its assess has come back or the wait is over.

@@ -337,8 +337,13 @@ impl Windows {
             }
             if pressed && shown {
                 if let Some(it) = item {
-                    out.requests
-                        .push(UiRequest::SalvageList(SalvageAction::Remove(it.id)));
+                    // Alt-click puts it on the chat line and leaves it here.
+                    if crate::ui::paste_item::on_click(ctx.input) {
+                        self.paste_item(ctx, state, it, out);
+                    } else {
+                        out.requests
+                            .push(UiRequest::SalvageList(SalvageAction::Remove(it.id)));
+                    }
                 }
             }
         }

@@ -444,10 +444,16 @@
    "id": "chat.copy-item",
    "name": "Paste to Chat",
    "plugin": "Pyreal",
-   "summary": "Alt-click an item in your packs, equipment, loot or a vendor's stock to insert its name and key stats into chat.",
+   "summary": "Alt-click an item (Option-click on a Mac) to put the item's name and main stats on the chat line. Nothing is sent until you press Enter.",
    "where": [
     "Inventory > Alt-click an item",
-    "Shop > Alt-click an item"
+    "Character > Alt-click an item",
+    "Open chest or corpse > Alt-click an item",
+    "Shop > Alt-click an item",
+    "Trade > Alt-click an item",
+    "Salvage > Alt-click an item",
+    "Shortcut bar > Alt-click an item",
+    "Selected item's name at the top of the screen > Alt-click the name"
    ],
    "command": "",
    "open": ""
@@ -5139,6 +5145,26 @@
     "scroll",
     "pop-up",
     "popup"
+   ]
+  },
+  {
+   "id": "py.shop-opens-inventory",
+   "name": "Open Inventory With Shop",
+   "plugin": "Pyreal",
+   "group": "Settings",
+   "summary": "Choose whether the Inventory window opens when you open a vendor's Shop window.",
+   "where": [
+    "Menu bar System > Settings > Interface > Open Inventory With Shop"
+   ],
+   "command": "",
+   "open": "settings:Interface",
+   "keywords": [
+    "vendor",
+    "merchant",
+    "sell",
+    "bag",
+    "pack",
+    "backpack"
    ]
   },
   {

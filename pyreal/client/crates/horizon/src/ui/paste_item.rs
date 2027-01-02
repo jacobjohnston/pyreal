@@ -19,6 +19,12 @@ pub const LONGEST: usize = 160;
 /// How long a paste waits for an item's assess to come back before it goes without, in seconds.
 pub const WAIT: f64 = 1.5;
 
+/// Whether a click now pastes the item it lands on: Alt is held. The pad has the item menu's row.
+#[must_use]
+pub fn on_click(input: &crate::ui::input::InputFrame) -> bool {
+    input.pad.mode.is_none() && input.alt
+}
+
 /// What kind of item a line is made for, which picks its numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Kind {

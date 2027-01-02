@@ -86,6 +86,42 @@ fn alt_click(h: &mut Harness, state: &GameState) -> Vec<UiRequest> {
     requests
 }
 
+/// That an Alt-click at the middle of `r` pastes the sword, and neither selects nor sends.
+fn alt_click_pastes(h: &mut Harness, state: &GameState, r: Rect) -> Vec<UiRequest> {
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(state);
+    let requests = alt_click(h, state);
+    assert_eq!(draft(&requests).as_deref(), Some(SWORD_LINE));
+    nothing_sent(&requests);
+    assert!(
+        !requests.iter().any(|r| matches!(r, UiRequest::Select(_))),
+        "the click does not select it: {requests:?}"
+    );
+    requests
+}
+
+/// The rows of `window`'s lists, top to bottom.
+fn list_rows(h: &Harness, window: WindowId) -> Vec<Rect> {
+    let window =
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == window)
+            .map(|(_, r)| r)
+            .expect("the window is open");
+    let mut rows: Vec<Rect> = h
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .map(|t| t.rect)
+        .filter(|r| window.contains(r.x + 1.0, r.y + 1.0) && (r.h - 34.0).abs() < 0.5)
+        .collect();
+    rows.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+    rows
+}
+
 /// The last draft told to the game.
 fn draft(requests: &[UiRequest]) -> Option<String> {
     requests.iter().rev().find_map(|r| match r {
@@ -265,27 +301,222 @@ fn an_alt_click_on_a_row_of_a_vendor_s_stock_pastes_its_item() {
     let mut h = Harness::new(Default::default());
     h.frame(&state);
     h.frame(&state);
+    let row = list_rows(&h, WindowId::Vendor)[1];
+    h.move_to(row.x + row.w / 2.0, row.y + row.h / 2.0);
+    h.frame(&state);
+    let requests = alt_click(&mut h, &state);
+    assert_eq!(draft(&requests).as_deref(), Some(SWORD_LINE));
+    nothing_sent(&requests);
+}
+
+#[test]
+fn an_alt_click_pastes_a_worn_item_and_one_in_a_chest() {
+    let chest = ObjectId(0x8000_0500);
+    let mut state = carrying("");
+    assessed(&mut state);
+    let sword = state.pack.remove(0);
+    state.loot = Some((chest, "Chest".into(), vec![sword.clone()]));
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    h.frame(&state);
+    let slot =
+        h.ui.drops
+            .iter()
+            .rev()
+            .find(|(_, t)| {
+                matches!(t, Some(Drop::Target(DropTarget::ItemListSlot { index: 0, container, .. }))
+                if *container == chest)
+            })
+            .map(|(r, _)| *r)
+            .expect("the chest's first slot is on screen");
+    alt_click_pastes(&mut h, &state, slot);
+
+    state.loot = None;
+    let weapon = pyreal_rules::slots::loc::MELEE_WEAPON;
+    state.equipped = vec![Item {
+        worn: weapon,
+        equip_locations: weapon,
+        ..sword
+    }];
+    let mut h = Harness::new(Default::default());
+    h.ui.windows.open(WindowId::Character, -1.0);
+    h.frame(&state);
+    h.frame(&state);
     let window =
         h.ui.windows
             .rects(1.0)
             .into_iter()
-            .find(|(w, _)| *w == WindowId::Vendor)
+            .find(|(w, _)| *w == WindowId::Character)
             .map(|(_, r)| r)
-            .expect("the vendor window is open");
-    let mut rows: Vec<Rect> = h
+            .expect("the Character window is open");
+    // The slot whose tile names the sword as the pointer rests on it.
+    let slots: Vec<Rect> = h
         .input
         .nav
         .last
         .targets
         .iter()
         .map(|t| t.rect)
-        .filter(|r| window.contains(r.x + 1.0, r.y + 1.0) && (r.h - 34.0).abs() < 0.5)
+        .filter(|r| window.contains(r.x + 1.0, r.y + 1.0) && (r.w - r.h).abs() < 4.0)
         .collect();
-    rows.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
-    let row = rows[1];
-    h.move_to(row.x + row.w / 2.0, row.y + row.h / 2.0);
+    let slot = slots
+        .into_iter()
+        .find(|r| {
+            h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            h.frame(&state);
+            h.ui.windows
+                .tip()
+                .is_some_and(|(_, lines)| lines.iter().any(|l| l == "Steel Yaoji"))
+        })
+        .expect("the weapon's slot");
+    alt_click_pastes(&mut h, &state, slot);
+}
+
+#[test]
+fn an_alt_click_on_a_shortcut_pastes_its_item_on_an_open_bar_and_a_locked_one() {
+    use pyreal_horizon::ui::game::Shortcut;
+    for bars_locked in [false, true] {
+        let mut state = carrying("");
+        assessed(&mut state);
+        state.shortcuts = vec![Shortcut {
+            index: 2,
+            name: "Steel Yaoji".into(),
+            object: Some(SWORD),
+            spell: None,
+            ac_icon: None,
+            cooldown: None,
+            look: Some(state.pack[0].clone()),
+        }];
+        let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+            bars_locked,
+            ..Default::default()
+        });
+        h.frame(&state);
+        h.frame(&state);
+        let slot =
+            h.ui.hud
+                .drop_slots
+                .iter()
+                .find(|(_, s)| *s == 2)
+                .map(|(r, _)| *r)
+                .expect("the slot is on screen");
+        let requests = alt_click_pastes(&mut h, &state, slot);
+        assert!(
+            !requests.contains(&UiRequest::RemoveShortcut(SWORD)),
+            "{requests:?}"
+        );
+    }
+}
+
+#[test]
+fn an_alt_click_on_the_shopping_list_the_sell_list_or_an_offer_pastes_its_item() {
+    use pyreal_client_contract::view::{ShopRow, ShopView, TradeRow, TradeView};
+    let row = ShopRow {
+        item: SWORD,
+        name: "Steel Yaoji".into(),
+        amount: 1,
+        price: 10,
+        ..ShopRow::default()
+    };
+    let shop = |sell: bool| ShopView {
+        open: true,
+        sell_mode: sell,
+        buy_list: if sell { vec![] } else { vec![row.clone()] },
+        sell_list: if sell { vec![row.clone()] } else { vec![] },
+        ..ShopView::default()
+    };
+    let offer = vec![TradeRow {
+        item: SWORD,
+        name: "Steel Yaoji".into(),
+        icon: None,
+        count: 1,
+    }];
+    let trade = |mine: bool| TradeView {
+        open: true,
+        self_rows: if mine { offer.clone() } else { vec![] },
+        partner_rows: if mine { vec![] } else { offer.clone() },
+        ..TradeView::default()
+    };
+    for (window, shop, trade) in [
+        (WindowId::Vendor, Some(shop(false)), None),
+        (WindowId::Vendor, Some(shop(true)), None),
+        (WindowId::Trade, None, Some(trade(true))),
+        (WindowId::Trade, None, Some(trade(false))),
+    ] {
+        let mut state = carrying("");
+        assessed(&mut state);
+        state.shop = shop;
+        state.trade = trade;
+        let mut h = Harness::new(Default::default());
+        h.frame(&state);
+        h.frame(&state);
+        let rows = list_rows(&h, window);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        alt_click_pastes(&mut h, &state, rows[0]);
+    }
+}
+
+#[test]
+fn an_alt_click_on_the_selection_s_bar_pastes_an_item_on_the_ground_and_not_a_door() {
+    use pyreal_horizon::ui::game::{Relation, Target};
+    for (pickable, pasted) in [(true, Some(SWORD_LINE)), (false, None)] {
+        let mut state = carrying("");
+        assessed(&mut state);
+        state.pack.clear();
+        state.target = Some(Target {
+            id: SWORD,
+            name: "Steel Yaoji".into(),
+            relation: Relation::Object,
+            ..Target::default()
+        });
+        state.target_pickable = pickable;
+        let mut h = Harness::new(Default::default());
+        h.frame(&state);
+        h.move_to(h.screen.0 / 2.0, 71.0);
+        h.frame(&state);
+        let requests = alt_click(&mut h, &state);
+        assert_eq!(draft(&requests).as_deref(), pasted);
+        nothing_sent(&requests);
+    }
+}
+
+#[test]
+fn an_alt_click_in_the_salvage_window_pastes_the_item_and_leaves_it_there() {
+    let mut state = carrying("");
+    assessed(&mut state);
+    let sword = state.pack.remove(0);
+    state.salvage = Some((ObjectId(0x8000_0099), vec![sword]));
+    let mut h = Harness::new(Default::default());
     h.frame(&state);
-    let requests = alt_click(&mut h, &state);
-    assert_eq!(draft(&requests).as_deref(), Some(SWORD_LINE));
-    nothing_sent(&requests);
+    h.frame(&state);
+    let window =
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Salvage)
+            .map(|(_, r)| r)
+            .expect("the Salvage window is open");
+    let slot = h
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .map(|t| t.rect)
+        .filter(|r| window.contains(r.x + 1.0, r.y + 1.0) && r.w == 44.0 && r.h == 44.0)
+        .min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap())
+        .expect("the first slot is on screen");
+    let removed = |requests: &[UiRequest]| {
+        requests
+            .iter()
+            .any(|r| matches!(r, UiRequest::SalvageList(_)))
+    };
+    let requests = alt_click_pastes(&mut h, &state, slot);
+    assert!(!removed(&requests), "{requests:?}");
+    // A plain click there takes the item out.
+    h.press();
+    let mut requests = h.frame(&state).requests;
+    h.release();
+    requests.extend(h.frame(&state).requests);
+    assert!(removed(&requests), "{requests:?}");
 }

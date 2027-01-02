@@ -59,6 +59,7 @@ pub mod item_rules;
 pub mod item_tip;
 mod items;
 pub mod shop;
+mod shop_bag;
 pub mod timed_commands;
 pub mod trade_shop;
 pub mod translate;
@@ -860,7 +861,8 @@ pub struct Windows {
     states: std::collections::HashMap<WindowId, WindowState>,
     /// Windows asked for by name before the world was up.
     pending: Vec<WindowId>,
-    inventory_bag: usize,
+    /// The pack the Inventory window shows: 0 the main pack, then the side packs in order.
+    pub inventory_bag: usize,
     /// The pack a tidy was asked for, and whether the game has begun it.
     tidying: Option<(pyreal_primitives::ObjectId, bool)>,
     actions_tab: usize,
@@ -1091,6 +1093,9 @@ pub struct Windows {
     pub corpse_loot: bool,
     /// Open Spellbook for New Spells: a learned spell opens the Spellbook with it chosen.
     pub learned_spell_opens: bool,
+    /// Open Inventory With Shop, and what was done for the shop open now.
+    pub shop_opens_inventory: bool,
+    shop_bag: shop_bag::ShopBag,
     /// The items on Item Counts, whether the setting shows it, and where the Quest Tracker's
     /// foot was last drawn, which it stands under.
     pub item_counts: item_counts::ItemCounts,
@@ -1951,6 +1956,8 @@ impl Windows {
         self.follow_tidy(state, out);
         self.follow_auto_loot(state, out);
         self.follow_filter_assess(state, ctx.time, out);
+        // The Shop window opens over the Inventory window opened for it.
+        self.follow_shop_bag(p, state, ctx.time);
         self.follow_commerce(ctx, state, out);
         self.follow_social(state, out);
         self.follow_reading(ctx, state, out);
@@ -2209,6 +2216,10 @@ impl Windows {
                     }
                 }
                 _ => ctx.input.nav.rename(id.title()),
+            }
+            // The Shop window takes the pad's focus, not the Inventory window opened for it.
+            if self.is_shop_bag(id) {
+                ctx.input.nav.quiet();
             }
             // A plugin's window is rolled up and shown whole by its host, which tells its plugin.
             if let (WindowId::Plugin(n), true) = (id, win.minimize) {
@@ -3389,6 +3400,9 @@ impl Windows {
     // -----------------------------------------------------------------------------------------
 }
 
+/// What the Character tab shows before a character is in the world.
+pub const NO_CHARACTER_NOTE: &str = "The settings on this tab belong to each character. To change them, enter the world with a character.";
+
 /// The Character tab's heading over the client's own switch for the character's map.
 pub const MAP_OPTIONS_HEADING: &str = "Map";
 /// The switch that pools the character's places found with the world's other characters'.
@@ -3398,8 +3412,8 @@ const SHARE_FOUND_HELP: &str = "All characters sharing maps on this server see e
 
 impl Windows {
     /// The character's own options: a switch for each, under its section's heading, each sent to
-    /// the server as it changes, with the game's help on hover; then, in a world, the client's
-    /// switch for sharing the character's places found.
+    /// the server as it changes, with the game's help on hover; then the client's switch for
+    /// sharing the character's places found. Out of the world, a note in their place.
     fn character_options_tab(
         &mut self,
         p: &mut Painter<'_>,
@@ -3414,6 +3428,17 @@ impl Windows {
         let label = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let area = Rect::new(body.x, body.y + 36.0 * k, body.w, body.h - 40.0 * k);
         let row_h = 28.0 * k;
+        // With no character in the world there is nothing to set.
+        if !state.in_world {
+            self.share_found_box = None;
+            let w = area.w - 16.0 * k;
+            for (y, line) in (0_u8..).zip(p.wrap(&label, NO_CHARACTER_NOTE, w)) {
+                let y = area.y + 4.0 * k + f32::from(y) * 20.0 * k;
+                let r = Rect::new(area.x + 8.0 * k, y, w, 20.0 * k);
+                p.text_in(&label, r, Align::Left, &line);
+            }
+            return;
+        }
         // The options the world's era has, under the headings that keep any.
         let sections: Vec<(String, Vec<CharacterOption>)> = self
             .character_options

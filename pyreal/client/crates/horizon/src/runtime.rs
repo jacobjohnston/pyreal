@@ -270,6 +270,8 @@ pub struct HorizonFrontEnd {
     travel: crate::ui::travel::TravelState,
     /// The selection the ring lies under, kept from the frame, and the time it was kept at.
     ring_target: Option<(ObjectId, crate::ui::game::Relation)>,
+    /// The selection is marked in the world, by the player's Selection Highlight.
+    selection_marked: bool,
     ring_time: f64,
     /// What the selection asks the server about what is selected, as every interface asks.
     selection_asks: pyreal_client_runtime::ui_context::SelectionAsks,
@@ -401,6 +403,7 @@ impl HorizonFrontEnd {
             travel: crate::ui::travel::TravelState::default(),
             patch: crate::state::PatchProgress::default(),
             ring_target: None,
+            selection_marked: true,
             ring_time: 0.0,
             selection_asks: Default::default(),
             ring_uploaded: false,
@@ -1333,10 +1336,14 @@ impl HorizonFrontEnd {
                 ..crate::state::target_of(&view, alt)
             });
         }
-        self.ring_target = state
-            .target
-            .as_ref()
-            .filter(|t| crate::ring::ringed(t.relation))
+        let target = state.target.as_ref();
+        self.selection_marked = self
+            .ui
+            .options
+            .selection_highlight
+            .marks(target.map(|t| t.id), state.player_id);
+        self.ring_target = target
+            .filter(|t| self.selection_marked && crate::ring::ringed(t.relation))
             .map(|t| (t.id, t.relation));
         self.remember_look(cx, &state);
         self.remember_mule_look(cx, &state);
@@ -1660,6 +1667,7 @@ impl HorizonFrontEnd {
                 watch,
             );
             let shop = view.shop();
+            state.shop_on_behalf = shop.vendor.is_some() && view.used_on_behalf() == shop.vendor;
             state.shop = shop.open.then_some(shop);
             let bought = cx.objects().world.deliveries();
             state.bought = bought.iter().map(|d| (d.row, d.item)).collect();
@@ -2047,6 +2055,9 @@ impl HorizonFrontEnd {
                 crate::options::LEARNED_SPELL_OPENS_KEY => {
                     options.learned_spell_opens = value == "true";
                 }
+                crate::options::SHOP_OPENS_INVENTORY_KEY => {
+                    options.shop_opens_inventory = value == "true";
+                }
                 crate::options::POPOUTS_KEY => options.allow_popouts = value == "true",
                 crate::options::REMEMBER_WINDOWS_KEY => {
                     options.remember_windows = value == "true";
@@ -2091,6 +2102,11 @@ impl HorizonFrontEnd {
                 "status-bar-style" => {
                     if let Some(s) = crate::ui::hud::StatusStyle::from_word(value) {
                         options.status_style = s;
+                    }
+                }
+                crate::ring::HIGHLIGHT_KEY => {
+                    if let Some(s) = crate::ring::SelectionHighlight::from_word(value) {
+                        options.selection_highlight = s;
                     }
                 }
                 "party-list-size" => {
@@ -2224,8 +2240,8 @@ impl HorizonFrontEnd {
     }
 
     /// The ring under the selection, on the game screen: its picture uploaded once, and the
-    /// marker asked for each frame (none with nothing selected, off the game screen, or with the
-    /// interface hidden).
+    /// marker asked for each frame (none with nothing selected, off the game screen, with the
+    /// interface hidden, or where Selection Highlight leaves the selection unmarked).
     fn ground_ring<S: Shell>(&mut self, cx: &mut Cx<'_, S>) {
         let shown = self.ui.hidden.is_none();
         let target = self.ring_target.filter(|_| self.in_gameplay() && shown);
@@ -2256,6 +2272,7 @@ impl HorizonFrontEnd {
         let pointer = (self.tele_pointer.0 as f32, self.tele_pointer.1 as f32);
         cx.present_mut()
             .set_tele_aim(self.aiming_over_world().then_some(pointer));
+        cx.present_mut().set_selection_marked(self.selection_marked);
         cx.present_mut().set_ground_markers(&crate::ring::markers(
             target,
             self.ring_time,

@@ -470,6 +470,7 @@ impl Windows {
         self.asked_quests.clear();
         self.asked_note = None;
         self.dailies.forget();
+        self.forget_shop_bag();
     }
 
     /// A spell learned (from a scroll or by spell research) opens the Spellbook on its school's

@@ -646,6 +646,31 @@ fn a_text_box_in_a_popped_out_window_takes_what_is_typed_there_until_the_window_
     assert!(!h.ui.typing() && !h.ui.windows.has_text_focus(), "let go");
 }
 
+#[test]
+fn the_quest_search_in_a_popped_out_dreamweave_window_takes_what_is_typed_there() {
+    use pyreal_horizon::ui::panels::dreamweave::native::QUESTS_PAGE;
+    let state = GameState {
+        server_id: Some("dreamweave".into()),
+        ..in_world()
+    };
+    let id = WindowId::DreamWeave;
+    let mut h = Harness::with_built_in_art();
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    let dw = &mut h.ui.windows.dreamweave;
+    (dw.page, dw.quest_view) = (QUESTS_PAGE, 2);
+    (dw.quests.subscribed, dw.quests.version) = (true, 11);
+    popped(&mut h, &state, id);
+    pane_events(&mut h, &state, id, &[PopoutEvent::Focused]);
+    let search = h.ui.windows.dreamweave.quest_search_at;
+    pane_press(&mut h, &state, id, search);
+    assert!(pane(&mut h, id).typing && !h.ui.text_focus);
+    let to = h.ui.panes.takes_key(0x57, false).expect("W is typed there");
+    to.input.chars.extend("warden".chars());
+    hosted_frame(&mut h, &state);
+    assert_eq!(h.ui.windows.dreamweave.quest_searches[2], "warden");
+}
+
 /// The slot `index` of the main pack as popped-out panel `id` last drew it.
 fn pane_slot(h: &mut Harness, id: WindowId, index: u32) -> Rect {
     pane(h, id)
@@ -707,6 +732,42 @@ fn an_item_dragged_out_of_a_popped_out_pack_drops_where_it_is_let_go_in_the_game
     let out = hosted_frame(&mut h, &state);
     assert_eq!(drops(&out), [(SWORD, DropTarget::World)]);
     assert!(h.ui.drag.is_none() && pane(&mut h, id).drag.is_none());
+}
+
+#[test]
+fn an_alt_click_in_a_popped_out_pack_puts_the_item_on_the_game_s_chat_line() {
+    use pyreal_client_contract::chat::entry::EntryAction;
+    let state = in_world();
+    let id = WindowId::Inventory;
+    let mut h = Harness::with_built_in_art();
+    h.ui.popouts_offered = true;
+    // Nothing is asked about it, so its name alone goes in, at once.
+    h.ui.options.assess_on_hover = false;
+    h.ui.options.assess_looted = false;
+    h.frame(&state);
+    popped(&mut h, &state, id);
+    let slot = pane_slot(&mut h, id, 0);
+    let at = moved(slot.x + slot.w / 2.0, slot.y + slot.h / 2.0);
+    h.input.alt = true;
+    pane_events(&mut h, &state, id, &[at]);
+    assert!(!pane(&mut h, id).event(left(true), 1000));
+    let mut requests = hosted_frame(&mut h, &state).requests;
+    assert!(!pane(&mut h, id).event(left(false), 1000));
+    for _ in 0..4 {
+        requests.extend(hosted_frame(&mut h, &state).requests);
+    }
+    let draft = requests.iter().rev().find_map(|r| match r {
+        UiRequest::ChatEntry {
+            text,
+            action: EntryAction::Draft,
+            ..
+        } => Some(text.as_str()),
+        _ => None,
+    });
+    assert_eq!(draft, Some("Ivory Long Sword"), "{requests:?}");
+    assert!(!requests
+        .iter()
+        .any(|r| matches!(r, UiRequest::Select(_) | UiRequest::ChatLine { .. })));
 }
 
 #[test]

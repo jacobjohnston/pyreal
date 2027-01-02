@@ -631,18 +631,13 @@ impl Windows {
                 self.hover_item(ctx, look);
             }
             // Alt-click puts the row's item on the chat line in place of choosing it.
-            let (clicked, doubled) = match clicked.or(doubled) {
-                Some(i) if ctx.input.alt && ctx.input.pad.mode.is_none() => {
-                    let look = state.looks.iter().find(|l| l.id == rows[i].item).cloned();
-                    let item = look.unwrap_or_else(|| Item {
-                        id: rows[i].item,
-                        name: stock[i].name.clone(),
-                        ..Item::default()
-                    });
-                    self.paste_item(ctx, state, &item, out);
-                    (None, None)
-                }
-                _ => (clicked, doubled),
+            let pasted = clicked
+                .or(doubled)
+                .is_some_and(|i| self.row_pastes(ctx, state, (rows[i].item, &stock[i].name), out));
+            let (clicked, doubled) = if pasted {
+                (None, None)
+            } else {
+                (clicked, doubled)
             };
             // A right-click examines the row's item.
             if let Some(i) = examined {
@@ -776,9 +771,12 @@ impl Windows {
                 self.basket_selected.map(|id| (id, self.select_pulse)),
                 &mut self.basket_scroll,
             );
+            let pasted = pressed.clicked.or(pressed.doubled).is_some_and(|i| {
+                self.row_pastes(ctx, state, (basket[i].item, &shop.buy_list[i].name), out)
+            });
             if let Some(i) = pressed
                 .clicked
-                .filter(|&i| !click_row(state, basket[i].item, out))
+                .filter(|&i| !pasted && !click_row(state, basket[i].item, out))
             {
                 self.basket_selected = Some(basket[i].item);
             }
@@ -896,9 +894,12 @@ impl Windows {
                 self.basket_selected.map(|id| (id, self.select_pulse)),
                 &mut self.basket_scroll,
             );
+            let pasted = pressed.clicked.or(pressed.doubled).is_some_and(|i| {
+                self.row_pastes(ctx, state, (rows[i].item, &shop.sell_list[i].name), out)
+            });
             if let Some(i) = pressed
                 .clicked
-                .filter(|&i| !click_row(state, rows[i].item, out))
+                .filter(|&i| !pasted && !click_row(state, rows[i].item, out))
             {
                 self.basket_selected = Some(rows[i].item);
                 // With the pad, confirming on a stack goes to its number.
@@ -1047,6 +1048,15 @@ impl Windows {
             None,
             &mut self.trade_scroll.1,
         );
+        // Alt-click puts an offered item on the chat line.
+        for (pressed, offered) in [
+            (&mine_pressed, &t.self_rows),
+            (&theirs_pressed, &t.partner_rows),
+        ] {
+            if let Some(row) = pressed.clicked.or(pressed.doubled).map(|i| &offered[i]) {
+                self.row_pastes(ctx, state, (row.item, &row.name), out);
+            }
+        }
         // An offered item's details as the pointer rests on its row.
         let hovered = mine_pressed
             .hovered

@@ -305,6 +305,8 @@ pub struct Hud {
     pub named: Vec<(Rect, pyreal_primitives::ObjectId)>,
     /// The carried item of the shortcut the pointer is on this frame, for the windows to show.
     shortcut_item: Option<Item>,
+    /// The carried item of a shortcut Alt-clicked this frame, for the windows to paste to chat.
+    pasted_item: Option<Item>,
     /// The touch screen's wheels have the shortcut bar's place, which is not drawn.
     pub bars_away: bool,
     /// The touch screen's own Patrol, Nav and Stop say a dungeon patrol or a route is walked: the
@@ -735,6 +737,19 @@ pub fn target_health(t: &crate::ui::game::Target) -> Option<(f32, String)> {
         h,
         format!("{}%", pyreal_primitives::num::to_i32((h * 100.0).round())),
     ))
+}
+
+/// The selection `t` as an item, when it is one: lying on the ground, in the chest or corpse open,
+/// or carried. A door, a portal or a corpse is none.
+fn target_item(state: &GameState, t: &crate::ui::game::Target) -> Option<Item> {
+    let is_item = state.target_pickable
+        || state.loot_items().any(|i| i.id == t.id)
+        || crate::ui::panels::equipment_sets::carried(state, t.id).is_some();
+    (is_item && t.relation == Relation::Object).then(|| Item {
+        id: t.id,
+        name: t.name.clone(),
+        ..t.look.clone().unwrap_or_default()
+    })
 }
 
 /// How long a debuff has left, in its tooltip's words: "It has 1 minute 5 seconds left."
@@ -1496,7 +1511,7 @@ impl Hud {
         element!("ending", self.effects_ending(p, ctx, editing));
         element!("ownbars", self.own_bars(p, state));
         element!("status", self.status_row(p, ctx, state));
-        element!("target", self.target_bar(p, ctx, state, windows));
+        element!("target", self.target_bar(p, ctx, state, windows, out));
         let low = windows.options_page.low_health.share().unwrap_or(0.25);
         element!("party", self.party_list(p, ctx, state, low, out));
         let (sent_from, said_from) = (out.requests.len(), out.chat.len());
@@ -1550,6 +1565,9 @@ impl Hud {
             }
             if let Some(item) = self.shortcut_item.take() {
                 windows.hover_shortcut(item);
+            }
+            if let Some(item) = self.pasted_item.take() {
+                windows.paste_item(ctx, state, &item, out);
             }
         }
         element!(
@@ -3271,10 +3289,18 @@ impl Hud {
                         .iter()
                         .find(|s| bar == 1 && s.index as usize == j && s.spell.is_none());
                     let spell = (bar == 2).then(|| self.spell_at(j)).flatten();
+                    // Alt-click puts a carried item on the chat line.
+                    let pasted = shortcut
+                        .and_then(|s| s.object)
+                        .filter(|_| crate::ui::paste_item::on_click(ctx.input))
+                        .and_then(|id| crate::ui::panels::equipment_sets::carried(state, id));
                     match (
                         shortcut.and_then(|s| s.object.map(|o| (o, s.ac_icon))),
                         spell,
                     ) {
+                        (Some(_), _) if pasted.is_some() => {
+                            self.pasted_item = pasted.cloned();
+                        }
                         (Some(_), _) if ctx.input.double => {
                             ctx.input.double = false;
                             *ctx.drag = None;
@@ -3440,6 +3466,7 @@ impl Hud {
         ctx: &mut Ctx<'_>,
         state: &GameState,
         windows: &mut Windows,
+        out: &mut Outcome,
     ) {
         let k = p.scale;
         let bar = target_channel(k, p.screen);
@@ -3563,6 +3590,13 @@ impl Hud {
         }
         if self.alt.is_none() && ctx.input.right_clicked(&whole) {
             windows.ask_world_menu(t.id);
+        }
+        // Alt-click on an item's bar puts the item on the chat line, which is the way for one lying
+        // on the ground.
+        if let Some(item) = target_item(state, t).filter(|_| self.alt.is_none()) {
+            if crate::ui::paste_item::on_click(ctx.input) && ctx.input.clicked(&whole) {
+                windows.paste_item(ctx, state, &item, out);
+            }
         }
     }
 
