@@ -746,6 +746,9 @@ pub struct ObjectStream {
     created: Vec<ObjectId>,
     /// Objects given a new appearance (a `0xF625`, or a create of one held) since then, in arrival order.
     appearance_changed: Vec<ObjectId>,
+    /// Objects attached to a holder (a `0xF749`, a merge that names one, or a holder's child list)
+    /// since then.
+    attached: Vec<ObjectId>,
     /// Objects removed since then.
     removed: Vec<ObjectId>,
     /// Broadcasts for the owning interaction/UI subscribers, drained even without a connection.
@@ -872,6 +875,7 @@ impl ObjectStream {
             touched: Touched::default(),
             created: Vec::new(),
             appearance_changed: Vec::new(),
+            attached: Vec::new(),
             removed: Vec::new(),
             notices: Vec::new(),
             pending_requests: Vec::new(),
@@ -1479,6 +1483,12 @@ impl ObjectStream {
         std::mem::take(&mut self.appearance_changed)
     }
 
+    /// Take the objects attached to a holder since the last call. One already built is posed as it
+    /// is, never rebuilt, so the scripts playing on it carry on.
+    pub fn take_attached(&mut self) -> Vec<ObjectId> {
+        std::mem::take(&mut self.attached)
+    }
+
     /// Take the objects removed since the last call.
     pub fn take_removed(&mut self) -> Vec<ObjectId> {
         std::mem::take(&mut self.removed)
@@ -1518,6 +1528,7 @@ impl ObjectStream {
                 self.ghosts.forget(id);
                 self.created.retain(|created| *created != id);
                 self.appearance_changed.retain(|changed| *changed != id);
+                self.attached.retain(|attached| *attached != id);
                 self.physics.retire(id);
                 self.removed.push(id);
                 self.session_deleted.push(id);
@@ -2554,6 +2565,7 @@ impl ObjectStream {
                     e.placement = placement;
                     e.pending_placement = None;
                     self.set_parent(id, holder, location, now);
+                    self.attached.push(id);
                 } else {
                     self.project_parent(id);
                 }
@@ -3194,9 +3206,8 @@ impl ObjectStream {
             if self.world.physics_parent(l.child_id) == Some((holder, l.location_id)) {
                 self.stats.children_attached += 1;
             }
-            // The attachment changes where the child is drawn from, which is what the create path
-            // decides -- offered again exactly as a `0xF749` offers it.
-            self.created.push(l.child_id);
+            // Offered to the renderer exactly as a `0xF749` offers it.
+            self.attached.push(l.child_id);
         }
     }
 
@@ -3217,8 +3228,9 @@ impl ObjectStream {
     /// There is **no active-animation guard here**, unlike received-position handling: a parent event
     /// installs the placement whatever the item is doing.
     ///
-    /// The renderer is offered the item again exactly as a `0xF625` offers it — the attachment
-    /// changes where the object is drawn from, which is what the create path decides.
+    /// The renderer is told of the attachment, and builds the item only if it has not yet: the
+    /// client keeps one object through every hand, so the scripts playing on it carry on. A thrown
+    /// weapon is picked up out of the hand as it flies and put back as the next is readied.
     fn parent_event(&mut self, m: &ItemParentEvent, now: LocalTime) {
         if !self.presences.contains_key(&m.creature) {
             self.stats.parent_events_unknown_creature += 1;
@@ -3247,7 +3259,7 @@ impl ObjectStream {
         // back on the next frame; this placement write is the later word.
         item.pending_placement = None;
         self.stats.parent_events += 1;
-        self.created.push(m.item);
+        self.attached.push(m.item);
     }
 
     /// Apply the movement update's two stamp gates, then hand the buffer to the
@@ -3422,6 +3434,7 @@ impl ObjectStream {
         self.presences.clear();
         self.created.clear();
         self.appearance_changed.clear();
+        self.attached.clear();
         self.notices.clear();
         self.session_deleted.clear();
         self.session_physics_deleted.clear();

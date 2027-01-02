@@ -962,7 +962,8 @@ impl Bridge {
             }
             drawn.missile = (in_flight(ws, o) || drawn.quiet).then(|| Rc::clone(&o.sim.driver));
             let s = o.sim.state;
-            drawn.flying = s.is_missile() && !s.is_nodraw() && !s.is_hidden();
+            let loose = o.sim.parent.is_none();
+            drawn.flying = loose && s.is_missile() && !s.is_nodraw() && !s.is_hidden();
             // A model that wakes has its lights on by its glow, whatever the state word says.
             drawn.lit = glow.map_or(s.is_lighting_on(), |g| g > 0.0);
             drawn.last = (o.frame, offset, cell);
@@ -1789,13 +1790,13 @@ fn dressed(parts: &pyreal_animation::parts::PartArray) -> bool {
 }
 
 /// Whether server object `o` is a missile still in flight, which goes as a ghost if the server
-/// deletes it: its state word says missile and has not hidden it (a spell's impact sets no-draw
-/// with its Explode script, and the delete comes five seconds later), and the client's own body
-/// for it, where there is one, has touched nothing (contact ends a missile's flight there, which
-/// tells an arrow the server deletes as it hits).
+/// deletes it: it is in no hand, its state word says missile and has not hidden it (a spell's
+/// impact sets no-draw with its Explode script, and the delete comes five seconds later), and the
+/// client's own body for it, where there is one, has touched nothing (contact ends a missile's
+/// flight there, which tells an arrow the server deletes as it hits).
 fn in_flight(ws: &WorldState, o: &pyreal_client_runtime::world_state::WorldObject) -> bool {
     let s = o.sim.state;
-    if !s.is_missile() || s.is_nodraw() || s.is_hidden() {
+    if o.sim.parent.is_some() || !s.is_missile() || s.is_nodraw() || s.is_hidden() {
         return false;
     }
     ws.character

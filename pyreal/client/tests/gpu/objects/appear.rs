@@ -12,9 +12,10 @@ use pyreal_client_runtime::scene::SceneConfig;
 use pyreal_engine::appear::{Show, ARRIVAL_QUIET, VANISH_SECONDS};
 use pyreal_primitives::{LocalTime, ObjectId, Quat, Vec3};
 use pyreal_protocol::objects::{
-    ItemCreateObject, ItemDeleteObject, ItemSetState, ObjectCreatePayload,
+    InventoryPickupEvent, ItemCreateObject, ItemDeleteObject, ItemParentEvent, ItemSetState,
+    ObjectCreatePayload,
 };
-use pyreal_protocol::types::physicsdesc::flags;
+use pyreal_protocol::types::physicsdesc::{flags, PhysicsEventStamp};
 use pyreal_protocol::Message;
 
 use crate::common::gpu_lock;
@@ -25,6 +26,8 @@ const DOOR: u32 = 0x0200_05DA;
 const BOLT: u32 = 0x0200_040D;
 const BOLT_SCRIPTS: u32 = 0x3400_0005;
 const BLADE: u32 = 0x0200_03FC;
+/// A human body, which has hands to hold with.
+const HUMAN: u32 = 0x0200_0001;
 /// `PhysicsState`'s missile, no-draw and ethereal bits.
 const MISSILE: u32 = 0x40;
 const NODRAW: u32 = 0x20;
@@ -134,6 +137,17 @@ pub(super) fn delete(app: &mut App, id: ObjectId, at: f64) {
     );
 }
 
+/// Message `m` from the server.
+fn send<M: Message>(app: &mut App, m: &M, at: f64) {
+    app.probe_mut().objects_mut().apply_event(
+        &SessionEvent::WorldObject {
+            opcode: M::OPCODE,
+            body: pyreal_protocol::write_body(m).expect("the message encodes"),
+        },
+        LocalTime(at),
+    );
+}
+
 fn ghosts(app: &App) -> usize {
     app.renderer().bridge.as_ref().map_or(0, |b| b.ghosts())
 }
@@ -232,6 +246,45 @@ fn a_missile_deleted_in_flight_goes_as_a_ghost() {
             .is_some_and(|b| b.ghosts() == 0)),
         "the ghost goes once its model has dissolved"
     );
+}
+
+/// A missile in a hand is not in flight: picked up out of it, it leaves no ghost, and the effects
+/// on it are not let go, since the same object comes back to the hand.
+#[test]
+fn a_missile_picked_up_out_of_a_hand_leaves_no_ghost() {
+    let _gpu = gpu_lock();
+    let mut app = app();
+    for _ in 0..4 {
+        assert!(app.frame());
+    }
+    let (holder, held) = (ObjectId(0x7000_0063), ObjectId(0x7000_0064));
+    create(&mut app, holder, HUMAN, None, 0, 6.0);
+    create(&mut app, held, BOLT, Some(BOLT_SCRIPTS), MISSILE, 6.0);
+    let stamp = |event| PhysicsEventStamp { instance: 1, event };
+    send(
+        &mut app,
+        &ItemParentEvent {
+            creature: holder,
+            item: held,
+            location: 1,
+            placement_frame: 1,
+            timestamps: stamp(1),
+        },
+        2.0,
+    );
+    assert!(app.frame());
+    assert!(showing(&app, held).is_some(), "drawn in the hand");
+    send(
+        &mut app,
+        &InventoryPickupEvent {
+            id: held,
+            timestamps: stamp(2),
+        },
+        3.0,
+    );
+    assert!(app.frame());
+    assert_eq!(showing(&app, held), None, "out of the hand");
+    assert_eq!(ghosts(&app), 0);
 }
 
 /// A spell that hits is hidden by its impact (the server's state word with no-draw, beside its

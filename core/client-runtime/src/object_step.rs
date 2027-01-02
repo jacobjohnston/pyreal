@@ -147,10 +147,10 @@ pub fn refresh_object_env<S: AsObjectSim>(
     driver.env.radius = o.radius;
     driver.env.height = o.height;
     driver.env.object_id = id;
-    // Whether the object stands in a cell: the body's cell when it has one, else (a held object,
-    // a viewer with no physics) whether it has a position of its own. A body the client could
-    // not put down (its block not loaded, its cell not found) keeps the position it was sent
-    // and stands in no cell, so an effect the server plays on it meanwhile is dropped.
+    // Whether the object stands in a cell: the body's cell when it has one, else (a viewer with no
+    // physics) whether it has a position of its own. A body the client could not put down (its
+    // block not loaded, its cell not found) keeps the position it was sent and stands in no cell,
+    // so an effect the server plays on it meanwhile is dropped. A held object's is set below.
     driver.env.in_cell = o.position.is_some();
     driver.env.is_creature = o.animated;
     driver.env.gravity_affected = o.state.has_gravity();
@@ -182,6 +182,39 @@ pub fn refresh_object_env<S: AsObjectSim>(
         driver.env.on_ground = true;
         driver.env.velocity = pyreal_primitives::Vec3::ZERO;
     }
+    drop(driver);
+    if let Some((holder, _)) = o.parent {
+        let held = stands_in_cell(objects, character, holder);
+        if let Some(o) = objects.get(&id) {
+            o.sim().driver.borrow_mut().env.in_cell = held;
+        }
+    }
+}
+
+/// Whether an object stands in a cell. Attachment puts a held object in its holder's cell, and the
+/// holder's moves take it along, so a held one answers for whoever holds it at the end of the
+/// chain. The local player is a body with no object here. A cycle of holders stands nowhere.
+fn stands_in_cell<S: AsObjectSim>(
+    objects: &BTreeMap<ObjectId, S>,
+    character: &Option<Character>,
+    id: ObjectId,
+) -> bool {
+    let mut id = id;
+    for _ in 0..=objects.len() {
+        let o = objects.get(&id).map(AsObjectSim::sim);
+        if let Some((holder, _)) = o.and_then(|o| o.parent) {
+            id = holder;
+            continue;
+        }
+        let body = character
+            .as_ref()
+            .and_then(|c| c.world.by_object_id(id).and_then(|h| c.world.get(h)));
+        return match body {
+            Some(body) => body.cell.is_some(),
+            None => o.is_some_and(|o| o.position.is_some()),
+        };
+    }
+    false
 }
 
 /// Attach each dynamic remote animation to its existing collision body before the one
@@ -1012,6 +1045,12 @@ pub fn advance_object_ladder<S: AsObjectSim>(
         if !physics_ticked {
             continue;
         }
+        // One in a container is in no cell, and the client steps nothing there: a script that plays
+        // itself again waits with the rest for the object to come back.
+        if o.parent.is_none() && o.position.is_none() {
+            o.update_time = now.0;
+            continue;
+        }
         if o.update_time <= 0.0 {
             o.update_time = now.0;
             continue;
@@ -1093,5 +1132,43 @@ mod tests {
         hide_released_bodiless(&mut objects, &[ObjectId(1)]);
         assert_eq!(objects[&ObjectId(1)].position, None);
         assert!(objects[&ObjectId(2)].position.is_some(), "not released");
+    }
+
+    /// What `id` is told of the cell it stands in.
+    fn told_in_cell(objects: &mut BTreeMap<ObjectId, ObjectSim>, id: u32) -> bool {
+        refresh_object_env(objects, &None, ObjectId(id));
+        let told = objects[&ObjectId(id)].driver.borrow().env.in_cell;
+        told
+    }
+
+    #[test]
+    fn a_held_object_stands_in_a_cell_while_its_holder_does() {
+        let held_by = |holder: u32| ObjectSim {
+            position: None,
+            parent: Some((ObjectId(holder), 1)),
+            ..placed()
+        };
+        // 2 is in 1's hand, 3 in 2's, 4 in the hand of one not here, and 5 and 6 hold each other.
+        let mut objects = BTreeMap::from([
+            (ObjectId(1), placed()),
+            (ObjectId(2), held_by(1)),
+            (ObjectId(3), held_by(2)),
+            (ObjectId(4), held_by(9)),
+            (ObjectId(5), held_by(6)),
+            (ObjectId(6), held_by(5)),
+        ]);
+        let told = |objects: &mut _| [1, 2, 3, 4, 5, 6].map(|id| told_in_cell(objects, id));
+        assert_eq!(told(&mut objects), [true, true, true, false, false, false]);
+        // The holder leaves the world with what it holds, and comes back with it.
+        let at = objects.get_mut(&ObjectId(1)).unwrap().position.take();
+        assert_eq!(told(&mut objects), [false; 6]);
+        objects.get_mut(&ObjectId(1)).unwrap().position = at;
+        assert_eq!(told(&mut objects), [true, true, true, false, false, false]);
+        // Let go into a container, it stands nowhere.
+        objects.get_mut(&ObjectId(2)).unwrap().parent = None;
+        assert_eq!(
+            told(&mut objects),
+            [true, false, false, false, false, false]
+        );
     }
 }

@@ -121,7 +121,7 @@ Everything shipped uses the third, and the client still accepts the other two.
 | `0xF74B` set state | an id, a state word, a timestamp pack | Section 6. |
 | `0xF750` sound | an id, a sound type, a volume | **No sequence check.** |
 | `0xF751` player teleport | a `u16`, padded to 4 | The handler **moves nothing**; see section 6. |
-| `0xF754` play script by id | an id and a script id | No sequence check. |
+| `0xF754` play script by id | an id and a script id | No sequence check. Some servers write an intensity after the script id, as `0xF755` has one; the client stops reading at the script id. |
 | `0xF755` play script by type | an id, an effect type, an intensity | |
 | `0xF6EA` force appearance | an id, **client to server, on the control queue** | Section 7. |
 

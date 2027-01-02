@@ -192,7 +192,30 @@ pub fn prepare_object_dispatch<H: ObjectAppearance>(
     }
     // Latched for held-object placement, which runs without the stream.
     ws.player_object = stream.player();
-    for id in stream.take_created() {
+    let mut created = stream.take_created();
+    // An object put in a hand is posed as it is, so its running scripts carry on; the sync takes
+    // the holder. One not built yet is built, with the placement it has now.
+    for id in stream.take_attached() {
+        if created.contains(&id) {
+            continue;
+        }
+        let Some(p) = stream.presence(id) else {
+            continue;
+        };
+        let Some(o) = ws.objects.get_mut(&id) else {
+            created.push(id);
+            continue;
+        };
+        o.placement = p.placement;
+        let mut driver = o.sim.driver.borrow_mut();
+        let MotionDriver {
+            part_array,
+            sequence,
+            ..
+        } = &mut *driver;
+        part_array.set_placement_frame(p.placement, sequence);
+    }
+    for id in created {
         // The player's own object is already in the world as the body, which local physics
         // drives: the client has one physics body for the player, not two. His description still
         // has to reach that one part array.
@@ -523,6 +546,8 @@ pub fn sync_objects<H: ObjectAppearance>(
             }
             if let Some(before) = was {
                 reparent_nodraw(ws, cfg, counters, id, before, par);
+                // A script later in this batch asks for the cell the object stands in now.
+                crate::object_step::refresh_object_env(&mut ws.objects, &ws.character, id);
             }
         }
         // The state word reaching the parts, gated on it having changed: applying it also forces
@@ -875,8 +900,11 @@ mod tests {
     use pyreal_animation::MotionCommand;
     use pyreal_client_net::client_session::SessionEvent;
     use pyreal_primitives::{DataId, LocalTime, ObjectId};
-    use pyreal_protocol::objects::{ItemCreateObject, ItemObjDescEvent, ObjectCreatePayload};
-    use pyreal_protocol::types::physicsdesc::{flags, PhysicsDesc};
+    use pyreal_protocol::objects::{
+        EffectsPlayScriptId, InventoryPickupEvent, ItemCreateObject, ItemObjDescEvent,
+        ItemParentEvent, ItemUpdateObject, ObjectCreatePayload,
+    };
+    use pyreal_protocol::types::physicsdesc::{flags, ChildLink, PhysicsDesc, PhysicsEventStamp};
     use pyreal_protocol::types::{Frame, PositionWire, Quat, Vec3};
     use pyreal_protocol::Message;
 
@@ -1008,6 +1036,165 @@ mod tests {
             applied + 2,
             "both applied in order"
         );
+    }
+
+    /// A weapon in a creature's hand plays a script the server sends after it is held, and keeps it
+    /// when the server puts the weapon in the hand again: as a thrown weapon is readied, after it is
+    /// picked up out of the hand as it flies, and as a create names it or its holder again.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_held_weapon_plays_the_servers_scripts_and_keeps_them_when_it_is_held_again() {
+        const WEAPON: ObjectId = ObjectId(0x8000_0A02);
+        /// A throwing dagger, whose setup names no script of its own.
+        const DAGGER: u32 = 0x0200_0131;
+        let store = Arc::new(pyreal_dat::testing::open_store().unwrap_or_else(|| {
+            panic!(
+                "the retail dats are this test's oracle and they are not under {}",
+                pyreal_dat::testing::dat_dir().display()
+            )
+        }));
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let cfg = SceneConfig::default();
+        let mut ws = WorldState::new(&region, &cfg);
+        let mut stream = ObjectStream::with_store(Arc::clone(&store));
+        let mut counters = ObjectCounters::default();
+        let create = |id, physicsdesc| {
+            ItemCreateObject(ObjectCreatePayload {
+                id,
+                objdesc: Default::default(),
+                physicsdesc,
+                wdesc: Default::default(),
+            })
+        };
+        let holder = create(
+            CREATURE,
+            PhysicsDesc {
+                bitfield: flags::POSITION | flags::SETUP | flags::MTABLE,
+                setup_id: Some(0x0200_0001),
+                mtable_id: Some(0x0900_0001),
+                position: Some(PositionWire {
+                    objcell_id: 0xA9B4_0021,
+                    frame: Frame::default(),
+                }),
+                ..Default::default()
+            },
+        );
+        let weapon = create(
+            WEAPON,
+            PhysicsDesc {
+                bitfield: flags::SETUP | flags::PARENT,
+                setup_id: Some(DAGGER),
+                parent: Some((CREATURE, 1)),
+                ..Default::default()
+            },
+        );
+        let held_again = |event: u16, placement_frame| ItemParentEvent {
+            creature: CREATURE,
+            item: WEAPON,
+            location: 1,
+            placement_frame,
+            timestamps: PhysicsEventStamp { instance: 0, event },
+        };
+        let mut sync = |ws: &mut WorldState, stream: &mut ObjectStream| {
+            sync_objects(ws, &store, &cfg, stream, &mut counters, &mut NoAppearance)
+                .unwrap_or_else(|e| match e {});
+            // What the step tells every driver before it runs.
+            for id in [CREATURE, WEAPON] {
+                crate::object_step::refresh_object_env(&mut ws.objects, &ws.character, id);
+            }
+        };
+        stream.apply_event(&event(&holder), LocalTime(1.0));
+        stream.apply_event(&event(&weapon), LocalTime(1.0));
+        sync(&mut ws, &mut stream);
+        let driver = std::rc::Rc::clone(&ws.objects[&WEAPON].sim.driver);
+        assert!(driver.borrow().scripts.is_empty(), "nothing of its own");
+
+        let played = EffectsPlayScriptId {
+            id: WEAPON,
+            script_id: RING.0,
+            // As a server that writes an intensity sends it.
+            intensity: Some(1.0),
+        };
+        stream.apply_event(&event(&played), LocalTime(1.1));
+        sync(&mut ws, &mut stream);
+        assert!(!driver.borrow().scripts.is_empty(), "played in the hand");
+
+        stream.apply_event(&event(&held_again(1, 2)), LocalTime(1.2));
+        sync(&mut ws, &mut stream);
+        let now = &ws.objects[&WEAPON];
+        assert!(std::rc::Rc::ptr_eq(&now.sim.driver, &driver), "rebuilt");
+        assert!(!driver.borrow().scripts.is_empty(), "the script ended");
+        assert_eq!(now.placement, 2, "the placement it was given");
+
+        let picked_up = InventoryPickupEvent {
+            id: WEAPON,
+            timestamps: PhysicsEventStamp {
+                instance: 0,
+                event: 2,
+            },
+        };
+        stream.apply_event(&event(&picked_up), LocalTime(1.3));
+        sync(&mut ws, &mut stream);
+        let step = |ws: &mut WorldState, now| {
+            crate::object_step::advance_object_ladder(
+                &mut ws.objects,
+                &mut ws.character,
+                &mut crate::object_step::ObjectStepStats::default(),
+                LocalTime(now),
+                true,
+            );
+        };
+        // Out of the hand for longer than the script lasts, a frame at a time.
+        for k in 0..600 {
+            step(&mut ws, 1.3 + f64::from(k) / 30.0);
+        }
+        assert!(!driver.borrow().scripts.is_empty(), "played in no cell");
+        assert!(!driver.borrow().env.in_cell, "out of the world");
+        driver.borrow_mut().scripts.clear();
+        // Back in the hand, and a script for it in the same batch.
+        stream.apply_event(&event(&held_again(3, 1)), LocalTime(21.3));
+        stream.apply_event(&event(&played), LocalTime(21.3));
+        sync(&mut ws, &mut stream);
+        let now = &ws.objects[&WEAPON];
+        assert!(std::rc::Rc::ptr_eq(&now.sim.driver, &driver), "rebuilt");
+        assert!(!driver.borrow().scripts.is_empty(), "played at once");
+        assert_eq!((now.placement, now.sim.parent), (1, Some((CREATURE, 1))));
+
+        // The weapon's create again, in another hand and placement.
+        let mut again = weapon.clone();
+        again.0.physicsdesc.parent = Some((CREATURE, 2));
+        again.0.physicsdesc.bitfield |= flags::ANIMFRAME;
+        again.0.physicsdesc.animframe_id = Some(2);
+        again.0.physicsdesc.timestamps.position = 4;
+        stream.apply_event(&event(&again), LocalTime(21.4));
+        sync(&mut ws, &mut stream);
+        let now = &ws.objects[&WEAPON];
+        assert!(std::rc::Rc::ptr_eq(&now.sim.driver, &driver), "rebuilt");
+        assert_eq!((now.placement, now.sim.parent), (2, Some((CREATURE, 2))));
+
+        // The holder made anew, naming what it holds.
+        let mut anew = holder.clone();
+        anew.0.physicsdesc.bitfield |= flags::CHILDREN;
+        anew.0.physicsdesc.children = Some(vec![ChildLink {
+            child_id: WEAPON,
+            location_id: 1,
+        }]);
+        stream.apply_event(&event(&ItemUpdateObject(anew.0)), LocalTime(21.5));
+        sync(&mut ws, &mut stream);
+        let now = &ws.objects[&WEAPON];
+        assert!(std::rc::Rc::ptr_eq(&now.sim.driver, &driver), "rebuilt");
+        assert_eq!(now.sim.parent, Some((CREATURE, 1)));
+        assert!(!driver.borrow().scripts.is_empty(), "the script ended");
+
+        // The weapon made anew is another object, with nothing playing on it.
+        stream.apply_event(&event(&ItemUpdateObject(weapon.0)), LocalTime(21.6));
+        sync(&mut ws, &mut stream);
+        let now = &ws.objects[&WEAPON].sim.driver;
+        assert!(!std::rc::Rc::ptr_eq(now, &driver), "kept");
+        assert!(now.borrow().scripts.is_empty());
     }
 
     /// End-of-Retail objects at Holtburg's corner: the hotspots the server hides from the

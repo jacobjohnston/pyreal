@@ -400,10 +400,13 @@ impl Message for EffectsPlayerTeleport {
 }
 
 /// `0xF754 Effects_PlayScriptID` —. No sequence check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EffectsPlayScriptId {
     pub id: ObjectId,
     pub script_id: u32,
+    /// An intensity some servers write after the script, as `0xF755` has one. The retail client
+    /// stops reading at the script, so it changes nothing.
+    pub intensity: Option<f32>,
 }
 
 impl Message for EffectsPlayScriptId {
@@ -413,12 +416,16 @@ impl Message for EffectsPlayScriptId {
         Ok(Self {
             id: ObjectId(r.u32()?),
             script_id: r.u32()?,
+            intensity: (r.remaining() >= 4).then(|| r.f32()).transpose()?,
         })
     }
 
     fn write(&self, w: &mut Writer) -> Result<(), MessageError> {
         w.u32(self.id.0);
         w.u32(self.script_id);
+        if let Some(intensity) = self.intensity {
+            w.f32(intensity);
+        }
         Ok(())
     }
 }
@@ -721,6 +728,24 @@ mod tests {
     use crate::types::PositionWire;
     use crate::{round_trip, write_body};
 
+    /// The intensity some servers write after the script is read whole or not at all, and nothing
+    /// else may follow.
+    #[test]
+    fn play_script_by_id_takes_an_intensity_after_the_script() {
+        let body = |tail: &[u8]| {
+            let head = [1u32.to_le_bytes(), 0x3300_0042u32.to_le_bytes()].concat();
+            crate::read_body_padded::<EffectsPlayScriptId>(&[&head, tail].concat())
+        };
+        let read = |intensity| EffectsPlayScriptId {
+            id: ObjectId(1),
+            script_id: 0x3300_0042,
+            intensity,
+        };
+        assert_eq!(body(&[]).unwrap(), read(None));
+        assert_eq!(body(&0.5f32.to_le_bytes()).unwrap(), read(Some(0.5)));
+        assert!(body(&[0; 8]).is_err());
+    }
+
     fn sample_create() -> ObjectCreatePayload {
         ObjectCreatePayload {
             id: ObjectId(0x5000_0001),
@@ -911,6 +936,7 @@ mod tests {
             &write_body(&EffectsPlayScriptId {
                 id: ObjectId(1),
                 script_id: 2,
+                intensity: None,
             })
             .unwrap(),
         );
