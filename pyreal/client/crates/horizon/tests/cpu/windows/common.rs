@@ -60,6 +60,15 @@ pub(crate) fn click_rect(h: &mut Harness, state: &GameState, r: Rect) -> Vec<UiR
     requests
 }
 
+/// Turn the wheel over the list whose scroll bar is `bar` until it stands at its end.
+pub(crate) fn wheel_to_end(h: &mut Harness, state: &GameState, bar: Rect) {
+    h.move_to(bar.x - 30.0, bar.y + bar.h / 2.0);
+    for _ in 0..80 {
+        h.input.wheel = -1.0;
+        h.frame(state);
+    }
+}
+
 /// Why `text` breaks the interface's text rules: an em-dash or en-dash, contrast framing, or a
 /// thing named by its unit alone.
 pub(crate) fn breaks_text_rules(text: &str) -> Option<&'static str> {

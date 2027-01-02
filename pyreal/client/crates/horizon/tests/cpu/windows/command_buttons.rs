@@ -14,6 +14,7 @@ use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::Outcome;
 use pyreal_primitives::ObjectId;
 
+use super::common::wheel_to_end;
 use crate::Harness;
 
 fn in_world() -> GameState {
@@ -854,5 +855,29 @@ fn draw_the_command_buttons_window_for_a_person_to_look_at() {
         h.move_to(x, y);
         settle(&mut h);
         shot(&mut h, "colours");
+    }
+}
+
+#[test]
+fn buttons_past_the_window_s_foot_start_at_the_first_and_scroll_to_the_last() {
+    let state = in_world();
+    let mut h = opened(&state);
+    for n in 0..120 {
+        let b = CommandButton::new(&format!("Button {n}"), "@home");
+        h.ui.windows.command_buttons.add(Scope::Character, b);
+    }
+    h.frame(&state);
+    for (first, last) in [
+        ("button Button 0", "button Button 119"),
+        ("remove 0", "remove 119"),
+    ] {
+        if first == "remove 0" {
+            click(&mut h, &state, "Edit");
+        }
+        let bar = control(&h, "scroll");
+        assert!(control(&h, first).y >= bar.y);
+        wheel_to_end(&mut h, &state, bar);
+        let last = control(&h, last);
+        assert!(last.y > bar.y && last.bottom() <= bar.bottom());
     }
 }

@@ -10,6 +10,7 @@ use pyreal_horizon::ui::panels::automation::{
 };
 use pyreal_horizon::ui::panels::WindowId;
 
+use super::common::wheel_to_end;
 use crate::Harness;
 
 fn in_world() -> GameState {
@@ -319,4 +320,17 @@ fn draw_the_trade_shop_for_a_person_to_look_at() {
         }
         crate::ui_shots::write(&dir.join(format!("trade-shop-{name}.png")), &h, &art);
     }
+}
+
+#[test]
+fn listings_past_the_rows_shown_start_at_the_first_and_scroll_to_the_last() {
+    let state = in_world();
+    let mut v = view();
+    v.rows = (0..40).map(|_| v.rows[0].clone()).collect();
+    let mut h = opened(&state, v);
+    let bar = control(&h, "listings");
+    assert!(control(&h, "sell 0").y >= bar.y);
+    wheel_to_end(&mut h, &state, bar);
+    let last = control(&h, "sell 39");
+    assert!(last.y > bar.y && last.bottom() <= bar.bottom());
 }

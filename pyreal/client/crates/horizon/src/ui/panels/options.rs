@@ -177,7 +177,7 @@ const ASSESS_ON_HOVER_NOTE: &str =
 /// The caption of the assess looted items row, under assess on hover, and what it does.
 const ASSESS_LOOTED_CAPTION: &str = "Automatically Identify Loot";
 const ASSESS_LOOTED_NOTE: &str =
-    "Identify new items in your packs and items on a corpse when you open it. Previously identified items are checked again only after a change, such as a new spell or a change in remaining mana.";
+    "Identify new items in your packs, and the items on a corpse or in a chest when you open it. Items in a house's storage chest are not identified automatically. Previously identified items are checked again only after a change, such as a new spell or a change in remaining mana.";
 
 /// The caption of the character backup row, under assess looted items, and what it does.
 const CHARACTER_BACKUP_CAPTION: &str = "Character Backup";

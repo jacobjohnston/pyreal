@@ -1,9 +1,8 @@
-//! Assess Looted Items: an item that reaches the packs and the contents of an opened corpse are
-//! assessed with no pointer on them, once each, and hovering them later asks nothing more.
+//! Assess Looted Items: an item that reaches the packs and the contents of an opened corpse or
+//! chest are assessed with no pointer on them, once each, and hovering them later asks nothing more.
 
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::ui::appraisals::Appraised;
-use pyreal_horizon::ui::awareness::bits;
 use pyreal_horizon::ui::game::{GameState, Item};
 use pyreal_primitives::ObjectId;
 
@@ -14,6 +13,8 @@ const SWORD: ObjectId = ObjectId(0x8000_0030);
 const RING: ObjectId = ObjectId(0x8000_0031);
 const GEM: ObjectId = ObjectId(0x8000_0032);
 const CORPSE: ObjectId = ObjectId(0x8000_0040);
+const CHEST: ObjectId = ObjectId(0x8000_0041);
+const STORAGE: ObjectId = ObjectId(0x8000_0042);
 
 fn item(id: ObjectId, name: &str) -> Item {
     Item {
@@ -75,7 +76,6 @@ fn an_opened_corpse_s_contents_are_assessed_one_at_a_time() {
     let mut h = Harness::new(Default::default());
     let mut state = in_world();
     state.pack.clear();
-    state.blip_bits.insert(CORPSE, bits::CORPSE);
     state.loot = Some((
         CORPSE,
         "Corpse of Drudge Skulker".into(),
@@ -91,13 +91,24 @@ fn an_opened_corpse_s_contents_are_assessed_one_at_a_time() {
 }
 
 #[test]
+fn an_opened_chest_s_contents_are_assessed_and_a_house_s_storage_s_are_not() {
+    let mut h = Harness::new(Default::default());
+    let mut state = in_world();
+    state.pack.clear();
+    state.loot = Some((CHEST, "Chest".into(), vec![item(RING, "Gold Ring")]));
+    assert_eq!(frames(&mut h, &state, 60), [RING]);
+    state.loot = Some((STORAGE, "Storage".into(), vec![item(GEM, "Bloodstone")]));
+    state.loot_stores = true;
+    assert!(frames(&mut h, &state, 120).is_empty());
+}
+
+#[test]
 fn with_assess_looted_items_off_nothing_is_asked() {
     let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
         assess_looted: false,
         ..Default::default()
     });
     let mut state = in_world();
-    state.blip_bits.insert(CORPSE, bits::CORPSE);
     state.loot = Some((
         CORPSE,
         "Corpse of Drudge Skulker".into(),

@@ -447,13 +447,13 @@ impl Windows {
             #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen rows.
             let content = row_h * v.rows.len() as f32;
             let mut scroll = self.trade_shop.scroll;
-            let offset = flat::scroll(ui, "listings", area, content, &mut scroll);
+            flat::scroll(ui, "listings", area, content, &mut scroll);
             self.trade_shop.scroll = scroll;
             ui.flush_text();
             ui.p.list.push_clip(area);
             for (n, r) in v.rows.iter().enumerate() {
                 #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen rows.
-                let ry = area.y - offset + n as f32 * row_h;
+                let ry = area.y - scroll + n as f32 * row_h;
                 let band = Rect::new(x, ry, w - ui.px(flat::SCROLL_W + 4.0), row_h);
                 if band.bottom() < area.y || band.y > area.bottom() {
                     ui.ctx.input.nav.note_hidden(band);

@@ -8,6 +8,7 @@ use pyreal_horizon::ui::panels::global_inventory::store;
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_primitives::ObjectId;
 
+use super::common::wheel_to_end;
 use crate::Harness;
 
 fn in_world() -> GameState {
@@ -220,4 +221,29 @@ fn a_windows_word_sent_from_elsewhere_is_answered_as_a_typed_one() {
     assert!(h.ui.hud.log.window_word("/ra why"));
     let said = format!("{:?}", h.frame(&state).requests);
     assert!(said.contains("RynthAi: nothing is running."), "{said}");
+}
+
+#[test]
+fn results_longer_than_the_window_start_at_the_first_and_scroll_to_the_last() {
+    let mut state = in_world();
+    state.pack = (0..60)
+        .map(|n| Item {
+            id: ObjectId(0x8000_0100 + n),
+            name: format!("Thing {n:02}"),
+            ..Item::default()
+        })
+        .collect();
+    let d = dir("scroll");
+    let mut h = opened(&state, &d);
+    for _ in 0..600 {
+        h.frame(&state);
+    }
+    h.ui.windows.global_inventory.set_search("thing");
+    h.frame(&state);
+    h.frame(&state);
+    let bar = control(&h, "results");
+    assert_eq!(control(&h, "row 0").y, bar.y);
+    wheel_to_end(&mut h, &state, bar);
+    assert!((control(&h, "row 59").bottom() - bar.bottom()).abs() < 1.0);
+    let _ = std::fs::remove_dir_all(&d);
 }

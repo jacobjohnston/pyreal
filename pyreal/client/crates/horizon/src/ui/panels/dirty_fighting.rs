@@ -131,7 +131,7 @@ impl Windows {
         let count = about.len() + timing.len() + now.len();
         #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen lines.
         let content = 3.0 * ctl + 7.0 * gap + ui.px(16.0) + line_h * count as f32;
-        let offset = flat::scroll(
+        flat::scroll(
             ui,
             "scroll",
             panel,
@@ -140,7 +140,7 @@ impl Windows {
         );
         ui.flush_text();
         ui.p.list.push_clip(panel);
-        let mut y = panel.y - offset;
+        let mut y = panel.y - self.dirty_fighting.scroll;
 
         let look = held.map_or(Look::Plain, Look::Off);
         let r = Rect::new(panel.x, y, w, ctl);

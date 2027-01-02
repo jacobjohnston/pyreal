@@ -120,8 +120,8 @@ impl Windows {
         let rows: Vec<TimedRow> = self.automation.view.timed[list].clone();
         #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen rows.
         let content = row_h * rows.len() as f32;
-        let offset = flat::scroll(ui, "scroll", area, content, &mut self.timed_scroll);
-        let top = area.y - offset;
+        flat::scroll(ui, "scroll", area, content, &mut self.timed_scroll);
+        let top = area.y - self.timed_scroll;
         if rows.is_empty() {
             let style = ui.style(Face::Narrow11, t.dim, 0.0);
             let note = "No timed commands in this list. Click Add Command to make one.";

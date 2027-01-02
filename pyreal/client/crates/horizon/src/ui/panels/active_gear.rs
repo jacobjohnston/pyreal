@@ -102,7 +102,8 @@ impl Windows {
         let row_h = ui.px(flat::ROW_H);
         #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen rows.
         let content = row_h * view.rows.len() as f32;
-        let offset = flat::scroll(ui, "scroll", area, content, &mut self.gear_scroll);
+        flat::scroll(ui, "scroll", area, content, &mut self.gear_scroll);
+        let offset = self.gear_scroll;
         ui.flush_text();
         ui.p.list.push_clip(area);
         for (n, r) in view.rows.iter().enumerate() {

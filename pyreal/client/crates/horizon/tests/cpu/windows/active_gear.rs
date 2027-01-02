@@ -13,7 +13,7 @@ use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::scheme::ColourScheme;
 use pyreal_horizon::ui::HorizonUi;
 
-use super::common::{breaks_text_rules, click_rect, in_world};
+use super::common::{breaks_text_rules, click_rect, in_world, wheel_to_end};
 use crate::Harness;
 
 fn row(name: &str, slot: &str, state: GearState, reason: &str) -> GearRow {
@@ -284,4 +284,16 @@ fn draw_active_gear_for_a_person_to_look_at() {
         let _ = tip(&mut h, &state, "info");
         crate::ui_shots::write(&dir.join(format!("active-gear-{name}-info.png")), &h, &art);
     }
+}
+
+#[test]
+fn a_list_longer_than_the_window_starts_at_its_first_row_and_scrolls_to_its_last() {
+    let state = in_world();
+    let mut view = gear();
+    view.rows = (0..20).map(|_| view.rows[0].clone()).collect();
+    let (mut h, _) = opened(ColourScheme::Horizon, &state, Some(view));
+    let bar = control(&h, "scroll");
+    assert_eq!(control(&h, "item 0").y, bar.y);
+    wheel_to_end(&mut h, &state, bar);
+    assert!((control(&h, "item 19").bottom() - bar.bottom()).abs() < 1.0);
 }

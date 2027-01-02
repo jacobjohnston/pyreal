@@ -6,6 +6,7 @@ use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::panels::automation::{AutomationRequest, TimedRow};
 use pyreal_horizon::ui::panels::WindowId;
 
+use super::common::wheel_to_end;
 use crate::Harness;
 
 fn in_world() -> GameState {
@@ -142,4 +143,18 @@ fn add_command_asks_for_a_blank_row_in_the_list_shown() {
     );
     click(&mut h, &state, "Add Command");
     assert_eq!(asked(&mut h), [words("timed server blank")]);
+}
+
+#[test]
+fn a_list_longer_than_the_window_starts_at_its_first_row_and_scrolls_to_its_last() {
+    let state = in_world();
+    let mut h = opened(&state);
+    let list = &mut h.ui.windows.automation.view.timed[0];
+    *list = (0..40).map(|_| list[0].clone()).collect();
+    h.frame(&state);
+    let bar = control(&h, "scroll");
+    assert!(control(&h, "on 0").y >= bar.y);
+    wheel_to_end(&mut h, &state, bar);
+    let last = control(&h, "on 39");
+    assert!(last.y > bar.y && last.bottom() <= bar.bottom());
 }

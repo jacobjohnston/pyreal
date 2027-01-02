@@ -14,7 +14,7 @@ use pyreal_horizon::ui::scheme::ColourScheme;
 use pyreal_horizon::ui::HorizonUi;
 use pyreal_ui_kit::input::vk;
 
-use super::common::{breaks_text_rules, click_rect, in_world};
+use super::common::{breaks_text_rules, click_rect, in_world, wheel_to_end};
 use crate::Harness;
 
 const ON: &str = "combat.dirty_fighting";
@@ -172,4 +172,16 @@ fn draw_dirty_fighting_for_a_person_to_look_at() {
         let (h, art) = opened(scheme, &state, Some(false));
         crate::ui_shots::write(&to("-off"), &h, &art);
     }
+}
+
+#[test]
+fn a_page_longer_than_the_window_starts_at_its_top_and_scrolls() {
+    let state = in_world();
+    let (mut h, _) = opened(ColourScheme::Horizon, &state, Some(true));
+    h.ui.windows.automation.view.dirty_fighting = Some(LINE.repeat(12));
+    h.frame(&state);
+    let bar = find(&h, "scroll").expect("a scroll bar");
+    assert_eq!(find(&h, "rotation").expect("the switch").y, bar.y);
+    wheel_to_end(&mut h, &state, bar);
+    assert!(find(&h, "rotation").is_none_or(|r| r.bottom() < bar.y));
 }

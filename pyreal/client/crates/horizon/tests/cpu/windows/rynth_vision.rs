@@ -18,7 +18,7 @@ use pyreal_horizon::ui::scheme::ColourScheme;
 use pyreal_horizon::ui::{HorizonUi, Outcome};
 use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
 
-use super::common::{breaks_text_rules, click_rect, in_world};
+use super::common::{breaks_text_rules, click_rect, in_world, wheel_to_end};
 use crate::Harness;
 
 fn at(x: f32) -> Position {
@@ -300,4 +300,22 @@ fn draw_rynth_vision_for_a_person_to_look_at() {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn a_marker_list_longer_than_the_window_starts_at_its_first_row_and_scrolls_to_its_last() {
+    let state = in_world();
+    let dir = suite("scroll");
+    let (mut h, _) = opened(ColourScheme::Horizon, &state, &dir);
+    for n in 0..40 {
+        say(&mut h, &state, &format!("mark Spot {n}"));
+    }
+    tab(&mut h, &state, 2);
+    h.frame(&state);
+    let bar = control(&h, "scroll");
+    assert!(control(&h, "remove 0").y >= bar.y);
+    wheel_to_end(&mut h, &state, bar);
+    let last = control(&h, "remove 39");
+    assert!(last.y > bar.y && last.bottom() <= bar.bottom());
+    let _ = std::fs::remove_dir_all(&dir);
 }

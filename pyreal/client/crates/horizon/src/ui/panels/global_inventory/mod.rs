@@ -782,7 +782,8 @@ impl GlobalInventory {
         };
         #[allow(clippy::cast_precision_loss)] // LINT-OK: a list of rows.
         let content = row_h * count as f32;
-        let offset = flat::scroll(ui, "results", list, content, &mut self.scroll);
+        flat::scroll(ui, "results", list, content, &mut self.scroll);
+        let offset = self.scroll;
         let w = list.w - ui.px(flat::SCROLL_W + 4.0);
         ui.flush_text();
         ui.p.list.push_clip(list);

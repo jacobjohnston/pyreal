@@ -1,8 +1,9 @@
 //! Items assessed with no pointer on them: each item that reaches the packs, and what is in a
-//! corpse once it is opened, so their details are known before they are looked at. An item that
-//! changes is assessed again, so its details stay right.
+//! corpse or chest once it is opened, so their details are known before they are looked at. An
+//! item that changes is assessed again, so its details stay right. A chest the player stores
+//! things in is left out.
 //!
-//! One is asked about every [`SPACING`] seconds, a corpse's contents first, then what changed. An
+//! One is asked about every [`SPACING`] seconds, the open loot first, then what changed. An
 //! item with an answer already, kept or from this session, is passed over with nothing sent. One
 //! the server never answered about is asked about once more. The asks go through [`Appraisals`],
 //! so hovering the item later asks nothing more.
@@ -13,7 +14,6 @@ use pyreal_client_contract::UiRequest;
 use pyreal_primitives::ObjectId;
 
 use crate::ui::appraisals::{self, Appraisals, ASK_AGAIN_AFTER};
-use crate::ui::awareness::bits;
 use crate::ui::game::{GameState, Item};
 use crate::ui::Outcome;
 
@@ -26,15 +26,15 @@ const LOOK_AHEAD: usize = 6;
 /// How often an item that changed is asked about when no answer comes.
 const CHANGED_TRIES: u8 = 2;
 
-/// The items waiting to be assessed, and what was seen of the packs and the open corpse.
+/// The items waiting to be assessed, and what was seen of the packs and the open loot.
 #[derive(Debug, Clone, Default)]
 pub struct AutoAssess {
     /// The items in the packs and worn last frame.
     carried: BTreeSet<ObjectId>,
-    /// The open corpse and the items of it already queued.
-    corpse: Option<(ObjectId, BTreeSet<ObjectId>)>,
-    /// What waits from the corpse, then from the packs.
-    from_corpse: VecDeque<ObjectId>,
+    /// The open corpse or chest and the items of it already queued.
+    open: Option<(ObjectId, BTreeSet<ObjectId>)>,
+    /// What waits from the open loot, then from the packs.
+    from_loot: VecDeque<ObjectId>,
     from_packs: VecDeque<ObjectId>,
     /// The items asked about with no answer yet, and when; and the ones asked about twice.
     awaited: BTreeMap<ObjectId, f64>,
@@ -48,7 +48,7 @@ pub struct AutoAssess {
 }
 
 impl AutoAssess {
-    /// Queue what is new in the packs and the open corpse, and ask about the next unknown item
+    /// Queue what is new in the packs and the open loot, and ask about the next unknown item
     /// when [`SPACING`] has passed since the last ask. Off, or out of the world, it forgets all.
     pub fn step(
         &mut self,
@@ -69,30 +69,30 @@ impl AutoAssess {
             }
         }
         self.carried = carried.keys().copied().collect();
-        let corpse = open_corpse(state);
-        match (corpse, &mut self.corpse) {
+        let loot = open_loot(state);
+        match (loot, &mut self.open) {
             (Some((id, _)), Some((open, _))) if *open == id => {}
             (Some((id, _)), slot) => {
                 *slot = Some((id, BTreeSet::new()));
-                self.from_corpse.clear();
+                self.from_loot.clear();
             }
             (None, slot) => {
                 *slot = None;
-                self.from_corpse.clear();
+                self.from_loot.clear();
             }
         }
-        let looted: BTreeMap<ObjectId, &Item> = corpse
+        let looted: BTreeMap<ObjectId, &Item> = loot
             .map(|(_, items)| items.iter().map(|i| (i.id, i)).collect())
             .unwrap_or_default();
-        if let Some((_, queued)) = &mut self.corpse {
+        if let Some((_, queued)) = &mut self.open {
             for id in looted.keys() {
                 if queued.insert(*id) {
-                    self.from_corpse.push_back(*id);
+                    self.from_loot.push_back(*id);
                 }
             }
         }
-        // An item that left the packs or the corpse is no longer asked about.
-        self.from_corpse.retain(|id| looted.contains_key(id));
+        // An item that left the packs or the loot is no longer asked about.
+        self.from_loot.retain(|id| looted.contains_key(id));
         self.from_packs.retain(|id| carried.contains_key(id));
 
         self.again
@@ -112,7 +112,7 @@ impl AutoAssess {
         for id in late {
             if self.again.insert(id) {
                 if looted.contains_key(&id) {
-                    self.from_corpse.push_back(id);
+                    self.from_loot.push_back(id);
                 } else {
                     self.from_packs.push_back(id);
                 }
@@ -127,7 +127,7 @@ impl AutoAssess {
             .filter_map(|id| carried.get(id).copied())
             .take(LOOK_AHEAD)
             .collect();
-        if now >= self.next_at && self.from_corpse.is_empty() {
+        if now >= self.next_at && self.from_loot.is_empty() {
             let next = changed.iter().find(|i| {
                 appraisals::known(state, i.id).is_some_and(|k| appraisals.ask_changed(i, k, now))
             });
@@ -140,7 +140,7 @@ impl AutoAssess {
 
         if now >= self.next_at {
             while let Some(id) = self
-                .from_corpse
+                .from_loot
                 .front()
                 .or_else(|| self.from_packs.front())
                 .copied()
@@ -166,7 +166,7 @@ impl AutoAssess {
             }
         }
         self.watched = self
-            .from_corpse
+            .from_loot
             .iter()
             .chain(&self.from_packs)
             .take(LOOK_AHEAD)
@@ -180,12 +180,12 @@ impl AutoAssess {
     /// How many items wait to be assessed.
     #[must_use]
     pub fn waiting(&self) -> usize {
-        self.from_corpse.len() + self.from_packs.len()
+        self.from_loot.len() + self.from_packs.len()
     }
 
     fn pop(&mut self, id: ObjectId) {
-        if self.from_corpse.front() == Some(&id) {
-            self.from_corpse.pop_front();
+        if self.from_loot.front() == Some(&id) {
+            self.from_loot.pop_front();
         } else if self.from_packs.front() == Some(&id) {
             self.from_packs.pop_front();
         }
@@ -208,14 +208,10 @@ fn carried(state: &GameState) -> BTreeMap<ObjectId, &Item> {
         .collect()
 }
 
-/// The open loot when it is a corpse: its id and contents.
-fn open_corpse(state: &GameState) -> Option<(ObjectId, &[Item])> {
+/// The open corpse or chest and its contents, unless the player stores things in it.
+fn open_loot(state: &GameState) -> Option<(ObjectId, &[Item])> {
     let (id, _, items) = state.loot.as_ref()?;
-    state
-        .blip_bits
-        .get(id)
-        .is_some_and(|b| b & bits::CORPSE != 0)
-        .then_some((*id, items.as_slice()))
+    (!state.loot_stores).then_some((*id, items.as_slice()))
 }
 
 #[cfg(test)]
@@ -301,18 +297,23 @@ mod tests {
     }
 
     #[test]
-    fn an_opened_corpse_is_assessed_before_the_packs_and_a_chest_is_not() {
+    fn an_opened_corpse_or_chest_is_assessed_before_the_packs_and_storage_is_not() {
         let mut a = AutoAssess::default();
         let mut ap = Appraisals::default();
         let mut s = state();
         s.pack = vec![item(1)];
         s.loot = Some((CORPSE, "Corpse of Drudge".into(), vec![item(10), item(11)]));
-        s.blip_bits.insert(CORPSE, bits::CORPSE);
         assert_eq!(run(&mut a, &s, &mut ap, 0.0, 2.0), [10, 11, 1]);
 
         let chest = ObjectId(0x8000_0200);
+        s.pack.push(item(2));
         s.loot = Some((chest, "Chest".into(), vec![item(20)]));
-        assert!(run(&mut a, &s, &mut ap, 2.0, 4.0).is_empty());
+        assert_eq!(run(&mut a, &s, &mut ap, 2.0, 4.0), [20, 2]);
+
+        let storage = ObjectId(0x8000_0300);
+        s.loot = Some((storage, "Storage".into(), vec![item(30)]));
+        s.loot_stores = true;
+        assert!(run(&mut a, &s, &mut ap, 4.0, 6.0).is_empty());
     }
 
     #[test]
@@ -321,7 +322,6 @@ mod tests {
         let mut ap = Appraisals::default();
         let mut s = state();
         s.loot = Some((CORPSE, "Corpse of Drudge".into(), vec![item(10)]));
-        s.blip_bits.insert(CORPSE, bits::CORPSE);
         assert_eq!(run(&mut a, &s, &mut ap, 0.0, 1.0), [10]);
         s.loot = Some((CORPSE, "Corpse of Drudge".into(), Vec::new()));
         s.pack = vec![item(10)];
@@ -422,7 +422,6 @@ mod tests {
             .collect();
         s.changed_items = (1..=20).map(ObjectId).collect();
         s.loot = Some((CORPSE, "Corpse of Drudge".into(), vec![item(30)]));
-        s.blip_bits.insert(CORPSE, bits::CORPSE);
         let asked = run(&mut a, &s, &mut ap, 0.0, 1.0);
         assert_eq!(asked[0], 30);
         assert!((3..=4).contains(&asked.len()), "{asked:?}");

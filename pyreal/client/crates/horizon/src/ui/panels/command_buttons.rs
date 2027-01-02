@@ -739,8 +739,8 @@ impl Windows {
             ui.text(style, r.x, r.y, r.h, note);
             ui.note(note, r);
         }
-        let offset = flat::scroll(ui, "scroll", area, y, &mut self.buttons_scroll);
-        let top = area.y - offset;
+        flat::scroll(ui, "scroll", area, y, &mut self.buttons_scroll);
+        let top = area.y - self.buttons_scroll;
         let live = state.in_world && state.connected;
         // What was queued above the list is drawn now, outside its clip.
         ui.flush_text();
@@ -861,8 +861,8 @@ impl Windows {
             .collect();
         #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen rows.
         let content = row_h * rows.len() as f32;
-        let offset = flat::scroll(ui, "scroll", area, content, &mut self.buttons_scroll);
-        let top = area.y - offset;
+        flat::scroll(ui, "scroll", area, content, &mut self.buttons_scroll);
+        let top = area.y - self.buttons_scroll;
         if rows.is_empty() {
             let style = ui.style(Face::Narrow11, t.dim, 0.0);
             let note = "No buttons yet. Click Add Button to make one.";

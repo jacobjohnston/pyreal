@@ -825,7 +825,8 @@ impl Windows {
         let far_w = ui.px(64.0);
         #[allow(clippy::cast_precision_loss)] // LINT-OK: at most 500 rows.
         let content = row_h * listed.len() as f32;
-        let offset = flat::scroll(ui, "scroll", area, content, &mut self.vision.scroll);
+        flat::scroll(ui, "scroll", area, content, &mut self.vision.scroll);
+        let offset = self.vision.scroll;
         ui.flush_text();
         ui.p.list.push_clip(area);
         let mut removed = None;
