@@ -4083,6 +4083,7 @@ impl PluginRun {
             skills.push(SkillEntry {
                 id,
                 name: name.to_owned(),
+                description: String::new(),
                 icon: None,
                 min_level: 0,
                 sac: 2,

@@ -188,6 +188,7 @@ mod tests {
         SkillEntry {
             id,
             name: String::new(),
+            description: String::new(),
             icon: None,
             min_level: 0,
             sac,

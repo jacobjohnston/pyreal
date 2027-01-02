@@ -352,11 +352,7 @@ impl Windows {
             );
             ctx.stop(&stop);
             if ctx.input.hover(&stop) && ctx.input.hover(&list) {
-                let mut lines = s.modifiers.lines();
-                if self.skill_formulas {
-                    lines.extend(formula_lines(s));
-                }
-                self.tip = Some((s.name.clone(), lines));
+                self.tip = Some((s.name.clone(), skill_tip(s, self.skill_formulas)));
             }
             let key = skill_key(s.id);
             let waiting = self.raising(ctx, key, s.cost);
@@ -395,7 +391,10 @@ impl Windows {
                 if ctx.input.hover(&b) && s.cost > 0 {
                     self.tip = Some((
                         format!("Train {}", s.name),
-                        train_tip(s.cost, state.skill_credits, state.next_skill_credit),
+                        described(
+                            train_tip(s.cost, state.skill_credits, state.next_skill_credit),
+                            s,
+                        ),
                     ));
                 }
             }
@@ -534,6 +533,30 @@ pub(super) struct TrainAsked {
     credits: u32,
     name: String,
     key: (bool, u32),
+}
+
+/// A skill's tooltip: its value, what it does, and its formula with Show Skill Formulas on.
+fn skill_tip(s: &Skill, formulas: bool) -> Vec<String> {
+    let value = s.modifiers.lines();
+    let values = value.len();
+    let mut lines = described(value, s);
+    if formulas {
+        if lines.len() > values {
+            lines.push(kit::TOOLTIP_GAP.to_owned());
+        }
+        lines.extend(formula_lines(s));
+    }
+    lines
+}
+
+/// `lines` with what the skill does a gap under them, when the game's data says.
+fn described(mut lines: Vec<String>, s: &Skill) -> Vec<String> {
+    let words = kit::paragraphs(&s.description);
+    if !words.is_empty() {
+        lines.push(kit::TOOLTIP_GAP.to_owned());
+        lines.extend(kit::spaced(words));
+    }
+    lines
 }
 
 /// Show Skill Formulas' lines under a skill's value: how attributes make its base, and what they

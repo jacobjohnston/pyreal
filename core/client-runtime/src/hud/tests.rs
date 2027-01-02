@@ -1236,6 +1236,7 @@ fn enchantment_and_vitae_notices_rebuild_the_skill_rows() {
         h.skills = vec![SkillEntry {
             id: 6,
             name: "Melee Defense".into(),
+            description: String::new(),
             icon: None,
             min_level: 1,
             sac: 2,
@@ -2156,6 +2157,7 @@ fn a_scroll_s_appraisal_names_its_school_while_the_player_has_not_trained_it() {
     let skill = |sac| SkillEntry {
         id: LIFE_MAGIC,
         name: "Life Magic".into(),
+        description: String::new(),
         icon: None,
         min_level: 0,
         sac,
@@ -2399,6 +2401,63 @@ fn every_era_s_skill_formulas_come_from_its_skill_table() {
             );
         }
     }
+}
+
+/// Every skill's description is its own in each era's skill table, one plain line of text. The
+/// texts are the game's, so only their shape and a word of a few is checked.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the end-of-retail, February 2005 and launch dats: --features retail-dats"
+)]
+fn every_era_s_skills_carry_their_descriptions() {
+    use pyreal_client_model::{Weenie, World};
+    let player = ObjectId(0x5000_0001);
+    let mut world = World::new();
+    world.player = Some(player);
+    let mut row = Weenie::new(player);
+    row.qualities = Some(pyreal_client_model::Qualities::new());
+    world.tables.weenies.insert(player, row);
+    let skills = |store: &pyreal_dat::RetailDatStore| {
+        let mut hud = Hud::new();
+        hud.player_desc_received = true;
+        hud.load_tables(store, &world);
+        hud.rebuild_panel_tables(&world);
+        hud.skills
+    };
+    let eor = skills(&pyreal_dat::testing::open_store_or_fail());
+    let feb_2005 = skills(&pyreal_dat::testing::open_classic_store_or_fail());
+    let launch = skills(&pyreal_dat::testing::open_launch_store_or_fail());
+    assert_eq!((eor.len(), feb_2005.len(), launch.len()), (38, 36, 35));
+    for s in eor.iter().chain(&feb_2005).chain(&launch) {
+        let d = &s.description;
+        assert!((20..200).contains(&d.chars().count()), "{}: {d:?}", s.name);
+        assert!(!d.contains(['\n', '\r', '\\']), "{}: {d:?}", s.name);
+        assert_eq!(d.trim(), d, "{}", s.name);
+    }
+    let says = |skills: &[SkillEntry], name: &str, word: &str| {
+        let s = skills.iter().find(|s| s.name == name);
+        s.unwrap_or_else(|| panic!("no {name}"))
+            .description
+            .contains(word)
+    };
+    // The last skills retail added.
+    for (name, word) in [
+        ("Recklessness", "power bar"),
+        ("Sneak Attack", "behind"),
+        ("Dirty Fighting", "weaken"),
+        ("Dual Wield", "off hand"),
+        ("Void Magic", "nether"),
+        ("Summoning", "summon"),
+    ] {
+        assert!(says(&eor, name, word), "{name}");
+    }
+    // Sneak Attack gave Deception more to do, and its text says so only then.
+    assert!(says(&eor, "Deception", "Sneak Attack"));
+    assert!(!says(&feb_2005, "Deception", "Sneak Attack"));
+    // Skills later eras retired.
+    assert!(says(&feb_2005, "Unarmed Combat", "punch"));
+    assert!(says(&launch, "Appraise Item", "items"));
 }
 
 /// The allegiance window's background asks: the shard's refusal and its not-found line print

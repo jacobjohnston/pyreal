@@ -1794,6 +1794,16 @@ impl Creation {
                 54.0 * k,
                 row_h - 4.0 * k,
             );
+            // Over the row, left of its buttons: what the skill does.
+            let stop = Rect::new(r.x, ry, raise.x - 4.0 * k - r.x, row_h);
+            ctx.stop(&stop);
+            if ctx.input.hover(&stop) && ctx.input.hover(&area) {
+                let words = self.tables.skills.skills.get(id).map(|s| &s.description);
+                let lines = words.map(|d| kit::spaced(kit::paragraphs(d)));
+                if let Some(lines) = lines.filter(|l| !l.is_empty()) {
+                    ctx.tip(name.as_str(), lines);
+                }
+            }
             let steps = skill_steps(level, *train, *spec, credits);
             let up = steps.raise.map(|(to, _)| to);
             let down = steps.lower.map(|(to, _)| to);
@@ -2861,6 +2871,53 @@ pub(crate) mod tests {
         let before = next(&c);
         c.seed(Some((8, 100)));
         assert_eq!(next(&c), before);
+    }
+
+    /// The Skills page's rows say what each skill does, left of their buttons; a skill without a
+    /// text shows no tooltip.
+    #[test]
+    fn a_skill_s_row_says_what_the_skill_does() {
+        let mut tables = tables();
+        tables
+            .skills
+            .skills
+            .get_mut(&7)
+            .expect("a skill")
+            .description = "What the first does.".into();
+        let pieces = crate::pieces::Pieces::built_in();
+        let art = crate::art::Art::new(std::sync::Arc::new(pieces));
+        let mut ui = crate::ui::HorizonUi::new(std::sync::Arc::new(art), Default::default());
+        ui.screen = crate::ui::Screen::Creation;
+        let mut c = Creation::new(
+            Rc::new(tables),
+            Rc::new(pyreal_chargen::CreationTexts::default()),
+            false,
+            0,
+        );
+        c.step = Step::Skills;
+        let rows: Vec<u32> = c.skill_rows().iter().map(|r| r.0).collect();
+        assert!(rows.contains(&7) && rows.contains(&8), "{rows:?}");
+        ui.pregame.creation = Some(c);
+        let (state, screen) = (lobby(), (1920.0, 1080.0));
+        let mut list = crate::draw::DrawList::default();
+        let mut input = crate::ui::input::InputFrame::default();
+        let _ = ui.frame(&mut list, screen, 1.0 / 60.0, &state, &mut input);
+        input.next_frame();
+        // The rows are the page's only stops this wide.
+        let mut stops: Vec<Rect> = input.nav.last.targets.iter().map(|t| t.rect).collect();
+        stops.retain(|r| r.w > 250.0 && r.h < 30.0);
+        stops.sort_by(|a, b| a.y.total_cmp(&b.y));
+        assert_eq!(stops.len(), rows.len(), "{stops:?}");
+        for (id, r) in rows.iter().zip(stops) {
+            input.mouse = (r.x + 20.0, r.y + r.h / 2.0);
+            let _ = ui.frame(&mut list, screen, 1.0 / 60.0, &state, &mut input);
+            input.next_frame();
+            // A tooltip's ground is the last, over the page's letters.
+            let tip = list.backdrops.last().is_some_and(|(g, _)| {
+                (g.x - input.mouse.0 - 18.0).abs() < 1.0 && (g.y - input.mouse.1 - 18.0).abs() < 1.0
+            });
+            assert_eq!(tip, *id == 7, "skill {id}");
+        }
     }
 
     /// The Attributes page's sliders, dragged and pressed as the mouse and the pad do: with no

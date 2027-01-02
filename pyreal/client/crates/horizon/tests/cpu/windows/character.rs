@@ -10,6 +10,7 @@ use pyreal_horizon::pieces::Pieces;
 use pyreal_horizon::ui::game::{GameState, Modifiers, NextSkillCredit, Skill, StatRow};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::HorizonUi;
+use pyreal_ui_kit::widgets::TOOLTIP_GAP;
 
 use crate::Harness;
 
@@ -65,7 +66,7 @@ fn character() -> GameState {
 }
 
 /// The rows of the page the character window shows, top to bottom: the stop at the left of each.
-fn rows(h: &Harness) -> Vec<Rect> {
+pub(crate) fn rows(h: &Harness) -> Vec<Rect> {
     let snap = &h.input.nav.last;
     let mut rows: Vec<Rect> = snap
         .targets
@@ -94,7 +95,7 @@ fn opened(state: &GameState) -> Harness {
 }
 
 /// Turn the character window to its skills.
-fn to_skills(h: &mut Harness, state: &GameState) {
+pub(crate) fn to_skills(h: &mut Harness, state: &GameState) {
     let snap = h.input.nav.last.clone();
     let bar = snap
         .tabs_in(snap.layers.len())
@@ -202,6 +203,113 @@ fn show_skill_formulas_adds_each_skill_s_formula_to_its_tooltip() {
         by_name(&mut h, "Run"),
         ["200", "Vitae: -10", "No attributes add to this skill."]
     );
+}
+
+/// A skill's tooltip says what the skill does, in the game's words, whatever its training: under
+/// its value and over its formula. A skill the game's data says nothing of adds nothing.
+#[test]
+fn a_skill_s_tooltip_says_what_it_does() {
+    let mut state = character();
+    for (i, (training, unusable)) in [(3, false), (2, false), (1, false), (1, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut h = Harness::new(Default::default());
+        state.skills.truncate(1);
+        let s = &mut state.skills[0];
+        (s.training, s.unusable) = (training, unusable);
+        s.description = format!("What skill {i} does.");
+        s.formula = Some("Focus".into());
+        s.from_attributes = 60;
+        h.ui.windows.open(WindowId::Character, -1.0);
+        h.frame(&state);
+        h.frame(&state);
+        to_skills(&mut h, &state);
+        let row = rows(&h)[0];
+        let says = format!("What skill {i} does.");
+        assert_eq!(
+            tip_over(&mut h, &state, row).expect("a tooltip").1,
+            ["200 (+35)", TOOLTIP_GAP, says.as_str()]
+        );
+        h.ui.options.skill_formulas = true;
+        h.frame(&state);
+        let given = if unusable { "0 until trained" } else { "60" };
+        assert_eq!(
+            tip_over(&mut h, &state, row).expect("a tooltip").1,
+            [
+                "200 (+35)",
+                TOOLTIP_GAP,
+                says.as_str(),
+                TOOLTIP_GAP,
+                "Formula: Focus",
+                &format!("From Attributes: {given}"),
+            ]
+        );
+        state.skills[0].description.clear();
+        assert_eq!(
+            tip_over(&mut h, &state, row).expect("a tooltip").1.len(),
+            3,
+            "no text, no gap"
+        );
+    }
+}
+
+/// The Train button's tooltip says what the skill does under what training it costs.
+#[test]
+fn the_train_button_s_tooltip_says_what_the_skill_does() {
+    let mut state = character();
+    state.skills.truncate(1);
+    state.skills[0].training = 1;
+    state.skills[0].cost = 4;
+    state.skills[0].description = "What it does.".into();
+    state.skill_credits = 10;
+    let mut h = opened(&state);
+    to_skills(&mut h, &state);
+    let row = rows(&h)[0];
+    h.move_to(row.right() + 40.0, row.y + row.h / 2.0);
+    h.frame(&state);
+    assert_eq!(
+        h.ui.windows.tip().cloned(),
+        Some((
+            "Train Melee Defense".into(),
+            vec![
+                "4 skill credits".into(),
+                TOOLTIP_GAP.into(),
+                "What it does.".into()
+            ]
+        ))
+    );
+}
+
+/// A text twice as long as any the game has stays on the smallest window each interface scale is
+/// offered on, with the formula under it.
+#[test]
+fn a_long_skill_description_stays_on_the_screen() {
+    let mut state = character();
+    state.skills.truncate(1);
+    state.skills[0].description = "Some words on what this skill does. ".repeat(15);
+    state.skills[0].formula = Some("(Quickness + Coordination) / 3".into());
+    let art = Arc::new(Art::new(Arc::new(Pieces::built_in())));
+    for step in [1.0, 1.5, 2.0, 3.0] {
+        let (w, h) = pyreal_horizon::scale::smallest_window(step);
+        let mut h = Harness {
+            screen: (w as f32, h as f32),
+            ..Harness::new(Default::default())
+        };
+        let options = pyreal_horizon::options::HorizonOptions {
+            scale: Some(step),
+            skill_formulas: true,
+            ..Default::default()
+        };
+        h.ui = HorizonUi::new(Arc::clone(&art), options);
+        h.ui.windows.open(WindowId::Character, -1.0);
+        h.frame(&state);
+        h.frame(&state);
+        to_skills(&mut h, &state);
+        let row = rows(&h)[0];
+        assert!(tip_over(&mut h, &state, row).is_some(), "at {step}");
+        h.tooltip_over_all(&format!("the skill's tooltip at {step}"));
+    }
 }
 
 #[test]

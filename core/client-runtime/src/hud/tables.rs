@@ -359,6 +359,7 @@ impl Hud {
                 SkillEntry {
                     id: *id,
                     name: base.name.clone(),
+                    description: base.description.clone(),
                     icon: (base.icon != 0).then_some(DataId(base.icon)),
                     min_level: base.min_level,
                     sac,

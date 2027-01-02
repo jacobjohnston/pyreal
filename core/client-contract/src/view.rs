@@ -127,6 +127,8 @@ pub struct SkillEntry {
     /// The skill definition's name, which is a `SkillTable`
     /// lookup and not a string-table one.
     pub name: String,
+    /// What the skill does, in its `SkillTable` entry's words; empty when it has none.
+    pub description: String,
     /// The skill-table icon used for this row.
     pub icon: Option<DataId>,
     /// The skill definition's minimum level. The skill-list rebuild puts an **untrained** skill

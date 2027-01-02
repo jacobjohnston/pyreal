@@ -22,6 +22,7 @@ fn skill_of(s: &SkillEntry, adv: Option<SkillAdvancement>) -> Skill {
     let adv = adv.unwrap_or_default();
     Skill {
         name: s.name.clone(),
+        description: s.description.clone(),
         value: u32::try_from(effective).unwrap_or(0),
         modifiers: Modifiers::of(level, effective, vitae),
         training: s.sac,
@@ -2196,6 +2197,7 @@ mod tests {
         let entry = |level: i32, effective: i32, vitae: i32| SkillEntry {
             id: 6,
             name: "Melee Defense".into(),
+            description: String::new(),
             icon: None,
             min_level: 1,
             sac: 3,
@@ -2232,6 +2234,7 @@ mod tests {
         let stale = SkillEntry {
             id: 6,
             name: "Melee Defense".into(),
+            description: String::new(),
             icon: None,
             min_level: 1,
             sac: 3,
