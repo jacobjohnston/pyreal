@@ -1100,17 +1100,17 @@ fn a_server_controlled_body_is_not_stopped_by_a_cast() {
     );
 }
 
-/// Under the Horizon camera a cast asked for while a spell is still being cast, which the game
-/// refuses as too busy, does not stop the player; the first cast does, and outside the Horizon
-/// camera every one does.
+/// Under camera-based movement a cast asked for while a spell is still being cast, which the game
+/// refuses as too busy, does not stop the player; the first cast does, and under any other
+/// movement every one does.
 #[test]
-fn under_the_horizon_camera_the_cast_key_pressed_again_through_a_cast_does_not_stop_the_body() {
-    for horizon in [true, false] {
+fn under_camera_based_movement_the_cast_key_pressed_again_through_a_cast_does_not_stop_the_body() {
+    for camera in [true, false] {
         let mut w = cast_world(&FULL);
         require_components(&mut w, true);
         w.set_selected_object(Some(TARGET), false, &mut RecordingSink::default());
         let mut inter = Interaction::default();
-        inter.note_casts_keep_moving(horizon);
+        inter.note_casts_keep_moving(camera);
         let cast = |w: &mut World, inter: &mut Interaction| {
             inter.queue(
                 Vec::new(),
@@ -1123,24 +1123,24 @@ fn under_the_horizon_camera_the_cast_key_pressed_again_through_a_cast_does_not_s
         };
         assert!(
             cast(&mut w, &mut inter),
-            "horizon {horizon}: the first cast stops"
+            "camera {camera}: the first cast stops"
         );
         assert_eq!(
             cast(&mut w, &mut inter),
-            !horizon,
-            "horizon {horizon}: the cast key pressed again while it is cast"
+            !camera,
+            "camera {camera}: the cast key pressed again while it is cast"
         );
         w.use_done(0x1d);
         assert_eq!(
             cast(&mut w, &mut inter),
-            !horizon,
-            "horizon {horizon}: and again"
+            !camera,
+            "camera {camera}: and again"
         );
         w.use_done(0x1d);
         w.use_done(0);
         assert!(
             cast(&mut w, &mut inter),
-            "horizon {horizon}: the next cast, the last answered"
+            "camera {camera}: the next cast, the last answered"
         );
         assert_eq!(inter.stats.spells_cast, 4);
     }

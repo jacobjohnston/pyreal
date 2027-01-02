@@ -20,7 +20,7 @@ pub enum MovementMode {
     #[default]
     Camera,
     /// The game's own: Forward and Back move along the player's facing, and the turning keys
-    /// turn. Moving ahead brings the camera round behind the player.
+    /// turn, through a cast too. Moving ahead brings the camera round behind the player.
     Character,
     /// [`Self::Character`] with the original game's camera: it starts closer, trails the player,
     /// turns by its keys as fast as the original's did, and keeps the side of them it was turned to, going
@@ -1256,8 +1256,8 @@ pub struct MovementKeys {
     /// The movement keys a movement stick stands in for under character-based movement, while it
     /// holds them: forward, back, left, right.
     stick_keys: [bool; 4],
-    /// Which of those were pressed while the facing was held, and so went the way the movement
-    /// keys go then (backing up and stepping sideways): their letting go goes the same way.
+    /// Which of those were pressed while a spell was cast, and so went the way the movement keys
+    /// go then: their letting go goes the same way.
     stick_keys_held: [bool; 4],
     /// What a touch screen's stick has the player step ([`Self::step_back`]).
     stepped: Option<StepBack>,
@@ -1295,13 +1295,13 @@ struct SentMovement {
 impl MovementKeys {
     /// Turn one action into what the game is asked for under `settings`.
     ///
-    /// Everywhere, the run/walk key walks while it is held, as the game's own does, and while the
-    /// player's facing is held ([`Self::locked`]: a spell
-    /// being cast) the movement keys are the game's own with the turning keys stepping sideways:
-    /// Forward walks ahead, Back backs up and the sides step, together as they are held, the
-    /// player keeping the way they face. Under character-based movement the movement keys are the
-    /// game's own (they are still noted, so the camera can turn with the player), except that the
-    /// turning keys step sideways while the mouse steers the player. Otherwise, under
+    /// Everywhere, the run/walk key walks while it is held, as the game's own does. Under
+    /// character-based movement the movement keys are the game's own, through a cast too (they are
+    /// still noted, so the camera can turn with the player), except that the turning keys step
+    /// sideways while the mouse steers the player. Under camera-based movement, while the player's
+    /// facing is held ([`Self::locked`]: a spell being cast) the movement keys are the game's own
+    /// with the turning keys stepping sideways: Forward walks ahead, Back backs up and the sides
+    /// step, together as they are held, the player keeping the way they face. Otherwise, under
     /// camera-based movement:
     /// - running the way the keys point (the default), any of the four starts the player running
     ///   forward and the last let go stops them; which way they face is the keys' direction
@@ -1362,9 +1362,10 @@ impl MovementKeys {
         out
     }
 
-    /// Whether the player's facing is held where it is: from the moment a spell begins to be cast
-    /// until it is over and the movement keys held through it are let go, so that a key held from
-    /// the cast on does not turn the player once it ends.
+    /// Whether the player's facing is held against the view: from the moment a spell begins to be
+    /// cast until it is over and, under camera-based movement, the movement keys held through it
+    /// are let go, so that a key held from the cast on does not turn the player once it ends.
+    /// Under character-based movement the turning keys still turn them.
     #[must_use]
     pub fn locked(&self) -> bool {
         self.locked
@@ -1451,15 +1452,11 @@ impl MovementKeys {
     /// ask of the game over to the new way of reading them.
     fn relock(&mut self, settings: OrbitSettings) -> Vec<pyreal_client_contract::actions::Action> {
         let was = self.game_keys();
-        let lock = self.casting || (self.locked && self.keys_held());
-        let changed = lock != self.locked;
-        self.locked = lock;
-        if settings.movement.by_character() {
-            return if changed {
-                self.steering_changed(settings)
-            } else {
-                Vec::new()
-            };
+        let by_character = settings.movement.by_character();
+        self.locked = self.casting || (!by_character && self.locked && self.keys_held());
+        if by_character {
+            // The keys are the game's own through a cast as outside one.
+            return Vec::new();
         }
         self.rekey(was, settings)
     }
@@ -1715,9 +1712,9 @@ impl MovementKeys {
     /// mouse steers the player under character-based movement and the game turns them itself,
     /// so that the camera is still behind them when the game is done and the mouse steers on
     /// from where the game left them; otherwise under character-based movement, with a turning
-    /// key held (or a movement stick pushed across), unless the mouse steers the player or the
-    /// facing is held (the keys then step sideways) or the left button holds the camera where
-    /// the pointer put it. A sidestep key turns no one, and leaves the camera where it is.
+    /// key held (or a movement stick pushed across), unless the mouse steers the player (the keys
+    /// then step sideways) or the left button holds the camera where the pointer put it. A
+    /// sidestep key turns no one, and leaves the camera where it is.
     #[must_use]
     pub fn camera_turns_with_player(&self, settings: OrbitSettings) -> bool {
         if self.casting_turn() {
@@ -1727,11 +1724,7 @@ impl MovementKeys {
             return true;
         }
         let turning = self.turns.iter().any(|t| *t) || self.stick_keys[2] || self.stick_keys[3];
-        settings.movement.by_character()
-            && !self.mouse_steers()
-            && !self.locked
-            && !self.buttons.0
-            && turning
+        settings.movement.by_character() && !self.mouse_steers() && !self.buttons.0 && turning
     }
 
     /// Whether, under `settings`, the player moving ahead (`ahead`: the game moving them forward,
@@ -1779,11 +1772,10 @@ impl MovementKeys {
     }
 
     /// What a turning key held on `side` (left `0`, right `1`) asks of the game under
-    /// character-based movement: a turn, or a sidestep while the mouse steers or the facing is
-    /// held.
+    /// character-based movement: a turn, or a sidestep while the mouse steers.
     fn character_side(&self, side: usize) -> pyreal_client_contract::actions::ActionId {
         use pyreal_client_contract::actions::movement as a;
-        match (side, self.mouse_steers() || self.locked) {
+        match (side, self.mouse_steers()) {
             (0, false) => a::TURN_LEFT,
             (0, true) => a::STRAFE_LEFT,
             (_, false) => a::TURN_RIGHT,
@@ -1889,9 +1881,8 @@ impl MovementKeys {
     ) -> Vec<pyreal_client_contract::actions::Action> {
         use pyreal_client_contract::actions::{movement as a, Action};
         let mut out = Vec::new();
-        // While the facing is held (a spell being cast) the stick stands in for the movement keys
-        // under either movement, and goes the way they go then: ahead walks on, back backs up and
-        // sideways steps, the facing kept; and so at the character's eyes.
+        // While a spell is cast the stick stands in for the movement keys under either movement,
+        // and goes the way they go then; and so at the character's eyes.
         let locked = self.game_keys();
         let want = match (settings.movement, stick) {
             (m, Some((x, y))) if m.by_character() || locked => [
@@ -4194,12 +4185,12 @@ mod tests {
     }
 
     #[test]
-    fn while_a_spell_is_cast_the_keys_back_up_and_step_and_the_facing_is_held_in_either_movement() {
+    fn while_a_spell_is_cast_the_keys_back_up_and_step_under_camera_based_movement() {
         let character = OrbitSettings {
             movement: MovementMode::Character,
             ..OrbitSettings::default()
         };
-        for s in [camera(false), camera(true), character] {
+        for s in [camera(false), camera(true)] {
             let mut k = MovementKeys::default();
             assert!(k.set_casting(true, s).is_empty(), "{s:?}: nothing held");
             assert!(k.locked());
@@ -4269,6 +4260,48 @@ mod tests {
             [(a::TURN_LEFT, true)]
         );
         assert!(k.camera_turns_with_player(character));
+    }
+
+    #[test]
+    fn under_character_based_movement_the_keys_are_the_games_own_through_a_cast() {
+        for movement in [MovementMode::Classic, MovementMode::Character] {
+            let s = OrbitSettings::defaults(movement);
+            // Each key asks for its own action whether it is pressed before the cast, in it or
+            // after it, and a cast beginning or ending changes nothing held.
+            let keys = [
+                a::MOVE_FORWARD,
+                a::MOVE_BACKWARD,
+                a::TURN_LEFT,
+                a::TURN_RIGHT,
+                a::STRAFE_LEFT,
+                a::STRAFE_RIGHT,
+            ];
+            for id in keys {
+                let mut k = MovementKeys::default();
+                assert_eq!(ids(&k.convert(Action::begin(id), s)), [(id, true)]);
+                assert!(k.set_casting(true, s).is_empty(), "{movement:?}: {id:?}");
+                assert_eq!(ids(&k.convert(Action::end(id), s)), [(id, false)]);
+                assert_eq!(ids(&k.convert(Action::begin(id), s)), [(id, true)]);
+                let turns = id == a::TURN_LEFT || id == a::TURN_RIGHT;
+                assert_eq!(
+                    k.camera_turns_with_player(s),
+                    turns,
+                    "{movement:?}: {id:?}: the camera goes round with a turn alone"
+                );
+                assert!(k.set_casting(false, s).is_empty(), "{movement:?}: {id:?}");
+                assert!(!k.locked(), "{movement:?}: over with the cast");
+                assert_eq!(ids(&k.convert(Action::end(id), s)), [(id, false)]);
+            }
+            // The right button held, the mouse has the turning and the keys step, cast or not.
+            let mut k = MovementKeys::default();
+            let _ = k.set_casting(true, s);
+            k.buttons.1 = true;
+            assert_eq!(
+                ids(&k.convert(Action::begin(a::TURN_LEFT), s)),
+                [(a::STRAFE_LEFT, true)],
+                "{movement:?}"
+            );
+        }
     }
 
     /// A body backing up and stepping left at 144 frames a second while a spell is cast, under
@@ -4363,26 +4396,32 @@ mod tests {
     #[test]
     #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
     fn backing_up_and_stepping_left_while_a_spell_is_cast_keeps_the_facing_and_the_camera() {
-        let character = OrbitSettings {
-            movement: MovementMode::Character,
-            ..OrbitSettings::default()
-        };
-        for s in [camera(false), character] {
-            let (h0, h1, y0, y1, back, left) = backing_left_while_casting(s);
+        let (h0, h1, y0, y1, back, left) = backing_left_while_casting(camera(false));
+        assert!(
+            ((h1 - h0 + 540.0).rem_euclid(360.0) - 180.0).abs() < 0.01,
+            "the facing is held: {h0} to {h1}"
+        );
+        assert!(
+            wrap(y1 - y0).abs() < 1e-4,
+            "the camera is held: {y0} to {y1}"
+        );
+        assert!(
+            back > 0.5 && left > 0.5,
+            "it went back and left: {back} back, {left} left"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+    fn under_character_based_movement_a_turning_key_turns_the_body_and_camera_through_a_cast() {
+        for movement in [MovementMode::Classic, MovementMode::Character] {
+            let (h0, h1, y0, y1, ..) =
+                backing_left_while_casting(OrbitSettings::defaults(movement));
+            let turned = (h1 - h0 + 540.0).rem_euclid(360.0) - 180.0;
+            assert!(turned.abs() > 20.0, "{movement:?}: turned {turned} degrees");
             assert!(
-                ((h1 - h0 + 540.0).rem_euclid(360.0) - 180.0).abs() < 0.01,
-                "{:?}: the facing is held: {h0} to {h1}",
-                s.movement
-            );
-            assert!(
-                wrap(y1 - y0).abs() < 1e-4,
-                "{:?}: the camera is held: {y0} to {y1}",
-                s.movement
-            );
-            assert!(
-                back > 0.5 && left > 0.5,
-                "{:?}: it went back and left: {back} back, {left} left",
-                s.movement
+                wrap(y1 - y0).abs() > 0.3,
+                "{movement:?}: the camera went round with them: {y0} to {y1}"
             );
         }
     }
@@ -5004,7 +5043,7 @@ mod tests {
     }
 
     #[test]
-    fn while_a_spell_is_cast_the_stick_backs_up_and_steps_with_the_facing_held_as_the_keys_do() {
+    fn while_a_spell_is_cast_the_stick_goes_the_way_the_keys_go() {
         for movement in MovementMode::ALL {
             let s = OrbitSettings {
                 movement,
@@ -5013,7 +5052,13 @@ mod tests {
             let mut keys = MovementKeys::default();
             let _ = keys.set_casting(true, s);
             assert!(keys.locked());
-            // Pushed back and left: backing up and stepping left, nothing turned.
+            // Pushed back and left: backing up, and stepping left or, the keys being the game's
+            // own, turning left.
+            let (side, other) = if movement.by_character() {
+                (a::TURN_LEFT, a::STRAFE_LEFT)
+            } else {
+                (a::STRAFE_LEFT, a::TURN_LEFT)
+            };
             let asked = keys.stick(Some((-0.9, -0.9)), s);
             let begun: Vec<_> = asked
                 .iter()
@@ -5021,8 +5066,8 @@ mod tests {
                 .map(|e| e.id)
                 .collect();
             assert!(begun.contains(&a::MOVE_BACKWARD), "{movement:?}: {asked:?}");
-            assert!(begun.contains(&a::STRAFE_LEFT), "{movement:?}: {asked:?}");
-            assert!(!begun.contains(&a::TURN_LEFT), "{movement:?}: no turn");
+            assert!(begun.contains(&side), "{movement:?}: {asked:?}");
+            assert!(!begun.contains(&other), "{movement:?}: {asked:?}");
             // Let go: what was begun ends.
             let ended: Vec<_> = keys
                 .stick(None, s)
@@ -5030,7 +5075,7 @@ mod tests {
                 .filter(|e| !e.is_start())
                 .map(|e| e.id)
                 .collect();
-            assert!(ended.contains(&a::MOVE_BACKWARD) && ended.contains(&a::STRAFE_LEFT));
+            assert!(ended.contains(&a::MOVE_BACKWARD) && ended.contains(&side));
         }
     }
 

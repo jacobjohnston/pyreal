@@ -309,7 +309,8 @@ impl<S: Shell> App<S> {
         let mut player = pending;
         match self.orbit {
             Some(settings) => {
-                // While a spell is being cast the turning keys step sideways.
+                // While a spell is being cast the turning keys step sideways under camera-based
+                // movement.
                 let now = pyreal_primitives::LocalTime(self.timer.cur_time);
                 let casting = self.objects.world.magic.still_casting(now);
                 player.extend(self.orbit_keys.set_casting(casting, settings));

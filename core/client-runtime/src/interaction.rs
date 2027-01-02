@@ -484,7 +484,7 @@ pub struct Interaction {
     /// therefore stops on every cast, the common case.
     controlled_by_server: bool,
     /// Whether a cast asked for while a spell is still being cast leaves the player moving, as
-    /// it does under the Horizon camera. Pushed in by `App::interaction_use_time`.
+    /// it does under camera-based movement. Pushed in by `App::interaction_use_time`.
     casts_keep_moving: bool,
     /// Whether a press of an attack key or an attack height button is the whole attack, as it is
     /// under the Horizon interface: the attack starts at that height and goes by itself when the
@@ -1256,7 +1256,7 @@ impl Interaction {
     }
 
     /// Whether a cast asked for while a spell is still being cast leaves the player moving
-    /// rather than stopping them (`on` under the Horizon camera).
+    /// rather than stopping them (`on` under camera-based movement).
     pub fn note_casts_keep_moving(&mut self, on: bool) {
         self.casts_keep_moving = on;
     }

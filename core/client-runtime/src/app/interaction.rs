@@ -89,10 +89,11 @@ impl<S: Shell> App<S> {
         // `lose_control_to_server` sets it and the per-frame step clears it again.
         self.interaction
             .note_controlled_by_server(self.movement.lists.controlled_by_server);
-        // Under the Horizon camera the cast key pressed again through a cast leaves the keys
-        // held through it moving the player.
+        // Under camera-based movement the cast key pressed again through a cast leaves the keys
+        // held through it moving the player; otherwise every cast sent stops them, as the
+        // original game's does.
         self.interaction
-            .note_casts_keep_moving(self.orbit.is_some());
+            .note_casts_keep_moving(self.orbit.is_some_and(|o| !o.movement.by_character()));
         // An interface whose presses are whole attacks, which has no advanced combat interface.
         self.interaction.note_press_attacks(self.press_attacks);
         self.objects

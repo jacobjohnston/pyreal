@@ -1200,7 +1200,7 @@ feedback,channel: 0x1A, text},
                                 // both, so no observer can tell. `req` is the outbound queue and
                                 // is not flushed inside this arm either.
                                 //
-                                // Under the Horizon camera a cast asked for while a spell is still
+                                // Under camera-based movement a cast asked for while a spell is still
                                 // being cast, which the game refuses as too busy, leaves the
                                 // player moving: the keys held through a cast go on backing up
                                 // and stepping however often the cast key is pressed.
