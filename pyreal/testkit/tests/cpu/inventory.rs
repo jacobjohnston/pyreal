@@ -2485,6 +2485,14 @@ pub fn the_sell_list_marks_what_is_in_it() {
     let mut out = RecordingSink::default();
     let button_closes = w.close_vendor_button(&mut out) == Ok(true) && w.vendor_id().is_none();
 
+    // Nor does it ask over a row no list shows, or one whose item has left the player.
+    let mut sold = at_a_shop(&[(OIL, "Oil of Rendering", 100)]);
+    let w = sold.world_mut();
+    w.shop.sell_list.push((MY_KEY, 1));
+    w.shop.buy_list.push((MY_RING, 1));
+    let mut out = RecordingSink::default();
+    let nothing_left = w.close_vendor_button(&mut out) == Ok(true) && w.vendor_id().is_none();
+
     c.assert_behaviour(
         "vendor.sell.the-list-marks-what-is-in-it-and-the-close-button-asks-first",
         move |_| {
@@ -2494,6 +2502,7 @@ pub fn the_sell_list_marks_what_is_in_it() {
                 && asks_for_the_other_basket_too
                 && closed
                 && button_closes
+                && nothing_left
         },
     );
 }

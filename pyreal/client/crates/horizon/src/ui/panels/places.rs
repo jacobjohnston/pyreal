@@ -276,10 +276,9 @@ impl Windows {
             if self.pending.contains(&id) {
                 continue;
             }
-            let s = self.states.get(&id);
             let kept = Kept {
-                open: s.is_some_and(|s| s.open),
-                at: s.and_then(|s| s.pos).filter(|_| keeps_place(id)).map(whole),
+                open: self.is_open(id) && !self.is_shop_bag(id),
+                at: self.kept_at(id).filter(|_| keeps_place(id)).map(whole),
             };
             self.places.note(key, kept);
             if sizes::least(id).is_some() {

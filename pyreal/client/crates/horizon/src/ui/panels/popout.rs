@@ -10,6 +10,10 @@
 //! closes it, and opened again it is in its own window, where that stood. What it asks of the game
 //! goes the way a docked panel's does. Which panels were out, and where, is kept for each
 //! character ([`saved`]).
+//!
+//! A question to the player stands in the middle of the game's window, which a popped-out window
+//! can lie over. It is drawn on every popped-out window over its place too ([`Panes::cover`]),
+//! and the pointer there is the game window's ([`Panes::lend`]), so no window hides one.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,7 +25,7 @@ use super::{item_tip, pack_names, pad_items, sort, WindowId, Windows};
 use crate::art::Art;
 use crate::draw::{DrawList, Rect};
 use crate::ui::game::{GameState, Item};
-use crate::ui::input::{vk, InputFrame};
+use crate::ui::input::{vk, InputFrame, Question};
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::Painter;
 use crate::ui::{colours::Colours, surface, Drag, HorizonUi, Outcome, Screen};
@@ -34,6 +38,10 @@ const NOWHERE: (f32, f32) = (-1.0e6, -1.0e6);
 /// How far a pointer holding a popped-out window's title bar goes, in layout units, before the
 /// window is moved with it: a press that stays put is a click, on the close button among others.
 const HOLD: f32 = 4.0;
+
+/// How far in from a question's edges, in the game window's units, its ground on a popped-out
+/// window starts: inside its frame's rounded corners.
+const GROUND: f32 = 6.0;
 
 /// The name panel `id` is kept by, if it is one that can be popped out. Every window of the
 /// client's own is but the HUD Layout, which arranges the game's window; a plugin's windows are
@@ -284,7 +292,7 @@ impl Windows {
             }
             let kept = saved::Kept {
                 out: self.popped.contains(&id),
-                open: self.is_open(id),
+                open: self.is_open(id) && !self.is_shop_bag(id),
                 at: self.popout_places.get(&id).copied(),
             };
             self.popout_saved.note(key, kept);
@@ -601,6 +609,10 @@ pub struct Pane {
     pub doll: Option<(Rect, usize)>,
     /// Where a drag could land in it as last drawn.
     pub drops: Vec<(Rect, Option<kit::Drop>)>,
+    /// Its own pointer and buttons, while the game's window has them for a question over it.
+    lent: Option<((f32, f32), [bool; 3])>,
+    /// The press held down began on a question over it.
+    lending: bool,
     over: Over,
 }
 
@@ -625,6 +637,8 @@ impl Default for Pane {
             held: None,
             doll: None,
             drops: Vec::new(),
+            lent: None,
+            lending: false,
             over: Over::default(),
         }
     }
@@ -684,9 +698,79 @@ impl Pane {
         false
     }
 
+    /// The pointer lent for a question is this window's again.
+    fn give_back(&mut self) {
+        if let Some((mouse, down)) = self.lent.take() {
+            self.input.mouse = mouse;
+            self.input.down = down;
+        }
+    }
+
     /// Where `at`, a point of this window, is on the desktop.
     fn on_desktop(&self, at: (f32, f32)) -> Option<(f32, f32)> {
         on_desktop(self.host?.origin?, at)
+    }
+
+    /// Where the game window's corner is in this window, and its pixels to one of that window's
+    /// units.
+    fn of_game(&self, game: (i32, i32)) -> Option<((f32, f32), f32)> {
+        let host = self.host.filter(|h| h.size.0 > 0 && h.size.1 > 0)?;
+        let origin = host.origin?;
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        // LINT-OK: a desktop's pixels, and a ratio of two monitors' scales.
+        Some((
+            (
+                game.0.saturating_sub(origin.0) as f32,
+                game.1.saturating_sub(origin.1) as f32,
+            ),
+            host.pixels_per_unit as f32,
+        ))
+    }
+
+    /// The point of the game's window the pointer is over, where one of its `questions` stands.
+    fn on_question(&self, game: Option<(i32, i32)>, questions: &[Question]) -> Option<(f32, f32)> {
+        let ((x, y), scale) = self.of_game(game?)?;
+        if self.input.mouse == NOWHERE || scale <= 0.0 {
+            return None;
+        }
+        let (mx, my) = self.input.mouse;
+        let at = ((mx - x) / scale, (my - y) / scale);
+        questions
+            .iter()
+            .any(|q| q.rect.contains(at.0, at.1))
+            .then_some(at)
+    }
+
+    /// Draw `questions`, drawn on the game's window in `game`, over this window where it lies
+    /// over them.
+    fn cover(&mut self, origin: (i32, i32), game: &DrawList, questions: &[Question]) {
+        let Some(((x, y), scale)) = self.of_game(origin) else {
+            return;
+        };
+        let here = |r: Rect| Rect::new(x + r.x * scale, y + r.y * scale, r.w * scale, r.h * scale);
+        #[allow(clippy::cast_precision_loss)] // a window's pixels
+        let all = self
+            .host
+            .map(|h| Rect::new(0.0, 0.0, h.size.0 as f32, h.size.1 as f32))
+            .unwrap_or_default();
+        for q in questions {
+            if q.modal {
+                self.list.fill(all, crate::ui::pregame::MODAL_DIM);
+            }
+            let rect = here(q.rect);
+            if rect.intersect(&all).is_none() {
+                continue;
+            }
+            // The box lets what is under it through, which here is this window's words.
+            self.list.fill(rect.inset(GROUND * scale), 0xFF00_0000);
+            let quads = game.quads.get(q.quads.clone()).unwrap_or_default();
+            self.list.quads.extend(quads.iter().map(|quad| {
+                let mut quad = *quad;
+                quad.dst = here(quad.dst);
+                quad.clip = quad.clip.map(here);
+                quad
+            }));
+        }
     }
 
     /// The point of this window desktop point `at` is on, if it is on it.
@@ -733,6 +817,11 @@ pub struct Panes {
     pub game_origin: Option<(i32, i32)>,
     /// The windows that were made or became the active one, the latest last: the one on top.
     raised: Vec<WindowId>,
+    /// The windows of scripts out on the desktop, by the window host's number: only what the
+    /// game's questions over them need.
+    pub scripts: BTreeMap<u32, Pane>,
+    /// A question was up when the frame was last drawn, and whether it takes every key.
+    asked: Option<bool>,
 }
 
 impl Panes {
@@ -752,13 +841,18 @@ impl Panes {
 
     /// The popped-out window the key going down, a virtual key with Ctrl held or not, is for:
     /// the active one while one of its text boxes has the keyboard, for its step list's own keys
-    /// while the list has it, and for Escape. Any other key is the game's, wherever it is typed.
+    /// while the list has it, and for Escape. Any other key is the game's, wherever it is typed,
+    /// and so is Escape while a question is up, which it answers.
     pub fn takes_key(&mut self, virtual_key: usize, ctrl: bool) -> Option<&mut Pane> {
+        if self.asked == Some(true) {
+            return None;
+        }
         let step_key = super::navigation::step_list_key(virtual_key, ctrl);
+        let escape = virtual_key == vk::ESCAPE && self.asked.is_none();
         self.by_id
             .values_mut()
             .find(|p| p.focused)
-            .filter(|p| p.typing || (p.step_list && step_key) || virtual_key == vk::ESCAPE)
+            .filter(|p| p.typing || (p.step_list && step_key) || escape)
     }
 
     /// The active popped-out window, while one of its text boxes has the keyboard.
@@ -789,6 +883,83 @@ impl Panes {
         self.by_id
             .iter()
             .find_map(|(id, p)| p.doll.map(|(r, at)| (*id, r, at)))
+    }
+
+    /// Give the game's window, before the frame, the pointer of a popped-out window that is over
+    /// one of its questions, unless it holds something from elsewhere. A modal question takes the
+    /// presses beside it too. What the game's `input` had, to put back after the frame.
+    pub fn lend(
+        &mut self,
+        input: &mut InputFrame,
+        drag: Option<&Drag>,
+    ) -> Option<((f32, f32), [bool; 3])> {
+        let game = self.game_origin;
+        let dragging = drag.is_some() || self.dragging();
+        let modal = input.questions_last.iter().any(|q| q.modal);
+        let mut had = None;
+        for pane in self.by_id.values_mut().chain(self.scripts.values_mut()) {
+            let at = pane.on_question(game, &input.questions_last);
+            let held = pane.input.down[0] && !pane.input.pressed[0] && !pane.lending;
+            let Some(at) = at.filter(|_| !dragging && !held && had.is_none()) else {
+                pane.lending = false;
+                if modal {
+                    pane.input.pressed = [false; 3];
+                    pane.input.double = false;
+                }
+                continue;
+            };
+            had = Some((input.mouse, input.down));
+            let own = &mut pane.input;
+            pane.lent = Some((own.mouse, own.down));
+            pane.lending = own.down[0];
+            input.mouse = at;
+            input.down = own.down;
+            input.pressed = std::mem::take(&mut own.pressed);
+            input.released = std::mem::take(&mut own.released);
+            input.double = std::mem::take(&mut own.double);
+            input.wheel += std::mem::take(&mut own.wheel);
+            own.mouse = NOWHERE;
+            own.down = [false; 3];
+        }
+        had
+    }
+
+    /// Once the game window's frame is drawn in `game`: its `questions` over every popped-out
+    /// window lying over them.
+    pub fn cover(&mut self, game: &DrawList, questions: &[Question]) {
+        self.asked = (!questions.is_empty()).then(|| questions.iter().any(|q| q.modal));
+        for pane in self.scripts.values_mut() {
+            pane.list.clear();
+            pane.input.next_frame();
+            pane.give_back();
+        }
+        let Some(origin) = self.game_origin.filter(|_| !questions.is_empty()) else {
+            return;
+        };
+        for pane in self.by_id.values_mut().chain(self.scripts.values_mut()) {
+            pane.cover(origin, game, questions);
+        }
+    }
+
+    /// What the player did to script window `n` at `time_ms`, as the script is to hear it: what
+    /// is done on one of the game's `questions` over it, or beside a modal one, is the question's.
+    pub fn script_heard(
+        &mut self,
+        n: u32,
+        event: PopoutEvent,
+        time_ms: u32,
+        questions: &[Question],
+    ) -> Option<PopoutEvent> {
+        let game = self.game_origin;
+        let pane = self.scripts.entry(n).or_default();
+        pane.event(event, time_ms);
+        let over = pane.on_question(game, questions).is_some() || questions.iter().any(|q| q.modal);
+        match event {
+            PopoutEvent::PointerMoved { .. } if over => Some(PopoutEvent::PointerLeft),
+            // A button let go is always heard: the press may have been the script's.
+            PopoutEvent::Button { pressed: true, .. } | PopoutEvent::Wheel { .. } if over => None,
+            _ => Some(event),
+        }
     }
 
     /// Carry what is in hand between the windows, before the frame draws any: let go over
@@ -1029,5 +1200,6 @@ pub fn draw(
         pane.typing = pane.input.text_focus;
         pane.step_list = id == WindowId::Navigation && windows.navigation.has_keys();
         pane.input.next_frame();
+        pane.give_back();
     }
 }

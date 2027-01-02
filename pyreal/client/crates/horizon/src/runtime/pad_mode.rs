@@ -425,6 +425,12 @@ impl HorizonFrontEnd {
         }
     }
 
+    /// The button that cancels the question in front: its last.
+    fn question_cancel(&self) -> Option<crate::draw::Rect> {
+        let front = self.frame_input.questions_last.last()?;
+        front.buttons.last().copied()
+    }
+
     /// Click `r` for one frame: the pointer there, the left button down and let go the next.
     fn click_at(&mut self, r: crate::draw::Rect) {
         let f = &mut self.frame_input;
@@ -575,6 +581,7 @@ impl HorizonFrontEnd {
             &mut self.frame_input,
             &mut self.ui.drag,
         );
+        let cancel = self.question_cancel();
         let f = &mut self.frame_input;
         // X: the right button (an item's options, examine).
         if step.pressed(B::West) {
@@ -592,7 +599,8 @@ impl HorizonFrontEnd {
             f.double = true;
             self.pad_mode.release_next = Some(0);
         }
-        // B: CANCEL. What is carried goes back; the menu closes; a panel is cancelled by its own
+        // B: CANCEL. What is carried goes back; the question in front is answered, wherever the
+        // focus is; the menu closes; a panel is cancelled by its own
         // control (a window's close button, a box's No or OK); the chat log lets the focus go;
         // otherwise Escape.
         if step.pressed(B::East) {
@@ -600,6 +608,8 @@ impl HorizonFrontEnd {
                 self.pad_mode.carrying = false;
                 self.ui.drag = None;
                 f.down[0] = false;
+            } else if let Some(cancel) = cancel {
+                self.click_at(cancel);
             } else if f.pad.menu {
                 f.pad.menu = false;
             } else if self.ui.windows.moving_pack.take().is_some() {
@@ -666,6 +676,13 @@ impl HorizonFrontEnd {
         if self.pad_mode.pad_has_pointer {
             f.mouse = (-1000.0, -1000.0);
         }
+        // CANCEL answers the question in front before it is anything of the world's.
+        let cancel = self.question_cancel().filter(|_| step.pressed(B::East));
+        if let Some(cancel) = cancel {
+            self.click_at(cancel);
+            return;
+        }
+        let f = &mut self.frame_input;
         // What is begun now and held until its button comes up.
         let mut hold: Vec<(B, u32)> = Vec::new();
         // The d-pad: up and down the fellowship; left and right the alternate selection. (In a

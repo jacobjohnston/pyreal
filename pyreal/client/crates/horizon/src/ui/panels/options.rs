@@ -157,6 +157,10 @@ const STATUS_STYLE_NOTE: &str = "Choose what appears on your health, stamina and
 pub const PARTY_SIZE_CAPTION: &str = "Party List Size";
 const PARTY_SIZE_NOTE: &str = "Automatic makes the Party List smaller above 5 members and smaller again above 10. Small and Smallest show each member as one bar, with stamina and mana as thin lines under their health.";
 
+/// The caption of the selection highlight's row, under the party list size, and what it does.
+pub const SELECTION_HIGHLIGHT_CAPTION: &str = "Selection Highlight";
+const SELECTION_HIGHLIGHT_NOTE: &str = "Whatever you select in the world gets an outline and looks brighter. People, monsters and other players also get a ring on the ground, and so does your own character. Off for Your Character removes all of this only while your own character is selected. Off removes it from everything you select. With any choice, selecting works the same and the target bar shows what you selected.";
+
 /// The captions of the navigation arrows' rows, under the status bar style, and what they do.
 pub const NAV_CHARACTER_CAPTION: &str = "Show Navigation Arrow on Ground";
 const NAV_CHARACTER_NOTE: &str = "Outside dungeons, an arrow at your feet points to the next macro nav point, journey stop or waypoint, in that order. It matches the Navigation compass.";
@@ -293,6 +297,12 @@ pub const LEARNED_SPELL_CAPTION: &str = "Open Spellbook for New Spells";
 const LEARNED_SPELL_NOTE: &str =
     "Open the Spellbook to a spell when you learn it. New spells are added to your Spellbook even when this is off.";
 
+/// The caption of the row that opens the Inventory window with the Shop window, under Show Vendor
+/// Terms, and what it does.
+pub const SHOP_INVENTORY_CAPTION: &str = "Open Inventory With Shop";
+const SHOP_INVENTORY_NOTE: &str =
+    "When you open a vendor's Shop window, the Inventory window also opens and shows your main pack. Closing the Shop window closes the Inventory window again, unless you moved, resized or popped out the Inventory window while shopping. If the Inventory window is already open, it stays open and does not change.";
+
 /// The Interface tab's experimental heading, its warning and its rows; none are drawn while it has
 /// no rows.
 const EXPERIMENTAL_HEADING: &str = "Experimental Features";
@@ -320,7 +330,7 @@ const KEY_LAYOUT_NOTE: &str = "Modern uses WASD to move and Q/E to strafe. Class
 /// The caption of Inverted Camera Keys, beside the key layout, and what it does.
 pub const INVERTED_CAMERA_KEYS_CAPTION: &str = "Inverted Camera Keys";
 const INVERTED_CAMERA_KEYS_NOTE: &str =
-    "Reverse camera rotation and tilt for the arrow keys in Modern or numpad 4, 6, 8 and 2 in Classic.";
+    "Reverse camera rotation and tilt for numpad 4, 6, 8 and 2, and with the Modern key layout also for the arrow keys. Camera keys you set yourself are not reversed.";
 
 /// The key page's button that sets every key to `layout`'s defaults.
 const fn use_defaults_caption(layout: crate::options::KeyLayout) -> &'static str {
@@ -418,6 +428,8 @@ pub struct OptionsState {
     pub corpse_loot: bool,
     /// Whether a learned spell opens the Spellbook.
     pub learned_spell_opens: bool,
+    /// Whether a vendor's Shop window opens the Inventory window too.
+    pub shop_opens_inventory: bool,
     /// Whether windows can be popped out, and whether the host offers it at all.
     pub allow_popouts: bool,
     pub popouts_host: bool,
@@ -449,6 +461,8 @@ pub struct OptionsState {
     pub status_style: crate::ui::hud::StatusStyle,
     /// How large the party list draws its members.
     pub party_size: crate::ui::hud::party::PartySize,
+    /// Which selections are marked in the world.
+    pub selection_highlight: crate::ring::SelectionHighlight,
     /// The interface's colours.
     pub colour_scheme: crate::ui::scheme::ColourScheme,
     /// The radar's rings, markers and land.
@@ -827,9 +841,13 @@ impl Windows {
         // Waiting for a key, the box takes no key itself, so Enter and Escape can be what is
         // pressed; asking, it is the player's answer it waits for.
         let asking = c.question.is_some();
-        if let Some(b) =
-            crate::ui::pregame::dialog_box(p, ctx, "Key Bindings", &text, buttons, asking, 0)
-        {
+        let keys = (!asking).then(|| std::mem::take(&mut ctx.input.keys));
+        let answer =
+            crate::ui::pregame::dialog_box(p, ctx, "Key Bindings", &text, buttons, asking, 0);
+        if let Some(keys) = keys {
+            ctx.input.keys = keys;
+        }
+        if let Some(b) = answer {
             out.key_requests.push(if asking {
                 KeyRequest::Answer(b == 0)
             } else {
@@ -2569,6 +2587,35 @@ impl Windows {
                                 .push(("party-list-size".into(), PartySize::ALL[i].word().into()));
                         }
                     }
+                    Line::SelectionHighlight => {
+                        use crate::ring::{SelectionHighlight, HIGHLIGHT_KEY};
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            SELECTION_HIGHLIGHT_CAPTION,
+                            Some(SELECTION_HIGHLIGHT_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(SELECTION_HIGHLIGHT_CAPTION, control);
+                        let names = SelectionHighlight::ALL.map(SelectionHighlight::name);
+                        let at = SelectionHighlight::ALL
+                            .iter()
+                            .position(|s| *s == self.options_page.selection_highlight)
+                            .unwrap_or(0);
+                        if let Some(i) =
+                            self.dropdown(p, ctx, SELECTION_HIGHLIGHT_CAPTION, control, &names, at)
+                        {
+                            out.settings.push((
+                                HIGHLIGHT_KEY.into(),
+                                SelectionHighlight::ALL[i].word().into(),
+                            ));
+                        }
+                    }
                     Line::NavOnCharacter | Line::NavOnRadar => {
                         use crate::ui::waypoint::WaypointStyle;
                         let style = self.options_page.waypoint_style;
@@ -2969,6 +3016,7 @@ impl Windows {
                     | Line::VendorTerms
                     | Line::MonsterWeaknesses
                     | Line::CorpseLoot
+                    | Line::ShopInventory
                     | Line::LearnedSpell => {
                         let page = &self.options_page;
                         let (caption, note, key, was) = match line {
@@ -3001,6 +3049,12 @@ impl Windows {
                                 VENDOR_TERMS_NOTE,
                                 crate::options::VENDOR_TERMS_KEY,
                                 page.vendor_terms,
+                            ),
+                            Line::ShopInventory => (
+                                SHOP_INVENTORY_CAPTION,
+                                SHOP_INVENTORY_NOTE,
+                                crate::options::SHOP_OPENS_INVENTORY_KEY,
+                                page.shop_opens_inventory,
                             ),
                             Line::MonsterWeaknesses => (
                                 MONSTER_WEAKNESSES_CAPTION,
@@ -4071,6 +4125,8 @@ enum Line {
     StatusStyle,
     /// How large the party list draws its members.
     PartySize,
+    /// Which selections are marked in the world.
+    SelectionHighlight,
     /// Whether the ring with the navigation arrow lies round the character.
     NavOnCharacter,
     /// Whether the radar carries the navigation arrow.
@@ -4104,6 +4160,8 @@ enum Line {
     AnnouncePlaces,
     /// Whether the Vendor window shows the vendor's terms.
     VendorTerms,
+    /// Whether the Shop window opens the Inventory window too.
+    ShopInventory,
     /// Whether monsters' weaknesses are shown.
     MonsterWeaknesses,
     /// Whether a selected corpse's name has its loot icon.
@@ -4589,6 +4647,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::CompareWorn,
                 Line::RarityColours,
                 Line::VendorTerms,
+                Line::ShopInventory,
                 Line::SkillFormulas,
                 Line::MonsterWeaknesses,
                 Line::CorpseLoot,
@@ -4599,6 +4658,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::Heading(HUD_HEADING),
                 Line::StatusStyle,
                 Line::PartySize,
+                Line::SelectionHighlight,
                 Line::ExperienceTracker,
                 Line::EffectsEnding,
                 Line::LowHealth,

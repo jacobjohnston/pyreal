@@ -72,6 +72,10 @@ pub struct InputFrame {
     /// Last frame's popups: the pointer over one is not over any surface under the one that
     /// opened it.
     pub popups_last: Vec<Popup>,
+    /// The questions drawn this frame, each over the one before it.
+    pub questions: Vec<Question>,
+    /// Last frame's questions: the last one is in front, and the first the keys go to.
+    pub questions_last: Vec<Question>,
     /// The control a press began on that keeps the pointer while the left button stays down,
     /// wherever it goes (a scrollbar's thumb being dragged).
     pub held: Option<u64>,
@@ -112,6 +116,18 @@ pub struct Popup {
     pub by: Surface,
     /// A modal box: it stands over the whole screen.
     pub modal: bool,
+}
+
+/// A box waiting for the player's answer, drawn over every window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    pub rect: crate::draw::Rect,
+    /// It takes every press and key until it is answered.
+    pub modal: bool,
+    /// Its buttons, first to last: the last one cancels it.
+    pub buttons: Vec<crate::draw::Rect>,
+    /// Its quads in the frame's list.
+    pub quads: std::ops::Range<usize>,
 }
 
 /// What the pad asks of the interface this frame.
@@ -197,6 +213,7 @@ impl InputFrame {
     /// Forget this frame's edges, keeping what is held.
     pub fn next_frame(&mut self) {
         self.popups_last = std::mem::take(&mut self.popups);
+        self.questions_last = std::mem::take(&mut self.questions);
         self.surface = Surface::default();
         self.tip = None;
         self.pressed = [false; 3];
@@ -309,6 +326,19 @@ impl InputFrame {
             by: self.surface,
             modal: true,
         });
+    }
+
+    /// The questions that stood in front of the one about to be drawn.
+    #[must_use]
+    pub fn questions_in_front(&self) -> Vec<Question> {
+        let next = self.questions.len() + 1;
+        self.questions_last.get(next..).unwrap_or_default().to_vec()
+    }
+
+    /// Whether a question stood at (`x`, `y`) last frame.
+    #[must_use]
+    pub fn on_question(&self, x: f32, y: f32) -> bool {
+        self.questions_last.iter().any(|q| q.rect.contains(x, y))
     }
 
     /// Whether (`x`, `y`) is under a popup another surface, drawn over this one, opened last

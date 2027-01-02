@@ -201,6 +201,7 @@ impl Windows {
         for s in self.states.values_mut() {
             (s.pos, s.grab) = (None, None);
         }
+        self.forget_shop_places();
         self.popout_places.clear();
         self.sizes = Sizes {
             screen: self.sizes.screen,

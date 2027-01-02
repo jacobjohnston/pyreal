@@ -527,20 +527,20 @@ fn the_rynthsuite_box_is_ticked_by_default_and_unticking_it_saves_it_off() {
 }
 
 /// Color Items by Rarity, Show Vendor Terms, Show Monster Weaknesses, Equipment Sets,
-/// Announce Discovered Places and Open Spellbook for New Spells are boxes on the Interface tab, ticked by default, each with a tooltip; unticking one saves its key off.
+/// Announce Discovered Places, Open Spellbook for New Spells and Open Inventory With Shop are boxes on the Interface tab, ticked by default, each with a tooltip; unticking one saves its key off.
 #[test]
 fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off() {
     use pyreal_horizon::ui::panels::options::{
         ANNOUNCE_PLACES_CAPTION, CORPSE_LOOT_CAPTION, EQUIPMENT_SETS_CAPTION,
         LEARNED_SPELL_CAPTION, MONSTER_WEAKNESSES_CAPTION, RARITY_COLOURS_CAPTION,
-        VENDOR_TERMS_CAPTION,
+        SHOP_INVENTORY_CAPTION, VENDOR_TERMS_CAPTION,
     };
     let state = in_world();
     let mut h = options_on("Interface", &state);
     let page = &h.ui.windows.options_page;
     assert!(page.rarity_colours && page.equipment_sets && page.server_interfaces);
     assert!(page.announce_places && page.vendor_terms && page.monster_weaknesses);
-    assert!(page.corpse_loot && page.learned_spell_opens);
+    assert!(page.corpse_loot && page.learned_spell_opens && page.shop_opens_inventory);
     for (caption, key, tip) in [
         (
             RARITY_COLOURS_CAPTION,
@@ -561,6 +561,11 @@ fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off(
             VENDOR_TERMS_CAPTION,
             "vendor-terms",
             "Show vendor prices, accepted items and payout limits beside Buy and Sell. Hover for full terms.",
+        ),
+        (
+            SHOP_INVENTORY_CAPTION,
+            "shop-opens-inventory",
+            "When you open a vendor's Shop window, the Inventory window also opens and shows your main pack. Closing the Shop window closes the Inventory window again, unless you moved, resized or popped out the Inventory window while shopping. If the Inventory window is already open, it stays open and does not change.",
         ),
         (
             MONSTER_WEAKNESSES_CAPTION,
@@ -598,6 +603,7 @@ fn the_interface_tab_s_feature_boxes_are_ticked_with_tooltips_and_untick_to_off(
     assert_eq!(MONSTER_WEAKNESSES_CAPTION, "Show Monster Weaknesses");
     assert_eq!(CORPSE_LOOT_CAPTION, "Show Corpse Loot");
     assert_eq!(LEARNED_SPELL_CAPTION, "Open Spellbook for New Spells");
+    assert_eq!(SHOP_INVENTORY_CAPTION, "Open Inventory With Shop");
 }
 
 /// Connected to the server known as `server`.
@@ -694,7 +700,7 @@ fn a_custom_server_s_switch_shows_only_while_connected_to_it() {
 fn saved_feature_switches_off_show_their_boxes_unticked() {
     let state = in_world();
     let mut h = Harness::new(HorizonOptions::parse(
-        "rarity-colours=false\nequipment-sets=false\nserver-interfaces=false\nannounce-places=false\nvendor-terms=false\nmonster-weaknesses=false\ncorpse-loot=false\nlearned-spell-opens=false\n",
+        "rarity-colours=false\nequipment-sets=false\nserver-interfaces=false\nannounce-places=false\nvendor-terms=false\nmonster-weaknesses=false\ncorpse-loot=false\nlearned-spell-opens=false\nshop-opens-inventory=false\n",
     ));
     h.frame(&state);
     h.ui.windows.open(WindowId::Options, -1.0);
@@ -702,7 +708,7 @@ fn saved_feature_switches_off_show_their_boxes_unticked() {
     let page = &h.ui.windows.options_page;
     assert!(!page.rarity_colours && !page.equipment_sets && !page.server_interfaces);
     assert!(!page.announce_places && !page.vendor_terms && !page.monster_weaknesses);
-    assert!(!page.corpse_loot && !page.learned_spell_opens);
+    assert!(!page.corpse_loot && !page.learned_spell_opens && !page.shop_opens_inventory);
 }
 
 /// A saved off starts RynthSuite off, its windows not offered.

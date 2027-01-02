@@ -99,6 +99,8 @@ fn opened(state: &GameState, id: WindowId, scale: f32, size: Option<(f32, f32)>)
             Arc::clone(art),
             HorizonOptions {
                 scale: Some(scale),
+                // One window at a time.
+                shop_opens_inventory: false,
                 ..HorizonOptions::default()
             },
         ),

@@ -938,7 +938,9 @@ impl crate::world::World {
     /// if (no dialog is already up) raise the close-vendor confirmation dialog
     /// ```
     ///
-    /// So a shop with anything in either basket asks first. Returns `Ok(())` when the window
+    /// So a shop with anything in either basket asks first. A row no list can show, and one whose
+    /// item has left the player since (sold, and the merchant yet to say so, or salvaged), is not
+    /// something left to do. Returns `Ok(())` when the window
     /// closed and `Err(text)` with the confirmation the client raises when it did not; the
     /// callback is [`Self::close_vendor`], exactly as the client's close-vendor dialog callback is.
     ///
@@ -948,7 +950,15 @@ impl crate::world::World {
         &mut self,
         out: &mut dyn crate::NoticeSink,
     ) -> Result<bool, &'static str> {
-        if !self.shop.buy_list.is_empty() || !self.shop.sell_list.is_empty() {
+        let shop = &self.shop;
+        let buying = shop.buy_list.iter().any(|(id, _)| {
+            shop.stock_item(*id).is_some() || shop.basket_descriptions.contains_key(id)
+        });
+        let selling = shop
+            .sell_list
+            .iter()
+            .any(|(id, _)| self.is_owned_by_player(*id) || self.splitting_to_sell(*id));
+        if buying || selling {
             return Err(UNFINISHED_TRANSACTIONS);
         }
         Ok(self.close_vendor(out))

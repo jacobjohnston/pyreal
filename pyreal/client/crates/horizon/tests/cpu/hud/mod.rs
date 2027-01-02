@@ -33,6 +33,7 @@ mod party_size;
 mod power_bar;
 mod procs;
 mod quest_marks;
+pub(crate) mod questions_on_top;
 mod radar_land;
 mod retail_ui;
 mod rynth_bar;

@@ -744,3 +744,42 @@ fn gamepad_mode_leaves_the_mouse_the_pointer() {
     );
     c.finish();
 }
+
+/// CANCEL on the pad answers the question in front, with the focus in a window and with none.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_pad_s_cancel_answers_the_question_before_it_closes_a_window() {
+    use pyreal_horizon::ui::hud::ACTION_LOG_OUT;
+    use pyreal_horizon::ui::panels::WindowId;
+    use pyreal_input::pad::{PadButton, PadState};
+    fn ui(c: &mut Client) -> &mut pyreal_horizon::runtime::HorizonFrontEnd {
+        c.shell.horizon.ui.as_mut().expect("Horizon")
+    }
+    fn cancel(c: &mut Client) {
+        let mut b = PadState::default();
+        b.set(PadButton::East, true);
+        for pad in [b, PadState::default(), PadState::default()] {
+            c.shell.shared.scripted_pad = Some(pad);
+            c.frame();
+        }
+    }
+    for window in [false, true] {
+        let mut c = Client::new("gamepad-cancel");
+        c.horizon(true);
+        c.shell.shared.scripted_pad = Some(PadState::default());
+        c.frame();
+        ui(&mut c).frame_input.actions.push(ACTION_LOG_OUT);
+        c.frame();
+        c.frame();
+        assert!(ui(&mut c).ui.hud.log_out_asked(), "the question is up");
+        if window {
+            ui(&mut c).ui.windows.open(WindowId::Inventory, -1.0);
+            c.frame();
+            c.frame();
+        }
+        cancel(&mut c);
+        assert!(!ui(&mut c).ui.hud.log_out_asked(), "window open: {window}");
+        assert_eq!(ui(&mut c).ui.windows.is_open(WindowId::Inventory), window);
+        c.finish();
+    }
+}

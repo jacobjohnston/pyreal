@@ -387,6 +387,8 @@ impl Modifiers {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Skill {
     pub name: String,
+    /// What it does, in the game's own words; empty when the game's data says nothing.
+    pub description: String,
     /// Its value with the spells in force and vitae: the one the window shows.
     pub value: u32,
     /// What its value is made of.
@@ -754,6 +756,8 @@ pub struct GameState {
     pub item_counts: Vec<(String, u32)>,
     /// The vendor the player is dealing with, while its window is open.
     pub shop: Option<pyreal_client_contract::view::ShopView>,
+    /// That vendor was opened on the player's behalf (RynthSuite or a plugin), not by the player.
+    pub shop_on_behalf: bool,
     /// The rows of a player's own storage bought from since the character came in, each with the
     /// item it brought.
     pub bought: Vec<(ObjectId, ObjectId)>,

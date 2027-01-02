@@ -6,7 +6,7 @@
 use pyreal_client_contract::host_question::{HostQuestion, HostReply};
 use pyreal_ui_kit::art::Family;
 use pyreal_ui_kit::draw::Rect;
-use pyreal_ui_kit::input::vk;
+use pyreal_ui_kit::input::{vk, Question};
 use pyreal_ui_kit::paint::{Align, Painter, TextStyle};
 use pyreal_ui_kit::widgets::{self as kit, Ctx, WindowState};
 
@@ -109,6 +109,7 @@ impl Asking {
             ((sw - size.0 * k) / 2.0).max(0.0).round(),
             ((sh - size.1 * k) / 2.0).max(8.0 * k).round(),
         );
+        let from = p.list.mark();
         let out = kit::window(p, ctx, &mut self.window, &q.title, size, centred);
         ctx.input.nav.mark_box();
         let inner = out.body;
@@ -191,6 +192,14 @@ impl Asking {
         if ctx.input.hover(&out.rect) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
             ctx.input.captured = true;
             ctx.hot = true;
+        }
+        if answer.is_none() {
+            ctx.input.questions.push(Question {
+                rect: out.rect,
+                modal: false,
+                buttons: drawn.buttons.clone(),
+                quads: from..p.list.mark(),
+            });
         }
         self.drawn = drawn;
         Some(HostReply {

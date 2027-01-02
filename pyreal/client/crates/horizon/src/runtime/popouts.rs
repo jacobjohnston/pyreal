@@ -19,6 +19,17 @@ fn hosted(windows: &[PopoutWindow], id: WindowId) -> Option<&PopoutWindow> {
     windows.iter().find(|w| w.id == n)
 }
 
+/// `w` as the interface has it.
+fn host_of(w: &PopoutWindow) -> popout::Host {
+    popout::Host {
+        size: w.size,
+        pixels_per_unit: w.pixels_per_unit,
+        origin: w.origin,
+        screen: w.screen,
+        in_front: w.in_front,
+    }
+}
+
 impl HorizonFrontEnd {
     /// Before the interface's frame, at `time_ms`: whether panels can be popped out here, what
     /// the player did to the popped-out windows, and how the host has each.
@@ -38,7 +49,9 @@ impl HorizonFrontEnd {
         }
         for (n, event) in cx.take_popout_events() {
             if n >= SCRIPT_PANES {
-                self.script_pane_events.push((n, event));
+                let asked = &self.frame_input.questions_last;
+                let heard = self.ui.panes.script_heard(n, event, time_ms, asked);
+                self.script_pane_events.extend(heard.map(|e| (n, e)));
             } else {
                 self.ui.popout_heard(n, event, time_ms);
             }
@@ -46,18 +59,17 @@ impl HorizonFrontEnd {
         let windows = cx.popouts();
         for (id, pane) in &mut self.ui.panes.by_id {
             let window = hosted(&windows, *id);
-            pane.host = window.map(|w| popout::Host {
-                size: w.size,
-                pixels_per_unit: w.pixels_per_unit,
-                origin: w.origin,
-                screen: w.screen,
-                in_front: w.in_front,
-            });
+            pane.host = window.map(host_of);
             // One just docked is still closing, and its place is not taken up again.
             let out = self.ui.windows.is_popped(*id);
             if let Some(at) = window.filter(|w| w.shown && out).and_then(|w| w.at) {
                 self.ui.windows.popout_places.insert(*id, at);
             }
+        }
+        let scripts = &mut self.ui.panes.scripts;
+        scripts.retain(|n, _| windows.iter().any(|w| w.id == *n));
+        for w in windows.iter().filter(|w| w.id >= SCRIPT_PANES) {
+            scripts.entry(w.id).or_default().host = Some(host_of(w));
         }
         self.ui.panes.game_origin = cx.window_origin();
     }
@@ -121,6 +133,19 @@ impl HorizonFrontEnd {
                 .compose_popout(present, &art, list, window.size, &[]);
             items.extend(strip);
             items.extend(pane.over);
+            // The game's question over it.
+            if let Some(asked) = self.ui.panes.scripts.get(&window.id) {
+                if !asked.list.quads.is_empty() {
+                    let asked = self.overlay.compose_popout(
+                        cx.present_mut(),
+                        &art,
+                        &asked.list,
+                        window.size,
+                        &[],
+                    );
+                    items.extend(asked);
+                }
+            }
             pictures.push(PopoutPicture { window, items });
         }
         cx.set_popouts(&wanted, pictures);

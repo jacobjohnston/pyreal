@@ -116,6 +116,8 @@ fn press(h: &mut Harness, state: &GameState, key: &str) -> Vec<String> {
 #[test]
 fn the_vault_view_s_controls_send_their_commands_five_seconds_apart() {
     let (mut h, state) = mule_page(0);
+    // The Inventory window opened with the vault's shop would stand over the page.
+    h.ui.options.shop_opens_inventory = false;
     assert_eq!(press(&mut h, &state, "Summon Mule"), ["/mule"]);
     // DreamWeave takes one vault command every five seconds: the next waits.
     let r = control(&h, "Buy 100 More Slots");

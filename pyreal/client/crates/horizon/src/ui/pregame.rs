@@ -1171,7 +1171,8 @@ pub fn message_box(
 
 /// A message with buttons, `offset` boxes down and right of the centre; the index of the one
 /// clicked. A modal box dims the screen, takes every press, and answers Enter with its first
-/// button and Escape with its last; any other leaves the game playable around it.
+/// button; any other leaves the game playable around it. Escape answers the box in front with its
+/// last button.
 /// The room the own frame keeps under a box's contents, clear of its bottom plates.
 fn dialog_plates(p: &Painter<'_>) -> f32 {
     if p.art.has_piece("window.tl") {
@@ -1190,6 +1191,9 @@ pub fn dialog_rect(p: &Painter<'_>, text: &str, offset: usize) -> Rect {
     dialog_rect_for(p, lines.len(), offset)
 }
 
+/// What a modal box dims everything under it by.
+pub(crate) const MODAL_DIM: u32 = 0x5000_0000;
+
 /// The box's width, in layout units.
 const DIALOG_W: f32 = 520.0;
 
@@ -1204,9 +1208,10 @@ fn dialog_rect_for(p: &Painter<'_>, lines: usize, offset: usize) -> Rect {
     let h = (kit::BODY_TOP + 24.0) * k + lh * lines as f32 + 60.0 * k + dialog_plates(p);
     #[allow(clippy::cast_precision_loss)]
     let shift = 24.0 * k * offset as f32;
+    // Whole on the screen, however many are up.
     Rect::new(
-        sw / 2.0 - w / 2.0 + shift,
-        (sh / 2.0 - h / 2.0 - sh * 0.12).max(0.0) + shift,
+        (sw / 2.0 - w / 2.0 + shift).min(sw - w).max(0.0),
+        ((sh / 2.0 - h / 2.0 - sh * 0.12).max(0.0) + shift).min(sh - h),
         w,
         h,
     )
@@ -1273,10 +1278,21 @@ pub fn dialog_box_keyed(
     let lh = p.line_height(&body);
     let plates = dialog_plates(p);
     if modal {
-        p.fill(Rect::new(0.0, 0.0, sw, sh), 0x5000_0000);
+        p.fill(Rect::new(0.0, 0.0, sw, sh), MODAL_DIM);
         // Nothing under a modal box is in the pad's reach.
         ctx.input.nav.modal();
     }
+    // A box in front of this one has the presses on it, and the keys.
+    let front = ctx.input.questions_in_front();
+    let under_modal = front.iter().any(|q| q.modal);
+    let occluded = ctx.input.occluders.len();
+    ctx.input
+        .occluders
+        .extend(front.iter().map(|q| match q.modal {
+            true => Rect::new(0.0, 0.0, sw, sh),
+            false => q.rect,
+        }));
+    let from = p.list.mark();
     let mut state = WindowState {
         open: true,
         pos: Some((r.x, r.y)),
@@ -1316,18 +1332,22 @@ pub fn dialog_box_keyed(
         bx += bw + 10.0 * k;
     }
     ctx.input.nav.end_layer();
-    if modal && ctx.input.take_key(vk::ENTER) {
+    ctx.input.occluders.truncate(occluded);
+    if modal && !under_modal && ctx.input.take_key(vk::ENTER) {
         clicked = Some(enter.min(buttons.len() - 1));
     }
-    if modal && ctx.input.take_key(vk::ESCAPE) {
+    if front.is_empty() && ctx.input.take_key(vk::ESCAPE) {
         clicked = Some(buttons.len() - 1);
     }
     if win.closed {
         clicked = Some(buttons.len() - 1);
     }
     if modal {
-        // A modal box takes every press.
-        ctx.input.pressed = [false; 3];
+        // A modal box takes every press but one on a box in front of it.
+        let (mx, my) = ctx.input.mouse;
+        if !under_modal && !front.iter().any(|q| q.rect.contains(mx, my)) {
+            ctx.input.pressed = [false; 3];
+        }
         ctx.input.captured = true;
         ctx.hot = true;
     } else if r.contains(ctx.input.mouse.0, ctx.input.mouse.1) {
@@ -1335,6 +1355,12 @@ pub fn dialog_box_keyed(
     }
     // Still up next frame, it stands over what is drawn before it: a modal one over everything.
     if clicked.is_none() {
+        ctx.input.questions.push(crate::ui::input::Question {
+            rect: r,
+            modal,
+            buttons: drawn.clone(),
+            quads: from..p.list.mark(),
+        });
         if modal {
             ctx.input.popup_modal(p.screen);
         } else {

@@ -253,9 +253,7 @@ pub struct HorizonUi {
     pub options: HorizonOptions,
     /// The log's tabs, rules and channels left as the settings last held them, to see when they
     /// change.
-    chat_seen: crate::chat_tabs::ChatTabs,
-    rules_seen: crate::chat_rules::ChatRules,
-    left_seen: std::collections::BTreeSet<channels::Channel>,
+    chat_seen: ChatSeen,
     pub screen: Screen,
     pub colours: colours::Colours,
     pub pregame: pregame::Pregame,
@@ -353,6 +351,96 @@ fn plugin_places(
             })
         })
         .collect()
+}
+
+/// The chat settings the log last took.
+#[derive(Debug)]
+struct ChatSeen {
+    tabs: crate::chat_tabs::ChatTabs,
+    rules: crate::chat_rules::ChatRules,
+    left: std::collections::BTreeSet<channels::Channel>,
+}
+
+impl ChatSeen {
+    /// The log's tabs, rules and left channels as the settings stand, when they changed. Called
+    /// before the log is drawn: the log keeps its own changes until the settings take them.
+    fn follow(&mut self, options: &HorizonOptions, log: &mut crate::ui::chat::ChatLog) {
+        if options.chat_left != self.left {
+            log.left.clone_from(&options.chat_left);
+            self.left.clone_from(&options.chat_left);
+        }
+        if options.chat_rules != self.rules {
+            log.rules.clone_from(&options.chat_rules);
+            self.rules.clone_from(&options.chat_rules);
+        }
+        if options.chat != self.tabs {
+            log.tabs.clone_from(&options.chat);
+            self.tabs.clone_from(&options.chat);
+        }
+    }
+}
+
+/// What the Settings window shows, as the settings stand, on each screen it opens over.
+fn fill_settings_page(
+    page: &mut panels::options::OptionsState,
+    options: &HorizonOptions,
+    log: &crate::ui::chat::ChatLog,
+    screen: (f32, f32),
+) {
+    page.scale = options.scale;
+    page.cursor_size = options.cursor_size;
+    page.window = screen;
+    page.orbit = options.orbit;
+    page.pad = options.pad;
+    page.minimap_rotates = options.minimap_rotates;
+    page.experience_tracker = options.experience_tracker;
+    page.assess_on_hover = options.assess_on_hover;
+    page.assess_looted = options.assess_looted;
+    page.character_backup = options.character_backup;
+    page.reconnect = options.reconnect;
+    page.preview_updates = options.preview_updates;
+    page.spell_dimming = options.spell_dimming;
+    page.combat_ammo = options.combat_ammo;
+    page.bars_locked = options.bars_locked;
+    page.compare_worn = options.compare_worn;
+    page.skill_formulas = options.skill_formulas;
+    page.rarity_colours = options.rarity_colours;
+    page.equipment_sets = options.equipment_sets;
+    page.server_interfaces = options.server_interfaces;
+    page.server_windows = options.server_windows;
+    page.vendor_terms = options.vendor_terms;
+    page.monster_weaknesses = options.monster_weaknesses;
+    page.corpse_loot = options.corpse_loot;
+    page.learned_spell_opens = options.learned_spell_opens;
+    page.shop_opens_inventory = options.shop_opens_inventory;
+    page.announce_places = options.announce_places;
+    page.rynthsort_bags = options.rynthsort_bags;
+    page.sort_loot = options.sort_loot;
+    page.item_counts = options.item_counts;
+    page.effects_ending = options.effects_ending;
+    page.low_health = options.low_health;
+    page.death_recap_opens = options.death_recap_opens;
+    page.combat_numbers = options.combat_numbers;
+    page.status_style = options.status_style;
+    page.party_size = options.party_size;
+    page.selection_highlight = options.selection_highlight;
+    page.colour_scheme = options.colour_scheme;
+    page.allow_popouts = options.allow_popouts;
+    page.remember_windows = options.remember_windows;
+    page.waypoint_style = options.waypoint_style;
+    page.waypoint_beacon = options.waypoint_beacon;
+    page.distance_units = options.distance_units;
+    page.nav_marks = options.nav_marks;
+    page.rynth_colours = options.rynth_colours;
+    page.land_view = options.land_view;
+    page.vision = options.vision;
+    page.awareness = options.awareness;
+    page.chat = log.tabs.clone();
+    page.chat_rules.clone_from(&log.rules);
+    page.chat_rule_counts.clone_from(&log.rule_counts);
+    page.chat_style = options.chat_style;
+    page.key_layout = options.key_layout_in_effect();
+    page.inverted_camera_keys = options.inverted_camera_keys;
 }
 
 impl HorizonUi {
@@ -566,6 +654,7 @@ impl HorizonUi {
         windows.monster_weaknesses = options.monster_weaknesses;
         windows.corpse_loot = options.corpse_loot;
         windows.learned_spell_opens = options.learned_spell_opens;
+        windows.shop_opens_inventory = options.shop_opens_inventory;
         for w in &options.open {
             windows.open_by_name(w);
         }
@@ -577,9 +666,11 @@ impl HorizonUi {
         hud.main_hand = options.dual_wield_main_hand;
         Self {
             art,
-            left_seen: options.chat_left.clone(),
-            chat_seen: options.chat.clone(),
-            rules_seen: options.chat_rules.clone(),
+            chat_seen: ChatSeen {
+                tabs: options.chat.clone(),
+                rules: options.chat_rules.clone(),
+                left: options.chat_left.clone(),
+            },
             options,
             screen,
             colours,
@@ -841,6 +932,11 @@ impl HorizonUi {
         }
         // What is dragged from one window of the client's to another goes with the pointer.
         let ghost = self.panes.carry(input, &mut self.drag, screen);
+        // A popped-out window's pointer over a question is the question's.
+        let lent = match card_input {
+            Some(_) => None,
+            None => self.panes.lend(input, self.drag.as_ref()),
+        };
         let mut ctx = kit::Ctx {
             kit: pyreal_ui_kit::widgets::Ctx {
                 time: self.time,
@@ -886,6 +982,13 @@ impl HorizonUi {
         let held_for_host_window = on_host.then(|| std::mem::take(&mut ctx.input.pressed));
         let held_escape =
             state.host_question.is_some() && ctx.input.take_key(pyreal_ui_kit::input::vk::ESCAPE);
+        // Escape answers the question in front before it is anything else's, but for a text box
+        // being typed in.
+        let asked = &ctx.input.questions_last;
+        let held_answer = self.screen == Screen::Game
+            && (!asked.is_empty() || !state.prompts.is_empty())
+            && (!self.text_focus || asked.iter().any(|q| q.modal))
+            && ctx.input.take_key(pyreal_ui_kit::input::vk::ESCAPE);
         // What the HUD learned of the last character is not the next one's.
         if !state.in_world {
             self.hud.forget_character();
@@ -967,9 +1070,13 @@ impl HorizonUi {
                 if self.windows.is_open(panels::WindowId::Options)
                     || self.windows.is_open(panels::WindowId::BugReport)
                 {
-                    self.windows.options_page.scale = self.options.scale;
-                    self.windows.options_page.cursor_size = self.options.cursor_size;
-                    self.windows.options_page.window = screen;
+                    self.chat_seen.follow(&self.options, &mut self.hud.log);
+                    fill_settings_page(
+                        &mut self.windows.options_page,
+                        &self.options,
+                        &self.hud.log,
+                        screen,
+                    );
                     self.windows.frame(&mut p, &mut ctx, state, &mut out);
                     self.windows
                         .options_questions(&mut p, &mut ctx, state, &mut out);
@@ -1027,9 +1134,13 @@ impl HorizonUi {
                 }
                 let open = self.windows.any_open();
                 if open {
-                    self.windows.options_page.scale = self.options.scale;
-                    self.windows.options_page.cursor_size = self.options.cursor_size;
-                    self.windows.options_page.window = screen;
+                    self.chat_seen.follow(&self.options, &mut self.hud.log);
+                    fill_settings_page(
+                        &mut self.windows.options_page,
+                        &self.options,
+                        &self.hud.log,
+                        screen,
+                    );
                     self.windows.frame(&mut p, &mut ctx, state, &mut out);
                 }
                 if let Some(b) = blind {
@@ -1102,9 +1213,10 @@ impl HorizonUi {
                 // and nothing drawn under it may take it first.
                 let (mx, my) = ctx.input.mouse;
                 let on_a_box = !modal
-                    && state.prompts.iter().enumerate().any(|(i, prompt)| {
-                        pregame::dialog_rect(&p, &prompt.text, i).contains(mx, my)
-                    });
+                    && (ctx.input.on_question(mx, my)
+                        || state.prompts.iter().enumerate().any(|(i, prompt)| {
+                            pregame::dialog_rect(&p, &prompt.text, i).contains(mx, my)
+                        }));
                 let held_press = on_a_box.then(|| std::mem::take(&mut ctx.input.pressed));
                 // The low health warning's edges: over the world, under the HUD, kept while hidden.
                 self.hud
@@ -1122,20 +1234,7 @@ impl HorizonUi {
                 // off an open plugin choice's list closes it before anything under it sees it.
                 self.windows.follow_plugins(&p, &ctx);
                 self.windows.plugins.ui.begin(&p, &mut ctx.kit);
-                // The tabs as the settings stand, when they changed, before the log is drawn: the
-                // log keeps its own changes until the settings take them.
-                if self.options.chat_left != self.left_seen {
-                    self.hud.log.left.clone_from(&self.options.chat_left);
-                    self.left_seen.clone_from(&self.options.chat_left);
-                }
-                if self.options.chat_rules != self.rules_seen {
-                    self.hud.log.rules.clone_from(&self.options.chat_rules);
-                    self.rules_seen.clone_from(&self.options.chat_rules);
-                }
-                if self.options.chat != self.chat_seen {
-                    self.hud.log.tabs.clone_from(&self.options.chat);
-                    self.chat_seen.clone_from(&self.options.chat);
-                }
+                self.chat_seen.follow(&self.options, &mut self.hud.log);
                 // The HUD is under every window: the pointer over a window is not over it, but for
                 // the parts kept always on top.
                 self.hud.begin_on_top(&mut self.windows, &p, &ctx);
@@ -1224,12 +1323,12 @@ impl HorizonUi {
                     .huds(&mut p, &mut ctx, &mut self.hud.layout, editing, &game);
                 ctx.input.occluders = hud_occluders;
                 self.windows.spell_tab = self.hud.spell_tab();
-                self.windows.options_page.scale = self.options.scale;
-                self.windows.options_page.cursor_size = self.options.cursor_size;
-                self.windows.options_page.window = screen;
-                self.windows.options_page.orbit = self.options.orbit;
-                self.windows.options_page.pad = self.options.pad;
-                self.windows.options_page.minimap_rotates = self.options.minimap_rotates;
+                fill_settings_page(
+                    &mut self.windows.options_page,
+                    &self.options,
+                    &self.hud.log,
+                    screen,
+                );
                 self.hud.minimap_rotates = self.options.minimap_rotates;
                 self.windows.assess_on_hover = self.options.assess_on_hover;
                 self.windows.assess_looted = self.options.assess_looted;
@@ -1237,70 +1336,32 @@ impl HorizonUi {
                 self.windows.xp_tracker.hidden = crate::ui::panels::xp_tracker::hidden_rows(
                     &self.options.experience_tracker_hidden,
                 );
-                self.windows.options_page.experience_tracker = self.options.experience_tracker;
                 self.windows.quest_notices_all = self.options.quest_notices_all;
                 self.windows.tracker.notify_all = self.options.quest_notices_all;
-                self.windows.options_page.assess_on_hover = self.options.assess_on_hover;
-                self.windows.options_page.assess_looted = self.options.assess_looted;
-                self.windows.options_page.character_backup = self.options.character_backup;
-                self.windows.options_page.reconnect = self.options.reconnect;
-                self.windows.options_page.preview_updates = self.options.preview_updates;
                 self.windows.compare_worn = self.options.compare_worn;
                 self.hud.keep_spells_lit = !self.options.spell_dimming;
-                self.windows.options_page.spell_dimming = self.options.spell_dimming;
                 self.hud.combat_ammo = self.options.combat_ammo;
                 self.hud.main_hand = self.options.dual_wield_main_hand;
-                self.windows.options_page.combat_ammo = self.options.combat_ammo;
                 self.hud.bars_locked = self.options.bars_locked;
-                self.windows.options_page.bars_locked = self.options.bars_locked;
-                self.windows.options_page.compare_worn = self.options.compare_worn;
                 self.windows.skill_formulas = self.options.skill_formulas;
-                self.windows.options_page.skill_formulas = self.options.skill_formulas;
                 self.windows.rarity_colours = self.options.rarity_colours;
-                self.windows.options_page.rarity_colours = self.options.rarity_colours;
                 self.windows.sets_shown = self.options.equipment_sets;
-                self.windows.options_page.equipment_sets = self.options.equipment_sets;
                 self.windows.server_interfaces = self.options.server_interfaces;
-                self.windows.options_page.server_interfaces = self.options.server_interfaces;
                 self.windows.server_window.switches = self.options.server_windows;
-                self.windows.options_page.server_windows = self.options.server_windows;
                 self.windows.vendor_terms = self.options.vendor_terms;
-                self.windows.options_page.vendor_terms = self.options.vendor_terms;
                 self.windows.monster_weaknesses = self.options.monster_weaknesses;
-                self.windows.options_page.monster_weaknesses = self.options.monster_weaknesses;
                 self.windows.corpse_loot = self.options.corpse_loot;
-                self.windows.options_page.corpse_loot = self.options.corpse_loot;
                 self.windows.learned_spell_opens = self.options.learned_spell_opens;
-                self.windows.options_page.learned_spell_opens = self.options.learned_spell_opens;
-                self.windows.options_page.announce_places = self.options.announce_places;
+                self.windows.shop_opens_inventory = self.options.shop_opens_inventory;
                 self.windows.show_item_counts = self.options.item_counts;
                 self.windows.rynthsort_bags = self.options.rynthsort_bags;
-                self.windows.options_page.rynthsort_bags = self.options.rynthsort_bags;
                 self.windows.sort_loot = self.options.sort_loot;
-                self.windows.options_page.sort_loot = self.options.sort_loot;
-                self.windows.options_page.item_counts = self.options.item_counts;
-                self.windows.options_page.effects_ending = self.options.effects_ending;
                 self.hud.ending.threshold = self.options.effects_ending;
-                self.windows.options_page.low_health = self.options.low_health;
-                self.windows.options_page.death_recap_opens = self.options.death_recap_opens;
                 self.hud.spell_rows = self.options.spell_rows;
                 self.hud.action_rows = self.options.action_rows;
                 self.hud.status_style = self.options.status_style;
                 self.hud.party_size = self.options.party_size;
                 self.hud.combat_numbers.switches = self.options.combat_numbers;
-                self.windows.options_page.combat_numbers = self.options.combat_numbers;
-                self.windows.options_page.status_style = self.options.status_style;
-                self.windows.options_page.party_size = self.options.party_size;
-                self.windows.options_page.colour_scheme = self.options.colour_scheme;
-                self.windows.options_page.allow_popouts = self.options.allow_popouts;
-                self.windows.options_page.remember_windows = self.options.remember_windows;
-                self.windows.options_page.waypoint_style = self.options.waypoint_style;
-                self.windows.options_page.waypoint_beacon = self.options.waypoint_beacon;
-                self.windows.options_page.distance_units = self.options.distance_units;
-                self.windows.options_page.nav_marks = self.options.nav_marks;
-                self.windows.options_page.rynth_colours = self.options.rynth_colours;
-                self.windows.options_page.land_view = self.options.land_view;
-                self.windows.options_page.vision = self.options.vision;
                 self.hud.combat_numbers.gains =
                     crate::ui::gains::Gains::of(&self.options.vision, self.options.rynthsuite);
                 self.hud.waypoint_style = self.options.waypoint_style;
@@ -1311,20 +1372,7 @@ impl HorizonUi {
                     .options
                     .server_windows
                     .shows(Some(crate::ui::panels::servers::leaftide::ID));
-                self.windows.options_page.awareness = self.options.awareness;
                 self.windows.dungeon.spoilers = self.options.awareness.spoilers;
-                self.windows.options_page.chat = self.hud.log.tabs.clone();
-                self.windows
-                    .options_page
-                    .chat_rules
-                    .clone_from(&self.hud.log.rules);
-                self.windows
-                    .options_page
-                    .chat_rule_counts
-                    .clone_from(&self.hud.log.rule_counts);
-                self.windows.options_page.chat_style = self.options.chat_style;
-                self.windows.options_page.key_layout = self.options.key_layout_in_effect();
-                self.windows.options_page.inverted_camera_keys = self.options.inverted_camera_keys;
                 self.hud.log.style = self.options.chat_style;
                 self.hud.log.server_commands = if self.windows.server_window.offered {
                     self.windows.server_window.commands.clone()
@@ -1445,6 +1493,9 @@ impl HorizonUi {
                 }
                 if let Some(pressed) = held_press {
                     ctx.input.pressed = pressed;
+                }
+                if held_answer {
+                    ctx.input.keys.push(pyreal_ui_kit::input::vk::ESCAPE);
                 }
                 prompts(&mut p, &mut ctx, state, &mut out);
                 if let Some(words) = self.hud.log.find_asked.take() {
@@ -1700,6 +1751,12 @@ impl HorizonUi {
         }
         kit::asked_tooltip(&mut p, &mut ctx);
         hud::pad::overlays(&mut p, &mut ctx);
+        // No popped-out window hides a question.
+        self.panes.cover(p.list, &ctx.input.questions);
+        if let Some((mouse, down)) = lent {
+            ctx.input.mouse = mouse;
+            ctx.input.down = down;
+        }
         self.drops = std::mem::take(&mut ctx.drops);
         self.asks_player = !state.prompts.is_empty()
             || state.host_question.is_some()
@@ -1741,7 +1798,7 @@ impl HorizonUi {
             || self.hidden.is_some()
             || self.text_focus
             || self.drag.is_some()
-            || state.prompts.iter().any(|p| p.modal)
+            || !state.prompts.is_empty()
             || state.host_question.is_some()
             || self.hud.wants_escape()
             || self.windows.any_open()

@@ -20,5 +20,6 @@ mod packs;
 mod paste;
 mod requirements;
 mod scrolls;
+mod shop_bag;
 mod sort;
 mod tidy;

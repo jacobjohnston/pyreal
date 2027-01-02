@@ -103,6 +103,11 @@ bindings work whichever window is active. The interface takes two things for the
 window: every key while one of its text boxes has the keyboard, and Escape, which closes what is
 open on the panel and then the panel.
 
+A question to the player stands in the middle of the game's window, which a popped-out window can lie
+over. `Panes::cover` draws the question on each popped-out window over its place, a script's too, and
+`Panes::lend` gives the game's window the pointer and the presses made on it there. While a question
+is up, Escape answers it, whichever window is active.
+
 An item can be dragged between windows: from a popped-out pack into the world or a slot of the
 game's, and back. `Panes::carry` hands the drag to the window it is let go over, by where each
 window stands on the desktop. On Windows a popped-out window stands in front of the game's
