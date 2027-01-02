@@ -66,9 +66,8 @@ fn monitor_metrics(
     monitor: Option<&winit::monitor::MonitorHandle>,
     frame_metrics: (i32, i32, i32),
 ) -> pyreal_client_contract::window_proc::ScreenMetrics {
-    let (size, pos, work_area) = monitor.map_or(((800u32, 600u32), (0, 0), None), |m| {
-        let s = m.size();
-        let p = m.position();
+    let seen = monitor.and_then(|m| Some((m, monitor_area(m)?)));
+    let (size, pos, work_area) = seen.map_or(((800u32, 600u32), (0, 0), None), |(m, (p, s))| {
         // The work area is a Win32 notion (`SPI_GETWORKAREA`); winit exposes no equivalent on
         // X11, Wayland or macOS, so those take retail's no-work-area branch.
         #[cfg(windows)]
@@ -77,7 +76,7 @@ fn monitor_metrics(
             monitor_work_area(m.hmonitor())
         };
         #[cfg(not(windows))]
-        let work_area = None;
+        let (_, work_area) = (m, None);
         ((s.width, s.height), (p.x, p.y), work_area)
     });
     pyreal_client_contract::window_proc::ScreenMetrics {
@@ -1098,6 +1097,10 @@ impl FixedSizeWindow for Counted<'_> {
     /// express. `None` for the monitor rather than a handle: on Wayland the window does not know
     /// which output it is on, and letting the compositor decide is the correct answer there.
     fn set_full_screen(&self, full_screen: bool) {
+        if full_screen && !display_answers(self.window) {
+            tracing::warn!("no display to go full screen on; the window stays as it is");
+            return;
+        }
         self.window
             .set_fullscreen(full_screen.then_some(winit::window::Fullscreen::Borderless(None)));
     }
@@ -1820,7 +1823,8 @@ fn route_window_event(
             Some(
                 window
                     .current_monitor()
-                    .map_or_else(|| window.inner_size(), |m| m.size()),
+                    .and_then(|m| monitor_area(&m))
+                    .map_or_else(|| window.inner_size(), |(_, size)| size),
             )
         } else {
             requested
@@ -1903,7 +1907,7 @@ impl WinitWindow {
     /// The largest window, in the window's units, whose frame fits in `area` of its monitor.
     fn window_size_within(
         &self,
-        area: impl Fn(&winit::monitor::MonitorHandle) -> winit::dpi::PhysicalSize<u32>,
+        area: impl Fn(&winit::monitor::MonitorHandle) -> Option<winit::dpi::PhysicalSize<u32>>,
     ) -> Option<(u32, u32)> {
         let window = &self.shared.window;
         let monitor = window
@@ -1911,7 +1915,7 @@ impl WinitWindow {
             .or_else(|| window.primary_monitor())?;
         let units = self.shared.units;
         let scale = monitor.scale_factor();
-        let (w, h) = units.client_size(area(&monitor), scale);
+        let (w, h) = units.client_size(area(&monitor)?, scale);
         let outer = units.client_size(window.outer_size(), scale);
         let inner = units.client_size(window.inner_size(), scale);
         Some((
@@ -1930,6 +1934,46 @@ fn scaled_pixels((width, height): (u32, u32), scale: f64) -> (u32, u32) {
     };
     let size = winit::dpi::LogicalSize::new(width, height).to_physical::<u32>(scale);
     (size.width, size.height)
+}
+
+/// `monitor`'s corner and size in pixels; none once the display is gone, where winit's own `size`
+/// panics on Windows.
+pub(super) fn monitor_area(
+    monitor: &winit::monitor::MonitorHandle,
+) -> Option<(
+    winit::dpi::PhysicalPosition<i32>,
+    winit::dpi::PhysicalSize<u32>,
+)> {
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::MonitorHandleExtWindows as _;
+        let (left, top, right, bottom) = pyreal_console::monitor_area(monitor.hmonitor())?;
+        Some((
+            winit::dpi::PhysicalPosition::new(left, top),
+            winit::dpi::PhysicalSize::new(right.abs_diff(left), bottom.abs_diff(top)),
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        #[expect(clippy::disallowed_methods)]
+        let size = monitor.size();
+        Some((monitor.position(), size))
+    }
+}
+
+/// Whether `window`'s display can be read: winit reads its size on the way into full screen, and
+/// panics on Windows once it is gone.
+fn display_answers(window: &winit::window::Window) -> bool {
+    !cfg!(windows)
+        || window
+            .current_monitor()
+            .and_then(|m| monitor_area(&m))
+            .is_some()
+}
+
+/// `monitor`'s size in pixels, as [`monitor_area`] reads it.
+fn whole_size(monitor: &winit::monitor::MonitorHandle) -> Option<winit::dpi::PhysicalSize<u32>> {
+    monitor_area(monitor).map(|(_, size)| size)
 }
 
 /// The part of `monitor` a window may use, in its pixels, where the window system says.
@@ -2041,13 +2085,13 @@ impl WindowHost for WinitWindow {
     }
 
     fn largest_client_size(&self) -> Option<(u32, u32)> {
-        self.window_size_within(|monitor| monitor.size())
+        self.window_size_within(whole_size)
     }
 
     /// The monitor's work area on Windows and its visible frame on a Mac; on Linux, where winit
     /// gives neither, the whole monitor.
     fn usable_window_size(&self) -> Option<(u32, u32)> {
-        self.window_size_within(|monitor| usable_area(monitor).unwrap_or_else(|| monitor.size()))
+        self.window_size_within(|monitor| usable_area(monitor).or_else(|| whole_size(monitor)))
     }
 
     /// The window's identity, which the cursor images find the window by ([`cursor_window`]).
@@ -2194,19 +2238,16 @@ impl WindowHost for WinitWindow {
             .shared
             .window
             .available_monitors()
-            .map(|m| {
-                (
-                    m.position().x,
-                    m.position().y,
-                    m.size().width,
-                    m.size().height,
-                )
-            })
+            .filter_map(|m| monitor_area(&m))
+            .map(|(p, s)| (p.x, p.y, s.width, s.height))
             .collect();
         shown_on(&screens, x, y)
     }
 
     fn enter_full_screen_of_its_own(&self) {
+        if !display_answers(&self.shared.window) {
+            return;
+        }
         self.before_own_full_screen.set(self.placed_rect());
         self.entering_own_full_screen
             .set(Some(std::time::Instant::now()));
@@ -2230,10 +2271,10 @@ impl WindowHost for WinitWindow {
             .shared
             .window
             .available_monitors()
-            .map(|m| {
-                let p = m.position();
-                let s = m.size();
-                screen_in_kept_units((p.x, p.y), (s.width, s.height), m.scale_factor(), points)
+            .filter_map(|m| {
+                let (p, s) = monitor_area(&m)?;
+                let (at, size) = ((p.x, p.y), (s.width, s.height));
+                Some(screen_in_kept_units(at, size, m.scale_factor(), points))
             })
             .collect();
         if !shown_on(&screens, at.0, at.1) {
@@ -3663,6 +3704,11 @@ mod tests {
         assert_eq!(monitor_work_area(0), None);
         assert_eq!(monitor_work_area(-1), None);
         assert_eq!(monitor_metrics(None, (3, 23, 3)).work_area, None);
+
+        let (corner, size) = monitor_area(&monitor).expect("the primary monitor has an area");
+        #[expect(clippy::disallowed_methods)]
+        let told = monitor.size();
+        assert_eq!((corner, size), (monitor.position(), told));
     }
 
     /// The cursor grows with the interface and the display, never below retail's 32 pixels; on

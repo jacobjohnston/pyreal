@@ -30,6 +30,18 @@ pub fn caret_blink_millis() -> u32 {
 }
 
 pub fn monitor_work_area(handle: isize) -> Option<(i32, i32, i32, i32)> {
+    Some(edges(&monitor_info(handle)?.work))
+}
+
+pub fn monitor_area(handle: isize) -> Option<(i32, i32, i32, i32)> {
+    Some(edges(&monitor_info(handle)?.monitor))
+}
+
+fn edges(r: &Rect) -> (i32, i32, i32, i32) {
+    (r.left, r.top, r.right, r.bottom)
+}
+
+fn monitor_info(handle: isize) -> Option<MonitorInfo> {
     if handle == 0 || handle == -1 {
         return None;
     }
@@ -42,12 +54,7 @@ pub fn monitor_work_area(handle: isize) -> Option<(i32, i32, i32, i32)> {
     if unsafe { GetMonitorInfoW(handle as *mut core::ffi::c_void, &mut info) } == 0 {
         return None;
     }
-    Some((
-        info.work.left,
-        info.work.top,
-        info.work.right,
-        info.work.bottom,
-    ))
+    Some(info)
 }
 
 /// `MEMORY_BASIC_INFORMATION`, its native layout: the system fills every field.
@@ -120,4 +127,17 @@ pub fn stack_use() -> Option<(usize, usize)> {
         lowest = end;
     }
     Some((top - lowest, top - bottom))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_display_that_is_gone_has_no_area() {
+        for gone in [0, -1, 0x7fff_fff1] {
+            assert_eq!(monitor_area(gone), None);
+            assert_eq!(monitor_work_area(gone), None);
+        }
+    }
 }

@@ -5,6 +5,7 @@
 # and macOS. `sqrt`, `powi` and the exact operations stay allowed. Code that is presentation only,
 # or a test that uses `std` as a reference on purpose, opts out with an
 # `#[allow(clippy::disallowed_methods)]` that says why.
+# A display's size is read by `monitor_area`, since winit's own panics once the display is gone.
 disallowed-methods = [
     { path = "f32::sin", reason = "use pyreal_primitives::num::math (the same bits on every host)" },
     { path = "f32::cos", reason = "use pyreal_primitives::num::math (the same bits on every host)" },
@@ -56,4 +57,5 @@ disallowed-methods = [
     { path = "f64::powf", reason = "use pyreal_primitives::num::math (the same bits on every host)" },
     { path = "f64::cbrt", reason = "use pyreal_primitives::num::math (the same bits on every host)" },
     { path = "f64::hypot", reason = "use pyreal_primitives::num::math (the same bits on every host)" },
+    { path = "winit::monitor::MonitorHandle::size", reason = "panics on Windows once the display is gone; use monitor_area" },
 ]

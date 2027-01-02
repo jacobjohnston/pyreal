@@ -202,6 +202,20 @@ pub fn monitor_work_area(handle: isize) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+/// The whole monitor rectangle, as [`monitor_work_area`] reads it; none once the display is gone.
+#[must_use]
+pub fn monitor_area(handle: isize) -> Option<(i32, i32, i32, i32)> {
+    #[cfg(windows)]
+    {
+        desktop_queries::monitor_area(handle)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = handle;
+        None
+    }
+}
+
 /// Show the operating system's modal error box and return when the player has closed it.
 ///
 /// This is the other thing the client says outside its own window: the box it shows when its

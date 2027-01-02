@@ -25,7 +25,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes, WindowButtons};
 
-use super::window::{kept_from_physical, kept_to_position};
+use super::window::{kept_from_physical, kept_to_position, monitor_area};
 
 /// Whether this build offers popped-out windows: on Windows and macOS. The one place another
 /// system is added once its windows have been tried (`docs/UNDOCKED_WINDOWS.md`).
@@ -124,8 +124,8 @@ fn on_a_screen(at: (i32, i32), screens: &[Screen]) -> bool {
 fn screens(window: &Window) -> Vec<Screen> {
     window
         .available_monitors()
-        .map(|m| {
-            let (at, size) = (m.position(), m.size());
+        .filter_map(|m| {
+            let (at, size) = monitor_area(&m)?;
             let corner = kept_from_physical((at.x, at.y), m.scale_factor(), PLACES_IN_POINTS);
             let far = kept_from_physical(
                 (
@@ -135,7 +135,7 @@ fn screens(window: &Window) -> Vec<Screen> {
                 m.scale_factor(),
                 PLACES_IN_POINTS,
             );
-            (corner, (far.0.abs_diff(corner.0), far.1.abs_diff(corner.1)))
+            Some((corner, (far.0.abs_diff(corner.0), far.1.abs_diff(corner.1))))
         })
         .collect()
 }
@@ -438,9 +438,9 @@ impl Popouts {
                     shown: o.shown,
                     at: kept_place(&o.window).filter(|_| !away),
                     origin: client_origin(&o.window).filter(|_| !away),
-                    screen: o.window.current_monitor().map(|m| {
-                        let (x, wide) = (m.position().x, m.size().width);
-                        (x, x.saturating_add_unsigned(wide))
+                    screen: o.window.current_monitor().and_then(|m| {
+                        let (at, size) = monitor_area(&m)?;
+                        Some((at.x, at.x.saturating_add_unsigned(size.width)))
                     }),
                     in_front: OWNED,
                 })
