@@ -521,6 +521,29 @@ impl World {
         self.tables.inventories.get(id)
     }
 
+    /// How many of the items and packs the character is listed as carrying the server has yet to
+    /// describe, a pack whose contents it has yet to list counting one more; `None` before the
+    /// character's own description and list.
+    #[must_use]
+    pub fn carried_still_to_come(&self) -> Option<usize> {
+        self.player_qualities()?;
+        let own = self.inventory(self.player?)?;
+        let unseen = |ids: &[ObjectId]| ids.iter().filter(|id| self.weenie(**id).is_none()).count();
+        let worn = own.placements.iter();
+        let worn = worn.filter(|p| self.weenie(p.iid).is_none()).count();
+        let in_packs: usize = own
+            .containers
+            .iter()
+            .map(|id| match (self.inventory(*id), self.weenie(*id)) {
+                (Some(inv), _) => unseen(&inv.items),
+                // A focus holds nothing, and its contents may never be listed.
+                (None, Some(pack)) => usize::from(pack.pwd.items_capacity.unwrap_or(0) > 0),
+                (None, None) => 1,
+            })
+            .sum();
+        Some(unseen(&own.items) + unseen(&own.containers) + worn + in_packs)
+    }
+
     #[must_use]
     pub fn physics(&self, id: ObjectId) -> Option<&PhysicsPresence> {
         self.tables.physics.get(id)

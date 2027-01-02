@@ -2111,6 +2111,8 @@ pub struct PluginRun {
     extra_spells: Vec<(u32, String, u32, bool)>,
     /// The spells of [`SCRIPTED_SPELLS`] the character does not know.
     unknown_spells: Vec<u32>,
+    /// The packs the character is listed as carrying at sign-in that have yet to come.
+    packs_to_come: Vec<u32>,
     /// The scripted character's untrained skills a case lists, with their names and the skill
     /// credits training each costs.
     trainable_skills: Vec<(u32, String, i32)>,
@@ -2727,6 +2729,7 @@ impl PluginRun {
             armor_spells: Vec::new(),
             extra_spells: Vec::new(),
             unknown_spells: Vec::new(),
+            packs_to_come: Vec::new(),
             trainable_skills: Vec::new(),
             buffs_for_others: Vec::new(),
             categories: Vec::new(),
@@ -2998,6 +3001,33 @@ impl PluginRun {
     pub fn without_spells(mut self, spells: &[u32]) -> Self {
         self.unknown_spells.extend_from_slice(spells);
         self
+    }
+
+    /// The same run, its character signing in with `packs` listed and not described yet.
+    #[must_use]
+    pub fn packs_to_come(mut self, packs: &[u32]) -> Self {
+        self.packs_to_come.extend_from_slice(packs);
+        self
+    }
+
+    /// The server describes a pack of `slots` the character carries, listing `items` in it.
+    pub fn pack_comes(&mut self, id: u32, wcid: u32, slots: u8, items: &[u32]) {
+        let w = self.world_mut();
+        let mut it = Weenie::new(ObjectId(id));
+        it.pwd.wcid = wcid;
+        it.pwd.obj_type = pyreal_rules::weenie::item_type::CONTAINER;
+        it.pwd.items_capacity = Some(slots);
+        it.pwd.container_id = Some(ObjectId(SCRIPTED_PLAYER));
+        it.valid = true;
+        w.tables.weenies.insert(ObjectId(id), it);
+        let listed: Vec<_> = items
+            .iter()
+            .map(|i| pyreal_protocol::types::ContentProfile {
+                iid: ObjectId(*i),
+                container_properties: 0,
+            })
+            .collect();
+        w.view_object_contents(ObjectId(id), &listed, &mut pyreal_client_model::NullSink);
     }
 
     /// The same run, its world's contract table holding `contracts`: what the game shows for each
@@ -4488,6 +4518,10 @@ impl PluginRun {
             .inventories
             .insert(ObjectId(player), ObjectInventory::new(ObjectId(player)));
         insert_objects(w, player, &objects);
+        if let Some(inv) = w.tables.inventories.get_mut(ObjectId(player)) {
+            inv.containers
+                .extend(self.packs_to_come.iter().copied().map(ObjectId));
+        }
         // The character's description: a combat table, so it can fight (the value is any id; the
         // scripted world reads no data).
         let mut desc = pyreal_client_model::Qualities::new();

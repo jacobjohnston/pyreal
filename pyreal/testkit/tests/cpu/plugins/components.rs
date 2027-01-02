@@ -347,3 +347,75 @@ fn auto_buff_counts_rounds_from_what_the_components_tab_shows_and_the_tables_bur
     // Counting every component of every cast said 1: three Lead Scarabs for two casts a round.
     assert_eq!(platinum.min(lead / 2), 1);
 }
+
+/// The school of Creature Enchantment, its focus's class, and the carried focus and side pack.
+const CREATURE_SCHOOL: u32 = 4;
+const FOCI_OF_ENCHANTMENT: u32 = 15268;
+const FOCUS: u32 = 0x8000_0010;
+const SIDE_PACK: u32 = 0x8000_0011;
+
+/// A character signing in: its scarabs are here, its side pack and its focus listed and still to
+/// come. The Strength spells take an Amaranth without the focus.
+fn signing_in() -> PluginRun {
+    let run = PluginRun::new().packs_to_come(&[SIDE_PACK, FOCUS]);
+    let mut run = a_caster_among(run, vec![wand()], None, |table| {
+        for (id, scarab) in [(1, LEAD.0), (2087, PLATINUM.0)] {
+            let b = table.spells.get_mut(&id).expect("the spell");
+            b.raw_comps = [scarab, HERB.0, HERB.0, 0, 0, 0, 0, 0];
+            b.comps = vec![scarab, HERB.0];
+        }
+    });
+    run.world_mut()
+        .magic
+        .school_pack_wcid
+        .insert(CREATURE_SCHOOL, FOCI_OF_ENCHANTMENT);
+    carry(&mut run, 0x8000_0001, LEAD.1, "Lead Scarab", 3);
+    carry(&mut run, 0x8000_0002, PLATINUM.1, "Platinum Scarab", 2);
+    run
+}
+
+/// The chat's lines on components run out, and the Out of components window's spell.
+fn ran_out(run: &mut PluginRun) -> Vec<String> {
+    let mut said: Vec<String> = run
+        .printed()
+        .iter()
+        .filter(|l| l.contains("run out of"))
+        .cloned()
+        .collect();
+    let warning = run.host().automation().expect("engine").cast_warning_view();
+    said.extend(warning.map(|(spell, _)| format!("window: {spell}")));
+    said
+}
+
+/// The scarabs came before the focus at sign-in, so Auto-Buff read the formulas used without one
+/// and warned of herbs the character never needed.
+#[test]
+fn nothing_has_run_out_while_the_packs_are_still_arriving_at_sign_in() {
+    let mut run = signing_in();
+    buff_for(&mut run, 2.0);
+    assert_eq!(ran_out(&mut run), Vec::<String>::new(), "no pack is here");
+    run.pack_comes(SIDE_PACK, 136, 24, &[0x8000_0003]);
+    run.advance(2.0);
+    assert_eq!(ran_out(&mut run), Vec::<String>::new(), "no focus or taper");
+    carry(&mut run, 0x8000_0003, TAPER.1, "Prismatic Taper", 50);
+    run.pack_comes(FOCUS, FOCI_OF_ENCHANTMENT, 0, &[]);
+    run.advance(30.0);
+    assert_eq!(ran_out(&mut run), Vec::<String>::new());
+    assert!(casts(&run, 2087) > 0, "the scarab and tapers are carried");
+}
+
+/// With every pack here, a component that really is missing is told of.
+#[test]
+fn a_component_missing_once_the_packs_are_here_is_told_of() {
+    let mut run = signing_in();
+    run.pack_comes(SIDE_PACK, 136, 24, &[]);
+    run.pack_comes(FOCUS, FOCI_OF_ENCHANTMENT, 0, &[]);
+    buff_for(&mut run, 2.0);
+    let said = ran_out(&mut run);
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with("You have run out of Prismatic Tapers.")),
+        "{said:?}"
+    );
+    assert!(said.iter().any(|l| l.starts_with("window: ")), "{said:?}");
+}

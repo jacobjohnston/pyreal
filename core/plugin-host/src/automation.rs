@@ -63,6 +63,7 @@ pub mod metas;
 pub mod metawords;
 pub mod navwords;
 mod pack_fill;
+mod packs_here;
 pub mod per_day_file;
 pub mod pets;
 mod pickup;
@@ -1439,6 +1440,8 @@ pub struct Native {
     login_start: bool,
     /// The Items lists' fill from the pack, waiting for the pack to arrive.
     pack_fill: Option<pack_fill::PackFill>,
+    /// The character is read, and its supplies counted, once the packs are here.
+    packs_here: packs_here::PacksHere,
     /// Whether Hunting an area began outdoors, once its place is known, and whether it went
     /// through a portal since it was last seen there.
     hunt_outdoors: Option<bool>,
@@ -1949,6 +1952,7 @@ impl Native {
             dun_hunt: dun_hunt::DunHunt::default(),
             login_start,
             pack_fill: None,
+            packs_here: packs_here::PacksHere::default(),
             hunt_outdoors: None,
             hunt_ported: false,
             hazards_seen_at: None,
@@ -2326,6 +2330,10 @@ impl Native {
             self.recall_after = None;
         }
         self.recall_step(frame, &seen, actions, chat_out);
+        // Half a pack at sign-in would read as low on everything.
+        if !self.packs_here.look(frame.world, frame.local_time) {
+            return;
+        }
         let held = crate::observe::held_items(frame);
         let counts = recall::component_counts(held.keys().filter_map(|id| {
             let w = frame.world.weenie(ObjectId(*id))?;
@@ -3926,6 +3934,7 @@ impl Native {
             .go_on_from(std::mem::take(&mut old.trade_shop));
         self.gear = std::mem::take(&mut old.gear);
         self.dirty = old.dirty;
+        self.packs_here = old.packs_here;
         self.timed = std::mem::take(&mut old.timed);
         self.timed_run = std::mem::take(&mut old.timed_run);
         self.rynth_sort
@@ -5401,7 +5410,7 @@ impl Native {
             || self.tell_features_on()
             || self.need_asked.load(std::sync::atomic::Ordering::Relaxed)
             || self.engine.off_duty_wanted();
-        if read && due {
+        if read && due && self.packs_here.look(frame.world, frame.local_time) {
             if let Some(c) = self.character(frame) {
                 // Follow and Assist's leader, and Auto-Heal's Heal, Re-stam and Infuse Others.
                 let others =

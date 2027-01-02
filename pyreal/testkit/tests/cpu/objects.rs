@@ -1469,6 +1469,9 @@ struct Replayed {
     allegiance_on_arrival: Vec<usize>,
     /// How many enchantments were in effect on the frame each update landed.
     enchantments_on_arrival: Vec<Option<usize>>,
+    /// When the character's description landed, and when all it lists as carried was described.
+    description_at: Option<f64>,
+    carried_here_at: Option<f64>,
     presences_peak: usize,
     presences_final: usize,
     /// Whether the recording carries a log-off at all. Not every one does: a player can leave the
@@ -1531,6 +1534,8 @@ fn replay_one(session: &'static str) -> Replayed {
         appraised_on_arrival: Vec::new(),
         allegiance_on_arrival: Vec::new(),
         enchantments_on_arrival: Vec::new(),
+        description_at: None,
+        carried_here_at: None,
         presences_peak: 0,
         presences_final: 0,
         logged_off: carries_a_log_off(&records),
@@ -1636,6 +1641,13 @@ fn replay_one(session: &'static str) -> Replayed {
                     .map(|q| q.enchantments.enchantments_in_effect().len()),
             );
         }
+        let to_come = objects.world.carried_still_to_come();
+        if to_come.is_some() {
+            out.description_at.get_or_insert(r.t);
+        }
+        if to_come == Some(0) {
+            out.carried_here_at.get_or_insert(r.t);
+        }
         out.presences_peak = out.presences_peak.max(objects.len());
     }
     out.presences_final = objects.len();
@@ -1659,6 +1671,21 @@ fn corpus() -> &'static [Replayed] {
         assert!(!out.is_empty(), "the corpus index names no recording");
         out
     })
+}
+
+/// Automation waits at sign-in for all the character is listed as carrying, and every recorded
+/// sign-in brings it within a second.
+#[test]
+fn every_recorded_sign_in_brings_all_the_character_carries() {
+    let signed_in: Vec<_> = corpus()
+        .iter()
+        .filter_map(|r| Some((r.session, r.description_at?, r.carried_here_at)))
+        .collect();
+    assert!(!signed_in.is_empty(), "no recording signs in");
+    for (session, at, here) in signed_in {
+        let waited = here.map(|t| t - at);
+        assert!(waited.is_some_and(|w| w < 1.0), "{session}: {waited:?}");
+    }
 }
 
 // =============================================================================================

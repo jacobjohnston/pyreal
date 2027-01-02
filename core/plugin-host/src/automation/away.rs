@@ -280,7 +280,8 @@ impl AwayHost {
     }
 
     /// Whether a component the character carried when the run began has run out, while
-    /// automation runs and the character needs components to cast.
+    /// automation runs and the character needs components to cast. One its spells no longer take
+    /// (a focus picked up) has not run out.
     pub fn components_out(&mut self, c: &Character, running: bool) -> bool {
         if !running || !c.components_required {
             self.carried = None;
@@ -289,7 +290,7 @@ impl AwayHost {
         let at_start = self.carried.get_or_insert_with(|| c.components.clone());
         at_start
             .iter()
-            .any(|(id, n)| *n > 0 && c.components.get(id).copied().unwrap_or(0) == 0)
+            .any(|(id, n)| *n > 0 && c.components.get(id) == Some(&0))
     }
 
     /// Note whether Keep Hunting is on this frame; when a run of it has just ended in a stop the
@@ -382,6 +383,11 @@ mod tests {
             !host.components_out(&c, true),
             "a new run starts from what it has"
         );
+        c.components = [(1, 5), (2, 3)].into_iter().collect();
+        assert!(!host.components_out(&c, false));
+        assert!(!host.components_out(&c, true));
+        c.components.remove(&2);
+        assert!(!host.components_out(&c, true), "no spell takes the second");
         c.components_required = false;
         c.components.insert(1, 0);
         assert!(!host.components_out(&c, true), "a world that needs none");

@@ -41,11 +41,21 @@ fn rig(
     keep_hunting: &str,
     objects: Vec<ScriptedObject>,
 ) -> (PluginRun, pyreal_dat::testing::ScratchDir) {
+    rig_of(PluginRun::new(), name, keep_hunting, objects)
+}
+
+/// [`rig`] of `run`.
+fn rig_of(
+    run: PluginRun,
+    name: &str,
+    keep_hunting: &str,
+    objects: Vec<ScriptedObject>,
+) -> (PluginRun, pyreal_dat::testing::ScratchDir) {
     let dir = pyreal_dat::testing::ScratchDir::new(name).expect("a scratch folder");
     let auto = dir.path().join("automation");
     std::fs::create_dir_all(&auto).expect("the automation folder");
     std::fs::write(auto.join("keep-hunting.toml"), keep_hunting).expect("the settings");
-    let mut run = PluginRun::new().with_spells(&[(48, "Primary Portal Recall", 3)], true);
+    let mut run = run.with_spells(&[(48, "Primary Portal Recall", 3)], true);
     run.casts_land(true);
     run.host().set_automation_dir(Some(dir.path().to_owned()));
     run.scripted_world("Alba", objects);
@@ -113,6 +123,27 @@ fn with_no_recall_chosen_a_death_never_recalls() {
     run.come_back(START_NS, START_EW, 0.95);
     run.advance(20.0);
     assert_eq!(recalls(&run), 0);
+}
+
+/// The first stack of tapers to come at sign-in read as all of them.
+#[test]
+fn a_pack_still_arriving_at_sign_in_is_not_low_on_components() {
+    const SIDE_PACK: u32 = 0x8000_0011;
+    let (mut run, _dir) = rig_of(
+        PluginRun::new().packs_to_come(&[SIDE_PACK]),
+        "low-at-sign-in",
+        "recall_low_components = true\nlow_scarabs = 2\nlow_tapers = 10\n",
+        vec![
+            wand(),
+            component(SCARABS, "Lead Scarab", 5),
+            component(0x5000_0202, "Prismatic Taper", 4),
+        ],
+    );
+    run.advance(3.0);
+    assert!(!stopped(&mut run), "the side pack is still to come");
+    run.pack_comes(SIDE_PACK, 136, 24, &[]);
+    run.advance(3.0);
+    assert!(stopped(&mut run), "4 tapers are all there are");
 }
 
 #[test]
