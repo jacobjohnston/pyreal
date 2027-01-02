@@ -157,6 +157,14 @@ const TYPES: [(&str, &[(u32, &str)]); 5] = [
     ),
 ];
 
+/// Each kind of reward `mask` holds: its group and its name.
+pub fn kinds(mask: u32) -> impl Iterator<Item = (&'static str, &'static str)> {
+    TYPES.iter().flat_map(move |(group, kinds)| {
+        let has = kinds.iter().filter(move |(bit, _)| mask & (1 << bit) != 0);
+        has.map(move |(_, name)| (*group, *name))
+    })
+}
+
 /// The kinds of reward `mask` holds: "Weapons (Heavy, Missile), Progress (XP)"; `None` for none
 /// known.
 #[must_use]

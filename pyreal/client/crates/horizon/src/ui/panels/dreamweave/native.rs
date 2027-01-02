@@ -13,7 +13,8 @@ pub mod pins_page;
 use super::bank::Takes;
 use super::quests::CatalogEntry;
 use super::{
-    abilities, boards, catalog, guide, quest_find, quests, server, web, xp_bonus, DreamWeave,
+    abilities, boards, catalog, guide, quest_find, quest_search, quests, server, web, xp_bonus,
+    DreamWeave,
 };
 use crate::art::Family;
 use crate::draw::Rect;
@@ -82,6 +83,12 @@ pub const SERVER_PAGE: usize = 8;
 pub const AMOUNT_FIELD: u32 = 0x0D57_0001;
 pub const TO_FIELD: u32 = 0x0D57_0002;
 
+/// The quest views' search boxes: the first's id, one each, and a box's width and height with the
+/// room under it, in layout units.
+const QUEST_SEARCH_FIELD: u32 = 0x0D57_0030;
+const SEARCH_W: f32 = 300.0;
+pub const SEARCH_H: f32 = 30.0;
+
 /// The Journal's colours for a timer that is ready and one still running.
 const GREEN: u32 = crate::ui::panels::notebook::READY_COLOUR;
 const YELLOW: u32 = crate::ui::panels::notebook::RUNNING_COLOUR;
@@ -122,6 +129,27 @@ impl Styles {
             dim: s(Family::Body, 12.0, c.dim()),
             number: s(Family::Heading, 22.0, c.text()),
             small: s(Family::Body, 9.0, c.text()),
+        }
+    }
+}
+
+/// A row of a quest list: its title, its state, what kind of quest it is, and under them what the
+/// search found where the title does not show it.
+struct QuestRow {
+    title: String,
+    state: String,
+    kind: String,
+    mark: Mark,
+    colour: u32,
+    why: String,
+}
+
+impl QuestRow {
+    fn height(&self) -> f32 {
+        if self.why.is_empty() {
+            40.0
+        } else {
+            57.0
         }
     }
 }
@@ -1065,6 +1093,7 @@ impl DreamWeave {
         let tabs = Rect::new(r.x, r.y, r.w, 24.0 * k);
         let page = Rect::new(r.x, tabs.bottom(), r.w, r.bottom() - tabs.bottom());
         let before = self.quest_view;
+        self.quest_says.clear();
         let mut views = &QUEST_VIEWS[..];
         if !self.has_kill_tasks() {
             views = &QUEST_VIEWS[..KILL_TASKS_VIEW];
@@ -1126,6 +1155,67 @@ impl DreamWeave {
             KILL_TASKS_VIEW => self.kill_tasks_view(p, ctx, body, pg, st, out),
             _ => self.stamps_view(p, ctx, body, st),
         }
+    }
+
+    /// The search box of the quest view shown, over its list's left end at `(x, y)`. The words
+    /// typed in it.
+    pub fn quest_search_box(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        (x, y): (f32, f32),
+        typing: &mut u32,
+    ) -> Vec<String> {
+        let k = p.scale;
+        let r = Rect::new(x, y, SEARCH_W * k, 24.0 * k);
+        self.quest_search_at = r;
+        let view = self.quest_view;
+        let Some(text) = self.quest_searches.get_mut(view) else {
+            return Vec::new();
+        };
+        let before = text.clone();
+        #[allow(clippy::cast_possible_truncation)] // LINT-OK: one of seven views.
+        let id = QUEST_SEARCH_FIELD + view as u32;
+        kit::filter_box(p, ctx, r, text, typing, id, "Search");
+        if *text != before {
+            self.quest_scroll = 0.0;
+            self.kill_scroll = 0.0;
+        }
+        let on_clear = !text.is_empty() && ctx.input.hover(&kit::clear_rect(r));
+        if ctx.over_quiet(&r) && !on_clear {
+            let (of, what) = match view {
+                DAILIES_VIEW => (
+                    "Type words from an activity's name, the heading above it, the town or area where it is, or its contact. The contact is the character you speak to.",
+                    "activities",
+                ),
+                KILL_TASKS_VIEW => (
+                    "Type words from a kill task's name, from the name of its NPC, or from the name of the creature to kill.",
+                    "kill tasks",
+                ),
+                _ => (
+                    "Type words from a quest's name, from the name of who gives the quest, or from its rewards.",
+                    "quests",
+                ),
+            };
+            let all = format!(
+                "Only {what} that match all of your words stay in the list. The start of a word is enough."
+            );
+            ctx.tip("Search", vec![of.to_owned(), all]);
+        }
+        quest_search::words(text)
+    }
+
+    /// What is said beside a quest list while no quest is shown, a line each.
+    fn quest_words(&mut self, p: &mut Painter<'_>, at: Rect, says: Vec<String>, st: &Styles) {
+        let k = p.scale;
+        let mut y = at.y + 4.0 * k;
+        for line in &says {
+            for part in p.wrap(&st.dim, line, at.w) {
+                p.text(&st.dim, at.x, y, &part);
+                y += 17.0 * k;
+            }
+        }
+        self.quest_says = says;
     }
 
     fn tracked_view(
@@ -1530,13 +1620,14 @@ impl DreamWeave {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         r: Rect,
-        pg: &Page<'_>,
+        pg: &mut Page<'_>,
         st: &Styles,
         out: &mut Outcome,
     ) {
         let k = p.scale;
-        let lw = 300.0 * k;
-        let list = Rect::new(r.x, r.y, lw, r.h);
+        let lw = SEARCH_W * k;
+        let typed = self.quest_search_box(p, ctx, (r.x, r.y), pg.typing);
+        let list = Rect::new(r.x, r.y + SEARCH_H * k, lw, r.h - SEARCH_H * k);
         kit::well(p, list);
         let Some(log) = self.quests.log.clone() else {
             if self.log_waiting(pg.now) {
@@ -1555,22 +1646,25 @@ impl DreamWeave {
             }
             return;
         };
-        let rows: Vec<(String, String, String, Mark, u32)> = log
-            .entries
+        let found = self.log_found(&log, &typed, pg.state);
+        let rows: Vec<QuestRow> = found
             .iter()
-            .map(|e| {
-                let (state, m, colour) = log_state(e, &self.quests, pg.state.wall);
-                (
-                    e.title.clone(),
+            .map(|(i, why)| {
+                let e = &log.entries[*i];
+                let (state, mark, colour) = log_state(e, &self.quests, pg.state.wall);
+                QuestRow {
+                    title: e.title.clone(),
                     state,
-                    format!("{}  ·  {}", e.kind.word(), levels(e.levels.0, e.levels.1)),
-                    m,
+                    kind: format!("{}  ·  {}", e.kind.word(), levels(e.levels.0, e.levels.1)),
+                    mark,
                     colour,
-                )
+                    why: why.clone(),
+                }
             })
             .collect();
-        if let Some(i) = self.list_rows(p, ctx, list, &rows, self.log_chosen, st) {
-            self.log_chosen = Some(i);
+        let row_of = |chosen: Option<usize>| found.iter().position(|(i, _)| Some(*i) == chosen);
+        if let Some(i) = self.list_rows(p, ctx, list, &rows, row_of(self.log_chosen), st) {
+            self.log_chosen = found.get(i).map(|(i, _)| *i);
         }
         // The catalog knows more of each, once it has come.
         let known = |dw: &Self, i: usize| {
@@ -1579,19 +1673,23 @@ impl DreamWeave {
             let at = all.iter().position(|e| e.id.eq_ignore_ascii_case(id))?;
             Some(dw.quest_lines(at, pg.state).0)
         };
-        if let Some(i) = self.row_over {
+        if let Some(i) = self.row_over.and_then(|i| Some(found.get(i)?.0)) {
             if let Some(lines) = known(self, i) {
                 self.coloured_tip(&log.entries[i].title, lines);
             }
         }
-        // The quest chosen.
+        // The quest chosen, while the search finds it.
         let x = list.right() + 14.0 * k;
         let w = r.right() - x;
-        let Some(e) = self.log_chosen.and_then(|i| log.entries.get(i)).cloned() else {
-            p.text(&st.dim, x, r.y + 4.0 * k, "Choose a quest to see it.");
+        let chosen = self
+            .log_chosen
+            .filter(|_| row_of(self.log_chosen).is_some());
+        let Some(e) = chosen.and_then(|i| log.entries.get(i)).cloned() else {
+            let says = self.log_says(found.len(), !typed.is_empty());
+            self.quest_words(p, Rect::new(x, list.y, w, list.h), says, st);
             return;
         };
-        let mut y = r.y;
+        let mut y = list.y;
         self.linked_line(p, ctx, &st.head, x, y, 22.0 * k, &e.title, out);
         y += 26.0 * k;
         let (state, _, colour) = log_state(&e, &self.quests, pg.state.wall);
@@ -1645,6 +1743,57 @@ impl DreamWeave {
             self.quest_request(quests::op::TRACK, 0, &e.id, pg.now, out);
             self.quest_view = 0;
         }
+    }
+
+    /// The quests of `log` that match `typed`, by their places in it, each with what matched where
+    /// its title does not show it. One the catalog has is searched by all the catalog tells.
+    fn log_found(
+        &mut self,
+        log: &quests::Log,
+        typed: &[String],
+        state: &GameState,
+    ) -> Vec<(usize, String)> {
+        let all = log.entries.iter().enumerate();
+        if typed.is_empty() {
+            return all.map(|(i, _)| (i, String::new())).collect();
+        }
+        let c = &self.quests.catalog;
+        let hits = self.quest_search.look(c, typed);
+        let span = quests::level_span(state.xp_next, state.xp_capped);
+        all.filter_map(|(i, e)| {
+            if let Some(at) = self.quest_search.place(&e.id) {
+                let why = hits.get(at)?.as_ref()?;
+                return Some((i, quest_search::why_words(&c.entries[at], why, span)));
+            }
+            let title = [quest_search::words(&e.title)];
+            quest_search::places(typed, &title).map(|_| (i, String::new()))
+        })
+        .collect()
+    }
+
+    /// What the Quest Log says beside its list of `shown` quests while none is chosen.
+    fn log_says(&self, shown: usize, searching: bool) -> Vec<String> {
+        if !searching {
+            return vec!["Choose a quest to see it.".to_owned()];
+        }
+        let mut says = if shown == 0 {
+            vec![
+                "No quests in your quest log match your search.".to_owned(),
+                "You can search all quests in Find Quests.".to_owned(),
+            ]
+        } else {
+            vec![quest_search::matching(shown)]
+        };
+        if self.quests.log_next_page().is_some() {
+            says.push("The rest of your quest log is still loading.".to_owned());
+        }
+        if self.quests.catalog.entries.is_empty() {
+            says.push(
+                "For now you can search by quest name only. Quest givers and rewards are still loading."
+                    .to_owned(),
+            );
+        }
+        says
     }
 
     /// Ask for the tooltip `title` with `lines`, each in its own colour (0 for the tooltip's).
@@ -1777,12 +1926,12 @@ impl DreamWeave {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         r: Rect,
-        pg: &Page<'_>,
+        pg: &mut Page<'_>,
         st: &Styles,
         out: &mut Outcome,
     ) {
         let k = p.scale;
-        let lw = 300.0 * k;
+        let lw = SEARCH_W * k;
         if let Some(i) = kit::radios(
             p,
             ctx,
@@ -1794,12 +1943,14 @@ impl DreamWeave {
             self.find_chosen = None;
             self.quest_scroll = 0.0;
         }
-        // The order: by level or by what the quests pay, lowest or highest first. Those on cooldown
-        // come by how soon they are ready.
+        // The search over the list, and the order beside it: by level or by what the quests pay,
+        // lowest or highest first. Those on cooldown come by how soon they are ready.
         let sy = r.y + 28.0 * k;
+        let typed = self.quest_search_box(p, ctx, (r.x, sy), pg.typing);
+        let sx = r.x + lw + 14.0 * k;
         p.text_in(
             &st.dim,
-            Rect::new(r.x, sy, 60.0 * k, 24.0 * k),
+            Rect::new(sx, sy, 60.0 * k, 24.0 * k),
             Align::Left,
             "Sort By",
         );
@@ -1812,7 +1963,7 @@ impl DreamWeave {
         };
         self.find_sort = self.find_sort.min(most - 1);
         let order = self.find_sort;
-        let mut bx = r.x + 60.0 * k;
+        let mut bx = sx + 60.0 * k;
         for (i, (label, says)) in quest_find::ORDERS.iter().enumerate().take(most) {
             let b = Rect::new(bx, sy, if i < 3 { 52.0 } else { 78.0 } * k, 24.0 * k);
             bx = b.right() + 6.0 * k;
@@ -1877,7 +2028,13 @@ impl DreamWeave {
             return;
         }
         let standing_of = |i: usize| c.status.get(i).copied().flatten();
+        let hits = (!typed.is_empty()).then(|| self.quest_search.look(&c, &typed));
+        let why = |i: usize| match &hits {
+            Some(h) => h.get(i).and_then(Option::as_deref),
+            None => Some(&[][..]),
+        };
         let mut shown: Vec<usize> = (0..c.entries.len())
+            .filter(|i| why(*i).is_some())
             .filter(|i| quest_find::fits(self.find_filter, standing_of(*i)))
             .collect();
         let span = quests::level_span(pg.state.xp_next, pg.state.xp_capped);
@@ -1895,21 +2052,22 @@ impl DreamWeave {
                 (v == 0, by)
             });
         }
-        let rows: Vec<(String, String, String, Mark, u32)> = shown
+        let rows: Vec<QuestRow> = shown
             .iter()
             .map(|i| {
                 let e = &c.entries[*i];
                 let s = c.status.get(*i).copied().flatten();
-                let (_, m, colour) = status_words(s, ctx.time);
+                let (_, mark, colour) = status_words(s, ctx.time);
                 let paid = c.pay(*i).filter(|_| !soonest);
                 let paid = paid.and_then(|a| quest_find::amount(order, &a));
-                (
-                    e.title.clone(),
-                    self.standing_now(s, e, pg.state),
-                    paid.unwrap_or_else(|| levels(e.levels.0, e.levels.2)),
-                    m,
+                QuestRow {
+                    title: e.title.clone(),
+                    state: self.standing_now(s, e, pg.state),
+                    kind: paid.unwrap_or_else(|| levels(e.levels.0, e.levels.2)),
+                    mark,
                     colour,
-                )
+                    why: quest_search::why_words(e, why(*i).unwrap_or(&[]), span),
+                }
             })
             .collect();
         let chosen = self
@@ -1923,13 +2081,16 @@ impl DreamWeave {
         }
         let x = list.right() + 14.0 * k;
         let w = r.right() - x;
-        let Some(i) = self.find_chosen else {
-            p.text(
-                &st.dim,
-                x,
-                list.y + 4.0 * k,
-                &format!("{} quests. Choose one to see it.", shown.len()),
-            );
+        // The quest chosen stays while the search finds it, and comes back once it does again.
+        let Some(i) = self.find_chosen.filter(|i| why(*i).is_some()) else {
+            let in_all = hits.as_ref().map(|h| h.iter().flatten().count());
+            let name = quest_find::FILTERS[self.find_filter.min(quest_find::ALL)];
+            let mut says = quest_search::found_words(shown.len(), in_all, name);
+            let unread = c.status.iter().all(Option::is_none);
+            if unread && shown.is_empty() && self.find_filter != quest_find::ALL {
+                says[0] = "Your quest progress is still loading.".to_owned();
+            }
+            self.quest_words(p, Rect::new(x, list.y, w, list.h), says, st);
             return;
         };
         let e = c.entries[i].clone();
@@ -2262,35 +2423,42 @@ impl DreamWeave {
         );
     }
 
-    /// A scrolling list of quests, two lines each: title and state, then what kind of quest. The
-    /// row clicked.
+    /// A scrolling list of quests, two lines each: title and state, then what kind of quest, and a
+    /// third for what the search found. The row clicked.
     fn list_rows(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         list: Rect,
-        rows: &[(String, String, String, Mark, u32)],
+        rows: &[QuestRow],
         chosen: Option<usize>,
         st: &Styles,
     ) -> Option<usize> {
         let k = p.scale;
-        let row_h = 40.0 * k;
         let inner = Rect::new(
             list.x + 4.0 * k,
             list.y + 4.0 * k,
             list.w - 8.0 * k,
             list.h - 8.0 * k,
         );
-        #[allow(clippy::cast_precision_loss)]
-        let content = row_h * rows.len() as f32;
+        let content: f32 = rows.iter().map(|r| r.height() * k).sum();
         let offset = kit::scroll(p, ctx, inner, content, &mut self.quest_scroll);
         let bar = scroll_room(p, inner, content);
         p.list.push_clip(inner);
         let mut got = None;
         self.row_over = None;
-        for (i, (title, state, kind, m, colour)) in rows.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let y = inner.y - offset + row_h * i as f32;
+        let mut next = inner.y - offset;
+        for (i, quest) in rows.iter().enumerate() {
+            let QuestRow {
+                title,
+                state,
+                kind,
+                mark: m,
+                colour,
+                why,
+            } = quest;
+            let (y, row_h) = (next, quest.height() * k);
+            next += row_h;
             if y + row_h < inner.y || y > inner.bottom() {
                 continue;
             }
@@ -2329,6 +2497,10 @@ impl DreamWeave {
                 Align::Right,
                 kind,
             );
+            if !why.is_empty() {
+                let why = kit::end_ellipsis(p, &st.dim, why, room).0;
+                p.text(&st.dim, row.x + 28.0 * k, y + 38.0 * k, &why);
+            }
         }
         p.list.pop_clip();
         got

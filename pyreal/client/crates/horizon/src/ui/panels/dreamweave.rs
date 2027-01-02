@@ -27,6 +27,7 @@ pub mod mule_style;
 pub mod native;
 pub mod pins;
 pub mod quest_find;
+pub mod quest_search;
 pub mod quests;
 pub mod server;
 pub mod web;
@@ -274,6 +275,12 @@ pub struct DreamWeave {
     pub log_chosen: Option<usize>,
     pub find_filter: usize,
     pub find_chosen: Option<usize>,
+    /// What is typed in the search box of each of the Quests page's views, and the catalog's matches.
+    pub quest_searches: [String; native::QUEST_VIEWS.len()],
+    pub quest_search: quest_search::Search,
+    /// Where the search box and the words beside the quest list were drawn last.
+    pub quest_search_at: Rect,
+    pub quest_says: Vec<String>,
     /// How far the quest lists are scrolled.
     pub quest_scroll: f32,
     /// How far the quest stamp timeline is scrolled.
@@ -1174,6 +1181,8 @@ impl Windows {
         // A kill task just asked for joins their list: the quest views turn to it.
         if let Some(id) = dw.quests.kill_tasks.asked.take() {
             dw.kill_lit = Some((id, 0.0));
+            // The search would hide it.
+            dw.quest_searches[native::KILL_TASKS_VIEW].clear();
             if dw.page == native::QUESTS_PAGE && dw.quest_view < native::DAILIES_VIEW {
                 dw.quest_view = native::KILL_TASKS_VIEW;
             }

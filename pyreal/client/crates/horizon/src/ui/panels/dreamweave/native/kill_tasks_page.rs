@@ -2,9 +2,10 @@
 //! its NPC and the way there.
 
 use super::super::kill_tasks::{share, KillTasks, Task, TaskState};
+use super::super::quest_search::{places, words};
 use super::super::quests::{reason_words, Route};
 use super::super::DreamWeave;
-use super::{mark, scroll_room, span, Mark, Page, Styles, GOLD, GREEN};
+use super::{mark, scroll_room, span, Mark, Page, Styles, GOLD, GREEN, SEARCH_H};
 use crate::draw::Rect;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter};
@@ -45,7 +46,8 @@ const LIT_SECONDS: f64 = 8.0;
 /// A line of the list.
 enum Line<'a> {
     Head(&'static str, usize),
-    Task(&'a Task),
+    /// A task, and what the search found in it that the row does not show.
+    Task(&'a Task, String),
 }
 
 /// The lines of the way under `t`, each with whether it is the one the player is on.
@@ -101,6 +103,28 @@ fn about(t: &Task) -> String {
     }
 }
 
+/// Whether the search for the words `typed` finds `t`: `None` when it does not, else what matched
+/// where the row does not show it. It looks in the row, its NPC's name, what to kill and its words.
+#[must_use]
+pub fn found(t: &Task, typed: &[String]) -> Option<String> {
+    let mut others = vec![format!("NPC: {}", t.npc)];
+    others.extend(t.counts());
+    others.push(t.text.clone());
+    let mut fields = vec![words(&format!("{} {}", t.name(), about(t))), words(&t.npc)];
+    fields.extend(
+        t.counters
+            .iter()
+            .filter(|c| !c.label.is_empty())
+            .map(|c| words(&c.label)),
+    );
+    fields.push(words(&t.text));
+    let at = places(typed, &fields)?;
+    let why = at
+        .into_iter()
+        .filter_map(|i| others.get(i.checked_sub(1)?).cloned());
+    Some(why.collect::<Vec<_>>().join("  ·  "))
+}
+
 /// A row's tooltip.
 fn row_tip(t: &Task) -> Vec<String> {
     let mut lines = t.counts();
@@ -128,7 +152,7 @@ impl DreamWeave {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         r: Rect,
-        pg: &Page<'_>,
+        pg: &mut Page<'_>,
         st: &Styles,
         out: &mut Outcome,
     ) {
@@ -137,7 +161,8 @@ impl DreamWeave {
         let tasks = self.quests.kill_tasks.clone();
         let server_now = self.quests.server_now(pg.state.wall);
         let away = tasks.put_away && !tasks.active(server_now, 1).0.is_empty();
-        let mut r = r;
+        let typed = self.quest_search_box(p, ctx, (r.x, r.y), pg.typing);
+        let mut r = Rect::new(r.x, r.y + SEARCH_H * k, r.w, r.h - SEARCH_H * k);
         if away && pg.activity_card {
             r.h -= CARD_ROW * k;
             let w = kit::button_label_width(p, SHOW_ON_CARD) + 20.0 * k;
@@ -157,16 +182,26 @@ impl DreamWeave {
         }
         let mut lines = Vec::new();
         for (title, states) in GROUPS {
-            let of = tasks.standing(states);
+            let of: Vec<_> = tasks
+                .standing(states)
+                .into_iter()
+                .filter_map(|t| Some(Line::Task(t, found(t, &typed)?)))
+                .collect();
             if !of.is_empty() {
                 lines.push(Line::Head(title, of.len()));
-                lines.extend(of.into_iter().map(Line::Task));
+                lines.extend(of);
             }
+        }
+        if lines.is_empty() {
+            let says = "No kill tasks match your search. Try fewer words, or check the spelling.";
+            p.text_in(&st.dim, r, Align::Centre, says);
+            self.quest_says = vec![says.to_owned()];
+            return;
         }
         #[allow(clippy::cast_precision_loss)] // LINT-OK: a handful of legs.
         let tall = |l: &Line<'_>| match l {
             Line::Head(..) => HEAD * k,
-            Line::Task(t) => match way_lines(&tasks, t).len() {
+            Line::Task(t, _) => match way_lines(&tasks, t).len() {
                 0 => ROW * k,
                 n => (ROW + LEG * n as f32 + 6.0) * k,
             },
@@ -178,7 +213,7 @@ impl DreamWeave {
             *until = pg.now + LIT_SECONDS;
             let before = lines
                 .iter()
-                .take_while(|l| !matches!(l, Line::Task(t) if t.id == *id));
+                .take_while(|l| !matches!(l, Line::Task(t, _) if t.id == *id));
             self.kill_scroll = (before.map(&tall).sum::<f32>() - HEAD * k).max(0.0);
         }
         let offset = kit::scroll(p, ctx, inner, content, &mut self.kill_scroll);
@@ -197,7 +232,9 @@ impl DreamWeave {
                     let at = Rect::new(row.x + 6.0 * k, row.y + 4.0 * k, row.w, 20.0 * k);
                     p.text_in(&st.card, at, Align::Left, &format!("{title} ({n})"));
                 }
-                Line::Task(t) => self.kill_task_row(p, ctx, (row, inner), t, pg, st, out),
+                Line::Task(t, why) => {
+                    self.kill_task_row(p, ctx, (row, inner), (t, why), pg, st, out);
+                }
             }
         }
         p.list.pop_clip();
@@ -209,7 +246,7 @@ impl DreamWeave {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         (row, inner): (Rect, Rect),
-        t: &Task,
+        (t, why): (&Task, &str),
         pg: &Page<'_>,
         st: &Styles,
         out: &mut Outcome,
@@ -305,6 +342,12 @@ impl DreamWeave {
             line if !hidden => line,
             line if line.is_empty() => HIDDEN.to_owned(),
             line => format!("{HIDDEN}  ·  {line}"),
+        };
+        // What the search found goes first, as a long line is cut at its end.
+        let line = match (why.is_empty(), line.is_empty()) {
+            (true, _) => line,
+            (false, true) => why.to_owned(),
+            (false, false) => format!("{why}  ·  {line}"),
         };
         let line = kit::end_ellipsis(p, &st.dim, &line, right - x).0;
         p.text(&st.dim, x, row.y + 22.0 * k, &line);

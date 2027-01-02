@@ -16,6 +16,7 @@ use pyreal_client_contract::journal::{short_time, QuestTimerView};
 
 use super::dreamweave::abilities::num;
 use super::dreamweave::native::{mule_page::RED, DAILIES_VIEW, QUESTS_PAGE};
+use super::dreamweave::quest_search::{places, words};
 use super::dreamweave::quests::Quests;
 use super::equipment_sets::icon_button;
 use super::journal::{QUEST_TIMERS, REFRESH_SECONDS};
@@ -456,6 +457,35 @@ pub fn row_tip(row: &Row) -> Vec<String> {
     lines
 }
 
+/// Whether the search for the words `typed` finds `a`: `None` when it does not, else what matched
+/// where neither its row nor its group's heading shows it.
+#[must_use]
+pub fn found(a: &Activity, typed: &[String]) -> Option<String> {
+    let shown = words(&format!("{} {} {}", a.name, a.group, a.place));
+    let at = places(typed, &[shown, words(a.who)])?;
+    Some(if at.contains(&1) {
+        format!("Contact: {}", a.who)
+    } else {
+        String::new()
+    })
+}
+
+/// What the view says when the search finds nothing to list: `ready_only` while only Ready Now is
+/// listed, and how many activities All would list.
+#[must_use]
+pub fn none_found(ready_only: bool, in_all: usize) -> String {
+    match (ready_only, in_all) {
+        (true, 1) => {
+            "No activities in the Ready Now list match your search. 1 activity in the All list matches. Choose All to see it."
+                .to_owned()
+        }
+        (true, n) if n > 1 => format!(
+            "No activities in the Ready Now list match your search. {n} activities in the All list match. Choose All to see them."
+        ),
+        _ => "No activities match your search. Try fewer words, or check the spelling.".to_owned(),
+    }
+}
+
 /// The view's own state.
 #[derive(Debug, Default)]
 pub struct View {
@@ -485,10 +515,12 @@ impl View {
     }
 }
 
-/// One line of the list on show: a group's heading with how many of it are ready, or a row.
+/// One line of the list on show: a group's heading with how many of it are ready, a row, or what
+/// the search found in the row above it that the row does not show.
 enum Line<'a> {
     Group(&'static str, usize, usize),
     Row(&'a Row),
+    Why(String),
 }
 
 /// A clock's cell: its name, its words and what its tooltip says.
@@ -627,16 +659,25 @@ impl Windows {
         let gold =
             TextStyle::new(Family::Body, 13.0, ctx.colours.heading()).edge(ctx.colours.edge());
         self.dailies.parts.clear();
-        let all = rows(&Read {
+        // The search at the left, as over the other quest lists.
+        let (dw, typing) = (&mut self.dreamweave, &mut self.typing_field);
+        let before = dw.quest_searches[DAILIES_VIEW].clone();
+        let typed = dw.quest_search_box(p, ctx, (body.x, body.y), typing);
+        let search = dw.quest_search_at;
+        if dw.quest_searches[DAILIES_VIEW] != before {
+            self.dailies.scroll = 0.0;
+        }
+        let mut all = rows(&Read {
             state,
             asked: &self.asked_quests,
             stamps: &self.dailies.stamps,
             tracker: &self.dreamweave.quests,
         });
+        all.retain(|r| found(r.activity, &typed).is_some());
         let ready = all.iter().filter(|r| r.ready_now()).count();
-        // The filters, and Refresh across from them.
+        // The filters beside it, and Refresh across from them.
         let strip = Rect::new(body.x, body.y, body.w, 24.0 * k);
-        let mut cx = strip.x + 4.0 * k;
+        let mut cx = search.right() + 14.0 * k;
         for (caption, only) in [
             (ALL.to_owned(), false),
             (format!("Ready Now ({ready})"), true),
@@ -755,10 +796,20 @@ impl Windows {
             }
             lines.push(Line::Group(group, ready, of));
             let shown = rows.iter().filter(|r| !only || r.ready_now());
-            lines.extend(shown.map(Line::Row));
+            for row in shown {
+                lines.push(Line::Row(row));
+                let why = found(row.activity, &typed).filter(|w| !w.is_empty());
+                lines.extend(why.map(Line::Why));
+            }
         }
         if lines.is_empty() {
-            p.text_in(&dim, list, Align::Centre, "Nothing is ready right now.");
+            let says = if typed.is_empty() {
+                "Nothing is ready right now.".to_owned()
+            } else {
+                none_found(only, all.len())
+            };
+            p.text_in(&dim, list, Align::Centre, &says);
+            self.dailies.parts.push((says, list));
         }
         let here = state.here.filter(|_| !state.in_dungeon);
         let row_h = 28.0 * k;
@@ -778,6 +829,14 @@ impl Windows {
                     p.text_in(&dim, at, Align::Right, &count);
                     if whole {
                         self.dailies.parts.push(((*group).to_owned(), r));
+                    }
+                    continue;
+                }
+                Line::Why(why) => {
+                    let at = Rect::new(r.x + 28.0 * k, r.y, r.w - 36.0 * k, r.h);
+                    self.cut_text(p, ctx, &dim, at, why);
+                    if whole {
+                        self.dailies.parts.push((why.clone(), r));
                     }
                     continue;
                 }

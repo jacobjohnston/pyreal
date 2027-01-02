@@ -1408,7 +1408,7 @@ fn pointing_at_a_quest_tells_its_reward_types_and_whether_it_repeats() {
         }],
         ..Log::default()
     });
-    let (_, log_says) = row_tip(&mut h, &state, r, 175.0);
+    let (_, log_says) = row_tip(&mut h, &state, r, 205.0);
     assert_eq!(log_says, says);
     assert_eq!(h.ui.windows.tip_line_colours(), colours);
     assert!(colours.iter().any(|c| *c != 0));
