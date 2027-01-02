@@ -23,6 +23,7 @@ mod layout;
 mod low_health;
 mod menu_icons;
 mod menu_tips;
+mod menus_on_top;
 mod nameplates;
 mod navigate;
 mod on_top;

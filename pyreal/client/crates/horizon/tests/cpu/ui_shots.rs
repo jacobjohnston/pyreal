@@ -1387,20 +1387,9 @@ fn draw_the_hud_with_vitals_and_a_fellowship_for_a_person_to_look_at() {
     write(&dir.join(format!("{name}.png")), &h, &art);
 }
 
-/// The Character window over the shortcut bar as it is, the same with the bar kept always on top,
-/// and HUD Layout with a mark on each element, to `on-top-*.png` in `PYREAL_UI_SHOTS`.
-/// `PYREAL_UI_HUD_DATS` (a data folder) fills the bar with components' icons.
-#[test]
-#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
-fn draw_a_window_over_a_bar_and_the_bar_kept_on_top_for_a_person_to_look_at() {
-    use pyreal_horizon::art::AcArt as _;
+/// A character with vitals and skills, for a window with something in it.
+fn skilled() -> GameState {
     use pyreal_horizon::ui::game::{Skill, Vital};
-    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
-        return;
-    };
-    let dir = std::path::PathBuf::from(dir);
-    std::fs::create_dir_all(&dir).expect("the pictures' folder");
-    store::init();
     let vital = |current, max| Vital { current, max };
     let names = [
         "Arcane Lore",
@@ -1417,7 +1406,7 @@ fn draw_a_window_over_a_bar_and_the_bar_kept_on_top_for_a_person_to_look_at() {
         "Run",
         "War Magic",
     ];
-    let mut state = GameState {
+    GameState {
         in_world: true,
         name: "Tester".into(),
         level: 60,
@@ -1441,7 +1430,73 @@ fn draw_a_window_over_a_bar_and_the_bar_kept_on_top_for_a_person_to_look_at() {
             })
             .collect(),
         ..GameState::default()
+    }
+}
+
+/// The menus of the menu bar's Character and System buttons and of the RynthCore bar, each open
+/// with the Character window over its place, to `menu-*.png` in `PYREAL_UI_SHOTS`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_hud_s_menus_over_a_window_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::panels::rynth_bar::ELEMENT;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
     };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = skilled();
+    for (name, along) in [("character", 23.0), ("system", 239.0), ("rynth-bar", 0.0)] {
+        let mut h = Harness::with_built_in_art();
+        h.ui.windows.show_rynth_bar(name == "rynth-bar");
+        settle(&mut h, &state);
+        let (at, button) = if name == "rynth-bar" {
+            let grip = h.ui.windows.rynth_bar.grip.expect("the grip");
+            (h.ui.hud.layout.map_rect(ELEMENT, grip, 1.0), 1)
+        } else {
+            let mut all = h.ui.hud.layout.outlines.iter();
+            let bar = all.find(|(n, _)| n == "menu").expect("the menu bar").1;
+            let at = pyreal_horizon::draw::Rect::new(bar.x + along, bar.y, 0.0, bar.h);
+            (at, 0)
+        };
+        h.move_to(at.x + at.w / 2.0, at.y + at.h / 2.0);
+        h.frame(&state);
+        h.input.pressed[button] = true;
+        h.frame(&state);
+        settle(&mut h, &state);
+        let menu = h.input.popups_last.last().expect("the open menu").rect;
+        h.ui.windows.open(WindowId::Character, 0.0);
+        settle(&mut h, &state);
+        let window = h.ui.windows.rects(1.0).last().expect("the window").1;
+        // Clear of the bar the menu hangs from.
+        let y = if button == 0 {
+            menu.bottom() - window.h
+        } else {
+            menu.y
+        };
+        let mut st = h.ui.windows.state(WindowId::Character);
+        st.pos = Some((menu.x - 260.0, y));
+        h.ui.windows.set_state(WindowId::Character, st);
+        h.move_to(menu.x + 60.0, menu.y + 50.0);
+        settle(&mut h, &state);
+        let art = Arc::clone(&h.ui.art);
+        write(&dir.join(format!("menu-{name}.png")), &h, &art);
+    }
+}
+
+/// The Character window over the shortcut bar as it is, the same with the bar kept always on top,
+/// and HUD Layout with a mark on each element, to `on-top-*.png` in `PYREAL_UI_SHOTS`.
+/// `PYREAL_UI_HUD_DATS` (a data folder) fills the bar with components' icons.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_a_window_over_a_bar_and_the_bar_kept_on_top_for_a_person_to_look_at() {
+    use pyreal_horizon::art::AcArt as _;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let mut state = skilled();
     let art = Arc::new(Art::new(Arc::new(
         pyreal_horizon::pieces::Pieces::built_in(),
     )));

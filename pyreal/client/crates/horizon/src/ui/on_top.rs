@@ -1,5 +1,6 @@
-//! The parts of the HUD the player keeps always on top: over every window, and so first to the
-//! pointer there.
+//! The parts of the HUD over every window, and so first to the pointer there: those the player
+//! keeps always on top, and over them the menus and lists the HUD opens, whether the element that
+//! opened one is kept on top or not.
 //!
 //! The HUD draws before the windows and answers the pointer before them. A part on top draws in
 //! its turn, and what it drew is lifted out of the list ([`OnTop::close`]) and laid back once the
@@ -10,7 +11,8 @@
 //! One division of the screen, made as the frame begins ([`OnTop::begin_frame`]) from the shapes
 //! and the popups of the frame before, says for the whole frame which surface has the pointer: a
 //! part on top where its shape is, but for the lists and menus still in sight ([`in_sight`]),
-//! which stand over it. The same popups are cut out of the part as it is laid.
+//! which stand over it. The same popups are cut out of the part as it is laid. A menu of the HUD
+//! has only what stands over every window over it.
 
 use crate::draw::{Lifted, Quad, Rect};
 use crate::ui::input::Popup;
@@ -18,11 +20,14 @@ use crate::ui::kit::{Ctx, Drop};
 use crate::ui::paint::Painter;
 use crate::ui::surface;
 
-/// The layers of the chat's suggestions and menus, which go on top with the log window they are of.
+/// The chat's suggestions and its menus.
 pub const LOG_SUGGESTIONS: &str = "chat suggestions";
 pub const LOG_MENUS: &str = "chat menus";
 /// The layout name of the list the popped-out windows' icon opens.
 pub const POPPED_LIST: &str = "popouts list";
+/// The menus the menu bar's buttons open, and the Experience Tracker's.
+pub const BAR_MENU: &str = "menu list";
+pub const TRACKER_MENU: &str = "xp-tracker menu";
 
 /// The most rectangles a part's shape is told by; one of more is the box round it.
 const MOST: usize = 256;
@@ -31,14 +36,25 @@ const MOST: usize = 256;
 #[derive(Debug)]
 struct Part {
     name: String,
+    /// A menu the HUD opened.
+    menu: bool,
     drawn: Lifted,
     drops: Vec<(Rect, Option<Drop>)>,
+}
+
+/// What part `name` covers, in rectangles.
+#[derive(Debug)]
+struct Shape {
+    name: String,
+    menu: bool,
+    rects: Vec<Rect>,
 }
 
 /// A part on top being drawn: where it began, and what it was lent in place of.
 #[derive(Debug)]
 pub struct Open {
     name: String,
+    menu: bool,
     quads: usize,
     backdrops: usize,
     drops: usize,
@@ -50,14 +66,17 @@ pub struct Open {
 /// The parts on top, from frame to frame.
 #[derive(Debug, Default)]
 pub struct OnTop {
-    /// None is on top for now: the HUD Layout window is open, or the plugins' HUDs are unlocked.
+    /// None is on top for now but the menus: the HUD Layout window is open, or the plugins' HUDs
+    /// are unlocked.
     pub held: bool,
     parts: Vec<Part>,
     /// Each part's shape this frame, in drawing order, and the frame before's.
-    shapes: Vec<(String, Vec<Rect>)>,
-    last: Vec<(String, Vec<Rect>)>,
+    shapes: Vec<Shape>,
+    last: Vec<Shape>,
     /// What stands over the parts this frame: popups in sight, and what is over every window.
     over: Vec<Rect>,
+    /// Of those, what is over every window, and so over the menus too.
+    fixed: Vec<Rect>,
     windows: Vec<Rect>,
     cover: Vec<Rect>,
     /// The part that has the pointer.
@@ -162,17 +181,22 @@ impl OnTop {
         self.parts.clear();
         self.last = std::mem::take(&mut self.shapes);
         if self.held {
-            self.last.clear();
+            self.last.retain(|s| s.menu);
         }
         self.windows = windows.iter().map(|(_, r)| *r).collect();
+        self.fixed = fixed.collect();
         self.over = in_sight(popups, windows);
-        self.over.extend(fixed);
+        self.over.extend_from_slice(&self.fixed);
         self.cover = self
             .last
             .iter()
-            .flat_map(|(_, s)| s)
-            .flat_map(|r| r.less(&self.over))
+            .flat_map(|s| {
+                let over = if s.menu { &self.fixed } else { &self.over };
+                s.rects.iter().flat_map(|r| r.less(over))
+            })
             .collect();
+        let menu = (self.last.iter().rev())
+            .find(|s| s.menu && has(&s.rects, mouse) && !has(&self.fixed, mouse));
         // A list a part on top opened is over the other parts.
         let by_list = popups
             .iter()
@@ -181,13 +205,13 @@ impl OnTop {
             .find_map(|p| {
                 self.last
                     .iter()
-                    .find(|(n, _)| surface::on_top(n).key == p.by.key)
+                    .find(|s| surface::on_top(&s.name).key == p.by.key)
             });
         self.owner = has(&self.cover, mouse)
             .then(|| {
-                by_list
-                    .or_else(|| self.last.iter().rev().find(|(_, s)| has(s, mouse)))
-                    .map(|(n, _)| n.clone())
+                menu.or(by_list)
+                    .or_else(|| self.last.iter().rev().find(|s| has(&s.rects, mouse)))
+                    .map(|s| s.name.clone())
             })
             .flatten();
     }
@@ -211,11 +235,11 @@ impl OnTop {
         self.laid.clone()
     }
 
-    /// What takes the pointer from part `name`: the popups over it, the parts on top drawn after
-    /// it, and the windows where it shows nothing.
+    /// What takes the pointer from part `name`: the popups over it, the menus, the parts on top
+    /// drawn after it, and the windows where it shows nothing.
     fn above(&self, name: &str, popups: &[Popup]) -> Vec<Rect> {
-        let at = self.last.iter().position(|(n, _)| n == name);
-        let own = at.map_or(&[][..], |i| &self.last[i].1);
+        let at = self.last.iter().position(|s| s.name == name);
+        let own = at.map_or(&[][..], |i| &self.last[i].rects);
         let key = surface::on_top(name).key;
         let lists: Vec<Rect> = popups
             .iter()
@@ -223,10 +247,13 @@ impl OnTop {
             .map(|p| p.rect)
             .collect();
         let later = self.last.iter().skip(at.map_or(0, |i| i + 1));
+        let later = later.filter(|s| !s.menu).flat_map(|s| &s.rects);
+        let menus = self.last.iter().filter(|s| s.menu).flat_map(|s| &s.rects);
         self.over
             .iter()
+            .chain(menus)
             .copied()
-            .chain(later.flat_map(|(_, s)| s).flat_map(|r| r.less(&lists)))
+            .chain(later.flat_map(|r| r.less(&lists)))
             .chain(self.windows.iter().flat_map(|w| w.less(own)))
             .collect()
     }
@@ -234,8 +261,27 @@ impl OnTop {
     /// Part `name`, on top, begins to draw.
     pub fn open(&self, name: &str, p: &Painter<'_>, ctx: &mut Ctx<'_>) -> Open {
         let above = self.above(name, &ctx.input.popups_last);
+        Self::begin((name, false), above, surface::on_top(name), p, ctx)
+    }
+
+    /// Menu `name`, which the HUD opened, begins to draw: over every window and part on top.
+    pub fn open_menu(&self, name: &str, p: &Painter<'_>, ctx: &mut Ctx<'_>) -> Open {
+        let later = self.last.iter().rev().take_while(|s| s.name != name);
+        let later = later.filter(|s| s.menu).flat_map(|s| &s.rects);
+        let above = self.fixed.iter().chain(later).copied().collect();
+        Self::begin((name, true), above, surface::menu(name), p, ctx)
+    }
+
+    fn begin(
+        (name, menu): (&str, bool),
+        above: Vec<Rect>,
+        on: crate::ui::input::Surface,
+        p: &Painter<'_>,
+        ctx: &mut Ctx<'_>,
+    ) -> Open {
         let open = Open {
             name: name.to_owned(),
+            menu,
             quads: p.list.quads.len(),
             backdrops: p.list.backdrops.len(),
             drops: ctx.drops.len(),
@@ -243,7 +289,7 @@ impl OnTop {
             occluders: std::mem::replace(&mut ctx.input.occluders, above),
             surface: ctx.input.surface,
         };
-        ctx.input.surface = surface::on_top(name);
+        ctx.input.surface = on;
         open
     }
 
@@ -255,43 +301,47 @@ impl OnTop {
         let drops: Vec<_> = ctx.drops.drain(open.drops.min(ctx.drops.len())..).collect();
         let popups = ctx.input.popups.iter().skip(open.popups).map(|p| p.rect);
         let rects = popups.chain(drawn.quads().iter().filter_map(seen));
-        self.shapes.push((open.name.clone(), shape(rects, p.scale)));
+        let rects = shape(rects, p.scale);
+        if open.menu && rects.is_empty() && drops.is_empty() {
+            return;
+        }
+        self.shapes.push(Shape {
+            name: open.name.clone(),
+            menu: open.menu,
+            rects,
+        });
         self.parts.push(Part {
             name: open.name,
+            menu: open.menu,
             drawn,
             drops,
         });
     }
 
-    /// The windows are drawn: the parts on top go over them, under the popups in sight and what is
-    /// in sight of `menus`, drawn under the windows.
-    pub fn lay(
-        &mut self,
-        windows: &[(u64, Rect)],
-        menus: &[Rect],
-        p: &mut Painter<'_>,
-        ctx: &mut Ctx<'_>,
-    ) {
+    /// The windows are drawn: the parts on top go over them, under the popups in sight, and the
+    /// menus over all of those.
+    pub fn lay(&mut self, windows: &[(u64, Rect)], p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
         self.laid = p.list.quads.len()..p.list.quads.len();
         if self.parts.is_empty() {
             return;
         }
         let mouse = ctx.input.mouse;
-        let mut over = in_sight(&ctx.input.popups, windows);
-        let open: Vec<Rect> = windows.iter().map(|(_, r)| *r).collect();
-        over.extend(menus.iter().flat_map(|m| m.less(&open)));
+        let over = in_sight(&ctx.input.popups, windows);
         let on_window = has(&self.windows, mouse);
         let mut under = false;
-        for (i, part) in std::mem::take(&mut self.parts).into_iter().enumerate() {
-            let key = surface::on_top(&part.name).key;
-            // The lists of the parts before it stand over it.
-            let lists = ctx.input.popups.iter().filter(|p| {
-                p.by.key != key
-                    && self.shapes[..i.min(self.shapes.len())]
-                        .iter()
-                        .any(|(n, _)| surface::on_top(n).key == p.by.key)
-            });
-            let holes: Vec<Rect> = over.iter().copied().chain(lists.map(|p| p.rect)).collect();
+        let parts = std::mem::take(&mut self.parts);
+        let (menus, parts): (Vec<Part>, Vec<Part>) = parts.into_iter().partition(|p| p.menu);
+        let mut before: Vec<u64> = Vec::new();
+        for part in parts.into_iter().chain(menus) {
+            let mut holes = Vec::new();
+            if !part.menu {
+                let key = surface::on_top(&part.name).key;
+                // The lists of the parts before it stand over it.
+                let lists = ctx.input.popups.iter();
+                let lists = lists.filter(|p| p.by.key != key && before.contains(&p.by.key));
+                holes.extend(over.iter().copied().chain(lists.map(|p| p.rect)));
+                before.push(key);
+            }
             p.list.lay(part.drawn, &holes);
             // What it covers takes no drop but its own: a window, a part or a slot of the HUD.
             let takes = |d: &(Rect, Option<Drop>)| d.0.contains(mouse.0, mouse.1);
@@ -303,7 +353,7 @@ impl OnTop {
             under |= self
                 .last
                 .iter()
-                .any(|(n, s)| *n == part.name && has(s, mouse));
+                .any(|s| s.name == part.name && has(&s.rects, mouse));
             ctx.drops.extend(part.drops);
         }
         self.laid.end = p.list.quads.len();

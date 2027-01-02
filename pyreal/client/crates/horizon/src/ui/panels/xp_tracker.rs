@@ -47,6 +47,8 @@ pub struct XpTracker {
     pub rates: SessionRates,
     menu: bool,
     menu_top: usize,
+    /// The heading the open menu hangs from, and each row the menu hides or shows.
+    menu_under: Option<(Rect, Vec<(&'static str, String)>)>,
     /// What the heading drew this frame and where: the title and Reset; and the session's length
     /// on its line under it.
     pub head: Vec<(String, Rect)>,
@@ -177,9 +179,9 @@ impl Windows {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
-        out: &mut Outcome,
     ) -> Option<(String, Vec<String>)> {
         let k = p.scale;
+        self.xp_tracker.menu_under = None;
         let (x, y) = self.xp_tracker_origin(p);
         let shown =
             self.xp_tracker.on && state.in_world && state.allows_feature(session_rates::FEATURE);
@@ -300,25 +302,35 @@ impl Windows {
             ctx.input.captured = true;
         }
         if self.xp_tracker.menu {
-            self.xp_tracker_menu(p, ctx, &all, head, out);
+            let rows = all.into_iter().map(|l| (l.key, l.name)).collect();
+            self.xp_tracker.menu_under = Some((head, rows));
         }
         tip
     }
 
-    /// The tracker's menu: Reset, a Hide or Show for each row, and Turn Off the Tracker.
-    fn xp_tracker_menu(
+    /// The heading the tracker's open menu hangs from, as the tracker drew it.
+    #[must_use]
+    pub fn xp_tracker_menu_under(&self) -> Option<Rect> {
+        self.xp_tracker.menu_under.as_ref().map(|(r, _)| *r)
+    }
+
+    /// The tracker's menu, hung from `anchor` where the HUD layout put it: Reset, a Hide or Show
+    /// for each row, and Turn Off the Tracker.
+    pub fn xp_tracker_menu(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
-        all: &[Line],
         anchor: Rect,
         out: &mut Outcome,
     ) {
+        let Some((_, all)) = self.xp_tracker.menu_under.take() else {
+            return;
+        };
         let mut names = vec!["Reset".to_owned()];
-        for line in all {
-            let hidden = self.xp_tracker.hidden.iter().any(|h| h == line.key);
+        for (key, name) in &all {
+            let hidden = self.xp_tracker.hidden.iter().any(|h| h == key);
             let verb = if hidden { "Show" } else { "Hide" };
-            names.push(format!("{verb} {}", line.name));
+            names.push(format!("{verb} {name}"));
         }
         names.push("Turn Off the Tracker".to_owned());
         if kit::dropdown_dismissed(p, ctx, anchor, names.len()) {
@@ -341,12 +353,12 @@ impl Windows {
             self.xp_tracker.rates.reset(ctx.time);
         } else if i == names.len() - 1 {
             out.settings.push((ON_KEY.into(), "false".into()));
-        } else if let Some(line) = all.get(i - 1) {
+        } else if let Some((key, _)) = all.get(i - 1) {
             let mut hidden = self.xp_tracker.hidden.clone();
-            if let Some(at) = hidden.iter().position(|h| h == line.key) {
+            if let Some(at) = hidden.iter().position(|h| h == key) {
                 hidden.remove(at);
             } else {
-                hidden.push(line.key.to_owned());
+                hidden.push((*key).to_owned());
             }
             out.settings.push((HIDDEN_KEY.into(), hidden.join(",")));
         }

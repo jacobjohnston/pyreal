@@ -22,7 +22,7 @@ use crate::ui::colours;
 use crate::ui::game::{BlipKind, GameState, Item, Relation};
 use crate::ui::kit::{self, Ctx};
 use crate::ui::layout;
-use crate::ui::on_top::POPPED_LIST;
+use crate::ui::on_top::{BAR_MENU, POPPED_LIST, TRACKER_MENU};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::panels::{rynth_bar, WindowId, Windows};
 use crate::ui::Outcome;
@@ -270,6 +270,8 @@ pub struct Hud {
     pub nav_card: Option<crate::nav_marks::NavCard>,
     /// The main menu entry whose sub-menu is open.
     menu_open: Option<usize>,
+    /// The open sub-menu, as the menu bar was drawn.
+    menu_list: Option<BarMenu>,
     /// The open sub-menu's rows as drawn this frame: each entry's name and its key.
     menu_rows: Vec<(String, Option<String>)>,
     /// Where the server's line begins at its own place, which the popped-out windows' icon
@@ -954,10 +956,11 @@ impl Hud {
                     }
                 }
             }
-            // Escape closes what is open first: a window, the list of effects, an armed teleport or
-            // the RynthCore bar's menu.
+            // Escape closes what is open first: a window, a menu, the list of effects or an armed
+            // teleport.
             let open = windows.any_open()
                 || windows.menu_open()
+                || self.menu_open.is_some()
                 || self.effects_open.is_some()
                 || windows.admin.map_armed
                 || windows.rynth_bar.menu;
@@ -1564,7 +1567,7 @@ impl Hud {
             .and_then(|r| crate::ui::session_rates::tooltip_line(&r, state.level + 1));
         element!("exp", self.exp_bar(p, ctx, state, rate_line.as_deref()));
         element!("split", windows.ground_split(p, ctx, state, out));
-        element!("menu", self.main_menu(p, ctx, state, windows, out));
+        element!("menu", self.main_menu(p, ctx, state, windows));
         let dir = self.settings_dir.clone();
         element!("tracker", {
             if let Some((title, lines)) = windows.quest_tracker(p, ctx, state, dir.as_deref(), out)
@@ -1573,7 +1576,7 @@ impl Hud {
             }
         });
         element!("xp-tracker", {
-            if let Some((title, lines)) = windows.experience_tracker(p, ctx, state, out) {
+            if let Some((title, lines)) = windows.experience_tracker(p, ctx, state) {
                 self.tip(title, lines);
             }
         });
@@ -1606,44 +1609,50 @@ impl Hud {
             windows.ask(ask, ctx.time);
         }
         self.level_banner(p, ctx, state);
-        // Over every element, as it hangs from its icon wherever the layout put that.
-        let on_top = self.layout.on_top("popouts");
-        let raised = on_top.then(|| self.layout.top.open(POPPED_LIST, p, ctx));
-        self.popped_out_list(p, ctx, windows);
-        if let Some(raised) = raised {
+        // The menus are over every window, each hung from its element where the layout put that.
+        if let (Some(mut menu), false) = (self.menu_list.take(), editing) {
+            let scale = p.scale;
+            let at = self.layout.map_rect("menu", menu.button, scale);
+            p.scale *= at.w / menu.button.w;
+            menu.button = at;
+            menu.bar = self.layout.map_rect("menu", menu.bar, scale);
+            let raised = self.layout.top.open_menu(BAR_MENU, p, ctx);
+            self.bar_menu(p, ctx, state, windows, &menu, out);
             self.layout.top.close(raised, p, ctx);
+            p.scale = scale;
+        } else {
+            self.menu_rows.clear();
         }
+        if let (Some(head), false) = (windows.xp_tracker_menu_under(), editing) {
+            let scale = p.scale;
+            let at = self.layout.map_rect("xp-tracker", head, scale);
+            p.scale *= at.w / head.w;
+            let raised = self.layout.top.open_menu(TRACKER_MENU, p, ctx);
+            windows.xp_tracker_menu(p, ctx, at, out);
+            self.layout.top.close(raised, p, ctx);
+            p.scale = scale;
+        }
+        let raised = self.layout.top.open_menu(POPPED_LIST, p, ctx);
+        self.popped_out_list(p, ctx, windows);
+        self.layout.top.close(raised, p, ctx);
         if let (Some(grip), true) = (windows.rynth_bar.grip, windows.rynth_bar.menu && !editing) {
             let grip = self.layout.map_rect(rynth_bar::ELEMENT, grip, p.scale);
-            let on_top = self.layout.on_top(rynth_bar::ELEMENT);
-            let raised = on_top.then(|| self.layout.top.open(rynth_bar::MENU, p, ctx));
+            let raised = self.layout.top.open_menu(rynth_bar::MENU, p, ctx);
             let mut tip = None;
             windows.rynth_bar_menu(p, ctx, grip, &mut tip);
             if let Some((title, lines)) = tip {
                 self.tip(title, lines);
             }
-            if let Some(raised) = raised {
-                self.layout.top.close(raised, p, ctx);
-            }
+            self.layout.top.close(raised, p, ctx);
         }
     }
 
-    /// Before the HUD draws: which parts kept always on top have the pointer this frame.
+    /// Before the HUD draws: which menus and parts kept always on top have the pointer this frame.
     pub fn begin_on_top(&mut self, windows: &mut Windows, p: &Painter<'_>, ctx: &Ctx<'_>) {
         self.layout.top.held =
             windows.is_open(WindowId::Layout) || windows.plugins.frame.huds_unlocked;
         self.layout.marks.clear();
         self.layout.mark_over = None;
-        let mut popups = ctx.input.popups_last.clone();
-        popups.extend(
-            self.log_menus_under()
-                .into_iter()
-                .map(|rect| crate::ui::input::Popup {
-                    rect,
-                    by: crate::ui::surface::OVERLAYS,
-                    modal: false,
-                }),
-        );
         let fixed = windows
             .over_boxes()
             .chain(self.pad_menu_rect)
@@ -1651,7 +1660,7 @@ impl Hud {
         let open = windows.surfaces(p.scale);
         self.layout
             .top
-            .begin_frame(&open, &popups, fixed, ctx.input.mouse);
+            .begin_frame(&open, &ctx.input.popups_last, fixed, ctx.input.mouse);
         windows.on_top = self.layout.top.cover().to_vec();
     }
 
@@ -1668,22 +1677,11 @@ impl Hud {
         ctx.drops.extend(over.map(|r| (r, None)));
     }
 
-    /// After the windows: the parts kept always on top, over them.
+    /// After the windows: the parts kept always on top and the HUD's menus, over them.
     pub fn lay_on_top(&mut self, windows: &mut Windows, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
         windows.on_top.clear();
-        let menus = self.log_menus_under();
         let open = windows.surfaces(p.scale);
-        self.layout.top.lay(&open, &menus, p, ctx);
-    }
-
-    /// The log's open menu and suggestions that go under the windows, as the log window they are
-    /// of does.
-    fn log_menus_under(&self) -> Vec<Rect> {
-        let under = |w: Option<u32>| w.is_none_or(|w| !self.layout.on_top(&layout::log_window(w)));
-        let menu = self.log.menu_rect();
-        let menu = menu.filter(|_| under(self.log.front_window()));
-        let suggested = self.log.suggested_rect().filter(|_| under(Some(0)));
-        menu.into_iter().chain(suggested).collect()
+        self.layout.top.lay(&open, p, ctx);
     }
 
     /// The warnings and notices at the top of the screen: over every window, under the menus and
@@ -4495,10 +4493,7 @@ impl Hud {
         ctx: &mut Ctx<'_>,
         state: &GameState,
         windows: &mut Windows,
-        out: &mut Outcome,
     ) {
-        let k = p.scale;
-        let (sw, _) = p.screen;
         let server = windows.server_window.name().unwrap_or("Server");
         // Character, Journal, Spellbook, Travel, Social, Allegiance, System: the menu's seven
         // medallions.
@@ -4547,8 +4542,6 @@ impl Hud {
         ];
         // The entry whose key each button's tooltip names: Character, Journal, Map and Settings.
         let main = [0, 0, 0, 0, 0, 0, 1];
-        let size = (MENU_BUTTON * k).round();
-        let margin = (MENU_MARGIN * k).round();
         let listed = |a: MenuAction, w: &Windows| a.offered(w);
         // A button with nothing the world's era offers is left off the bar.
         let shown: Vec<usize> = menus
@@ -4601,98 +4594,121 @@ impl Hud {
                 }
             }
             if self.menu_open == Some(i) {
-                // The sub-menu, rising above the medallion.
-                let style = TextStyle::new(Family::Body, 14.0, 0xFFFF_FFFF).edge(0xFF00_0000);
-                let key_style =
-                    TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(0xFF00_0000);
-                let row_h = 26.0 * k;
-                // Each entry's key, at its right, as the key bindings page names it.
-                let keys: Vec<Option<String>> = items
-                    .iter()
-                    .map(|(_, a)| a.key(state.key_bindings.as_ref()))
-                    .collect();
-                self.menu_rows = items
-                    .iter()
-                    .zip(&keys)
-                    .map(|((l, _), key)| ((*l).to_owned(), key.clone()))
-                    .collect();
-                let w = items
-                    .iter()
-                    .zip(&keys)
-                    .map(|((l, _), key)| {
-                        p.measure(&style, l)
-                            + key
-                                .as_ref()
-                                .map_or(0.0, |key| p.measure(&key_style, key) + 24.0 * k)
-                    })
-                    .fold(0.0, f32::max)
-                    + 40.0 * k
-                    + MENU_ROW_ICON * k
-                    + 8.0 * k;
-                let pad = 12.0 * k;
-                let h = row_h * items.len() as f32 + 2.0 * pad;
-                let mx = (r.x - w / 2.0 + size / 2.0).min(sw - w - margin);
-                let menu = Rect::new(mx, bar.y - h - 6.0 * k, w, h);
-                ctx.input.popup(menu);
-                kit::plain_ground(p, menu);
-                for (j, (label, action)) in items.iter().enumerate() {
-                    let row = Rect::new(
-                        menu.x + 6.0 * k,
-                        menu.y + pad + j as f32 * row_h,
-                        w - 12.0 * k,
-                        row_h,
-                    );
-                    if ctx.over(&row) {
-                        crate::ui::pregame::list_highlight(p, row, true);
-                        let title = match &keys[j] {
-                            Some(key) => format!("{label} ({key})"),
-                            None => (*label).to_owned(),
-                        };
-                        self.tip(title, vec![]);
-                    }
-                    let enabled = true;
-                    let s = if enabled {
-                        style
-                    } else {
-                        style.colour(0xFF80_8080)
-                    };
-                    // Each entry's icon left of its name, brighter while the pointer is on it.
-                    let side = (MENU_ROW_ICON * k).round();
-                    let at = Rect::new(
-                        (row.x + 8.0 * k).round(),
-                        (row.y + (row.h - side) / 2.0).round(),
-                        side,
-                        side,
-                    );
-                    if let Some(icon) = p.piece(action.icon()) {
-                        let tint = if ctx.over(&row) { WHITE } else { 0xFFD0_D0D0 };
-                        p.sprite(&icon, at, tint);
-                    }
-                    let name_at = row.offset(at.right() - row.x + 8.0 * k, 0.0);
-                    p.text_in(&s, name_at, Align::Left, label);
-                    if let Some(key) = &keys[j] {
-                        let at = Rect::new(row.x, row.y, row.w - 12.0 * k, row.h);
-                        p.text_in(&key_style, at, Align::Right, key);
-                    }
-                    if ctx.input.clicked(&row) {
-                        match action {
-                            MenuAction::Open(id) => windows.open(*id, ctx.time),
-                            MenuAction::LogOut => self.ask_log_out(ctx),
-                            MenuAction::Quit => out.quit = true,
-                        }
-                        self.menu_open = None;
-                    }
-                }
-                if ctx.over(&menu) && ctx.input.pressed[0] {
-                    ctx.input.captured = true;
-                }
+                let items = items.iter().map(|(l, a)| ((*l).to_owned(), *a));
+                self.menu_list = Some(BarMenu {
+                    items: items.collect(),
+                    button: r,
+                    bar,
+                });
             }
         }
-        if ctx.input.pressed[0] && self.menu_open.is_some() && !ctx.input.captured {
-            self.menu_open = None;
+    }
+
+    /// The sub-menu of the menu bar's open `button`: `items`, rising above `bar`, or hanging under
+    /// a bar with no room above it. A press elsewhere or Escape closes it.
+    fn bar_menu(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        windows: &mut Windows,
+        BarMenu { items, button, bar }: &BarMenu,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let (sw, _) = p.screen;
+        let margin = (MENU_MARGIN * k).round();
+        let style = TextStyle::new(Family::Body, 14.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+        let key_style = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(0xFF00_0000);
+        let row_h = 26.0 * k;
+        // Each entry's key, at its right, as the key bindings page names it.
+        let keys: Vec<Option<String>> = items
+            .iter()
+            .map(|(_, a)| a.key(state.key_bindings.as_ref()))
+            .collect();
+        self.menu_rows = items
+            .iter()
+            .zip(&keys)
+            .map(|((l, _), key)| (l.clone(), key.clone()))
+            .collect();
+        let w = items
+            .iter()
+            .zip(&keys)
+            .map(|((l, _), key)| {
+                p.measure(&style, l)
+                    + key
+                        .as_ref()
+                        .map_or(0.0, |key| p.measure(&key_style, key) + 24.0 * k)
+            })
+            .fold(0.0, f32::max)
+            + 40.0 * k
+            + MENU_ROW_ICON * k
+            + 8.0 * k;
+        let pad = 12.0 * k;
+        #[allow(clippy::cast_precision_loss)]
+        let h = row_h * items.len() as f32 + 2.0 * pad;
+        let x = (button.x - w / 2.0 + button.w / 2.0)
+            .min(sw - w - margin)
+            .max(0.0);
+        let above = bar.y - h - 6.0 * k;
+        let y = if above < 0.0 {
+            bar.bottom() + 6.0 * k
+        } else {
+            above
+        };
+        let menu = Rect::new(x, y, w, h);
+        ctx.input.popup(menu);
+        kit::plain_ground(p, menu);
+        for (j, (label, action)) in items.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let row = Rect::new(
+                menu.x + 6.0 * k,
+                menu.y + pad + j as f32 * row_h,
+                w - 12.0 * k,
+                row_h,
+            );
+            let over = ctx.over(&row);
+            if over {
+                crate::ui::pregame::list_highlight(p, row, true);
+                let title = match &keys[j] {
+                    Some(key) => format!("{label} ({key})"),
+                    None => label.clone(),
+                };
+                self.tip(title, vec![]);
+            }
+            // Each entry's icon left of its name, brighter while the pointer is on it.
+            let side = (MENU_ROW_ICON * k).round();
+            let at = Rect::new(
+                (row.x + 8.0 * k).round(),
+                (row.y + (row.h - side) / 2.0).round(),
+                side,
+                side,
+            );
+            if let Some(icon) = p.piece(action.icon()) {
+                p.sprite(&icon, at, if over { WHITE } else { 0xFFD0_D0D0 });
+            }
+            let name_at = row.offset(at.right() - row.x + 8.0 * k, 0.0);
+            p.text_in(&style, name_at, Align::Left, label);
+            if let Some(key) = &keys[j] {
+                let at = Rect::new(row.x, row.y, row.w - 12.0 * k, row.h);
+                p.text_in(&key_style, at, Align::Right, key);
+            }
+            if ctx.input.clicked(&row) {
+                match action {
+                    MenuAction::Open(id) => windows.open(*id, ctx.time),
+                    MenuAction::LogOut => self.ask_log_out(ctx),
+                    MenuAction::Quit => out.quit = true,
+                }
+                self.menu_open = None;
+            }
         }
-        if self.menu_open.is_none() {
-            self.menu_rows.clear();
+        if ctx.over(&menu) && ctx.input.pressed[0] {
+            ctx.input.captured = true;
+        }
+        if (ctx.input.pressed[0] && !ctx.input.captured)
+            || ctx.input.take_key(crate::ui::input::vk::ESCAPE)
+        {
+            self.menu_open = None;
         }
     }
 
@@ -5582,6 +5598,14 @@ pub(crate) fn recast_sweep(p: &mut Painter<'_>, r: Rect, left: f64, length: f64)
         Align::Centre,
         &cooldown_label(left),
     );
+}
+
+/// The open sub-menu of the menu bar: its entries, and the button and the bar it rises from.
+#[derive(Debug)]
+struct BarMenu {
+    items: Vec<(String, MenuAction)>,
+    button: Rect,
+    bar: Rect,
 }
 
 /// What a main-menu entry does.

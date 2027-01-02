@@ -806,7 +806,7 @@ fn system_list(h: &mut Harness, s: &GameState) -> Rect {
         x += 4.0;
     }
     click(h, s, (x + 8.0, y));
-    let key = pyreal_horizon::ui::surface::hud("menu").key;
+    let key = pyreal_horizon::ui::surface::menu(pyreal_horizon::ui::on_top::BAR_MENU).key;
     let mut all = h.input.popups_last.iter();
     all.find(|p| p.by.key == key)
         .map(|p| p.rect)

@@ -488,7 +488,7 @@ fn the_main_menu_s_list_takes_the_press_from_the_shortcut_bar_under_it() {
     };
     let (x, y) = system_button(&mut h, &s);
     click(&mut h, &s, Rect::new(x - 1.0, y - 1.0, 2.0, 2.0));
-    let menu_key = pyreal_horizon::ui::surface::hud("menu").key;
+    let menu_key = pyreal_horizon::ui::surface::menu(pyreal_horizon::ui::on_top::BAR_MENU).key;
     let open = |h: &Harness| {
         h.input
             .popups_last

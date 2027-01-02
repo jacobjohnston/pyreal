@@ -2420,25 +2420,9 @@ impl ChatLog {
         }
     }
 
-    /// The window the open menu was opened in, or a tab is being dragged from.
-    #[must_use]
-    pub fn front_window(&self) -> Option<u32> {
-        let popped = |(x, y): (f32, f32)| {
-            let mut all = self.windows().into_iter().rev();
-            all.find(|w| self.popped_rects.get(w).is_some_and(|r| r.contains(x, y)))
-        };
-        match &self.menu {
-            Some(Menu::Focus) => Some(0),
-            Some(Menu::Line { docked: true, .. }) => Some(0),
-            Some(Menu::Line { at, .. }) => popped(*at),
-            Some(Menu::Tab { tab, .. }) => self.window_of(*tab),
-            Some(Menu::More { window, .. }) => Some(*window),
-            None => self.drag.map(|d| d.from),
-        }
-    }
-
-    /// The other windows, a tab being dragged, and the menus, over the HUD, with [`Self::dock`]
-    /// placed; over the windows too with a log window `layout` keeps always on top.
+    /// The other windows over the HUD, with [`Self::dock`] placed, those `layout` keeps always on
+    /// top over the windows too; and over every window a tab being dragged, the suggestions and
+    /// the menus.
     pub fn overlays(
         &mut self,
         p: &mut Painter<'_>,
@@ -2464,20 +2448,13 @@ impl ChatLog {
             }
         }
         ctx.input.occluders.truncate(occluders);
-        let on_top = layout.on_top("chat");
-        let raised = on_top.then(|| layout.top.open(LOG_SUGGESTIONS, p, ctx));
+        let raised = layout.top.open_menu(LOG_SUGGESTIONS, p, ctx);
         self.suggestions(p, ctx);
-        if let Some(raised) = raised {
-            layout.top.close(raised, p, ctx);
-        }
-        let front = self.front_window().map(crate::ui::layout::log_window);
-        let on_top = front.is_some_and(|name| layout.on_top(&name));
-        let raised = on_top.then(|| layout.top.open(LOG_MENUS, p, ctx));
+        layout.top.close(raised, p, ctx);
+        let raised = layout.top.open_menu(LOG_MENUS, p, ctx);
         self.drag_tab(p, ctx, out);
         self.menus(p, ctx, state, r, out);
-        if let Some(raised) = raised {
-            layout.top.close(raised, p, ctx);
-        }
+        layout.top.close(raised, p, ctx);
         // Control-C (or Control-Insert) copies what is selected in the lines, when no text being
         // edited took the key for its own selection.
         if let Some(sel) = self.selection.filter(|s| s.anchor != s.end) {
